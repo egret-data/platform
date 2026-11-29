@@ -167,12 +167,7 @@ fn every_refused_property_is_refused_by_name() {
 /// (`logLevel`/`logToFile` left the list in package #13, `taskCache` in #13b.)
 #[test]
 fn the_base_task_properties_are_refused_on_script_types() {
-    for prop in [
-        "assets",
-        "policyRefs",
-        "version",
-        "workerSelector",
-    ] {
+    for prop in ["assets", "policyRefs", "version", "workerSelector"] {
         let errs = refusals(
             scripts::SHELL_COMMANDS,
             &with(ScriptKind::ShellCommands, prop, json!("INFO")),

@@ -426,12 +426,7 @@ fn no_served_property_is_one_egret_ignores_or_refuses() {
     // absent from it. (Package #13 moved `logLevel`/`logToFile` to honoured,
     // so they are now offered -- checked just below.)
     let log = &schema["$defs"]["io.kestra.plugin.core.log.Log"]["properties"];
-    for p in [
-        "assets",
-        "policyRefs",
-        "version",
-        "workerSelector",
-    ] {
+    for p in ["assets", "policyRefs", "version", "workerSelector"] {
         assert!(log.get(p).is_none(), "Log offers {p}");
         assert_eq!(
             table["io.kestra.plugin.core.log.Log"].get(p),
