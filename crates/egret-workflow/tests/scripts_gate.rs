@@ -105,7 +105,8 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
         // the-Task-model (egret's `Task` model reads them now); the fixture
         // records W5a's partition, so the moves are applied here.
         let mut handled_now = set(&t["handled_by_egret_task_model"]);
-        for moved in ["logLevel", "logToFile"] {
+        // Package #13b did the same for `taskCache`.
+        for moved in ["logLevel", "logToFile", "taskCache"] {
             handled_now.insert(moved.to_string());
             assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
         }
@@ -122,12 +123,12 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
             .cloned()
             .collect();
         assert_eq!(union, set(&t["accepted_properties"]), "{fqcn} accepted");
-        // The five base-Task properties egret's model still drops are among
+        // The four base-Task properties egret's model still drops are among
         // the refused (the carry from Task 1's review; package #13 lifted
-        // `logLevel`/`logToFile` out).
+        // `logLevel`/`logToFile` out, #13b `taskCache`).
         let still_refused_base: BTreeSet<String> = set(&t["refused_core_task_properties"])
             .into_iter()
-            .filter(|p| p != "logLevel" && p != "logToFile")
+            .filter(|p| p != "logLevel" && p != "logToFile" && p != "taskCache")
             .collect();
         assert!(still_refused_base.is_subset(&refused), "{fqcn}");
     }
@@ -143,8 +144,8 @@ fn every_refused_property_is_refused_by_name() {
             if prop == "outputDirectory" || prop == "namespaceFiles" {
                 continue; // implemented since W9a Task 6 and W9b Task 5
             }
-            if prop == "logLevel" || prop == "logToFile" {
-                continue; // honoured since package #13 (read by `models::Task`)
+            if prop == "logLevel" || prop == "logToFile" || prop == "taskCache" {
+                continue; // honoured since packages #13 / #13b (read by `models::Task`)
             }
             let errs = refusals(&fqcn, &with(kind, &prop, json!("x")));
             assert!(
@@ -157,22 +158,16 @@ fn every_refused_property_is_refused_by_name() {
         }
     }
     // 7 + 7 + 14 + 14 (W5a's 11 + 11 + 18 + 18, less `outputDirectory`,
-    // `namespaceFiles`, `logLevel` and `logToFile`).
-    assert_eq!(checked, 42, "the loop saw every refused property");
+    // `namespaceFiles`, `logLevel`, `logToFile` and `taskCache`).
+    assert_eq!(checked, 38, "the loop saw every refused property");
 }
 
-/// The five base-task properties, named one by one: these are the ones that
+/// The four base-task properties, named one by one: these are the ones that
 /// used to vanish silently, so each has its own assertion on its own name.
-/// (`logLevel`/`logToFile` left the list in package #13.)
+/// (`logLevel`/`logToFile` left the list in package #13, `taskCache` in #13b.)
 #[test]
 fn the_base_task_properties_are_refused_on_script_types() {
-    for prop in [
-        "assets",
-        "policyRefs",
-        "taskCache",
-        "version",
-        "workerSelector",
-    ] {
+    for prop in ["assets", "policyRefs", "version", "workerSelector"] {
         let errs = refusals(
             scripts::SHELL_COMMANDS,
             &with(ScriptKind::ShellCommands, prop, json!("INFO")),

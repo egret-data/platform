@@ -32,7 +32,7 @@ pub(crate) use task::WorkingDirectory;
 #[cfg(test)]
 pub(crate) use task::{AllowFailure, Dag, If, Loop, Parallel, Sequential, Switch};
 pub use task::{
-    CheckFrequency, LoopFetchType, LoopUntil, Pause, RestartBehavior, Retry, RetryBehavior,
+    Cache, CheckFrequency, LoopFetchType, LoopUntil, Pause, RestartBehavior, Retry, RetryBehavior,
     RetryCommon, Subflow, Task, TaskKind,
 };
 pub use trigger::{

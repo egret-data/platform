@@ -1118,7 +1118,7 @@ async fn the_validate_routes_report_the_key_census() {
     )
     .await;
     let id = created["id"].as_str().unwrap();
-    let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    mesage: typo\n    taskCache:\n      enabled: true\n";
+    let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    mesage: typo\n    version: '1'\n";
     for url in [
         format!("/api/ws/{ws}/workflows/flows/{id}/validate"),
         format!("/api/ws/{ws}/workflows/flows/validate"),
@@ -1139,7 +1139,7 @@ async fn the_validate_routes_report_the_key_census() {
             "{url}: {report}"
         );
         assert!(
-            has("warnings", "not_honoured", "tasks.t.taskCache"),
+            has("warnings", "not_honoured", "tasks.t.version"),
             "{url}: {report}"
         );
         assert!(

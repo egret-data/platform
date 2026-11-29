@@ -921,16 +921,34 @@ fn the_sync_response_webhook_keys_are_measured_honoured() {
 /// the editor does not start offering it.
 #[test]
 fn a_not_honoured_warning_is_not_served() {
-    // `taskCache` is `ignored` on a core task and carries a `not_honoured`
-    // warning (deferred to package #13b): it must stay `ignored`, not served.
-    // (`logLevel` used to be the example here; package #13 honours it.)
+    // `version` is `ignored` on a core task and carries a `not_honoured`
+    // warning: it must stay `ignored`, not served. (`logLevel` was the example
+    // until package #13 honoured it, `taskCache` until #13b did.)
     let row = "io.kestra.plugin.core.log.Log";
     let flow = json!({"id": "f", "namespace": "a.b",
-        "tasks": [{"id": "t", "type": row, "message": "m", "taskCache": {"enabled": true}}]});
+        "tasks": [{"id": "t", "type": row, "message": "m", "version": 1}]});
     let o = run(&flow);
     assert!(o.not_yet_enforced.is_empty(), "{:?}", o.not_yet_enforced);
     assert_eq!(
-        crate::spec::schema::property_treatment()[row].get("taskCache"),
+        crate::spec::schema::property_treatment()[row].get("version"),
         Some(&Treatment::Ignored)
+    );
+}
+
+/// Package #13b: `taskCache` is read by egret's `Task` model and acted on by
+/// the worker, so it is `honoured` on a runnable core task. Like `timeout` it
+/// is in the model's read set on every task, so a flowable row reads
+/// `honoured` too; validation says Kestra's own `runnable_property_on_non_runnable`
+/// there (`keys::RUNNABLE_ONLY`).
+#[test]
+fn task_cache_is_honoured_and_follows_timeout() {
+    let t = crate::spec::schema::property_treatment();
+    assert_eq!(
+        t["io.kestra.plugin.core.log.Log"].get("taskCache"),
+        Some(&Treatment::Honoured)
+    );
+    assert_eq!(
+        t["io.kestra.plugin.core.flow.Parallel"].get("taskCache"),
+        t["io.kestra.plugin.core.flow.Parallel"].get("timeout")
     );
 }

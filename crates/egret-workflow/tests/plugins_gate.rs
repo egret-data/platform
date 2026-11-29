@@ -248,15 +248,14 @@ fn nothing_is_refused_for_storage_as_w9a_task_1_measured() {
 #[test]
 fn task_runner_and_the_base_properties_are_refused() {
     // `logLevel`/`logToFile` left this list in package #13 (egret's `Task`
-    // model reads them now), so the remaining refused base keys are five.
+    // model reads them now), so `taskCache` in #13b, so the remaining refused base keys are four.
     let base = [
         ("assets", json!({"inputs": []})),
         ("policyRefs", json!(["p"])),
-        ("taskCache", json!({"enabled": true})),
         ("version", json!("1")),
         ("workerSelector", json!({"tags": ["a"]})),
     ];
-    assert_eq!(plugins::REFUSED_BASE_PROPERTIES.len(), 5);
+    assert_eq!(plugins::REFUSED_BASE_PROPERTIES.len(), 4);
     for (key, value) in base {
         let errs = refusals(PG_QUERY, pg(json!({ key: value })));
         let lift = match key {

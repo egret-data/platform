@@ -16,7 +16,8 @@ use crate::spec::validate::{Finding, ValidationReport};
 use crate::worker::handlers as h;
 
 /// What `models::Task`'s deserializer reads itself (`models/task.rs:764-781`).
-/// `logLevel` and `logToFile` joined the list in package #13 (Tasks 2-3).
+/// `logLevel` and `logToFile` joined the list in package #13 (Tasks 2-3),
+/// `taskCache` in package #13b.
 pub(crate) const TASK_MODEL_KEYS: &[&str] = &[
     "id",
     "type",
@@ -29,18 +30,14 @@ pub(crate) const TASK_MODEL_KEYS: &[&str] = &[
     "allowWarning",
     "logLevel",
     "logToFile",
+    "taskCache",
 ];
 
 /// Kestra `Task.java` keys egret's `Task` does not read
 /// (`k/core/models/tasks/Task.java:45,68,97,102`). `logLevel` and `logToFile`
-/// left this list in package #13 -- egret's `Task` model reads them now.
-pub(crate) const TASK_JAVA_UNREAD: &[&str] = &[
-    "version",
-    "workerSelector",
-    "policyRefs",
-    "taskCache",
-    "assets",
-];
+/// left this list in package #13, and `taskCache` in package #13b -- egret's
+/// `Task` model reads them now.
+pub(crate) const TASK_JAVA_UNREAD: &[&str] = &["version", "workerSelector", "policyRefs", "assets"];
 
 /// The base keys `models::Trigger`'s deserializer reads
 /// (`models/trigger.rs:363-400`).
@@ -142,11 +139,10 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
             // `Task.java` keys, every kind of task (spec 3.2, 3.3).
             match key {
                 // `logLevel`/`logToFile` left this arm in package #13: egret's
-                // `Task` model honours them now. `taskCache` is deferred to
-                // package #13b (it is `RUNNABLE_ONLY`, so it stays warned);
-                // `Lift::Package` carries only the u8, so its warning text
-                // still reads "#13" until #13b gives it a distinct lift.
-                "taskCache" | "version" | "assets" => return Some(Package(13)),
+                // `Task` model honours them now; `taskCache` left it in package
+                // #13b (honoured on runnable tasks; on a flowable it is Kestra's
+                // `runnable_property_on_non_runnable` warning, `RUNNABLE_ONLY`).
+                "version" | "assets" => return Some(Package(13)),
                 "workerSelector" | "policyRefs" => return Some(Enterprise),
                 _ => {}
             }
@@ -1062,7 +1058,7 @@ impl Walk<'_> {
             }
             let at = format!("{path}.{key}");
             if TASK_JAVA_UNREAD.contains(&key) {
-                if is_non_runnable(canonical) && matches!(key, "taskCache" | "workerSelector") {
+                if is_non_runnable(canonical) && key == "workerSelector" {
                     continue;
                 }
                 let lift = lift_of(Site::Task(canonical), key)
@@ -1271,8 +1267,9 @@ mod tests {
         // Package #13 honours `logLevel`/`logToFile`: no lift.
         assert_eq!(lift_of(Site::Task(log), "logLevel"), None);
         assert_eq!(lift_of(Site::Task(log), "logToFile"), None);
-        // `taskCache` stays warned (deferred to #13b, still emits #13's lift).
-        assert_eq!(lift_of(Site::Task(log), "taskCache"), Some(Package(13)));
+        // Package #13b honours `taskCache` on a runnable task: no lift.
+        assert_eq!(lift_of(Site::Task(log), "taskCache"), None);
+        assert_eq!(lift_of(Site::Task(log), "version"), Some(Package(13)));
         assert_eq!(lift_of(Site::Task(log), "workerSelector"), Some(Enterprise));
         assert_eq!(lift_of(Site::Task(sub), "inheritLabels"), None);
         // Package #12b: `scheduleDate` is honoured (deferred child start), no lift.
@@ -1474,13 +1471,12 @@ mod tests {
     }
 
     /// A key Kestra accepts and egret ignores is a warning that names who
-    /// lifts it (D2, D12): `taskCache` is deferred to package #13b and still
-    /// warns (its lift text reads #13 until #13b gives it a distinct lift).
-    /// (`logLevel`/`logToFile`/`warningOnRetry` were lifted by package #13,
+    /// lifts it (D2, D12): `version` is #13's. (`logLevel`/`logToFile`/
+    /// `warningOnRetry` were lifted by package #13 and `taskCache` by #13b,
     /// so they no longer warn.)
     #[test]
     fn a_key_kestra_accepts_and_egret_ignores_is_not_honoured_and_names_its_package() {
-        let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    taskCache:\n      enabled: true\n";
+        let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    version: 1\n";
         let flow = crate::spec::parse(source).unwrap();
         let report = crate::spec::validate_source(source, &flow);
         let got: Vec<_> = report
@@ -1495,7 +1491,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no not_honoured at {path}: {got:#?}"))
                 .1
         };
-        assert!(at("tasks.t.taskCache").contains("roadmap package #13 lifts it"));
+        assert!(at("tasks.t.version").contains("roadmap package #13 lifts it"));
         assert_eq!(got.len(), 1, "{got:#?}");
         assert!(report.warnings.iter().all(|w| w.code != "ignored_property"));
     }
@@ -1805,6 +1801,10 @@ mod tests {
             (LOOP, "outputs"),
             (LOOP, "retry"),
             (LOOP, "runIf"),
+            // Package #13b: `taskCache` is in the model's read set like
+            // `timeout` (the worker acts on it for a runnable task; a flowable
+            // draws Kestra's `runnable_property_on_non_runnable` warning).
+            (LOOP, "taskCache"),
             (LOOP, "tasks"),
             (LOOP, "timeout"),
             (LOOP, "transmitFailed"),
@@ -1946,20 +1946,20 @@ mod tests {
         );
     }
 
-    /// Kestra accepts `taskCache` (`Task.java`); egret does not act on it
-    /// (deferred to package #13b), so it is a warning naming #13 and the flow
-    /// still publishes. (`logLevel` is honoured since package #13.)
+    /// Kestra accepts `version` (`Task.java`); egret does not act on it, so it
+    /// is a warning naming #13 and the flow still publishes. (`logLevel` is
+    /// honoured since package #13, `taskCache` since #13b.)
     #[test]
     fn a_task_java_key_on_a_core_task_is_warned_with_its_package() {
-        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    taskCache:\n      enabled: true\n");
+        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    version: 1\n");
         assert!(r.errors.is_empty(), "{r:?}");
         let w = r
             .warnings
             .iter()
             .find(|w| w.code == "not_honoured")
             .unwrap_or_else(|| panic!("{r:?}"));
-        assert_eq!(w.path, "tasks.t.taskCache");
-        assert_eq!(w.message, "task 't': property 'taskCache' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it");
+        assert_eq!(w.path, "tasks.t.version");
+        assert_eq!(w.message, "task 't': property 'version' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it");
         assert_eq!(r.warnings.len(), 1, "one finding per key: {r:?}");
     }
 
@@ -2696,7 +2696,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runnable_task_keeps_the_13_and_enterprise_warnings_and_draws_no_kestra_one() {
+    fn a_runnable_task_honours_task_cache_keeps_the_enterprise_warning_and_draws_no_kestra_one() {
         let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: a\n    timeout: PT1M\n    taskCache: {enabled: true}\n    workerSelector: {tags: [a]}\n");
         assert!(
             r.warnings
@@ -2704,8 +2704,8 @@ mod tests {
                 .all(|w| w.code != "runnable_property_on_non_runnable"),
             "{r:?}"
         );
-        assert_eq!(kestra(&r, "tasks.t.taskCache").len(), 1, "{r:?}");
-        assert_eq!(kestra(&r, "tasks.t.taskCache")[0].0, "not_honoured");
+        // Package #13b honours `taskCache` on a runnable task: no finding.
+        assert!(kestra(&r, "tasks.t.taskCache").is_empty(), "{r:?}");
         assert_eq!(kestra(&r, "tasks.t.workerSelector")[0].0, "not_honoured");
     }
 
