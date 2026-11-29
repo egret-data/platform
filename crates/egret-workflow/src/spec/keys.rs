@@ -16,6 +16,7 @@ use crate::spec::validate::{Finding, ValidationReport};
 use crate::worker::handlers as h;
 
 /// What `models::Task`'s deserializer reads itself (`models/task.rs:764-781`).
+/// `logLevel` and `logToFile` joined the list in package #13 (Tasks 2-3).
 pub(crate) const TASK_MODEL_KEYS: &[&str] = &[
     "id",
     "type",
@@ -26,16 +27,17 @@ pub(crate) const TASK_MODEL_KEYS: &[&str] = &[
     "runIf",
     "allowFailure",
     "allowWarning",
+    "logLevel",
+    "logToFile",
 ];
 
 /// Kestra `Task.java` keys egret's `Task` does not read
-/// (`k/core/models/tasks/Task.java:45,68,74,77,85,97,102`).
+/// (`k/core/models/tasks/Task.java:45,68,97,102`). `logLevel` and `logToFile`
+/// left this list in package #13 -- egret's `Task` model reads them now.
 pub(crate) const TASK_JAVA_UNREAD: &[&str] = &[
     "version",
     "workerSelector",
     "policyRefs",
-    "logLevel",
-    "logToFile",
     "taskCache",
     "assets",
 ];
@@ -139,9 +141,12 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
         Site::Task(t) => {
             // `Task.java` keys, every kind of task (spec 3.2, 3.3).
             match key {
-                "logLevel" | "logToFile" | "taskCache" | "version" | "assets" => {
-                    return Some(Package(13))
-                }
+                // `logLevel`/`logToFile` left this arm in package #13: egret's
+                // `Task` model honours them now. `taskCache` is deferred to
+                // package #13b (it is `RUNNABLE_ONLY`, so it stays warned);
+                // `Lift::Package` carries only the u8, so its warning text
+                // still reads "#13" until #13b gives it a distinct lift.
+                "taskCache" | "version" | "assets" => return Some(Package(13)),
                 "workerSelector" | "policyRefs" => return Some(Enterprise),
                 _ => {}
             }
@@ -1084,29 +1089,16 @@ impl Walk<'_> {
 
     /// A `retry` (task or flow), checked against the keys of its `type`
     /// ([`retry_keys`]). `warningOnRetry` is Kestra's (`AbstractRetry.java:37`):
-    /// `true` ends a retried task that succeeds WARNING, which egret does not;
-    /// `false` is the default, which egret's behaviour already is. Said once,
-    /// in its own words.
+    /// package #13 honours it -- a retried task that succeeds ends WARNING
+    /// (`executor::allow_failure::for_runnable`) -- so it is a plain read key
+    /// (`retry_keys`), no longer called out with a `not_honoured` warning.
     fn retry(&mut self, retry: &Value, path: &str) {
         let Some(r) = retry.as_object() else { return };
         let Some(read) = r.get("type").and_then(Value::as_str).and_then(retry_keys) else {
             return;
         };
         self.seen.beans += 1;
-        for (key, value) in r {
-            if key == "warningOnRetry" {
-                if *value == Value::Bool(true) {
-                    self.report.warnings.push(Finding {
-                        code: "not_honoured",
-                        message: format!(
-                            "`retry.warningOnRetry` is accepted by Kestra but egret does not act on it yet: a retried task that succeeds ends SUCCESS, not WARNING; {}",
-                            Lift::Package(13).sentence()
-                        ),
-                        path: format!("{path}.{key}"),
-                    });
-                }
-                continue;
-            }
+        for key in r.keys() {
             self.key_of(&read, "the retry", path, key, None);
         }
     }
@@ -1276,7 +1268,11 @@ mod tests {
         use Lift::*;
         let log = "io.kestra.plugin.core.log.Log";
         let sub = "io.kestra.plugin.core.flow.Subflow";
-        assert_eq!(lift_of(Site::Task(log), "logLevel"), Some(Package(13)));
+        // Package #13 honours `logLevel`/`logToFile`: no lift.
+        assert_eq!(lift_of(Site::Task(log), "logLevel"), None);
+        assert_eq!(lift_of(Site::Task(log), "logToFile"), None);
+        // `taskCache` stays warned (deferred to #13b, still emits #13's lift).
+        assert_eq!(lift_of(Site::Task(log), "taskCache"), Some(Package(13)));
         assert_eq!(lift_of(Site::Task(log), "workerSelector"), Some(Enterprise));
         assert_eq!(lift_of(Site::Task(sub), "inheritLabels"), None);
         // Package #12b: `scheduleDate` is honoured (deferred child start), no lift.
@@ -1478,12 +1474,13 @@ mod tests {
     }
 
     /// A key Kestra accepts and egret ignores is a warning that names who
-    /// lifts it (D2, D12): `logLevel` is #13's (`onResume` is honoured
-    /// since package 7c).
-    /// `warningOnRetry` is #13's too (Task 3).
+    /// lifts it (D2, D12): `taskCache` is deferred to package #13b and still
+    /// warns (its lift text reads #13 until #13b gives it a distinct lift).
+    /// (`logLevel`/`logToFile`/`warningOnRetry` were lifted by package #13,
+    /// so they no longer warn.)
     #[test]
     fn a_key_kestra_accepts_and_egret_ignores_is_not_honoured_and_names_its_package() {
-        let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    logLevel: INFO\n    retry:\n      type: constant\n      interval: PT1S\n      maxAttempts: 2\n      warningOnRetry: true\n  - id: gate\n    type: io.kestra.plugin.core.flow.Pause\n    pauseDuration: PT1S\n";
+        let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    taskCache:\n      enabled: true\n";
         let flow = crate::spec::parse(source).unwrap();
         let report = crate::spec::validate_source(source, &flow);
         let got: Vec<_> = report
@@ -1498,9 +1495,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("no not_honoured at {path}: {got:#?}"))
                 .1
         };
-        assert!(at("tasks.t.logLevel").contains("roadmap package #13 lifts it"));
-        assert!(at("tasks.t.retry.warningOnRetry").contains("roadmap package #13 lifts it"));
-        assert_eq!(got.len(), 2, "{got:#?}");
+        assert!(at("tasks.t.taskCache").contains("roadmap package #13 lifts it"));
+        assert_eq!(got.len(), 1, "{got:#?}");
         assert!(report.warnings.iter().all(|w| w.code != "ignored_property"));
     }
 
@@ -1726,11 +1722,11 @@ mod tests {
 
     /// Package #6 Task A1: a `Loop`'s `outputs`/`fetchType` run, so neither
     /// warns; every flowable still shares the `Task.java` keys (spec 3.3), so
-    /// `logLevel` does. An unknown key inside a `Loop` output is refused like
+    /// `version` does. An unknown key inside a `Loop` output is refused like
     /// one inside a flow output.
     #[test]
     fn loop_outputs_and_fetch_type_do_not_warn_and_a_task_java_key_does() {
-        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: l\n    type: io.kestra.plugin.core.flow.Loop\n    values: [1]\n    outputs:\n      - id: x\n        type: STRING\n        value: y\n    fetchType: FETCH\n    logLevel: INFO\n    tasks:\n      - id: c\n        type: core.log\n        message: c\n");
+        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: l\n    type: io.kestra.plugin.core.flow.Loop\n    values: [1]\n    outputs:\n      - id: x\n        type: STRING\n        value: y\n    fetchType: FETCH\n    version: 1\n    tasks:\n      - id: c\n        type: core.log\n        message: c\n");
         assert!(r.errors.is_empty(), "{r:?}");
         let got: std::collections::BTreeMap<_, _> = r
             .warnings
@@ -1739,7 +1735,7 @@ mod tests {
             .map(|w| (w.path.as_str(), w.message.as_str()))
             .collect();
         assert!(
-            got["tasks.l.logLevel"].ends_with("roadmap package #13 lifts it"),
+            got["tasks.l.version"].ends_with("roadmap package #13 lifts it"),
             "{got:?}"
         );
         assert_eq!(got.len(), 1, "{got:?}");
@@ -1802,6 +1798,10 @@ mod tests {
             (LOOP, "fetchType"),
             (LOOP, "finally"),
             (LOOP, "id"),
+            // Package #13: `logLevel` filters at emit (`RunLog`), `logToFile`
+            // buffers to execution storage -- both honoured on every task.
+            (LOOP, "logLevel"),
+            (LOOP, "logToFile"),
             (LOOP, "outputs"),
             (LOOP, "retry"),
             (LOOP, "runIf"),
@@ -1946,19 +1946,20 @@ mod tests {
         );
     }
 
-    /// Kestra accepts `logLevel` (`Task.java:77`); egret does not act on it, so
-    /// it is a warning naming #13 and the flow still publishes.
+    /// Kestra accepts `taskCache` (`Task.java`); egret does not act on it
+    /// (deferred to package #13b), so it is a warning naming #13 and the flow
+    /// still publishes. (`logLevel` is honoured since package #13.)
     #[test]
     fn a_task_java_key_on_a_core_task_is_warned_with_its_package() {
-        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    logLevel: INFO\n");
+        let r = report("id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    taskCache:\n      enabled: true\n");
         assert!(r.errors.is_empty(), "{r:?}");
         let w = r
             .warnings
             .iter()
             .find(|w| w.code == "not_honoured")
             .unwrap_or_else(|| panic!("{r:?}"));
-        assert_eq!(w.path, "tasks.t.logLevel");
-        assert_eq!(w.message, "task 't': property 'logLevel' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it");
+        assert_eq!(w.path, "tasks.t.taskCache");
+        assert_eq!(w.message, "task 't': property 'taskCache' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it");
         assert_eq!(r.warnings.len(), 1, "one finding per key: {r:?}");
     }
 
@@ -1970,19 +1971,15 @@ mod tests {
         assert!(crate::executor::build_plan(src).is_ok());
     }
 
+    /// Package #13 honours `warningOnRetry` (a retried success ends WARNING in
+    /// `executor::allow_failure::for_runnable`), so it no longer warns -- on a
+    /// task's own retry or on the flow-level retry. (Kestra reads the task's
+    /// own retry for this, so the flow-level case was never semantically
+    /// honoured, but it is a plain read key either way: no `not_honoured`.)
     #[test]
-    fn warning_on_retry_is_warned_on_a_task_and_on_the_flow() {
+    fn warning_on_retry_is_honoured_and_silent() {
         let r = report("id: f\nnamespace: a.b\nretry:\n  type: constant\n  interval: PT1S\n  warningOnRetry: true\ntasks:\n  - id: t\n    type: core.log\n    message: hi\n    retry:\n      type: constant\n      interval: PT1S\n      warningOnRetry: true\n");
-        let got: std::collections::BTreeMap<_, _> = r
-            .warnings
-            .iter()
-            .filter(|w| w.code == "not_honoured")
-            .map(|w| (w.path.as_str(), w.message.as_str()))
-            .collect();
-        assert_eq!(got.len(), 2, "{r:?}");
-        for path in ["retry.warningOnRetry", "tasks.t.retry.warningOnRetry"] {
-            assert_eq!(got[path], "`retry.warningOnRetry` is accepted by Kestra but egret does not act on it yet: a retried task that succeeds ends SUCCESS, not WARNING; roadmap package #13 lifts it");
-        }
+        assert!(r.warnings.iter().all(|w| w.code != "not_honoured"), "{r:?}");
     }
 
     /// `warningOnRetry: false` is Kestra's default: egret's behaviour is the

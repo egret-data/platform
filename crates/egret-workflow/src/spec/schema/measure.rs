@@ -66,12 +66,12 @@ use crate::worker::handlers as h;
 /// Properties egret reads and that do nothing in egret:
 /// - the script tasks' `warningOnStdErr`, which does nothing by Kestra's own
 ///   definition ("Not used anymore, will be removed soon"; W5a Task 1
-///   measured no effect with `true`, `false` or unset);
-/// - a retry's `warningOnRetry` (KI-121): `models::RetryCommon` keeps it and
-///   `executor::retry` copies it into the plan's policy, but nothing reads it
-///   there -- a task that succeeds after a retry ends `SUCCESS`, never the
-///   `WARNING` Kestra gives it.
-const NO_EFFECT: &[&str] = &["warningOnStdErr", "warningOnRetry"];
+///   measured no effect with `true`, `false` or unset).
+///
+/// `warningOnRetry` used to live here (KI-121), but package #13 honours it:
+/// `executor::allow_failure::for_runnable` now maps a retried success to
+/// `WARNING`, matching Kestra.
+const NO_EFFECT: &[&str] = &["warningOnStdErr"];
 
 /// Validation error codes that refuse a property by NAME, whatever its value,
 /// so a read property drawing one at its own path is `refused` rather than a
@@ -921,13 +921,16 @@ fn the_sync_response_webhook_keys_are_measured_honoured() {
 /// the editor does not start offering it.
 #[test]
 fn a_not_honoured_warning_is_not_served() {
+    // `taskCache` is `ignored` on a core task and carries a `not_honoured`
+    // warning (deferred to package #13b): it must stay `ignored`, not served.
+    // (`logLevel` used to be the example here; package #13 honours it.)
     let row = "io.kestra.plugin.core.log.Log";
     let flow = json!({"id": "f", "namespace": "a.b",
-        "tasks": [{"id": "t", "type": row, "message": "m", "logLevel": "INFO"}]});
+        "tasks": [{"id": "t", "type": row, "message": "m", "taskCache": {"enabled": true}}]});
     let o = run(&flow);
     assert!(o.not_yet_enforced.is_empty(), "{:?}", o.not_yet_enforced);
     assert_eq!(
-        crate::spec::schema::property_treatment()[row].get("logLevel"),
+        crate::spec::schema::property_treatment()[row].get("taskCache"),
         Some(&Treatment::Ignored)
     );
 }

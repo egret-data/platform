@@ -37,10 +37,12 @@
 //! * a property the catalog does not list for the class
 //!   ([`CODE_PROPERTY_UNKNOWN`]); a missing required one
 //!   ([`CODE_PROPERTY_REQUIRED`]);
-//! * `taskRunner` and the seven base-task properties egret's `Task` model
+//! * `taskRunner` and the base-task properties egret's `Task` model
 //!   does not read ([`REFUSED_BASE_PROPERTIES`], as on script tasks;
-//!   [`CODE_PROPERTY_NOT_IMPLEMENTED`]) -- the catalog lists the seven, so
-//!   they must be refused before the catalog is consulted;
+//!   [`CODE_PROPERTY_NOT_IMPLEMENTED`]) -- the catalog lists them, so
+//!   they must be refused before the catalog is consulted (`logLevel` and
+//!   `logToFile` left this list in package #13 -- egret's `Task` model reads
+//!   them now, so they are honoured);
 //! * a literal of the wrong type where the schema is plain
 //!   ([`CODE_PROPERTY_INVALID`]). A schema egret cannot read (`anyOf`,
 //!   `$ref`, `const`, ...) and a `{{ }}` value are accepted and checked by the
@@ -211,19 +213,21 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
     "description",
     "disabled",
     "id",
+    "logLevel",
+    "logToFile",
     "retry",
     "runIf",
     "timeout",
     "type",
 ];
 
-/// The seven base-`Task` properties egret's `Task` model does not read,
+/// The base-`Task` properties egret's `Task` model does not read,
 /// refused on plugin tasks as on script tasks (`scripts::COMMON_REFUSED`).
-/// The catalog lists every one of them for every class.
+/// The catalog lists every one of them for every class. (`logLevel` and
+/// `logToFile` left this list in package #13 — egret's `Task` model now
+/// reads them, so they are honoured on plugin tasks too.)
 pub const REFUSED_BASE_PROPERTIES: &[&str] = &[
     "assets",
-    "logLevel",
-    "logToFile",
     "policyRefs",
     "taskCache",
     "version",

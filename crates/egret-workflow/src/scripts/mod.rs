@@ -34,10 +34,12 @@
 //!   `Process` variant, so a parsed task cannot carry one.
 //! * `io.kestra.plugin.ee.kubernetes.runner.Kubernetes` (Enterprise-only in
 //!   Kestra) is implemented under the same FQCN, as a closed property set.
-//! * The seven base-task properties egret's `Task` model does not read
-//!   (`assets`, `logLevel`, `logToFile`, `policyRefs`, `taskCache`, `version`,
-//!   `workerSelector`) are refused on these types instead of being dropped.
-//!   **Other task types still drop them silently**; that is outside W5a.
+//! * The base-task properties egret's `Task` model does not read (`assets`,
+//!   `policyRefs`, `taskCache`, `version`, `workerSelector`) are refused on
+//!   these types instead of being dropped. **Other task types still drop them
+//!   silently**; that is outside W5a. (`logLevel` and `logToFile` were refused
+//!   here too until package #13, which honours them -- egret's `Task` model
+//!   reads them now.)
 //! * `warningOnStdErr` is accepted and has **no effect**, as on the artifact
 //!   (Task 1: SUCCESS with `true`, `false` or unset; Kestra's own field reads
 //!   "Not used anymore, will be removed soon"). It does NOT set WARNING.
@@ -178,29 +180,32 @@ const COMMON_IMPLEMENTED: &[&str] = &[
 
 /// Accepted by the artifact on every task and read by egret's `Task` model
 /// (Task 1's `handled_by_egret_task_model`). Normally absent from a leaf's
-/// spec; ignored by [`parse`] if a caller passes them.
+/// spec; ignored by [`parse`] if a caller passes them. (`logLevel` and
+/// `logToFile` joined this list in package #13: egret's `Task` model reads
+/// them, so they are honoured rather than refused on script types.)
 pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
     "allowFailure",
     "allowWarning",
     "description",
     "disabled",
     "id",
+    "logLevel",
+    "logToFile",
     "retry",
     "runIf",
     "type",
 ];
 
-/// Refused on all four types. Seven of these are base-`Task` properties
-/// (`assets`, `logLevel`, `logToFile`, `policyRefs`, `taskCache`, `version`,
-/// `workerSelector`) that egret's `Task` model would otherwise drop without
-/// effect; the other two (`runner`, `targetOS`) are the script tasks' own.
-/// `outputDirectory` left this list in W9a Task 6: it is implemented over
-/// internal storage. *(2026-10-05, W9b Task 5: `namespaceFiles` left it too,
-/// staged from namespace files -- `storage::nsfiles::stage`.)*
+/// Refused on all four types. Five of these are base-`Task` properties
+/// (`assets`, `policyRefs`, `taskCache`, `version`, `workerSelector`) that
+/// egret's `Task` model would otherwise drop without effect; the other two
+/// (`runner`, `targetOS`) are the script tasks' own. `outputDirectory` left
+/// this list in W9a Task 6: it is implemented over internal storage.
+/// *(2026-10-05, W9b Task 5: `namespaceFiles` left it too, staged from
+/// namespace files -- `storage::nsfiles::stage`.)* `logLevel` and `logToFile`
+/// left it in package #13: egret's `Task` model now reads them.
 const COMMON_REFUSED: &[&str] = &[
     "assets",
-    "logLevel",
-    "logToFile",
     "policyRefs",
     "runner",
     "targetOS",
@@ -995,7 +1000,7 @@ mod tests {
     fn a_refused_script_property_names_the_package_that_lifts_it() {
         use crate::spec::keys::{lift_of, Site};
         let cases: [(&str, &str, &str); 5] = [
-            (SHELL_COMMANDS, "logLevel", "roadmap package #13"),
+            (SHELL_COMMANDS, "taskCache", "roadmap package #13"),
             (SHELL_COMMANDS, "runner", "roadmap package #17"),
             (
                 SHELL_COMMANDS,

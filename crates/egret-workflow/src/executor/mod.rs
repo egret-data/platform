@@ -11454,11 +11454,14 @@ mod allow_failure_drive_tests {
         assert_eq!(history.last(), Some(&RunState::Warning));
     }
 
-    /// `warningOnRetry: true` is accepted but egret does not act on it (see the
-    /// `spec::keys` warning, roadmap #13): the surfaced runs and terminal are
-    /// exactly those of the same flow without it. (On the succeeds-late corpus
-    /// flow `retry-with-flowable-errors`, which sets it, Kestra's golden is also
-    /// SUCCESS, so an unchanged terminal is the parity-safe pin.)
+    /// Package #13 honours `warningOnRetry`, but it maps only a SUCCESS, and
+    /// only off the task's OWN `retry:`. Here `ko` always FAILS under the
+    /// *block's* retry (it has no own retry), so the mapping never fires and the
+    /// surfaced runs and terminal are exactly those of the same flow without the
+    /// flag -- the block WARNING comes from `AllowFailure`, not `warningOnRetry`.
+    /// (On the succeeds-late corpus flow `retry-with-flowable-errors`, which sets
+    /// it, Kestra's golden is also SUCCESS, so an unchanged terminal is the
+    /// parity-safe pin.)
     #[test]
     fn warning_on_retry_on_a_block_retry_does_not_change_the_terminal() {
         let without = run_retry_block(false);
