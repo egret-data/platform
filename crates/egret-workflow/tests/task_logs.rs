@@ -2527,3 +2527,56 @@ async fn download_batch_reads_what_is_committed_in_id_order() {
         vec!["m1", "m3"]
     );
 }
+
+// ── `logLevel` (package #13 Task 2) ─────────────────────────────────────────
+//
+// Kestra filters at EMIT (`RunContextLogger.isLogLevelEnabled`): a line below
+// the task's `logLevel` is never stored. Unset is TRACE, i.e. every line.
+
+/// The `log_level` the base task model reads from a one-task flow.
+fn declared_level(log_level_line: &str) -> Option<LogLevel> {
+    let src = format!(
+        "id: f\nnamespace: ns\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.log.Log\n    message: m\n{log_level_line}"
+    );
+    egret_workflow::spec::parse(&src).unwrap().tasks[0].log_level
+}
+
+/// Write an INFO and a WARN line through a `RunLog` floored at `level`, and
+/// return what the table holds for the execution (`None`: no database).
+async fn stored_after(level: Option<LogLevel>) -> Option<Vec<String>> {
+    let fx = fx().await?;
+    let exec = fx.execution().await;
+    let cancel = CancellationToken::new();
+    let (sink, handle) = spawn_writer(fx.repo.clone(), wcfg(), cancel.clone());
+    let log = fx.run_log(exec, Arc::new(sink)).with_min_level(level);
+    log.line(LogLevel::Info, "info-line").await;
+    log.line(LogLevel::Warn, "warn-line").await;
+    log.finish().await;
+    cancel.cancel();
+    handle.await.unwrap();
+    fx.settle(exec).await;
+    let lines = fx.page(exec, &q(None, 100)).await;
+    Some(messages(&lines).into_iter().map(str::to_string).collect())
+}
+
+#[test]
+fn a_tasks_log_level_is_read_from_the_base_task_model() {
+    assert_eq!(declared_level("    logLevel: WARN\n"), Some(LogLevel::Warn));
+    assert_eq!(declared_level(""), None);
+}
+
+#[tokio::test]
+async fn a_task_declaring_warn_stores_only_its_warn_line() {
+    let Some(stored) = stored_after(declared_level("    logLevel: WARN\n")).await else {
+        return;
+    };
+    assert_eq!(stored, ["warn-line"]);
+}
+
+#[tokio::test]
+async fn a_task_without_a_log_level_stores_every_line() {
+    let Some(stored) = stored_after(declared_level("")).await else {
+        return;
+    };
+    assert_eq!(stored, ["info-line", "warn-line"]);
+}

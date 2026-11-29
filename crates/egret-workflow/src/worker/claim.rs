@@ -277,7 +277,7 @@ impl Claimed {
         // outcome commits in `run_one`'s transaction. The `spec` handed on is
         // `null` because there is none, and nothing reads it: a
         // `Budget::Refused` never reaches a handler.
-        let (spec, budget) = match leaf(&flow, &self.task_id) {
+        let (spec, budget, log_level) = match leaf(&flow, &self.task_id) {
             Some(leaf) => (
                 leaf.spec.clone(),
                 timeout::defaulted(
@@ -285,6 +285,7 @@ impl Claimed {
                     &self.type_id,
                     script_default,
                 ),
+                leaf.log_level,
             ),
             None => {
                 let refusal = WorkerError::NotALeaf(self.execution_id, self.task_id.clone());
@@ -297,6 +298,7 @@ impl Claimed {
                 (
                     serde_json::Value::Null,
                     Budget::Refused(not_a_leaf_line(&self.task_id, &self.type_id)),
+                    None,
                 )
             }
         };
@@ -335,6 +337,8 @@ impl Claimed {
                     log.0,
                     log.1,
                 )
+                // The task's `logLevel`: a line below it is never stored.
+                .with_min_level(log_level)
                 // KI-112: no line of the run carries a SECRET input's value.
                 .masked(&redactions),
             },
@@ -354,6 +358,8 @@ struct Leaf<'a> {
     spec: &'a serde_json::Value,
     /// `models::Task::timeout`, still unrendered.
     timeout: Option<&'a crate::models::Property<std::time::Duration>>,
+    /// `models::Task::log_level`: the floor under which a line is not stored.
+    log_level: Option<crate::logs::LogLevel>,
 }
 
 /// One task's own properties **and its `timeout:`**, by id, from anywhere in
@@ -441,6 +447,7 @@ fn leaf<'a>(flow: &'a crate::models::Flow, task_id: &str) -> Option<Leaf<'a>> {
             // leaf's `spec`, which is exactly why a handler could not see it
             // and `handlers::sql` used a constant.
             timeout: task.timeout.as_ref(),
+            log_level: task.log_level,
         }),
         _ => None,
     }

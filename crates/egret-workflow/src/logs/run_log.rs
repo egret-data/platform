@@ -82,6 +82,10 @@ pub struct RunLog {
     /// The values [`mask`] replaces, prepared by [`prepare`]: no empties, no
     /// duplicates, longest first. Empty on every handle but a masked one.
     secrets: Arc<[String]>,
+    /// The task's declared `logLevel`: a line below it is never stored
+    /// (Kestra filters at emit, `RunContextLogger.isLogLevelEnabled`). `None`
+    /// is Kestra's default, TRACE: every line.
+    min_level: Option<LogLevel>,
 }
 
 impl std::fmt::Debug for RunLog {
@@ -108,7 +112,16 @@ impl RunLog {
             limits,
             counters: Arc::new(Mutex::new(Counters::default())),
             secrets: Arc::from(Vec::new()),
+            min_level: None,
         }
+    }
+
+    /// This handle, dropping every [`line`](Self::line) below `level` (the
+    /// task's `logLevel`). `None` keeps every line. The failure line and the
+    /// cap summary are not gated: they are the system's, not the task's.
+    pub fn with_min_level(mut self, level: Option<LogLevel>) -> Self {
+        self.min_level = level;
+        self
     }
 
     /// This handle, replacing each of `values` (and whatever this handle
@@ -161,6 +174,9 @@ impl RunLog {
 
     /// Write `message` at `level`, split and under the cap.
     pub async fn line(&self, level: LogLevel, message: &str) {
+        if self.min_level.is_some_and(|min| level < min) {
+            return;
+        }
         let ts = Utc::now();
         // Before the split, never after: see the module doc.
         let message = mask_prepared(message, &self.secrets);
