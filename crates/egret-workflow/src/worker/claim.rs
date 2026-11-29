@@ -277,7 +277,7 @@ impl Claimed {
         // outcome commits in `run_one`'s transaction. The `spec` handed on is
         // `null` because there is none, and nothing reads it: a
         // `Budget::Refused` never reaches a handler.
-        let (spec, budget) = match leaf(&flow, &self.task_id) {
+        let (spec, budget, log_level, log_to_file) = match leaf(&flow, &self.task_id) {
             Some(leaf) => (
                 leaf.spec.clone(),
                 timeout::defaulted(
@@ -285,6 +285,8 @@ impl Claimed {
                     &self.type_id,
                     script_default,
                 ),
+                leaf.log_level,
+                leaf.log_to_file,
             ),
             None => {
                 let refusal = WorkerError::NotALeaf(self.execution_id, self.task_id.clone());
@@ -297,8 +299,31 @@ impl Claimed {
                 (
                     serde_json::Value::Null,
                     Budget::Refused(not_a_leaf_line(&self.task_id, &self.type_id)),
+                    None,
+                    false,
                 )
             }
+        };
+        // `logToFile`: where this attempt's lines go, a file under the run's own
+        // task prefix (a URI no file index row can disagree with). A URI egret
+        // cannot build leaves the lines in the table.
+        let log_file = if log_to_file {
+            crate::storage::uri::task_prefix(
+                &flow.namespace,
+                &flow.id,
+                self.execution_id,
+                &self.task_id,
+                self.id,
+            )
+            .and_then(|prefix| {
+                crate::storage::uri::verbatim_file_uri(
+                    &prefix,
+                    &format!("log-{}.txt", self.attempt.max(0)),
+                )
+            })
+            .ok()
+        } else {
+            None
         };
         // A child of a WorkingDirectory block starts on its block's snapshot;
         // one that cannot is failed by name, never started on an empty
@@ -335,6 +360,9 @@ impl Claimed {
                     log.0,
                     log.1,
                 )
+                // The task's `logLevel`: a line below it is never stored.
+                .with_min_level(log_level)
+                .with_log_file(log_file)
                 // KI-112: no line of the run carries a SECRET input's value.
                 .masked(&redactions),
             },
@@ -354,6 +382,10 @@ struct Leaf<'a> {
     spec: &'a serde_json::Value,
     /// `models::Task::timeout`, still unrendered.
     timeout: Option<&'a crate::models::Property<std::time::Duration>>,
+    /// `models::Task::log_level`: the floor under which a line is not stored.
+    log_level: Option<crate::logs::LogLevel>,
+    /// `models::Task::log_to_file`.
+    log_to_file: bool,
 }
 
 /// One task's own properties **and its `timeout:`**, by id, from anywhere in
@@ -441,6 +473,8 @@ fn leaf<'a>(flow: &'a crate::models::Flow, task_id: &str) -> Option<Leaf<'a>> {
             // leaf's `spec`, which is exactly why a handler could not see it
             // and `handlers::sql` used a constant.
             timeout: task.timeout.as_ref(),
+            log_level: task.log_level,
+            log_to_file: task.log_to_file,
         }),
         _ => None,
     }
@@ -1696,8 +1730,11 @@ async fn run_one(
     {
         input.log.failure(message).await;
     }
-    input.log.finish().await;
-    let outcome = outcome?;
+    let log_file = input.log.finish().await;
+    let mut outcome = outcome?;
+    // `logToFile`: the file the lines went to is indexed like any file the
+    // task wrote, so the execution's files list it and retention sweeps it.
+    outcome.files.extend(log_file);
     // The snapshot this child left, if its copy-out was admitted: the object
     // exists only if the copy-out finished, and a refused one removed it.
     let carried = match &input.working_dir {

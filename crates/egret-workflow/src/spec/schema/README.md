@@ -183,7 +183,7 @@ A `not_honoured` warning does **not** make a key `warned` (2026-10-26,
 package #1, D3). `warned` means a new `not_yet_enforced` warning appeared, and
 only a `warned` key is served to the editor; `not_honoured` is a different code
 on purpose, so the key stays `ignored` (or `honoured`) and the editor does not
-start offering `logLevel` on every core task. The test
+start offering `taskCache` on every core task. The test
 `a_not_honoured_warning_is_not_served` pins it. The only rows package #1 moved
 are `io.kestra.plugin.core.flow.Parallel.onChildFailure` and
 `io.kestra.plugin.core.flow.Dag.onChildFailure`, from `ignored` to `refused`:
@@ -198,7 +198,7 @@ it is an `unknown_property` error and the pin governs.
   SECRET input's `defaults`, which egret keeps as an opaque value;
 * `java.lang.Void`, empty;
 * `ValueOption` and the other definitions reachable only from a property
-  that is no longer served (SELECT `values`, the *base 7*, Docker's runner
+  that is no longer served (SELECT `values`, the *base 5*, Docker's runner
   internals) are pruned from the document with it.
 
 ### The type set and the deployment
@@ -213,69 +213,69 @@ class needs `plugins::gate::check` (both features, a runner, its FQCN in
 
 ### Result
 
-1747 properties over 102 rows: 1262 honoured, 3 warned, 362 ignored, 120 refused (counted from `property-treatment.json`, 2026-11-28, after package #12b moved `Subflow.scheduleDate` from `ignored` to `honoured`: a future instant parks the child and `claim::wake` starts it when due, and the `Lift::Deferred` variant, its only user gone, was removed; before that, 1261 honoured, 3 warned, 363 ignored, 120 refused, 2026-11-27, after package #12 Subflow parity moved `Subflow.labels`, `inheritLabels`, `revision` and `restartBehavior` from `ignored` to `honoured`; `scheduleDate` stays `ignored` and warned, package #12b; before that, 1257 honoured, 3 warned, 367 ignored, 120 refused, after package 11e lifted `io.kestra.plugin.core.trigger.ScheduleOnDates` and `io.kestra.plugin.core.http.Trigger`: two new rows, 12 and 17 honoured, 7 and 6 ignored (the base `assets`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector`, plus `failOnTriggerError` on ScheduleOnDates), and `options`, `encryptBody` and `formData` refused on http.Trigger (the poll refuses each, `trigger::http_trigger::refusals`); `failOnTriggerError` is now `honoured` on http.Trigger, the polling trigger Kestra reads it for, and stays `ignored` on every other trigger; `allowConcurrent` is `honoured` on both; before that, 1702 properties over 100 rows: 1228 honoured, 3 warned, 354 ignored, 117 refused, 2026-11-26, after package 11d Task 3 fix round caught up `Schedule.stopAfter` (11b) and `Webhook.stopAfter` (11c) from `ignored` to `honoured` (the settle-time stop in `worker/stop_after.rs` has acted on them since those packages, a measurement gap); before that, 1226 honoured, 3 warned, 356 ignored, 117 refused, after package 11d Task 3 moved `Schedule.allowConcurrent` (the derived hold) and `Flow.stopAfter` (the settle-time stop) from `ignored` to `honoured`; `failOnTriggerError` stays `ignored` on every trigger because Kestra reads it only for worker/polling triggers egret lacks; before that, 1224 honoured, 3 warned, 358 ignored, 117 refused, after package 11c Task 4 implemented the synchronous Webhook response and moved `Webhook.wait`, `Webhook.returnOutputs`, `Webhook.responseContentType` and `Webhook.responseCode` from `refused` to `honoured`, and caught up `Webhook.labels` from `ignored` to `honoured` (its firing path has rendered them since Task 1, a measurement gap, exactly as `Schedule.labels`); before that, 1219 honoured, 3 warned, 359 ignored, 121 refused, 2026-11-26, after package 11c read `Webhook.when` at request time and moved it from `ignored` to `honoured`; before that, 1218 honoured, 3 warned, 360 ignored, 121 refused, 2026-11-26, after package 11b lifted `Schedule.when` from `refused` to `honoured` and marked `Schedule.labels` `honoured` (its firing path has rendered them since Task 1, so by the probe's definition it is read — `ignored` was a measurement gap); these totals also **correct** the running total, which had drifted from the committed file over earlier packages — this entry recounts it from the file; before that, 1212 honoured, 4 warned, 361 ignored, 125 refused, 2026-11-26, after package 11b lifted `Schedule.lateMaximumDelay` from `refused` to `honoured`; before that, 1211 honoured, 4 warned, 361 ignored, 126 refused, 2026-11-15, after package 7c modelled `Pause.onResume` and moved it from `ignored` to `honoured`; before that, 1210 honoured, 4 warned, 362 ignored, 126 refused, 2026-10-29, after package #6 Task A1 modelled `Loop.outputs` and `Loop.fetchType` and moved both from `ignored` to `honoured`; before that, 1208 honoured, 4 warned, 364 ignored, 126 refused, 2026-10-28, after package #4 Task C4 added the `io.kestra.plugin.core.http.Download` and `io.kestra.plugin.core.http.SseRequest` rows: 19 honoured each, the *base 7* ignored; before that, 1650 properties over 98 rows: 1170 honoured, 4 warned, 350 ignored, 126 refused, 2026-10-28, after package #4 Task C3 added the `io.kestra.plugin.core.http.Request` row: 17 honoured, the *base 7* ignored, and `encryptBody` refused, which egret refuses unless it is false (spec D4); before that, 1625 properties over 97 rows: 1153 honoured, 4 warned, 343 ignored, 125 refused, 2026-10-28, after inputs package A3 moved `JsonInput.jsonSchema` back to `ignored`, because no JSON Schema validator is in the dependency tree (spec D12); A5 then took `jsonSchema` out of `models::Input` so the served inputs stay exactly the keys `models::Input` keeps, which leaves every count unchanged; before that, 1154 honoured, 4 warned, 342 ignored, 125 refused, 2026-10-28, after inputs package A1 modelled the 24 input validation keys `validator`, `min`, `max`, `after`, `before`, `values`, `expression`, `allowCustomValue`, `isRadio`, `autoSelectFirst`, `jsonSchema` and moved them from `ignored` to `honoured`; before that, 1130 honoured, 4 warned, 366 ignored, 125 refused, 2026-10-27, after end hooks A2 moved `finally` on the flowables and `errors` on the three loop-like ones from `ignored` to `honoured` and `Pause.finally` to `refused`; before that, 1119 honoured, 4 warned, 378 ignored, 124 refused, 2026-10-26, after package #1 moved the two `onChildFailure` rows from `ignored` to `refused`; before that, 380 ignored and 122 refused, counted from `property-treatment.json`, 2026-10-25, after KI-121 measured the three retry rows' `warningOnRetry` `ignored`; the line said 1512 / 1051 / 335 before, counted 2026-10-17, while the committed file already held 1625 / 1122 / 377).
+1747 properties over 102 rows: 1379 honoured, 3 warned, 271 ignored, 94 refused (counted from `property-treatment.json`, 2026-11-29, after package #13 honoured `warningOnRetry` (the three retry rows, `ignored`→`honoured`) and `logLevel` and `logToFile` (each `ignored`→`honoured` on the 44 core-task and flowable rows and `refused`→`honoured` on the 13 script and JDBC-plugin rows; both stay `ignored` on the five trigger rows, whose firing path is out of #13's scope); `taskCache` is unchanged (`ignored` on core tasks and flowables, `refused` on the 13), deferred to package #13b; the per-row table also recounts a pre-existing honoured drift on the flowable rows (end-hook and output keys added since those rows were last written); before that, 1262 honoured, 3 warned, 362 ignored, 120 refused, 2026-11-28, after package #12b moved `Subflow.scheduleDate` from `ignored` to `honoured`: a future instant parks the child and `claim::wake` starts it when due, and the `Lift::Deferred` variant, its only user gone, was removed; before that, 1261 honoured, 3 warned, 363 ignored, 120 refused, 2026-11-27, after package #12 Subflow parity moved `Subflow.labels`, `inheritLabels`, `revision` and `restartBehavior` from `ignored` to `honoured`; `scheduleDate` stays `ignored` and warned, package #12b; before that, 1257 honoured, 3 warned, 367 ignored, 120 refused, after package 11e lifted `io.kestra.plugin.core.trigger.ScheduleOnDates` and `io.kestra.plugin.core.http.Trigger`: two new rows, 12 and 17 honoured, 7 and 6 ignored (the base `assets`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector`, plus `failOnTriggerError` on ScheduleOnDates), and `options`, `encryptBody` and `formData` refused on http.Trigger (the poll refuses each, `trigger::http_trigger::refusals`); `failOnTriggerError` is now `honoured` on http.Trigger, the polling trigger Kestra reads it for, and stays `ignored` on every other trigger; `allowConcurrent` is `honoured` on both; before that, 1702 properties over 100 rows: 1228 honoured, 3 warned, 354 ignored, 117 refused, 2026-11-26, after package 11d Task 3 fix round caught up `Schedule.stopAfter` (11b) and `Webhook.stopAfter` (11c) from `ignored` to `honoured` (the settle-time stop in `worker/stop_after.rs` has acted on them since those packages, a measurement gap); before that, 1226 honoured, 3 warned, 356 ignored, 117 refused, after package 11d Task 3 moved `Schedule.allowConcurrent` (the derived hold) and `Flow.stopAfter` (the settle-time stop) from `ignored` to `honoured`; `failOnTriggerError` stays `ignored` on every trigger because Kestra reads it only for worker/polling triggers egret lacks; before that, 1224 honoured, 3 warned, 358 ignored, 117 refused, after package 11c Task 4 implemented the synchronous Webhook response and moved `Webhook.wait`, `Webhook.returnOutputs`, `Webhook.responseContentType` and `Webhook.responseCode` from `refused` to `honoured`, and caught up `Webhook.labels` from `ignored` to `honoured` (its firing path has rendered them since Task 1, a measurement gap, exactly as `Schedule.labels`); before that, 1219 honoured, 3 warned, 359 ignored, 121 refused, 2026-11-26, after package 11c read `Webhook.when` at request time and moved it from `ignored` to `honoured`; before that, 1218 honoured, 3 warned, 360 ignored, 121 refused, 2026-11-26, after package 11b lifted `Schedule.when` from `refused` to `honoured` and marked `Schedule.labels` `honoured` (its firing path has rendered them since Task 1, so by the probe's definition it is read — `ignored` was a measurement gap); these totals also **correct** the running total, which had drifted from the committed file over earlier packages — this entry recounts it from the file; before that, 1212 honoured, 4 warned, 361 ignored, 125 refused, 2026-11-26, after package 11b lifted `Schedule.lateMaximumDelay` from `refused` to `honoured`; before that, 1211 honoured, 4 warned, 361 ignored, 126 refused, 2026-11-15, after package 7c modelled `Pause.onResume` and moved it from `ignored` to `honoured`; before that, 1210 honoured, 4 warned, 362 ignored, 126 refused, 2026-10-29, after package #6 Task A1 modelled `Loop.outputs` and `Loop.fetchType` and moved both from `ignored` to `honoured`; before that, 1208 honoured, 4 warned, 364 ignored, 126 refused, 2026-10-28, after package #4 Task C4 added the `io.kestra.plugin.core.http.Download` and `io.kestra.plugin.core.http.SseRequest` rows: 19 honoured each, the *base 7* ignored; before that, 1650 properties over 98 rows: 1170 honoured, 4 warned, 350 ignored, 126 refused, 2026-10-28, after package #4 Task C3 added the `io.kestra.plugin.core.http.Request` row: 17 honoured, the *base 7* ignored, and `encryptBody` refused, which egret refuses unless it is false (spec D4); before that, 1625 properties over 97 rows: 1153 honoured, 4 warned, 343 ignored, 125 refused, 2026-10-28, after inputs package A3 moved `JsonInput.jsonSchema` back to `ignored`, because no JSON Schema validator is in the dependency tree (spec D12); A5 then took `jsonSchema` out of `models::Input` so the served inputs stay exactly the keys `models::Input` keeps, which leaves every count unchanged; before that, 1154 honoured, 4 warned, 342 ignored, 125 refused, 2026-10-28, after inputs package A1 modelled the 24 input validation keys `validator`, `min`, `max`, `after`, `before`, `values`, `expression`, `allowCustomValue`, `isRadio`, `autoSelectFirst`, `jsonSchema` and moved them from `ignored` to `honoured`; before that, 1130 honoured, 4 warned, 366 ignored, 125 refused, 2026-10-27, after end hooks A2 moved `finally` on the flowables and `errors` on the three loop-like ones from `ignored` to `honoured` and `Pause.finally` to `refused`; before that, 1119 honoured, 4 warned, 378 ignored, 124 refused, 2026-10-26, after package #1 moved the two `onChildFailure` rows from `ignored` to `refused`; before that, 380 ignored and 122 refused, counted from `property-treatment.json`, 2026-10-25, after KI-121 measured the three retry rows' `warningOnRetry` `ignored`; the line said 1512 / 1051 / 335 before, counted 2026-10-17, while the committed file already held 1625 / 1122 / 377).
 
-*base 7* = `assets`, `logLevel`, `logToFile`, `policyRefs`, `taskCache`, `version`, `workerSelector`: `ignored` on core tasks and flowables, `refused` on script and plugin tasks.
+*base 5* = `assets`, `policyRefs`, `taskCache`, `version`, `workerSelector`: `ignored` on core tasks and flowables, `refused` on script and plugin tasks. (These were the *base 7* until package #13 lifted `logLevel` and `logToFile` out of it — egret's `Task` model reads them now, so both are `honoured` on every task type; they stay `ignored` on triggers, whose firing path does not act on them.)
 
 | Row | honoured | warned | ignored | refused |
 |---|---|---|---|---|
-| `Flow` | 14 | `checks`, `concurrency`, `quotas`, `sla` | `deleted`, `draft`, `policyRefs`, `revision`, `updated`, `workerSelector` | — |
-| `io.kestra.plugin.core.debug.Return` | 10 | — | *base 7* | — |
-| `io.kestra.plugin.core.execution.Exit` | 10 | — | *base 7* | — |
-| `io.kestra.plugin.core.execution.Fail` | 11 | — | *base 7* | — |
-| `io.kestra.plugin.core.flow.AllowFailure` | 10 | — | *base 7*, `errors`, `finally` | — |
-| `io.kestra.plugin.core.flow.Dag` | 12 | — | *base 7*, `finally` | `onChildFailure` |
-| `io.kestra.plugin.core.flow.If` | 13 | — | *base 7*, `finally` | — |
-| `io.kestra.plugin.core.flow.Loop` | 17 | — | *base 7* | — |
-| `io.kestra.plugin.core.flow.LoopUntil` | 13 | — | *base 7*, `errors`, `finally` | — |
-| `io.kestra.plugin.core.flow.Parallel` | 12 | — | *base 7*, `finally` | `onChildFailure` |
-| `io.kestra.plugin.core.flow.Pause` | 11 | — | *base 7*, `finally` | `behavior`, `errors`, `onPause` |
-| `io.kestra.plugin.core.flow.Sequential` | 11 | — | *base 7*, `finally` | — |
-| `io.kestra.plugin.core.flow.Sleep` | 10 | — | *base 7* | — |
-| `io.kestra.plugin.core.flow.Subflow` | 19 | — | *base 7* | — |
-| `io.kestra.plugin.core.flow.Switch` | 13 | — | *base 7*, `finally` | — |
-| `io.kestra.plugin.core.flow.WorkingDirectory` | 11 | — | *base 7*, `cache`, `errors`, `finally`, `inputFiles`, `outputFiles` | — |
-| `io.kestra.plugin.core.http.Download` | 19 | — | *base 7* | — |
-| `io.kestra.plugin.core.http.Request` | 17 | — | *base 7* | `encryptBody` |
-| `io.kestra.plugin.core.http.SseRequest` | 19 | — | *base 7* | — |
+| `Flow` | 15 | `checks`, `concurrency`, `quotas`, `sla` | `deleted`, `draft`, `policyRefs`, `revision`, `updated`, `workerSelector` | — |
+| `io.kestra.plugin.core.debug.Return` | 12 | — | *base 5* | — |
+| `io.kestra.plugin.core.execution.Exit` | 12 | — | *base 5* | — |
+| `io.kestra.plugin.core.execution.Fail` | 13 | — | *base 5* | — |
+| `io.kestra.plugin.core.flow.AllowFailure` | 14 | — | *base 5*, `errors`, `finally` | — |
+| `io.kestra.plugin.core.flow.Dag` | 15 | — | *base 5*, `finally` | `onChildFailure` |
+| `io.kestra.plugin.core.flow.If` | 16 | — | *base 5*, `finally` | — |
+| `io.kestra.plugin.core.flow.Loop` | 19 | — | *base 5* | — |
+| `io.kestra.plugin.core.flow.LoopUntil` | 17 | — | *base 5*, `errors`, `finally` | — |
+| `io.kestra.plugin.core.flow.Parallel` | 15 | — | *base 5*, `finally` | `onChildFailure` |
+| `io.kestra.plugin.core.flow.Pause` | 16 | — | *base 5*, `finally` | `behavior`, `errors`, `onPause` |
+| `io.kestra.plugin.core.flow.Sequential` | 14 | — | *base 5*, `finally` | — |
+| `io.kestra.plugin.core.flow.Sleep` | 12 | — | *base 5* | — |
+| `io.kestra.plugin.core.flow.Subflow` | 21 | — | *base 5* | — |
+| `io.kestra.plugin.core.flow.Switch` | 16 | — | *base 5*, `finally` | — |
+| `io.kestra.plugin.core.flow.WorkingDirectory` | 18 | — | *base 5*, `cache`, `errors`, `finally`, `inputFiles`, `outputFiles` | — |
+| `io.kestra.plugin.core.http.Download` | 21 | — | *base 5* | — |
+| `io.kestra.plugin.core.http.Request` | 19 | — | *base 5* | `encryptBody` |
+| `io.kestra.plugin.core.http.SseRequest` | 21 | — | *base 5* | — |
 | `io.kestra.plugin.core.http.Trigger` | 17 | — | `assets`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector` | `encryptBody`, `formData`, `options` |
-| `io.kestra.plugin.core.kv.Delete` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.kv.Get` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.kv.GetKeys` | 11 | — | *base 7* | — |
-| `io.kestra.plugin.core.kv.PurgeKV` | 14 | — | *base 7* | — |
-| `io.kestra.plugin.core.kv.Put` | 13 | — | *base 7* | — |
-| `io.kestra.plugin.core.kv.Set` | 16 | — | *base 7* | — |
-| `io.kestra.plugin.core.log.Log` | 11 | — | *base 7* | — |
-| `io.kestra.plugin.core.namespace.DeleteFiles` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.namespace.DownloadFiles` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.namespace.PurgeFiles` | 14 | — | *base 7* | — |
-| `io.kestra.plugin.core.namespace.UploadFiles` | 14 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Concat` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.DeduplicateItems` | 11 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Delete` | 11 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.FilterItems` | 13 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.PurgeCurrentExecutionFiles` | 9 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Reverse` | 12 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Size` | 10 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Split` | 15 | — | *base 7* | — |
-| `io.kestra.plugin.core.storage.Write` | 11 | — | *base 7* | — |
+| `io.kestra.plugin.core.kv.Delete` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.kv.Get` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.kv.GetKeys` | 13 | — | *base 5* | — |
+| `io.kestra.plugin.core.kv.PurgeKV` | 16 | — | *base 5* | — |
+| `io.kestra.plugin.core.kv.Put` | 15 | — | *base 5* | — |
+| `io.kestra.plugin.core.kv.Set` | 18 | — | *base 5* | — |
+| `io.kestra.plugin.core.log.Log` | 13 | — | *base 5* | — |
+| `io.kestra.plugin.core.namespace.DeleteFiles` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.namespace.DownloadFiles` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.namespace.PurgeFiles` | 16 | — | *base 5* | — |
+| `io.kestra.plugin.core.namespace.UploadFiles` | 16 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Concat` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.DeduplicateItems` | 13 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Delete` | 13 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.FilterItems` | 15 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.PurgeCurrentExecutionFiles` | 11 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Reverse` | 14 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Size` | 12 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Split` | 17 | — | *base 5* | — |
+| `io.kestra.plugin.core.storage.Write` | 13 | — | *base 5* | — |
 | `io.kestra.plugin.core.trigger.Flow` | 13 | — | `allowConcurrent`, `assets`, `failOnTriggerError`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector` | — |
 | `io.kestra.plugin.core.trigger.Schedule` | 14 | — | `assets`, `failOnTriggerError`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector` | — |
 | `io.kestra.plugin.core.trigger.ScheduleOnDates` | 12 | — | `assets`, `failOnTriggerError`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector` | — |
 | `io.kestra.plugin.core.trigger.Webhook` | 14 | — | `allowConcurrent`, `assets`, `failOnTriggerError`, `logLevel`, `logToFile`, `policyRefs`, `version`, `workerSelector` | — |
-| `io.kestra.plugin.scripts.python.Commands` | 20 | — | `warningOnStdErr` | *base 7*, `dependencies`, `dependencyCacheEnabled`, `packageManager`, `pythonVersion`, `runner`, `targetOS`, `uvAutoInstallEnabled`, `uvInstallerSha256`, `uvInstallerVersion` |
-| `io.kestra.plugin.scripts.python.Script` | 20 | — | `warningOnStdErr` | *base 7*, `dependencies`, `dependencyCacheEnabled`, `packageManager`, `pythonVersion`, `runner`, `targetOS`, `uvAutoInstallEnabled`, `uvInstallerSha256`, `uvInstallerVersion` |
-| `io.kestra.plugin.scripts.shell.Commands` | 20 | — | `warningOnStdErr` | *base 7*, `runner`, `targetOS` |
-| `io.kestra.plugin.scripts.shell.Script` | 20 | — | `warningOnStdErr` | *base 7*, `runner`, `targetOS` |
-| `kestra.io.kestra.plugin.jdbc.mysql.Batch` | 26 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.mysql.Queries` | 26 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.mysql.Query` | 25 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.postgresql.Batch` | 32 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.postgresql.CopyIn` | 34 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.postgresql.CopyOut` | 34 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.postgresql.Queries` | 31 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.postgresql.Query` | 30 | — | — | *base 7* |
-| `kestra.io.kestra.plugin.jdbc.trino.Query` | 24 | — | — | *base 7* |
+| `io.kestra.plugin.scripts.python.Commands` | 22 | — | `warningOnStdErr` | *base 5*, `dependencies`, `dependencyCacheEnabled`, `packageManager`, `pythonVersion`, `runner`, `targetOS`, `uvAutoInstallEnabled`, `uvInstallerSha256`, `uvInstallerVersion` |
+| `io.kestra.plugin.scripts.python.Script` | 22 | — | `warningOnStdErr` | *base 5*, `dependencies`, `dependencyCacheEnabled`, `packageManager`, `pythonVersion`, `runner`, `targetOS`, `uvAutoInstallEnabled`, `uvInstallerSha256`, `uvInstallerVersion` |
+| `io.kestra.plugin.scripts.shell.Commands` | 22 | — | `warningOnStdErr` | *base 5*, `runner`, `targetOS` |
+| `io.kestra.plugin.scripts.shell.Script` | 22 | — | `warningOnStdErr` | *base 5*, `runner`, `targetOS` |
+| `kestra.io.kestra.plugin.jdbc.mysql.Batch` | 28 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.mysql.Queries` | 28 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.mysql.Query` | 27 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.postgresql.Batch` | 34 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.postgresql.CopyIn` | 36 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.postgresql.CopyOut` | 36 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.postgresql.Queries` | 33 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.postgresql.Query` | 32 | — | — | *base 5* |
+| `kestra.io.kestra.plugin.jdbc.trino.Query` | 26 | — | — | *base 5* |
 | `io.kestra.core.models.Label` | 2 | — | — | — |
 | `io.kestra.core.models.flows.Concurrency` | 2 | — | — | — |
 | `io.kestra.core.models.flows.DependsOn` | 2 | — | — | — |
@@ -305,9 +305,9 @@ class needs `plugins::gate::check` (both features, a runner, its FQCN in
 | `io.kestra.core.models.flows.sla.types.ExecutionAssertionSLA-2` | 5 | — | — | — |
 | `io.kestra.core.models.flows.sla.types.MaxDurationSLA-2` | 5 | — | — | — |
 | `io.kestra.core.models.tasks.NamespaceFiles` | 6 | — | — | — |
-| `io.kestra.core.models.tasks.retrys.Constant-2` | 5 | — | `warningOnRetry` | — |
-| `io.kestra.core.models.tasks.retrys.Exponential-2` | 7 | — | `warningOnRetry` | — |
-| `io.kestra.core.models.tasks.retrys.Random-2` | 6 | — | `warningOnRetry` | — |
+| `io.kestra.core.models.tasks.retrys.Constant-2` | 6 | — | — | — |
+| `io.kestra.core.models.tasks.retrys.Exponential-2` | 8 | — | — | — |
+| `io.kestra.core.models.tasks.retrys.Random-2` | 7 | — | — | — |
 | `io.kestra.core.models.triggers.Window` | 7 | — | — | — |
 | `io.kestra.plugin.core.flow.Dag-DagTask` | 2 | — | — | — |
 | `io.kestra.plugin.core.flow.LoopUntil-CheckFrequency` | 3 | — | — | — |

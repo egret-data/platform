@@ -11454,17 +11454,109 @@ mod allow_failure_drive_tests {
         assert_eq!(history.last(), Some(&RunState::Warning));
     }
 
-    /// `warningOnRetry: true` is accepted but egret does not act on it (see the
-    /// `spec::keys` warning, roadmap #13): the surfaced runs and terminal are
-    /// exactly those of the same flow without it. (On the succeeds-late corpus
-    /// flow `retry-with-flowable-errors`, which sets it, Kestra's golden is also
-    /// SUCCESS, so an unchanged terminal is the parity-safe pin.)
+    /// Package #13 honours `warningOnRetry`, but it maps only a SUCCESS, and
+    /// only off the task's OWN `retry:`. Here `ko` always FAILS under the
+    /// *block's* retry (it has no own retry), so the mapping never fires and the
+    /// surfaced runs and terminal are exactly those of the same flow without the
+    /// flag -- the block WARNING comes from `AllowFailure`, not `warningOnRetry`.
+    /// (On the succeeds-late corpus flow `retry-with-flowable-errors`, which sets
+    /// it, Kestra's golden is also SUCCESS, so an unchanged terminal is the
+    /// parity-safe pin.)
     #[test]
     fn warning_on_retry_on_a_block_retry_does_not_change_the_terminal() {
         let without = run_retry_block(false);
         let with = run_retry_block(true);
         assert_eq!(with, without);
         assert_eq!(with.1.last(), Some(&RunState::Warning));
+    }
+
+    /// Drives a single runnable `flaky` whose first `fail_first` attempts FAIL
+    /// and the rest SUCCEED, under its OWN `retry:` (`maxAttempts: 3`) with
+    /// `extra` (task-level) and `warn` (retry-level) spliced in. Returns `flaky`'s attempts and last state.
+    fn run_flaky(extra: &str, warn: &str, fail_first: usize) -> (usize, Option<RunState>) {
+        let src = format!(
+            "id: wor\nnamespace: io.kestra.tests\ntasks:\n  - id: flaky\n    type: io.kestra.plugin.core.debug.Return\n    format: x\n{extra}    retry:\n      type: constant\n      interval: PT0.5S\n      maxAttempts: 3\n{warn}"
+        );
+        let plan = super::build_plan(&src).expect("plans");
+        let mut state = ExecutionState::new(&plan);
+        let mut now = T0;
+        for _ in 0..400 {
+            let cmds = advance(&plan, &state, now);
+            if !cmds.is_empty() {
+                for cmd in &cmds {
+                    apply(&mut state, cmd);
+                }
+                continue;
+            }
+            let in_flight = (0..state.runs.len())
+                .find(|&ix| state.runs[ix].history.last() == Some(&RunState::Running));
+            match in_flight {
+                Some(ix) => {
+                    let raw = if state.runs[ix].attempts.len() <= fail_first {
+                        RunState::Failed
+                    } else {
+                        RunState::Success
+                    };
+                    let outcome = super::allow_failure::for_runnable(&plan, &state, ix, raw, now);
+                    apply(
+                        &mut state,
+                        &Command::SetRunState {
+                            run: ix,
+                            state: outcome,
+                        },
+                    );
+                }
+                None => match state
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.not_before)
+                    .filter(|t| *t > now)
+                    .min()
+                {
+                    Some(t) => now = t,
+                    None => break,
+                },
+            }
+        }
+        let run = state
+            .runs
+            .iter()
+            .find(|r| plan.tasks[r.task].id == "flaky")
+            .unwrap();
+        (run.attempts.len(), run.history.last().copied())
+    }
+
+    const WARN: &str = "      warningOnRetry: true\n";
+
+    /// `warningOnRetry: true`, fails attempt 1, succeeds attempt 2: WARNING.
+    #[test]
+    fn a_retried_success_with_warning_on_retry_ends_warning() {
+        assert_eq!(run_flaky("", WARN, 1), (2, Some(RunState::Warning)));
+    }
+
+    /// The same flow without the flag (and with it `false`) stays SUCCESS.
+    #[test]
+    fn a_retried_success_without_warning_on_retry_ends_success() {
+        assert_eq!(run_flaky("", "", 1), (2, Some(RunState::Success)));
+        assert_eq!(
+            run_flaky("", "      warningOnRetry: false\n", 1),
+            (2, Some(RunState::Success))
+        );
+    }
+
+    /// A first-try success never took a retry: SUCCESS even with the flag.
+    #[test]
+    fn a_first_try_success_with_warning_on_retry_stays_success() {
+        assert_eq!(run_flaky("", WARN, 0), (1, Some(RunState::Success)));
+    }
+
+    /// `allowWarning: true` runs after `warningOnRetry` and undoes it.
+    #[test]
+    fn allow_warning_undoes_warning_on_retry() {
+        assert_eq!(
+            run_flaky("    allowWarning: true\n", WARN, 1),
+            (2, Some(RunState::Success))
+        );
     }
 }
 

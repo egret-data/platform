@@ -2527,3 +2527,160 @@ async fn download_batch_reads_what_is_committed_in_id_order() {
         vec!["m1", "m3"]
     );
 }
+
+// ── `logLevel` (package #13 Task 2) ─────────────────────────────────────────
+//
+// Kestra filters at EMIT (`RunContextLogger.isLogLevelEnabled`): a line below
+// the task's `logLevel` is never stored. Unset is TRACE, i.e. every line.
+
+/// The `log_level` the base task model reads from a one-task flow.
+fn declared_level(log_level_line: &str) -> Option<LogLevel> {
+    let src = format!(
+        "id: f\nnamespace: ns\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.log.Log\n    message: m\n{log_level_line}"
+    );
+    egret_workflow::spec::parse(&src).unwrap().tasks[0].log_level
+}
+
+/// Write an INFO and a WARN line through a `RunLog` floored at `level`, and
+/// return what the table holds for the execution (`None`: no database).
+async fn stored_after(level: Option<LogLevel>) -> Option<Vec<String>> {
+    let fx = fx().await?;
+    let exec = fx.execution().await;
+    let cancel = CancellationToken::new();
+    let (sink, handle) = spawn_writer(fx.repo.clone(), wcfg(), cancel.clone());
+    let log = fx.run_log(exec, Arc::new(sink)).with_min_level(level);
+    log.line(LogLevel::Info, "info-line").await;
+    log.line(LogLevel::Warn, "warn-line").await;
+    log.finish().await;
+    cancel.cancel();
+    handle.await.unwrap();
+    fx.settle(exec).await;
+    let lines = fx.page(exec, &q(None, 100)).await;
+    Some(messages(&lines).into_iter().map(str::to_string).collect())
+}
+
+#[test]
+fn a_tasks_log_level_is_read_from_the_base_task_model() {
+    assert_eq!(declared_level("    logLevel: WARN\n"), Some(LogLevel::Warn));
+    assert_eq!(declared_level(""), None);
+}
+
+#[tokio::test]
+async fn a_task_declaring_warn_stores_only_its_warn_line() {
+    let Some(stored) = stored_after(declared_level("    logLevel: WARN\n")).await else {
+        return;
+    };
+    assert_eq!(stored, ["warn-line"]);
+}
+
+#[tokio::test]
+async fn a_task_without_a_log_level_stores_every_line() {
+    let Some(stored) = stored_after(declared_level("")).await else {
+        return;
+    };
+    assert_eq!(stored, ["info-line", "warn-line"]);
+}
+
+// ── `logToFile` (package #13 Task 3) ────────────────────────────────────────
+//
+// Kestra's `logToFile: true` keeps the task's lines out of the stream and
+// uploads them as one file at run end. egret has no per-attempt `logFile`
+// column, so the table gets ONE line naming the file's URI.
+
+/// A `logToFile` (or plain) task writes an INFO and a WARN line, then two
+/// more; returns the table's lines for the execution and the file's text
+/// (`None` when the task wrote no file). `None` outer: no database.
+async fn logged(
+    to_file: bool,
+    level: Option<LogLevel>,
+) -> Option<(Vec<String>, Option<String>, String)> {
+    let fx = fx().await?;
+    let store = egret_workflow::storage::install_mem_for_tests();
+    let exec = fx.execution().await;
+    let cancel = CancellationToken::new();
+    let (sink, handle) = spawn_writer(fx.repo.clone(), wcfg(), cancel.clone());
+    let base = fx.run_log(exec, Arc::new(sink));
+    let run = base.identity().task_run_id;
+    let prefix = egret_workflow::storage::uri::task_prefix("w11", "f", exec, "t", run).unwrap();
+    let uri = egret_workflow::storage::uri::verbatim_file_uri(&prefix, "log-0.txt").unwrap();
+    let log = base
+        .with_min_level(level)
+        .with_log_file(to_file.then(|| uri.clone()));
+    log.line(LogLevel::Info, "info-line").await;
+    log.line(LogLevel::Warn, "warn-line").await;
+    log.line(LogLevel::Error, "error-line").await;
+    let file = log.finish().await;
+    cancel.cancel();
+    handle.await.unwrap();
+    fx.settle(exec).await;
+    let lines = fx.page(exec, &q(None, 100)).await;
+    let table = messages(&lines).into_iter().map(str::to_string).collect();
+    let text = match store.object_uri(fx.ws, &uri) {
+        Ok(object) => store
+            .store
+            .get(&object)
+            .await
+            .ok()
+            .map(|b| String::from_utf8(b).unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(
+        file.is_some(),
+        text.is_some(),
+        "finish returns the file iff one was written"
+    );
+    Some((table, text, uri))
+}
+
+#[tokio::test]
+async fn a_log_to_file_task_stores_its_lines_in_a_file_and_one_uri_line_in_the_table() {
+    let Some((table, text, uri)) = logged(true, None).await else {
+        return;
+    };
+    assert_eq!(table, [format!("Task logs file: {uri}")]);
+    let text = text.expect("the file is in the execution's storage");
+    let got: Vec<&str> = text
+        .lines()
+        .map(|l| l.splitn(3, ' ').nth(2).unwrap())
+        .collect();
+    assert_eq!(got, ["info-line", "warn-line", "error-line"]);
+    assert!(text.contains(" WARN warn-line\n"), "{text}");
+    assert!(
+        uri.contains("/executions/") && uri.contains("/tasks/t/"),
+        "{uri}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_without_log_to_file_keeps_its_lines_in_the_table_and_writes_no_file() {
+    let Some((table, text, _)) = logged(false, None).await else {
+        return;
+    };
+    assert_eq!(table, ["info-line", "warn-line", "error-line"]);
+    assert_eq!(text, None);
+}
+
+#[tokio::test]
+async fn log_to_file_applies_the_log_level_gate_before_the_buffer() {
+    let Some((table, text, uri)) = logged(true, Some(LogLevel::Warn)).await else {
+        return;
+    };
+    assert_eq!(table, [format!("Task logs file: {uri}")]);
+    let text = text.unwrap();
+    assert!(!text.contains("info-line"), "{text}");
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("warn-line") && text.contains("error-line"));
+}
+
+#[test]
+fn a_tasks_log_to_file_is_read_from_the_base_task_model() {
+    let task = |line: &str| {
+        let src = format!(
+            "id: f\nnamespace: ns\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.log.Log\n    message: m\n{line}"
+        );
+        egret_workflow::spec::parse(&src).unwrap().tasks[0].log_to_file
+    };
+    assert!(task("    logToFile: true\n"));
+    assert!(!task("    logToFile: false\n"));
+    assert!(!task(""));
+}

@@ -101,12 +101,16 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
             implemented_now.insert(moved.to_string());
             assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
         }
+        // Package #13 moved `logLevel`/`logToFile` from refused to handled-by-
+        // the-Task-model (egret's `Task` model reads them now); the fixture
+        // records W5a's partition, so the moves are applied here.
+        let mut handled_now = set(&t["handled_by_egret_task_model"]);
+        for moved in ["logLevel", "logToFile"] {
+            handled_now.insert(moved.to_string());
+            assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
+        }
         assert_eq!(implemented, implemented_now, "{fqcn} implemented");
-        assert_eq!(
-            handled,
-            set(&t["handled_by_egret_task_model"]),
-            "{fqcn} handled"
-        );
+        assert_eq!(handled, handled_now, "{fqcn} handled");
         assert_eq!(refused, refused_now, "{fqcn} refused");
         assert!(implemented.is_disjoint(&handled), "{fqcn}");
         assert!(implemented.is_disjoint(&refused), "{fqcn}");
@@ -118,12 +122,14 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
             .cloned()
             .collect();
         assert_eq!(union, set(&t["accepted_properties"]), "{fqcn} accepted");
-        // The seven base-Task properties egret's model would drop are among
-        // the refused (the carry from Task 1's review).
-        assert!(
-            set(&t["refused_core_task_properties"]).is_subset(&refused),
-            "{fqcn}"
-        );
+        // The five base-Task properties egret's model still drops are among
+        // the refused (the carry from Task 1's review; package #13 lifted
+        // `logLevel`/`logToFile` out).
+        let still_refused_base: BTreeSet<String> = set(&t["refused_core_task_properties"])
+            .into_iter()
+            .filter(|p| p != "logLevel" && p != "logToFile")
+            .collect();
+        assert!(still_refused_base.is_subset(&refused), "{fqcn}");
     }
 }
 
@@ -137,6 +143,9 @@ fn every_refused_property_is_refused_by_name() {
             if prop == "outputDirectory" || prop == "namespaceFiles" {
                 continue; // implemented since W9a Task 6 and W9b Task 5
             }
+            if prop == "logLevel" || prop == "logToFile" {
+                continue; // honoured since package #13 (read by `models::Task`)
+            }
             let errs = refusals(&fqcn, &with(kind, &prop, json!("x")));
             assert!(
                 errs.iter().any(|r| r.code == scripts::CODE_NOT_IMPLEMENTED
@@ -147,19 +156,18 @@ fn every_refused_property_is_refused_by_name() {
             checked += 1;
         }
     }
-    // 9 + 9 + 16 + 16 (W5a's 11 + 11 + 18 + 18, less `outputDirectory` and
-    // `namespaceFiles`).
-    assert_eq!(checked, 50, "the loop saw every refused property");
+    // 7 + 7 + 14 + 14 (W5a's 11 + 11 + 18 + 18, less `outputDirectory`,
+    // `namespaceFiles`, `logLevel` and `logToFile`).
+    assert_eq!(checked, 42, "the loop saw every refused property");
 }
 
-/// The seven base-task properties, named one by one: these are the ones that
+/// The five base-task properties, named one by one: these are the ones that
 /// used to vanish silently, so each has its own assertion on its own name.
+/// (`logLevel`/`logToFile` left the list in package #13.)
 #[test]
-fn the_seven_base_task_properties_are_refused_on_script_types() {
+fn the_base_task_properties_are_refused_on_script_types() {
     for prop in [
         "assets",
-        "logLevel",
-        "logToFile",
         "policyRefs",
         "taskCache",
         "version",
@@ -795,7 +803,7 @@ fn the_feature_key_is_catalogued_off_by_default() {
 #[test]
 fn validate_reports_script_refusals_as_errors() {
     let flow = egret_workflow::spec::parse(
-        "id: f\nnamespace: a.b\ntasks:\n  - id: s\n    type: io.kestra.plugin.core.flow.Sequential\n    tasks:\n      - id: ok\n        type: core.log\n        message: x\n    errors:\n      - id: t\n        type: io.kestra.plugin.scripts.shell.Commands\n        commands: [x]\n        logLevel: DEBUG\n",
+        "id: f\nnamespace: a.b\ntasks:\n  - id: s\n    type: io.kestra.plugin.core.flow.Sequential\n    tasks:\n      - id: ok\n        type: core.log\n        message: x\n    errors:\n      - id: t\n        type: io.kestra.plugin.scripts.shell.Commands\n        commands: [x]\n        version: '1'\n",
     )
     .unwrap();
     let report = egret_workflow::spec::validate(&flow);
@@ -803,7 +811,7 @@ fn validate_reports_script_refusals_as_errors() {
         report
             .errors
             .iter()
-            .any(|f| f.code == scripts::CODE_NOT_IMPLEMENTED && f.path == "tasks.s.t.logLevel"),
+            .any(|f| f.code == scripts::CODE_NOT_IMPLEMENTED && f.path == "tasks.s.t.version"),
         "{report:?}"
     );
 }

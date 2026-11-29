@@ -214,13 +214,33 @@ pub(crate) fn for_runnable(
     outcome: RunState,
     now: Tick,
 ) -> RunState {
+    let task = &plan.tasks[state.runs[run].task];
+    // `warningOnRetry` is Kestra's FIRST rewrite (`WorkerTaskProcessor.java:
+    // 283-290`), ahead of the two flags: a SUCCESS that took a retry becomes
+    // WARNING, and `soften`'s `(Warning, _, allowWarning)` arm then undoes it.
+    // It reads the task's OWN `retry:` (`task.getRetry()`), never the ancestor
+    // or flow policy `policy_for` resolves.
+    //
+    // It is decided BEFORE the `will_retry` gate below on purpose: that gate is
+    // outcome-agnostic (it only counts attempts), so a SUCCESS on attempt 2 of
+    // `maxAttempts: 3` still reads `will_retry == true` and would return
+    // early. A SUCCESS is never reopened, so it is not a retry decision at all.
+    if outcome == RunState::Success {
+        let retried_success = task.retry.as_ref().is_some_and(|r| r.warning_on_retry)
+            && state.runs[run].attempts.len() > 1;
+        let outcome = if retried_success {
+            RunState::Warning
+        } else {
+            outcome
+        };
+        return soften(outcome, task.allow_failure, task.allow_warning);
+    }
     let will_retry = retry::policy_for(plan, state, run)
         .and_then(|p| retry::next_retry_at(p, state, run, now))
         .is_some();
     if will_retry {
         return outcome;
     }
-    let task = &plan.tasks[state.runs[run].task];
     soften(outcome, task.allow_failure, task.allow_warning)
 }
 
