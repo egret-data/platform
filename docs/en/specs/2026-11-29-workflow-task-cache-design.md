@@ -103,6 +103,11 @@ EACH/LOOP **iteration value** is folded into the key (hashed into the URI path) 
 iteration caches separately. Hash failure logs and yields no key → the task runs uncached
 (never fails the task).
 
+**As built (Task 2):** the hashed value is `{id, type, rendered spec minus taskCache}` plus
+the iteration value. The `taskCache` block itself is left out, so changing `ttl` or
+`enabled` does not discard an existing entry (Kestra's hash would change; documented as a
+divergence).
+
 **Task 0 pins** how egret produces the rendered task form for hashing. egret renders fields
 lazily rather than rendering a whole-task map upfront; if no whole-task rendered form is
 available at the seam, Task 0 chooses between (a) rendering the task spec to a JSON value
@@ -114,8 +119,8 @@ inputs the run used. Either must be deterministic and invalidate on task/input c
 Reuse `storage::current().store`. URI (egret-native, not Kestra's path):
 
 ```text
-cache/{flow}/{key}/outputs.json                 (no iteration value)
-cache/{flow}/{key}/{iteration-hash}/outputs.json (iteration value present)
+cache/{namespace}/{flow}/{key}/outputs.json                 (no iteration value)
+cache/{namespace}/{flow}/{key}/{iteration-hash}/outputs.json (iteration value present)
 ```
 
 Payload is JSON, not zipped Ion:
@@ -175,7 +180,9 @@ behaviour tasks (1-3) do not touch `keys.rs` / `measure.rs` / `property-treatmen
   executor-side while the cache is worker-side; it still caches `warningOnRetry`
   retried-then-succeeded and intentionally skips `allowFailure`-softened failures. Documented
   divergence.
-- **D5** Cache URI is egret-native (`cache/{flow}/{key}[/{iter}]/outputs.json`), not a
+- **D5** Cache URI is egret-native (`cache/{namespace}/{flow}/{key}[/{iter}]/outputs.json`; Task 2 corrected the
+  flow base from `cache/{flow}`, because a flow id is unique only within its
+  namespace), not a
   byte-mirror of Kestra's `/{ns}/{flow}/{cache-id}/cache/.../cache.zip`.
 - **D6** Migration-free expected (cache lives in execution storage; no new table or column).
   Task 0 confirms; fallback is a column only if a persisted per-task flag is unavoidable.
@@ -219,6 +226,10 @@ behaviour tasks (1-3) do not touch `keys.rs` / `measure.rs` / `property-treatmen
 - The cache URI is egret-native, not Kestra's `/{ns}/{flow}/{cache-id}/cache/...` path.
 - The store gate is the worker SUCCESS outcome, not the executor-softened final state (§3.4):
   egret does not cache an `allowFailure`-softened failure, whereas Kestra does.
+- The key hashes the task without its `taskCache` block, so changing `ttl`/`enabled` keeps
+  an existing entry (Kestra's hash would change). Census: `taskCache` follows `timeout`, so
+  it reads `honoured` on every task row (57), with Kestra's
+  `runnable_property_on_non_runnable` warning on non-runnable tasks.
 
 The first three are internal to egret's cache; the observable behaviour (skip-on-hit,
 store-on-success, TTL re-execution, per-iteration keying) matches Kestra. The fourth is a

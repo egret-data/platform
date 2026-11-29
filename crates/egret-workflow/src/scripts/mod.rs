@@ -35,11 +35,11 @@
 //! * `io.kestra.plugin.ee.kubernetes.runner.Kubernetes` (Enterprise-only in
 //!   Kestra) is implemented under the same FQCN, as a closed property set.
 //! * The base-task properties egret's `Task` model does not read (`assets`,
-//!   `policyRefs`, `taskCache`, `version`, `workerSelector`) are refused on
+//!   `policyRefs`, `version`, `workerSelector`) are refused on
 //!   these types instead of being dropped. **Other task types still drop them
 //!   silently**; that is outside W5a. (`logLevel` and `logToFile` were refused
 //!   here too until package #13, which honours them -- egret's `Task` model
-//!   reads them now.)
+//!   reads them now.) (`taskCache` left it in #13b.)
 //! * `warningOnStdErr` is accepted and has **no effect**, as on the artifact
 //!   (Task 1: SUCCESS with `true`, `false` or unset; Kestra's own field reads
 //!   "Not used anymore, will be removed soon"). It does NOT set WARNING.
@@ -193,11 +193,12 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
     "logToFile",
     "retry",
     "runIf",
+    "taskCache",
     "type",
 ];
 
-/// Refused on all four types. Five of these are base-`Task` properties
-/// (`assets`, `policyRefs`, `taskCache`, `version`, `workerSelector`) that
+/// Refused on all four types. Four of these are base-`Task` properties
+/// (`assets`, `policyRefs`, `version`, `workerSelector`) that
 /// egret's `Task` model would otherwise drop without effect; the other two
 /// (`runner`, `targetOS`) are the script tasks' own. `outputDirectory` left
 /// this list in W9a Task 6: it is implemented over internal storage.
@@ -209,7 +210,6 @@ const COMMON_REFUSED: &[&str] = &[
     "policyRefs",
     "runner",
     "targetOS",
-    "taskCache",
     "version",
     "workerSelector",
 ];
@@ -1000,7 +1000,7 @@ mod tests {
     fn a_refused_script_property_names_the_package_that_lifts_it() {
         use crate::spec::keys::{lift_of, Site};
         let cases: [(&str, &str, &str); 5] = [
-            (SHELL_COMMANDS, "taskCache", "roadmap package #13"),
+            (SHELL_COMMANDS, "version", "roadmap package #13"),
             (SHELL_COMMANDS, "runner", "roadmap package #17"),
             (
                 SHELL_COMMANDS,

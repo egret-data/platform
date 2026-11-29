@@ -217,6 +217,7 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
     "logToFile",
     "retry",
     "runIf",
+    "taskCache",
     "timeout",
     "type",
 ];
@@ -226,13 +227,7 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
 /// The catalog lists every one of them for every class. (`logLevel` and
 /// `logToFile` left this list in package #13 — egret's `Task` model now
 /// reads them, so they are honoured on plugin tasks too.)
-pub const REFUSED_BASE_PROPERTIES: &[&str] = &[
-    "assets",
-    "policyRefs",
-    "taskCache",
-    "version",
-    "workerSelector",
-];
+pub const REFUSED_BASE_PROPERTIES: &[&str] = &["assets", "policyRefs", "version", "workerSelector"];
 
 // W9a Task 9: no property value is refused for needing internal storage.
 // W5b's `REFUSED_VALUES` (Task 1's `w5b-plugins.json` `refused_values`) is
