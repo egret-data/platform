@@ -77,6 +77,11 @@ pub struct Task {
     /// **Read, not taken out of `rest`**: a leaf's `spec` keeps the key, so
     /// the census/refusal tiers that look for it are unchanged.
     pub log_level: Option<crate::logs::LogLevel>,
+    /// `Task.java:85` -- `private boolean logToFile = false;`. When set, the
+    /// task's log lines go to one file in the execution's storage instead of
+    /// the log table (`RunLog::with_log_file`). **Read, not taken out of
+    /// `rest`**, as `log_level` is.
+    pub log_to_file: bool,
     pub kind: TaskKind,
 }
 
@@ -1031,6 +1036,18 @@ impl<'de> Deserialize<'de> for Task {
                 ))
             })?),
         };
+        let log_to_file: bool = match map.get("logToFile") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(b)) => *b,
+            // Jackson coerces the strings, as Kestra's flow parser does.
+            Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("true") => true,
+            Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("false") => false,
+            Some(_) => {
+                return Err(D::Error::custom(format!(
+                    "task '{id}': `logToFile` must be a boolean"
+                )))
+            }
+        };
 
         // `serde_json::from_value` cannot say WHICH key it choked on, so a
         // flowable's `finally:` that is not a list of mappings would surface
@@ -1062,6 +1079,7 @@ impl<'de> Deserialize<'de> for Task {
             allow_failure,
             allow_warning,
             log_level,
+            log_to_file,
             kind,
         })
     }

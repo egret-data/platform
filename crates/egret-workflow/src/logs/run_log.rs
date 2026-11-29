@@ -37,6 +37,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{LogLevel, LogLimits, LogLine, LOG_PIECE_CHARS};
+use crate::storage::StoredFile;
 use crate::worker::handlers::{LogSink, TracingSink};
 
 /// Who a line is about: one attempt of one task run.
@@ -70,6 +71,9 @@ struct Counters {
     withheld_bytes: u64,
     /// `finish` has run; a second call is a no-op.
     finished: bool,
+    /// `logToFile`: the task's lines, formatted, waiting for `finish`. Not
+    /// under the cap: the file holds everything, as Kestra's does.
+    file: String,
 }
 
 /// One task-run attempt's log handle. Cheap to clone; clones share counters.
@@ -86,6 +90,10 @@ pub struct RunLog {
     /// (Kestra filters at emit, `RunContextLogger.isLogLevelEnabled`). `None`
     /// is Kestra's default, TRACE: every line.
     min_level: Option<LogLevel>,
+    /// The task's `logToFile`: the storage URI its lines are written to at
+    /// [`finish`](Self::finish), instead of the log table. `None` for a task
+    /// that did not ask.
+    log_file: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for RunLog {
@@ -113,7 +121,18 @@ impl RunLog {
             counters: Arc::new(Mutex::new(Counters::default())),
             secrets: Arc::from(Vec::new()),
             min_level: None,
+            log_file: None,
         }
+    }
+
+    /// This handle, buffering every [`line`](Self::line) (`logToFile`) and
+    /// writing the buffer to `uri` in the execution's storage at
+    /// [`finish`](Self::finish), then one line naming `uri` to the log table.
+    /// `None` keeps the lines in the table. The `logLevel` gate still comes
+    /// first, and the per-run cap does not apply to what is buffered.
+    pub fn with_log_file(mut self, uri: Option<String>) -> Self {
+        self.log_file = uri.map(Arc::from);
+        self
     }
 
     /// This handle, dropping every [`line`](Self::line) below `level` (the
@@ -181,6 +200,16 @@ impl RunLog {
         // Before the split, never after: see the module doc.
         let message = mask_prepared(message, &self.secrets);
         let mut c = self.counters.lock().await;
+        if self.log_file.is_some() {
+            // U+0000 removed as `make` does, for the same reason.
+            let stored = message.replace('\0', "");
+            c.file.push_str(&format!(
+                "{} {} {stored}\n",
+                ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                level.as_str()
+            ));
+            return;
+        }
         for piece in pieces(&message) {
             let bytes = piece.len() as u64;
             if !c.withholding
@@ -226,20 +255,69 @@ impl RunLog {
     /// is what lets the logs API's `complete` tell a poller it may stop
     /// (spec §6). The exceptions -- the process dying, a dropped batch, and a
     /// failing writer whose barrier does not wait -- are spec §11's.
-    pub async fn finish(&self) {
+    ///
+    /// For a `logToFile` task this is also where the buffered lines are
+    /// written to the file (one line naming it goes to the table); the file is
+    /// returned so the caller can index it with the run's other files.
+    pub async fn finish(&self) -> Option<StoredFile> {
+        let file;
         {
             let mut c = self.counters.lock().await;
             if c.finished {
-                return;
+                return None;
             }
             c.finished = true;
             if c.withheld_lines > 0 {
                 self.write_summary(&c).await;
             }
+            file = self.flush_file(std::mem::take(&mut c.file)).await;
         }
         // Outside the lock: the barrier can take up to the sink's bound, and
         // nothing the counters guard is touched by it.
         self.sink.flush().await;
+        file
+    }
+
+    /// Write `buffered` to the `logToFile` URI and say so with one line; when
+    /// it cannot be written, say that instead and keep the lines in the table.
+    async fn flush_file(&self, buffered: String) -> Option<StoredFile> {
+        let uri = self.log_file.as_deref()?;
+        if buffered.is_empty() {
+            return None;
+        }
+        let written = match crate::storage::current() {
+            None => Err("this process has no internal storage".to_string()),
+            Some(fs) => match fs.object_uri(self.identity.workspace_id, uri) {
+                Err(e) => Err(e),
+                Ok(object) => fs
+                    .store
+                    .put(&object, buffered.clone().into_bytes())
+                    .await
+                    .map_err(|e| e.to_string()),
+            },
+        };
+        let ts = Utc::now();
+        match written {
+            Ok(()) => {
+                self.sink
+                    .write(self.make(LogLevel::Info, ts, &format!("Task logs file: {uri}")))
+                    .await;
+                Some(StoredFile {
+                    uri: uri.to_string(),
+                    size: buffered.len() as u64,
+                })
+            }
+            Err(why) => {
+                let note = format!("Task logs could not be written to {uri}: {why}; stored here");
+                self.sink.write(self.make(LogLevel::Warn, ts, &note)).await;
+                for line in buffered.lines() {
+                    for piece in pieces(line) {
+                        self.sink.write(self.make(LogLevel::Info, ts, piece)).await;
+                    }
+                }
+                None
+            }
+        }
     }
 
     async fn write_summary(&self, c: &Counters) {
