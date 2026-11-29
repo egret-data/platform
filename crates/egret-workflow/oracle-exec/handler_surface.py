@@ -1058,8 +1058,11 @@ def check_inputs(flows, kinds, golden, baseline):
     # `valids/pause_on_pause`), which are a full flowable now and match the golden.
     # 21 since 9b Task 3 (2026-11-25) banked `valids/retry-with-flowable-errors`
     # (an `AllowFailure` block `retry:` is a golden-matching run now).
-    if len(baseline) != 21:
-        bail(f"baseline.txt holds {len(baseline)} ids, not 21; the split "
+    # 20 since package #13 (2026-11-29) banked `valids/retry-success`
+    # (warningOnRetry: a retried-then-succeeded run ends WARNING now, matching
+    # the golden).
+    if len(baseline) != 20:
+        bail(f"baseline.txt holds {len(baseline)} ids, not 20; the split "
              f"between what egret reproduces and what it does not has moved")
     missing = sorted(e["id"] for e in golden if e["id"] not in flows)
     if missing:
@@ -1709,8 +1712,8 @@ def self_test():
          "not 273",
          lambda: run(golden_=[{"id": e["id"], "verdict": "refused"} if e is first_run
                               else e for e in golden]))
-    case("baseline.txt is no longer 21",
-         "not 21",
+    case("baseline.txt is no longer 20",
+         "not 20",
          lambda: run(baseline_=set(list(baseline)[:-1])))
     # Swapped, not added: the size check comes first and would otherwise be the
     # guard this case actually exercises -- which is how a self-test passes a

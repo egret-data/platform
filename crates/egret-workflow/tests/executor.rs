@@ -890,7 +890,10 @@ fn the_sixteen_banked_entries_are_derived_and_the_four_triggers_reach_none() {
         // `Pause`-body flows are a full flowable now and match the golden; 22 + 279 = 301.
         // 22 -> 21 baselined, 279 -> 280 matching at 9b Task 3 (2026-11-25):
         // `valids/retry-with-flowable-errors` lifts and matches the golden; 21 + 280 = 301.
-        (301, 280, 21),
+        // 21 -> 20 baselined, 280 -> 281 matching at package #13 (2026-11-29):
+        // `valids/retry-success` banks (warningOnRetry; a retried-then-succeeded run
+        // ends WARNING now, matching the golden); 20 + 281 = 301.
+        (301, 281, 20),
         "301 = matching + baselined, the total beside its parts. It read \
          167/127 through W8 Task 2; W8 Task 3 banked eight `Pause` entries, W8 \
          Task 4 banked `valids/waitfor-nested`, W8 Task 5 banked seven \
@@ -3244,7 +3247,9 @@ fn the_terminal_list_covers_every_execution_terminal_the_golden_holds() {
 // 75 -> 72 at 9b Task 3 (2026-11-25): the 3 run terminals of
 // `valids/retry-with-flowable-errors` (`set_kv`, `retry_block`, `run_script`),
 // which matches the golden now and leaves the baseline.
-const TERMINALS_ON_BASELINED_ENTRIES: usize = 72;
+// 72 -> 71 at package #13 (2026-11-29, measured): the 1 run terminal of
+// `valids/retry-success` (its one `failed` run, WARNING), which matches now.
+const TERMINALS_ON_BASELINED_ENTRIES: usize = 71;
 /// 43 from W6 Task 4 to W9a Task 10; **40 since W9a Task 11** -- the three
 /// iterations of `valids/loop-values-from-uri`.
 // 40 -> 39 at WorkingDirectory Task 8: `working-directory-taskrun` has one
@@ -3266,6 +3271,9 @@ const TERMINALS_ON_BASELINED_ENTRIES: usize = 72;
 // Unchanged at 9b Task 3 (2026-11-25): `valids/retry-with-flowable-errors` leaves
 // the baseline but carries NO sub-execution (its child runs in-place under the
 // block), so only the run/execution/history constants below move, not this one.
+// Unchanged at package #13 (2026-11-29): `valids/retry-success` carries no
+// sub-execution either (its `spawned` is empty), so again only the other
+// constants move, not this one.
 const SUB_EXECUTIONS_ON_BASELINED_ENTRIES: usize = 1;
 /// **165 through W8 Task 2, 157 after W8 Task 3, 156 after W8 Task 4, 149 after
 /// W8 Task 5, 147 now** -- the eight `Pause` entries W8 Task 3 banked, the one
@@ -3328,7 +3336,9 @@ const SUB_EXECUTIONS_ON_BASELINED_ENTRIES: usize = 1;
 // `Pause`-body flows, which match the golden now (none has a sub-execution).
 // 22 -> 21 at 9b Task 3 (2026-11-25): the one top-level execution of
 // `valids/retry-with-flowable-errors` (no sub-execution), which matches now.
-const EXECUTIONS_ON_BASELINED_ENTRIES: usize = 21;
+// 21 -> 20 at package #13 (2026-11-29, measured): the one top-level execution of
+// `valids/retry-success` (no sub-execution), which matches now.
+const EXECUTIONS_ON_BASELINED_ENTRIES: usize = 20;
 /// **1703 through W8 Task 2, 1647 after W8 Task 3, 1610 after W8 Task 4, 1528
 /// now** -- 56 run-history tokens on Task 3's eight, 37 on
 /// `valids/waitfor-nested` (whose seven runs include three loops reading
@@ -3391,7 +3401,11 @@ const EXECUTIONS_ON_BASELINED_ENTRIES: usize = 21;
 // 328 -> 312 at 9b Task 3 (2026-11-25): the 16 run-history tokens of
 // `valids/retry-with-flowable-errors` (`set_kv` 4, `retry_block` 3, `run_script`
 // 9: the two attempts with a RETRYING between them), which matches now.
-const HISTORY_TOKENS_ON_BASELINED_ENTRIES: usize = 312;
+// 312 -> 293 at package #13 (2026-11-29, measured): the 19 run-history tokens of
+// `valids/retry-success`'s one `failed` run (three failed attempts, each
+// `CREATED SUBMITTED RUNNING FAILED RETRYING`, then `CREATED SUBMITTED RUNNING
+// WARNING`), which matches now.
+const HISTORY_TOKENS_ON_BASELINED_ENTRIES: usize = 293;
 /// **665 through W8 Task 2, 617 after W8 Task 3, 562 after W8 Task 4, 526 after
 /// W8 Task 5, 522 now** -- 48 execution-history tokens on Task 3's eight, i.e.
 /// six apiece (every one of them reads `CREATED RUNNING PAUSED RESTARTED
@@ -3455,7 +3469,10 @@ const HISTORY_TOKENS_ON_BASELINED_ENTRIES: usize = 312;
 // 107 -> 102 at 9b Task 3 (2026-11-25): the 5 execution-history tokens of
 // `valids/retry-with-flowable-errors` (`CREATED RUNNING RETRYING RUNNING
 // SUCCESS`), which matches now.
-const EXECUTION_HISTORY_TOKENS_ON_BASELINED_ENTRIES: usize = 102;
+// 102 -> 90 at package #13 (2026-11-29, measured): the 12 execution-history
+// tokens of `valids/retry-success` (`CREATED RUNNING FAILED RETRYING` three
+// times, then `RUNNING WARNING`), which matches now.
+const EXECUTION_HISTORY_TOKENS_ON_BASELINED_ENTRIES: usize = 90;
 
 /// **What the order restriction actually removes, driven through the real
 /// driver — and egret still never says `after`.**
@@ -4872,7 +4889,10 @@ async fn every_mismatching_entry_is_attributed_to_the_field_it_differs_on() {
 // `valids/subflow-secret-output-child` banked -- both differed on `execution` alone (the flow's
 // `outputs:` now evaluated at the terminal append `FAILED`, spec D6; the child's SECRET output
 // fails on this harness's missing master key, as on Kestra's, spec D9).
-const MISMATCH_ON_EXECUTION: usize = 13;
+// 13 -> 12 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- a
+// retried-then-succeeded run ends WARNING now (warningOnRetry), so it matches the golden on
+// `execution` and leaves the population.
+const MISMATCH_ON_EXECUTION: usize = 12;
 /// **112 through W8 Task 2, 104 after W8 Task 3, 103 after W8 Task 4, 96 after
 /// W8 Task 5, 94 now** -- the same eight, then `valids/waitfor-nested`, then
 /// the seven `allow*` entries, then W8 Task 6's two. The last pair differ on
@@ -4921,7 +4941,9 @@ const MISMATCH_ON_EXECUTION: usize = 13;
 // alone (`end` FAILED on `{{execution.outputs.final}}`), spec D6.
 // 17 -> 16 at package #6 Task B3 (2026-10-29, measured): `valids/subflow-secret-output-parent` banked -- it differed on
 // `runs` alone (its `subflow` run's attempt), spec D6.
-const MISMATCH_ON_RUNS: usize = 16;
+// 16 -> 15 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- its WARNING
+// terminal (warningOnRetry) matches the golden on `runs` too, so it leaves the population.
+const MISMATCH_ON_RUNS: usize = 15;
 /// **72 through W8 Task 2, 67 after W8 Task 3, 64 now**: five of Task 3's eight
 /// carry an ordered pair, and W8 Task 4 closed THREE on one entry --
 /// `valids/waitfor-nested`'s `loop_1_return`/`loop_2`,
@@ -5066,7 +5088,10 @@ const MISMATCH_ON_SPAWNED: usize = 1;
 // one `refused` entry in this total; it is a golden-matching run now, so it leaves
 // the population entirely (it was never a traced mismatch, so only the `refused`
 // contribution to the total goes, 1 -> 0).
-const MISMATCHING_RUNS_ENTRIES: usize = 20;
+// 20 -> 19 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- it differed on
+// `execution` and `runs`, and its warningOnRetry WARNING terminal now matches the golden, so the
+// one entry leaves the mismatching population.
+const MISMATCHING_RUNS_ENTRIES: usize = 19;
 /// **84 through W5; 63 after W6 Task 3, and 59 since W6 Task 4 corrected the
 /// classifier.**
 ///
@@ -8096,10 +8121,10 @@ fn the_residual_baseline_is_attributed_to_a_construct_or_named() {
             "a sibling still in flight when its `Parallel` failed; the kill path \
              W4 Task 3 wired reaches only a task's own expired `timeout:`",
         ),
-        (
-            "valids/retry-success",
-            "WARNING, which RunState cannot hold",
-        ),
+        // (`valids/retry-success` was here: a retried-then-succeeded run ends
+        // WARNING, which `RunState` could not hold. It banked at package #13,
+        // 2026-11-29 (warningOnRetry): `RunState` carries `Warning` now and egret
+        // ends the run WARNING as Kestra does, so it matches the golden.)
         // (`valids/subflow-secret-output-child` was here: a SECRET output on a
         // harness with no encryption key. It banked at package #6 Task B1,
         // 2026-10-29: egret evaluates it now and, with no master key either,
@@ -8537,7 +8562,10 @@ fn the_baselined_timeout_declarations_are_derived_and_none_can_move_the_ratchet(
         // (1, 21, 22) -> (1, 20, 21) at 9b Task 3 (2026-11-25):
         // `valids/retry-with-flowable-errors` matches and leaves the baseline; it
         // declares no `timeout:`, so only `without` and the denominator move.
-        (1, 20, 21),
+        // (1, 20, 21) -> (1, 19, 20) at package #13 (2026-11-29, measured):
+        // `valids/retry-success` matches and leaves the baseline; it declares no
+        // `timeout:`, so again only `without` and the denominator move.
+        (1, 19, 20),
         "the baselined population that declares a `timeout:`, and the rest \
          ((2, 106, 108) until no-silent-stall Task 1 banked \
          `invalids/invalid-task`, which declares none). It \
@@ -8750,7 +8778,9 @@ fn the_retry_declarations_are_derived_and_the_waker_reaches_none_of_them() {
         // inherited by each iteration, spec D7).
         // 7 -> 6, 19 -> 20 at 9b Task 3 (2026-11-25): `valids/retry-with-flowable-errors`
         // banked (its block `retry:` is inherited by the failing child, D1).
-        (6, 20, 26),
+        // 6 -> 5, 20 -> 21 at package #13 (2026-11-29, measured): `valids/retry-success`
+        // banked (warningOnRetry: a retried-then-succeeded run ends WARNING now).
+        (5, 21, 26),
         "the split the coverage question turns on: a `retry:` on a MATCHING \
          entry is one the ratchet would report a change to, and a `retry:` on \
          a baselined entry is one it would not. matching: {matching:?}"
@@ -8762,10 +8792,11 @@ fn the_retry_declarations_are_derived_and_the_waker_reaches_none_of_them() {
             "valids/retry-failed-flow-duration",
             "valids/retry-failed-task-duration",
             "valids/retry-subflow",
-            "valids/retry-success",
             "valids/subflow-parent-retry",
         ],
-        "the SIX, by name (this word read SEVEN until 9b Task 3 banked \
+        "the FIVE, by name (this word read SIX until package #13 banked \
+         `valids/retry-success`, 2026-11-29 (warningOnRetry); SIX above seven names \
+         until 9b Task 3 banked \
          `valids/retry-with-flowable-errors`, 2026-11-25; SEVEN above EIGHT names until \
          package #6 Task A6 banked `valids/retry-flowable-parallel`, 2026-10-29; \
          EIGHT until the AllowFailure flowable banked\n         `valids/allow-failure-with-retry`). W4's spec said twelve, W4 Task 1 derived fourteen, \
@@ -8798,7 +8829,9 @@ fn the_retry_declarations_are_derived_and_the_waker_reaches_none_of_them() {
         // `valids/retry-flowable-parallel` (a `RETRY_FAILED_TASK` one) banked.
         // (0, 7, 7) -> (0, 6, 6) at 9b Task 3 (2026-11-25):
         // `valids/retry-with-flowable-errors` (a `RETRY_FAILED_TASK` one) banked.
-        (0, 6, 6),
+        // (0, 6, 6) -> (0, 5, 5) at package #13 (2026-11-29, measured):
+        // `valids/retry-success` (a `RETRY_FAILED_TASK` one) banked.
+        (0, 5, 5),
         "**every remaining baselined `retry:` is a `RETRY_FAILED_TASK` one**, \
          because W6 Task 4 banked all four `CREATE_NEW_EXECUTION` entries. The \
          assertion under this used to name them; the successor is the matching \
@@ -8834,7 +8867,9 @@ fn the_retry_declarations_are_derived_and_the_waker_reaches_none_of_them() {
         // `RETRY_FAILED_TASK` one.
         // (15, 4, 19) -> (16, 4, 20) at 9b Task 3 (2026-11-25):
         // `valids/retry-with-flowable-errors` banked, a `RETRY_FAILED_TASK` one.
-        (16, 4, 20),
+        // (16, 4, 20) -> (17, 4, 21) at package #13 (2026-11-29, measured):
+        // `valids/retry-success` banked, a `RETRY_FAILED_TASK` one.
+        (17, 4, 21),
         "the matching half, split the same way. It was (11, 0, 11): every \
          matching entry declared the behaviour that writes a `not_before`, and \
          W6 Task 4 moved the four `CREATE_NEW_EXECUTION` entries across, which \

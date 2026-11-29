@@ -320,18 +320,18 @@ Two rules, and they are deliberately different:
   file, with the entry named and the reason given; a ceiling that is too
   high costs nothing at all, which is why it would not be a ceiling.
 
-    279  reproduced today, and by nothing the driver removes
+    280  reproduced today, and by nothing the driver removes
       1  reproduced today ONLY because the feed supplies a terminal
          for a task type W3b has no handler for
-     14  not reproduced today, and nothing found here blocks it
+     13  not reproduced today, and nothing found here blocks it
       7  not reproduced today, and blocked -- by cause below
   -----
     301  TOTAL, the comparable entries
 
-  CEILING, feed removed  = 279 + 14 = **293**
-  CEILING, feed retained = 279 + 1 + 14 = 294
+  CEILING, feed removed  = 280 + 13 = **293**
+  CEILING, feed retained = 280 + 1 + 13 = 294
 
-  Today the ratchet matches 280. The two ceilings are the same
+  Today the ratchet matches 281. The two ceilings are the same
   quantity under the two answers Task 5 may give to `does the driver
   still feed a terminal for a task type it has no handler for?`. They are
   NOT the same set with a different name, and the composition is printed
@@ -345,7 +345,7 @@ Two rules, and they are deliberately different:
   The 1 at risk, with the type whose terminal is fed:
     valids/retry-with-flowable-errors                    Set
 
-  The 14 nothing here blocks:
+  The 13 nothing here blocks:
     valids/dag
     valids/full
     valids/if
@@ -355,7 +355,6 @@ Two rules, and they are deliberately different:
     valids/retry-failed-flow-duration
     valids/retry-failed-task-duration
     valids/retry-subflow
-    valids/retry-success
     valids/sla-parent-flow
     valids/subflow-parent-retry
     valids/working-directory-invalid-runif
@@ -423,12 +422,12 @@ Two rules, and they are deliberately different:
         here: BANKABLE
     valids/retry-success
         W3a : WARNING, which RunState cannot hold
-        here: BANKABLE
+        here: reproduced today
     valids/subflow-secret-output-child
         W3a : a SECRET output; no encryption key
         here: reproduced today
 
-  6 of the thirteen are bankable by this file's rules and carry a W3a
+  5 of the thirteen are bankable by this file's rules and carry a W3a
   cause this file cannot re-derive. They are the shortfall between the
   ceiling and what W3b should EXPECT:
 
@@ -437,9 +436,8 @@ Two rules, and they are deliberately different:
     valids/if                                three `order` pairs, same cause
     valids/parallel-disabled-tasks           one `order` pair, same cause
     valids/retry-failed-flow-duration        maxDuration with no elapsed time
-    valids/retry-success                     WARNING, which RunState cannot hold
 
-    working expectation = 293 - 6 = 287
+    working expectation = 293 - 5 = 288
 
   Two of them deserve a sentence each:
 
