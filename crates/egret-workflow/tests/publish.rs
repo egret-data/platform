@@ -1180,7 +1180,7 @@ async fn a_task_java_key_on_a_core_task_publishes_with_the_warning() {
     let Some(db) = db().await else { return };
     let (ws, user) = common::seed_workspace(&db).await;
     let repo = egret_workflow::FlowRepo::new(db.clone());
-    let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n    taskCache:\n      enabled: true\n";
+    let source = "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n    version: '1'\n";
     let f = common::draft(&repo, ws, user, source).await;
 
     let v = egret_workflow::publish(&repo, &common::workflow_refs(), ws, user, f.id, "")
@@ -1190,8 +1190,8 @@ async fn a_task_java_key_on_a_core_task_publishes_with_the_warning() {
         v.snapshot["warnings"],
         serde_json::json!([{
             "code": "not_honoured",
-            "message": "task 't': property 'taskCache' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it",
-            "path": "tasks.t.taskCache",
+            "message": "task 't': property 'version' is accepted by Kestra on io.kestra.plugin.core.log.Log but egret does not act on it yet; roadmap package #13 lifts it",
+            "path": "tasks.t.version",
         }]),
     );
 }
