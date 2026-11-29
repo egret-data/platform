@@ -1639,12 +1639,14 @@ async fn run_one(
     let asked = cancel::Asked::default();
     // `taskCache`: a valid entry means the block never runs. A run whose budget
     // is already refused is failed as before, so no lookup for it.
-    let (cached, _cache_key_for_store) = match &cache_plan {
+    let (cached, cache_key) = match &cache_plan {
         Some(plan) if !matches!(budget, Budget::Refused(_)) => {
             super::task_cache::lookup(&input, &plan.cache, &plan.flow_base).await
         }
         _ => (None, None),
     };
+    // A hit has nothing to store; a miss stores the outputs once the run succeeds.
+    let store_key = if cached.is_some() { None } else { cache_key };
     let handler = async {
         if let Some(outputs) = cached {
             input
@@ -1765,6 +1767,35 @@ async fn run_one(
     }) = &outcome
     {
         input.log.failure(message).await;
+    }
+    // `taskCache`: only a SUCCESS outcome is cached, and a store that fails never
+    // fails the task.
+    if let (Some(key), Some(plan), Ok(o)) = (&store_key, &cache_plan, &outcome) {
+        if o.state == RunState::Success {
+            if let Some(fs) = crate::storage::current() {
+                let outputs = o.outputs.clone().unwrap_or_else(|| serde_json::json!({}));
+                match super::task_cache::store(
+                    &fs,
+                    c.workspace_id,
+                    &plan.flow_base,
+                    key,
+                    &outputs,
+                    Utc::now(),
+                )
+                .await
+                {
+                    Ok(_) => {
+                        input
+                            .log
+                            .info(&format!("Uploading a cache entry for '{}'", input.task_id))
+                            .await
+                    }
+                    Err(why) => {
+                        tracing::error!(task_id = %input.task_id, "taskCache store failed: {why}")
+                    }
+                }
+            }
+        }
     }
     let log_file = input.log.finish().await;
     let mut outcome = outcome?;
