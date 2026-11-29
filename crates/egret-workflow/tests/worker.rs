@@ -14404,3 +14404,111 @@ async fn a_secret_heavy_loop_is_held_to_the_total_cap_in_clear(pool: sqlx::PgPoo
         "the total counts the SECRET values in clear: {bytes}"
     );
 }
+
+/// A registry whose output changes on every run: `n` is a counter. A cached
+/// task that really skipped its block cannot show a fresh value.
+struct Counting {
+    sink: std::sync::Arc<Lines>,
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Registry for Counting {
+    async fn run(&self, _task: &TaskInput) -> egret_core::Result<Outcome> {
+        let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Ok(Outcome::succeeded_with(serde_json::json!({ "n": n })))
+    }
+    async fn cancel(&self, _task: &TaskInput) -> egret_core::Result<()> {
+        Ok(())
+    }
+    fn log_sink(&self) -> (std::sync::Arc<dyn LogSink>, LogLimits) {
+        (self.sink.clone(), LogLimits::default())
+    }
+}
+
+/// Seed the cache entry the task would have stored: the store half is a later
+/// task's, so this test plants the entry the lookup must find.
+async fn plant_cache_entry(ws: Uuid, message: &str, outputs: serde_json::Value) {
+    let fs = egret_workflow::storage::current().expect("installed");
+    let hashed = serde_json::json!({
+        "id": "t",
+        "type": "io.kestra.plugin.core.log.Log",
+        "spec": { "message": message },
+    });
+    let key = egret_workflow::worker::task_cache::cache_key(&hashed, None);
+    egret_workflow::worker::task_cache::store(
+        &fs,
+        ws,
+        "cache/t/cached",
+        &key,
+        &outputs,
+        chrono::Utc::now(),
+    )
+    .await
+    .expect("plant the entry");
+}
+
+fn cached_flow(message: &str) -> String {
+    format!(
+        "id: cached\nnamespace: t\ntasks:\n  - id: t\n    \
+         type: io.kestra.plugin.core.log.Log\n    message: {message}\n    \
+         taskCache:\n      enabled: true\n"
+    )
+}
+
+/// Package #13b, after Kestra's `TaskCacheTest`: a `taskCache: {enabled: true}`
+/// task with a valid entry does not run its block, re-emits the entry's
+/// outputs with SUCCESS, and says so. Its pair: the same flow with a different
+/// rendered property finds no entry and runs.
+#[sqlx::test(migrations = "../../migrations")]
+async fn task_cache_hit_reuses_outputs(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    egret_workflow::storage::install_mem_for_tests();
+    let (_db, ws) = seed(&pool).await;
+    let reg = Counting {
+        sink: std::sync::Arc::new(Lines::default()),
+        runs: std::sync::atomic::AtomicUsize::new(0),
+    };
+    plant_cache_entry(ws, "hi", serde_json::json!({ "n": 99 })).await;
+
+    let hit = start_execution(&pool, ws, None, &cached_flow("hi"), serde_json::json!({}))
+        .await
+        .expect("start execution");
+    drain_with(&pool, &reg).await;
+    assert_eq!(
+        run_outputs(&pool, hit, "t").await,
+        Some(serde_json::json!({ "n": 99 })),
+        "the cached outputs, not a fresh run's"
+    );
+    assert_eq!(run_state(&pool, hit, "t").await.as_deref(), Some("SUCCESS"));
+    assert_eq!(
+        reg.runs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the block never ran"
+    );
+    assert!(reg
+        .sink
+        .of(hit)
+        .iter()
+        .any(|(_, m)| m.contains("existing cache entry")));
+
+    let miss = start_execution(
+        &pool,
+        ws,
+        None,
+        &cached_flow("other"),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start execution");
+    drain_with(&pool, &reg).await;
+    assert_eq!(
+        run_outputs(&pool, miss, "t").await,
+        Some(serde_json::json!({ "n": 1 }))
+    );
+    assert!(!reg
+        .sink
+        .of(miss)
+        .iter()
+        .any(|(_, m)| m.contains("existing cache entry")));
+}

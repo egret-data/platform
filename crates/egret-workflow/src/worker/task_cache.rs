@@ -136,6 +136,65 @@ pub async fn load(
     CacheOutcome::Hit(payload.outputs)
 }
 
+/// The pre-run lookup for a leaf with `taskCache`: `(hit outputs, key to store
+/// under after a successful run)`. Never fails the task -- no cache, an
+/// unrenderable spec, no storage, or a store error all mean "run normally".
+pub async fn lookup(
+    input: &super::TaskInput,
+    cache: &crate::models::Cache,
+    flow_base: &str,
+) -> (Option<serde_json::Value>, Option<String>) {
+    if !cache.enabled {
+        return (None, None);
+    }
+    let rendered = match crate::models::property::render_value(
+        &input.spec,
+        "taskCache",
+        &input.render,
+    ) {
+        // The cache's own settings (`ttl`) are not part of what the task
+        // computes, so changing them must not discard an entry.
+        Ok(mut v) => {
+            if let Some(map) = v.as_object_mut() {
+                map.remove("taskCache");
+            }
+            v
+        }
+        Err(why) => {
+            tracing::warn!(task_id = %input.task_id, "taskCache: not rendered, running uncached: {why}");
+            return (None, None);
+        }
+    };
+    // The task's id and type are part of what is hashed (Kestra hashes the whole
+    // task), so two tasks of one flow with equal properties do not share an entry.
+    let hashed = serde_json::json!({
+        "id": input.task_id,
+        "type": input.type_id,
+        "spec": rendered,
+    });
+    let key = cache_key(&hashed, input.value.as_deref());
+    let Some(fs) = crate::storage::current() else {
+        return (None, None);
+    };
+    match load(
+        &fs,
+        input.workspace_id,
+        flow_base,
+        &key,
+        cache.ttl,
+        Utc::now(),
+    )
+    .await
+    {
+        CacheOutcome::Hit(outputs) => (Some(outputs), Some(key)),
+        CacheOutcome::Miss | CacheOutcome::Expired => (None, Some(key)),
+        CacheOutcome::Error(why) => {
+            tracing::error!(task_id = %input.task_id, "taskCache lookup failed, running uncached: {why}");
+            (None, None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

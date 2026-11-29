@@ -267,7 +267,7 @@ impl Claimed {
             crate::logs::LogLimits,
         ),
         script_default: std::time::Duration,
-    ) -> Result<(TaskInput, Budget)> {
+    ) -> Result<(TaskInput, Budget, Option<CachePlan>)> {
         let redactions = render.redactions().to_vec();
         let flow = crate::spec::parse(&self.source)
             .map_err(|e| worker_err(WorkerError::Unplannable(self.execution_id, e.message)))?;
@@ -277,7 +277,7 @@ impl Claimed {
         // outcome commits in `run_one`'s transaction. The `spec` handed on is
         // `null` because there is none, and nothing reads it: a
         // `Budget::Refused` never reaches a handler.
-        let (spec, budget, log_level, log_to_file) = match leaf(&flow, &self.task_id) {
+        let (spec, budget, log_level, log_to_file, cache_plan) = match leaf(&flow, &self.task_id) {
             Some(leaf) => (
                 leaf.spec.clone(),
                 timeout::defaulted(
@@ -287,6 +287,12 @@ impl Claimed {
                 ),
                 leaf.log_level,
                 leaf.log_to_file,
+                // `taskCache`: the entry is shared across executions of the
+                // flow, so its path is the flow's, not the execution's.
+                leaf.task_cache.map(|cache| CachePlan {
+                    cache,
+                    flow_base: format!("cache/{}/{}", flow.namespace, flow.id),
+                }),
             ),
             None => {
                 let refusal = WorkerError::NotALeaf(self.execution_id, self.task_id.clone());
@@ -301,6 +307,7 @@ impl Claimed {
                     Budget::Refused(not_a_leaf_line(&self.task_id, &self.type_id)),
                     None,
                     false,
+                    None,
                 )
             }
         };
@@ -367,8 +374,15 @@ impl Claimed {
                 .masked(&redactions),
             },
             budget,
+            cache_plan,
         ))
     }
+}
+
+/// A leaf's `taskCache`, and the flow-scoped path its entries live under.
+struct CachePlan {
+    cache: crate::models::Cache,
+    flow_base: String,
 }
 
 /// The two halves of a leaf task this worker needs: what the handler runs on,
@@ -386,6 +400,8 @@ struct Leaf<'a> {
     log_level: Option<crate::logs::LogLevel>,
     /// `models::Task::log_to_file`.
     log_to_file: bool,
+    /// `models::Task::task_cache`.
+    task_cache: Option<crate::models::Cache>,
 }
 
 /// One task's own properties **and its `timeout:`**, by id, from anywhere in
@@ -475,6 +491,7 @@ fn leaf<'a>(flow: &'a crate::models::Flow, task_id: &str) -> Option<Leaf<'a>> {
             timeout: task.timeout.as_ref(),
             log_level: task.log_level,
             log_to_file: task.log_to_file,
+            task_cache: task.task_cache.clone(),
         }),
         _ => None,
     }
@@ -1606,7 +1623,8 @@ async fn run_one(
     if c.kill_only {
         return finish_claimed_kill(pool, c, reg, timing).await;
     }
-    let (input, budget) = input_for(pool, c, reg, timing.container_default_timeout).await?;
+    let (input, budget, cache_plan) =
+        input_for(pool, c, reg, timing.container_default_timeout).await?;
     // A child's copy-out is the object named by its run, so an object left by
     // an earlier attempt would make a failed copy look like a success. It is
     // removed before the handler runs (spec §5.2).
@@ -1619,7 +1637,25 @@ async fn run_one(
     // kill found afterwards asks again only if that cancel did not return
     // (`cancel::Asked`, final review T4).
     let asked = cancel::Asked::default();
+    // `taskCache`: a valid entry means the block never runs. A run whose budget
+    // is already refused is failed as before, so no lookup for it.
+    let (cached, _cache_key_for_store) = match &cache_plan {
+        Some(plan) if !matches!(budget, Budget::Refused(_)) => {
+            super::task_cache::lookup(&input, &plan.cache, &plan.flow_base).await
+        }
+        _ => (None, None),
+    };
     let handler = async {
+        if let Some(outputs) = cached {
+            input
+                .log
+                .info(&format!(
+                    "Skipping task execution for '{}': existing cache entry",
+                    input.task_id
+                ))
+                .await;
+            return Ok(Outcome::succeeded_with(outputs));
+        }
         match budget {
             Budget::Refused(message) => Ok(Outcome::failed_with(message)),
             // `cancel::guarded` rather than `timeout::guard` directly: the
@@ -1946,7 +1982,7 @@ async fn finish_claimed_kill(
         _ => input_for(pool, c, reg, timing.container_default_timeout).await,
     };
     match built {
-        Ok((input, _budget)) => {
+        Ok((input, _budget, _plan)) => {
             input.log.finish().await;
             finish_kill(pool, c, c.claimed_at, reg, &input).await
         }
@@ -2822,7 +2858,7 @@ async fn input_for(
     c: &Claimed,
     reg: &dyn Registry,
     script_default: std::time::Duration,
-) -> Result<(TaskInput, Budget)> {
+) -> Result<(TaskInput, Budget, Option<CachePlan>)> {
     let render = render_context(pool, c).await?;
     c.input(render, reg.log_sink(), script_default)
 }
@@ -7625,7 +7661,7 @@ mod tests {
         // The release follows the commit, not the kill: a released kill is
         // released once, and a kill whose commit is LeaseLost releases nothing.
         assert_eq!(reg.releases(), vec![(c.id, c.attempt as usize)]);
-        let (input, _) = input_for(&pool, &c, &reg, super::super::DEFAULT_CONTAINER_TIMEOUT)
+        let (input, _, _) = input_for(&pool, &c, &reg, super::super::DEFAULT_CONTAINER_TIMEOUT)
             .await
             .expect("the task's input");
         assert_eq!(
