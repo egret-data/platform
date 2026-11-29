@@ -135,11 +135,21 @@ any parse error logs and runs normally — never fails the task.
 
 ### 3.4 Store (after run)
 
-When `enabled && key present && final_state ∈ {SUCCESS, WARNING}` — evaluated **after** the
-`warningOnRetry` / `allowFailure` / `allowWarning` state mapping from #13 and before the
-outcome is emitted — serialize `{ cached_at: now, outputs }` and `store.put(uri)`, logging
-INFO `Uploading a cache entry for '{id}'`. Any store error logs and is swallowed (the task's
-own result stands). FAILED / other terminal states are never cached.
+When `enabled && key present && the worker task outcome is SUCCESS` — evaluated at the
+post-run wiring point in `run_one`, before the outcome is emitted — serialize
+`{ cached_at: now, outputs }` and `store.put(uri)`, logging INFO `Uploading a cache entry
+for '{id}'`. Any store error logs and is swallowed (the task's own result stands).
+FAILED / other states are never cached.
+
+**Architectural note (refines the naive Kestra mapping):** Kestra computes
+`warningOnRetry`/`allowFailure`/`allowWarning` in the same worker method as the cache, so it
+caches on the softened final `{SUCCESS, WARNING}`. In egret the cache is worker-side
+(`claim.rs::run_one`) while that state softening is **executor-side**
+(`executor/allow_failure.rs`, #13). So egret gates the store on the **worker outcome being
+SUCCESS**. This still captures `warningOnRetry` retried-then-succeeded (the successful
+attempt's worker outcome is SUCCESS — retries are separate claims in egret), and it
+intentionally does **not** cache an `allowFailure`-softened failure (whose worker outcome is
+FAILED) — arguably more correct, and a documented divergence.
 
 ### 3.5 Reconcile
 
@@ -160,8 +170,11 @@ behaviour tasks (1-3) do not touch `keys.rs` / `measure.rs` / `property-treatmen
 - **D3** Cache key is the SHA-256 of the **rendered** task wire form plus the iteration
   value; hashing the unrendered spec is rejected (it would return stale outputs when only
   the inputs changed).
-- **D4** The store decision tests the **final** state (after #13's state mapping), matching
-  Kestra, so an `allowWarning`-softened SUCCESS and a `warningOnRetry` WARNING both cache.
+- **D4** The store decision tests the **worker task outcome being SUCCESS** (§3.4). This
+  differs from Kestra's "final softened `{SUCCESS, WARNING}`" because egret softens state
+  executor-side while the cache is worker-side; it still caches `warningOnRetry`
+  retried-then-succeeded and intentionally skips `allowFailure`-softened failures. Documented
+  divergence.
 - **D5** Cache URI is egret-native (`cache/{flow}/{key}[/{iter}]/outputs.json`), not a
   byte-mirror of Kestra's `/{ns}/{flow}/{cache-id}/cache/.../cache.zip`.
 - **D6** Migration-free expected (cache lives in execution storage; no new table or column).
@@ -204,6 +217,9 @@ behaviour tasks (1-3) do not touch `keys.rs` / `measure.rs` / `property-treatmen
 - TTL is tracked by an embedded `cached_at` timestamp, not the stored file's modification
   time.
 - The cache URI is egret-native, not Kestra's `/{ns}/{flow}/{cache-id}/cache/...` path.
+- The store gate is the worker SUCCESS outcome, not the executor-softened final state (§3.4):
+  egret does not cache an `allowFailure`-softened failure, whereas Kestra does.
 
-All three are internal to egret's cache; the observable behaviour (skip-on-hit, store-on-
-success, TTL re-execution, per-iteration keying) matches Kestra.
+The first three are internal to egret's cache; the observable behaviour (skip-on-hit,
+store-on-success, TTL re-execution, per-iteration keying) matches Kestra. The fourth is a
+deliberate behavioural divergence on the `allowFailure` edge, documented for users.
