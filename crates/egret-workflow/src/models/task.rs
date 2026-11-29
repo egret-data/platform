@@ -82,7 +82,19 @@ pub struct Task {
     /// the log table (`RunLog::with_log_file`). **Read, not taken out of
     /// `rest`**, as `log_level` is.
     pub log_to_file: bool,
+    /// `Task.java` -- `private Cache taskCache;` (package #13b). `None` when
+    /// absent. **Read, not taken out of `rest`**, as `log_level` is.
+    pub task_cache: Option<Cache>,
     pub kind: TaskKind,
+}
+
+/// `Cache.java` -- `taskCache: { enabled, ttl }`, a base task key (package #13b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cache {
+    /// `@NotNull Boolean enabled`.
+    pub enabled: bool,
+    /// `Duration ttl` (optional; plain, non-dynamic in Kestra).
+    pub ttl: Option<std::time::Duration>,
 }
 
 /// Control flow the executor must see into, versus the opaque leaf it must
@@ -1049,6 +1061,43 @@ impl<'de> Deserialize<'de> for Task {
             }
         };
 
+        let task_cache: Option<Cache> = match map.get("taskCache") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Object(c)) => {
+                let enabled = match c.get("enabled") {
+                    Some(serde_json::Value::Bool(b)) => *b,
+                    Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("true") => true,
+                    Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("false") => false,
+                    _ => {
+                        return Err(D::Error::custom(format!(
+                            "task '{id}': `taskCache.enabled` must be a boolean"
+                        )))
+                    }
+                };
+                let ttl = match c.get("ttl") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(s)) => {
+                        Some(crate::executor::parse_duration(s).ok_or_else(|| {
+                            D::Error::custom(format!(
+                                "task '{id}': `taskCache.ttl` must be an ISO-8601 duration"
+                            ))
+                        })?)
+                    }
+                    Some(_) => {
+                        return Err(D::Error::custom(format!(
+                            "task '{id}': `taskCache.ttl` must be an ISO-8601 duration"
+                        )))
+                    }
+                };
+                Some(Cache { enabled, ttl })
+            }
+            Some(_) => {
+                return Err(D::Error::custom(format!(
+                    "task '{id}': `taskCache` must be a mapping"
+                )))
+            }
+        };
+
         // `serde_json::from_value` cannot say WHICH key it choked on, so a
         // flowable's `finally:` that is not a list of mappings would surface
         // as a bare "expected a sequence". Name the key (never the value).
@@ -1080,6 +1129,7 @@ impl<'de> Deserialize<'de> for Task {
             allow_warning,
             log_level,
             log_to_file,
+            task_cache,
             kind,
         })
     }
@@ -1272,7 +1322,40 @@ fn kind_for(r#type: &str, rest: serde_json::Value) -> Result<TaskKind, serde_jso
 
 #[cfg(test)]
 mod tests {
-    use super::{Retry, RetryBehavior, Task, TaskKind};
+    use super::{Cache, Retry, RetryBehavior, Task, TaskKind};
+
+    #[test]
+    fn task_cache_parses() {
+        let t: Task = serde_json::from_value(serde_json::json!({
+            "id": "t", "type": "io.kestra.plugin.core.log.Log",
+            "taskCache": { "enabled": true, "ttl": "PT1H" }
+        }))
+        .unwrap();
+        assert!(t.task_cache.as_ref().unwrap().enabled);
+        assert_eq!(
+            t.task_cache.as_ref().unwrap().ttl,
+            Some(std::time::Duration::from_secs(3600))
+        );
+
+        let no_ttl: Task = serde_json::from_value(serde_json::json!({
+            "id": "t", "type": "io.kestra.plugin.core.log.Log",
+            "taskCache": { "enabled": true }
+        }))
+        .unwrap();
+        assert_eq!(
+            no_ttl.task_cache,
+            Some(Cache {
+                enabled: true,
+                ttl: None
+            })
+        );
+
+        let none: Task = serde_json::from_value(serde_json::json!({
+            "id": "t", "type": "io.kestra.plugin.core.log.Log"
+        }))
+        .unwrap();
+        assert!(none.task_cache.is_none());
+    }
 
     #[test]
     fn every_flowable_reads_finally_and_lists_it_last_among_its_children() {

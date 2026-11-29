@@ -107,6 +107,7 @@ mod spawn;
 pub(crate) mod sql_principal;
 mod stamps;
 mod subflow;
+pub mod task_cache;
 mod timeout;
 pub(crate) mod txn;
 pub(crate) mod working_dir;
