@@ -61,6 +61,8 @@ import type {
   LabelDto,
   LastExecutionDto,
   LogPageDto,
+  MetricAggregationsDto,
+  MetricPageDto,
   NamespaceDependenciesDto,
   NsFileRevisionDto,
   NsFileStatsDto,
@@ -79,6 +81,8 @@ import type {
   ValidateFlowRequest,
   ValidateInputsDto,
   ValidationReportDto,
+  WorkflowAggregateFlowMetricParams,
+  WorkflowAggregateTaskMetricParams,
   WorkflowChangeStatusExecutionsByQueryParams,
   WorkflowCreateNamespaceDirectoryParams,
   WorkflowDeleteExecutionLogsParams,
@@ -101,6 +105,7 @@ import type {
   WorkflowKillExecutionParams,
   WorkflowKillExecutionsByQueryParams,
   WorkflowLabelsExecutionsByQueryParams,
+  WorkflowListExecutionMetricsParams,
   WorkflowListExecutionsParams,
   WorkflowListFlowsParams,
   WorkflowListNamespaceDirectoryParams,
@@ -9062,6 +9067,929 @@ export function useWorkflowGetFlowVersion<TData = Awaited<ReturnType<typeof work
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getWorkflowGetFlowVersionQueryOptions(workspace,id,version,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowAggregateFlowMetricResponse200 = {
+  data: MetricAggregationsDto
+  status: 200
+}
+
+export type workflowAggregateFlowMetricResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowAggregateFlowMetricResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowAggregateFlowMetricResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowAggregateFlowMetricResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowAggregateFlowMetricResponseSuccess = (workflowAggregateFlowMetricResponse200) & {
+  headers: Headers;
+};
+export type workflowAggregateFlowMetricResponseError = (workflowAggregateFlowMetricResponse400 | workflowAggregateFlowMetricResponse401 | workflowAggregateFlowMetricResponse403 | workflowAggregateFlowMetricResponse500) & {
+  headers: Headers;
+};
+
+export type workflowAggregateFlowMetricResponse = (workflowAggregateFlowMetricResponseSuccess | workflowAggregateFlowMetricResponseError)
+
+export const getWorkflowAggregateFlowMetricUrl = (workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(metric)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(metric)}`
+}
+
+export const workflowAggregateFlowMetric = async (workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowAggregateFlowMetricResponse> => {
+
+  return customInstance<workflowAggregateFlowMetricResponse>(getWorkflowAggregateFlowMetricUrl(workspace,namespace,flow,metric,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowAggregateFlowMetricQueryKey = (workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(metric)}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getWorkflowAggregateFlowMetricQueryOptions = <TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowAggregateFlowMetricQueryKey(workspace,namespace,flow,metric,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>> = ({ signal }) => workflowAggregateFlowMetric(workspace,namespace,flow,metric,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && namespace !== null && namespace !== undefined && flow !== null && flow !== undefined && metric !== null && metric !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowAggregateFlowMetricQueryResult = NonNullable<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>>
+export type WorkflowAggregateFlowMetricQueryError = ErrorBody
+
+
+export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params: undefined |  WorkflowAggregateFlowMetricParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowAggregateFlowMetric>>,
+          TError,
+          Awaited<ReturnType<typeof workflowAggregateFlowMetric>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowAggregateFlowMetric>>,
+          TError,
+          Awaited<ReturnType<typeof workflowAggregateFlowMetric>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params?: WorkflowAggregateFlowMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowAggregateFlowMetricQueryOptions(workspace,namespace,flow,metric,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowAggregateTaskMetricResponse200 = {
+  data: MetricAggregationsDto
+  status: 200
+}
+
+export type workflowAggregateTaskMetricResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowAggregateTaskMetricResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowAggregateTaskMetricResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowAggregateTaskMetricResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowAggregateTaskMetricResponseSuccess = (workflowAggregateTaskMetricResponse200) & {
+  headers: Headers;
+};
+export type workflowAggregateTaskMetricResponseError = (workflowAggregateTaskMetricResponse400 | workflowAggregateTaskMetricResponse401 | workflowAggregateTaskMetricResponse403 | workflowAggregateTaskMetricResponse500) & {
+  headers: Headers;
+};
+
+export type workflowAggregateTaskMetricResponse = (workflowAggregateTaskMetricResponseSuccess | workflowAggregateTaskMetricResponseError)
+
+export const getWorkflowAggregateTaskMetricUrl = (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}/${encodeURIComponent(metric)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}/${encodeURIComponent(metric)}`
+}
+
+export const workflowAggregateTaskMetric = async (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowAggregateTaskMetricResponse> => {
+
+  return customInstance<workflowAggregateTaskMetricResponse>(getWorkflowAggregateTaskMetricUrl(workspace,namespace,flow,taskId,metric,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowAggregateTaskMetricQueryKey = (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}/${encodeURIComponent(metric)}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getWorkflowAggregateTaskMetricQueryOptions = <TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowAggregateTaskMetricQueryKey(workspace,namespace,flow,taskId,metric,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>> = ({ signal }) => workflowAggregateTaskMetric(workspace,namespace,flow,taskId,metric,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && namespace !== null && namespace !== undefined && flow !== null && flow !== undefined && taskId !== null && taskId !== undefined && metric !== null && metric !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowAggregateTaskMetricQueryResult = NonNullable<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>>
+export type WorkflowAggregateTaskMetricQueryError = ErrorBody
+
+
+export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params: undefined |  WorkflowAggregateTaskMetricParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowAggregateTaskMetric>>,
+          TError,
+          Awaited<ReturnType<typeof workflowAggregateTaskMetric>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowAggregateTaskMetric>>,
+          TError,
+          Awaited<ReturnType<typeof workflowAggregateTaskMetric>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params?: WorkflowAggregateTaskMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowAggregateTaskMetricQueryOptions(workspace,namespace,flow,taskId,metric,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowListExecutionMetricsResponse200 = {
+  data: MetricPageDto
+  status: 200
+}
+
+export type workflowListExecutionMetricsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowListExecutionMetricsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowListExecutionMetricsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowListExecutionMetricsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type workflowListExecutionMetricsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowListExecutionMetricsResponseSuccess = (workflowListExecutionMetricsResponse200) & {
+  headers: Headers;
+};
+export type workflowListExecutionMetricsResponseError = (workflowListExecutionMetricsResponse400 | workflowListExecutionMetricsResponse401 | workflowListExecutionMetricsResponse403 | workflowListExecutionMetricsResponse404 | workflowListExecutionMetricsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowListExecutionMetricsResponse = (workflowListExecutionMetricsResponseSuccess | workflowListExecutionMetricsResponseError)
+
+export const getWorkflowListExecutionMetricsUrl = (workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/executions/${encodeURIComponent(execution)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/executions/${encodeURIComponent(execution)}`
+}
+
+export const workflowListExecutionMetrics = async (workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListExecutionMetricsResponse> => {
+
+  return customInstance<workflowListExecutionMetricsResponse>(getWorkflowListExecutionMetricsUrl(workspace,execution,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowListExecutionMetricsQueryKey = (workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/executions/${encodeURIComponent(execution)}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getWorkflowListExecutionMetricsQueryOptions = <TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowListExecutionMetricsQueryKey(workspace,execution,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowListExecutionMetrics>>> = ({ signal }) => workflowListExecutionMetrics(workspace,execution,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && execution !== null && execution !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowListExecutionMetricsQueryResult = NonNullable<Awaited<ReturnType<typeof workflowListExecutionMetrics>>>
+export type WorkflowListExecutionMetricsQueryError = ErrorBody
+
+
+export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    execution: string,
+    params: undefined |  WorkflowListExecutionMetricsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListExecutionMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListExecutionMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListExecutionMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListExecutionMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    execution: string,
+    params?: WorkflowListExecutionMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowListExecutionMetricsQueryOptions(workspace,execution,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowListFlowMetricNamesResponse200 = {
+  data: string[]
+  status: 200
+}
+
+export type workflowListFlowMetricNamesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowListFlowMetricNamesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowListFlowMetricNamesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowListFlowMetricNamesResponseSuccess = (workflowListFlowMetricNamesResponse200) & {
+  headers: Headers;
+};
+export type workflowListFlowMetricNamesResponseError = (workflowListFlowMetricNamesResponse401 | workflowListFlowMetricNamesResponse403 | workflowListFlowMetricNamesResponse500) & {
+  headers: Headers;
+};
+
+export type workflowListFlowMetricNamesResponse = (workflowListFlowMetricNamesResponseSuccess | workflowListFlowMetricNamesResponseError)
+
+export const getWorkflowListFlowMetricNamesUrl = (workspace: string,
+    namespace: string,
+    flow: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
+}
+
+export const workflowListFlowMetricNames = async (workspace: string,
+    namespace: string,
+    flow: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListFlowMetricNamesResponse> => {
+
+  return customInstance<workflowListFlowMetricNamesResponse>(getWorkflowListFlowMetricNamesUrl(workspace,namespace,flow),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowListFlowMetricNamesQueryKey = (workspace: string,
+    namespace: string,
+    flow: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
+    ] as const;
+    }
+
+
+export const getWorkflowListFlowMetricNamesQueryOptions = <TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowListFlowMetricNamesQueryKey(workspace,namespace,flow);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowListFlowMetricNames>>> = ({ signal }) => workflowListFlowMetricNames(workspace,namespace,flow, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && namespace !== null && namespace !== undefined && flow !== null && flow !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowListFlowMetricNamesQueryResult = NonNullable<Awaited<ReturnType<typeof workflowListFlowMetricNames>>>
+export type WorkflowListFlowMetricNamesQueryError = ErrorBody
+
+
+export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListFlowMetricNames>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListFlowMetricNames>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListFlowMetricNames>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListFlowMetricNames>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowListFlowMetricNamesQueryOptions(workspace,namespace,flow,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowListTaskMetricNamesResponse200 = {
+  data: string[]
+  status: 200
+}
+
+export type workflowListTaskMetricNamesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowListTaskMetricNamesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowListTaskMetricNamesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowListTaskMetricNamesResponseSuccess = (workflowListTaskMetricNamesResponse200) & {
+  headers: Headers;
+};
+export type workflowListTaskMetricNamesResponseError = (workflowListTaskMetricNamesResponse401 | workflowListTaskMetricNamesResponse403 | workflowListTaskMetricNamesResponse500) & {
+  headers: Headers;
+};
+
+export type workflowListTaskMetricNamesResponse = (workflowListTaskMetricNamesResponseSuccess | workflowListTaskMetricNamesResponseError)
+
+export const getWorkflowListTaskMetricNamesUrl = (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}`
+}
+
+export const workflowListTaskMetricNames = async (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListTaskMetricNamesResponse> => {
+
+  return customInstance<workflowListTaskMetricNamesResponse>(getWorkflowListTaskMetricNamesUrl(workspace,namespace,flow,taskId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowListTaskMetricNamesQueryKey = (workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}`
+    ] as const;
+    }
+
+
+export const getWorkflowListTaskMetricNamesQueryOptions = <TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowListTaskMetricNamesQueryKey(workspace,namespace,flow,taskId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowListTaskMetricNames>>> = ({ signal }) => workflowListTaskMetricNames(workspace,namespace,flow,taskId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && namespace !== null && namespace !== undefined && flow !== null && flow !== undefined && taskId !== null && taskId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowListTaskMetricNamesQueryResult = NonNullable<Awaited<ReturnType<typeof workflowListTaskMetricNames>>>
+export type WorkflowListTaskMetricNamesQueryError = ErrorBody
+
+
+export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListTaskMetricNames>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListTaskMetricNames>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListTaskMetricNames>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListTaskMetricNames>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string,
+    taskId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowListTaskMetricNamesQueryOptions(workspace,namespace,flow,taskId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowListTasksWithMetricsResponse200 = {
+  data: string[]
+  status: 200
+}
+
+export type workflowListTasksWithMetricsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowListTasksWithMetricsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowListTasksWithMetricsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowListTasksWithMetricsResponseSuccess = (workflowListTasksWithMetricsResponse200) & {
+  headers: Headers;
+};
+export type workflowListTasksWithMetricsResponseError = (workflowListTasksWithMetricsResponse401 | workflowListTasksWithMetricsResponse403 | workflowListTasksWithMetricsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowListTasksWithMetricsResponse = (workflowListTasksWithMetricsResponseSuccess | workflowListTasksWithMetricsResponseError)
+
+export const getWorkflowListTasksWithMetricsUrl = (workspace: string,
+    namespace: string,
+    flow: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/tasks/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
+}
+
+export const workflowListTasksWithMetrics = async (workspace: string,
+    namespace: string,
+    flow: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListTasksWithMetricsResponse> => {
+
+  return customInstance<workflowListTasksWithMetricsResponse>(getWorkflowListTasksWithMetricsUrl(workspace,namespace,flow),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowListTasksWithMetricsQueryKey = (workspace: string,
+    namespace: string,
+    flow: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/tasks/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
+    ] as const;
+    }
+
+
+export const getWorkflowListTasksWithMetricsQueryOptions = <TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowListTasksWithMetricsQueryKey(workspace,namespace,flow);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>> = ({ signal }) => workflowListTasksWithMetrics(workspace,namespace,flow, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && namespace !== null && namespace !== undefined && flow !== null && flow !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowListTasksWithMetricsQueryResult = NonNullable<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>>
+export type WorkflowListTasksWithMetricsQueryError = ErrorBody
+
+
+export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListTasksWithMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListTasksWithMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowListTasksWithMetrics>>,
+          TError,
+          Awaited<ReturnType<typeof workflowListTasksWithMetrics>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(
+ workspace: string,
+    namespace: string,
+    flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowListTasksWithMetricsQueryOptions(workspace,namespace,flow,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
