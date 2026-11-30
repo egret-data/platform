@@ -4,9 +4,9 @@
 **Roadmap:** egret-workflow Kestra-parity, package **#15a** — the first of roadmap item #15
 (metrics). #15a = model + emit + store + persist + close the PurgeExecutions metrics loop.
 **#15b** = query / aggregate repository + routes; **#15c** = UI. Each is a separate spec/plan.
-**Base:** #14b (PR #925) is in CI; #15a touches `worker/mod.rs` (the `Outcome` struct) which #14b
-also touched, so #15a **stacks off #14b HEAD `f45d0b5b0`** and rebases `--onto origin/main` once
-#925 merges. The PR targets `main` (retargets as the stack settles).
+**Base:** #14b (PR #925) is **merged** into `main` (`68a7e8602`); #15a was rebased
+`--onto origin/main f45d0b5b0` and sits atop main at BASE **`dcf8a2a76`** (the spec+plan commit).
+The PR targets `main`.
 
 ## 1. Goal
 
@@ -102,7 +102,7 @@ if mid-run incremental emission is ever needed — §4 D1.)
 CREATE TABLE workflow.metrics (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id  uuid NOT NULL,
-    execution_id  uuid NOT NULL REFERENCES workflow.executions(id) ON DELETE CASCADE,
+    execution_id  uuid NOT NULL,
     task_run_id   uuid NOT NULL,
     task_id       text NOT NULL,
     namespace     text NOT NULL,
@@ -111,44 +111,60 @@ CREATE TABLE workflow.metrics (
     name          text NOT NULL,
     value         double precision NOT NULL,
     tags          jsonb NOT NULL DEFAULT '{}'::jsonb,
-    timestamp     timestamptz NOT NULL
+    timestamp     timestamptz NOT NULL,
+    -- COMPOSITE FK, matching sibling workflow.execution_files (migration 0166):
+    FOREIGN KEY (execution_id, workspace_id)
+        REFERENCES workflow.executions (id, workspace_id) ON DELETE CASCADE
 );
-CREATE INDEX metrics_ws_execution ON workflow.metrics (workspace_id, execution_id);
+CREATE INDEX workflow_metrics_ws_execution_idx ON workflow.metrics (workspace_id, execution_id);
 ```
 
-`ON DELETE CASCADE` on `execution_id` means deleting an execution row removes its metrics (the
-purge path, §3.5). The `(workspace_id, execution_id)` index serves the cascade count and #15b's
-by-execution query. Task 0 confirms the exact `executions` PK column and existing table conventions.
+**Measurement corrections (Task 0):** the FK is **composite** `(execution_id, workspace_id) →
+executions(id, workspace_id)` to match the sibling `execution_files` (0166), and the index name
+follows the `<table>_<cols>_idx` convention. `executions` PK col = `id`; `gen_random_uuid()`/`jsonb`
+are idiomatic here. `ON DELETE CASCADE` means deleting an execution row removes its metrics (the
+purge path, §3.5). The index serves the cascade count and #15b's by-execution query. Migration
+`0247` is free (checked local + origin/main + all fetched remote branches).
 
 ### 3.4 Persist — `apply_outcome_on` (`worker/claim.rs:3144`)
 
 In the same fenced transaction that binds `outputs` and indexes `files`, insert one
-`workflow.metrics` row per `outcome.metrics` entry, using the run's identity (`workspace_id`,
-`execution_id`, `task_run_id`, `task_id`, `namespace`, `flow_key` — the same values the file index
-uses). A run with no metrics inserts nothing (the common case). A multi-row insert (UNNEST or a
-batched `INSERT … VALUES`) keeps it one statement.
+`workflow.metrics` row per `outcome.metrics` entry. **Measurement correction (Task 0):** the row
+identity is NOT "the same values the file index uses" — `index_task_files` uses only
+`workspace_id` + `task_run_id`. `workspace_id`/`execution_id`/`task_run_id` (= `claimed.id`)/
+`task_id` are direct on `Claimed`, but **`namespace`/`flow_key` must be DERIVED from the frozen
+flow source** via `Surface::load(conn, &ctx).flow()` (`.namespace`/`.id`) — the pattern already used
+nearby at `claim.rs:3055/3061`. A run with no metrics inserts nothing (the common case). A
+multi-row insert (UNNEST or a batched `INSERT … VALUES`) keeps it one statement.
 
 ### 3.5 Purge-wiring (closes the #14a loop)
 
 - Add `pub metrics: i64` to the `Deleted` struct (`worker/delete.rs:60`). `delete_execution` counts
   the metric rows it is about to cascade-delete for the family (a `SELECT count(*)` over the
   family's `execution_id`s, like the `files` count at `delete.rs:255`) and returns it.
-- **PurgeExecutions** (`worker/handlers/purge_executions.rs`): replace the hardcoded
-  `metricsCount: 0` with the summed `d.metrics` across deleted families. Update the module-doc note
-  (`:39`). The `purgeExecution:false && purgeMetric:true` path deletes metrics only for the matched
-  executions (a metrics-only delete, mirroring the logs-only path) and counts them. `purgeMetric:false`
-  deletes no metrics.
+- **PurgeExecutions** (`worker/handlers/purge_executions.rs`): **Measurement correction (Task 0):**
+  `purgeMetric` is currently rendered then **discarded** (`:190`) — the Spec has no `purge_metric`
+  field. Add one (default true, like the other toggles) and read it. Then replace the hardcoded
+  `metricsCount: 0` (`:123`) with the summed `d.metrics`, update the module-doc note (`:39`).
+- **Cascade semantic (D8, documented divergence).** `workflow.metrics.execution_id` is
+  `ON DELETE CASCADE`, so on the `purgeExecution:true` path the execution row's deletion **always**
+  removes its metrics — `purgeMetric` there gates only whether they are *counted* into `metricsCount`
+  (you cannot keep a deleted execution's metrics). On the `purgeExecution:false && purgeMetric:true`
+  path, delete metrics only for the matched executions (a metrics-only delete mirroring the logs-only
+  path) and count them. `purgeMetric:false` on that path deletes no metrics.
 - Update the PurgeExecutions tests: the existing `metricsCount == 0` assertion becomes a real count
   (seed metrics on the purged executions, assert the count); add the metrics-only toggle test.
 
 ### 3.6 Proof emitter — the `sql` handler (D2)
 
 Wire egret's `sql` handler (`worker/handlers/sql.rs`, package #4) to emit two parity-shaped metrics
-on a successful query: a `Counter` `rows` (= row count returned/affected) and a `Timer`
-`query.duration` (= wall-clock of the statement), tagged with the engine/datasource where cheap.
-This proves emit → persist → purge end to end against an existing integration-tested handler. The
-broader per-handler emission sweep (http response size, script line counts, storage file sizes) is
-#15b, not #15a.
+on a successful query: a `Counter` `rows` (= `result.rows.len()`, `sql.rs:449`) and a `Timer`
+`query.duration` (= wall-clock of the statement). **Measurement correction (Task 0):** timing is
+**not measured yet** — wrap the `execute_as_with_params` call (`sql.rs:432-442`) with
+`Instant::now()`/`elapsed()`. The handler's test harness uses a **stub `QueryExecPort`** (`sql.rs:962`,
+`tests/sql_served.rs`) — **no live engine** — so Task 3's proof test asserts on the emitted
+`Outcome.metrics` directly and is NOT live-gated. The broader per-handler emission sweep (http
+response size, script line counts, storage file sizes) is #15b, not #15a.
 
 ## 4. Decisions
 
@@ -168,6 +184,15 @@ broader per-handler emission sweep (http response size, script line counts, stor
   shared namespace).
 - **D7** Query / aggregate (`findByExecution/Task/TaskRun`, `flowMetrics`, `aggregateByFlowId`) and
   the UI are #15b / #15c — #15a stores metrics but exposes no read API yet.
+- **D8** (Task 0, documented divergence) Because `workflow.metrics.execution_id` is
+  `ON DELETE CASCADE`, deleting an execution always removes its metrics. So on
+  PurgeExecutions' `purgeExecution:true` path, `purgeMetric` controls only whether metrics are
+  *counted* (`metricsCount`), not whether they are deleted — they cascade regardless (keeping a
+  deleted execution's metrics is impossible and undesirable). `purgeMetric` fully controls deletion
+  only on the `purgeExecution:false` (metrics-only) path. Kestra's purge is row-independent; egret's
+  cascade makes this the sane observable behaviour. Also: `purgeMetric` is added as a real Spec field
+  (it was previously rendered-then-discarded); the census already lists `purgeMetric` as `honoured`
+  (`property-treatment.json:462`), so #15a makes that true without moving the census.
 
 ## 5. Task 0 — load-bearing measurement
 

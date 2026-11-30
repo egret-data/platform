@@ -10,8 +10,8 @@
 
 ## Global Constraints
 
-- Base branch `worktree-feat-workflow-metrics`, stacked off **#14b HEAD `f45d0b5b0`** (PR #925, in CI). Rebase `--onto origin/main f45d0b5b0` once #925 merges. The PR targets `main`.
-- Migration **0247** (new `workflow.metrics` table). Task 0 confirms 0247 is still free vs main AND open PRs (migration numbers are a shared namespace); renumber if not.
+- Base branch `worktree-feat-workflow-metrics`, rebased `--onto origin/main f45d0b5b0` atop **main `68a7e8602`** (#14b PR #925 merged); BASE **`dcf8a2a76`**. The PR targets `main`.
+- Migration **0247** (new `workflow.metrics` table) — Task 0 confirmed free (local + origin/main + all fetched remote branches). The FK is **composite** `(execution_id, workspace_id) → workflow.executions(id, workspace_id) ON DELETE CASCADE` (matching sibling `execution_files`, migration 0166); the index is `workflow_metrics_ws_execution_idx`.
 - **Census-neutral:** #15a adds no new task type, so `spec/schema/property-treatment.json`, its README, and `measure.rs` are NOT touched. If the `property_treatment` golden changes, something is wrong — stop.
 - Conventional Commits; `Closes #N` only in the PR description (no GitHub issue for the roadmap package — omit it, as #922–#925 did).
 - Commit trailer: `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
@@ -102,7 +102,7 @@ async fn task_metrics_persist(pool: PgPool) {
 
 - [ ] **Step 5: Run it — fails** (no persistence yet): `cargo test -p egret-workflow --test worker task_metrics_persist` → FAIL.
 
-- [ ] **Step 6: Persist in `apply_outcome_on`.** In the fenced transaction beside the `outputs` bind + `index_task_files`, insert one `workflow.metrics` row per `outcome.metrics` (a batched multi-row INSERT / UNNEST), using the run identity. A no-metrics outcome inserts nothing.
+- [ ] **Step 6: Persist in `apply_outcome_on`.** In the fenced transaction beside the `outputs` bind + `index_task_files`, insert one `workflow.metrics` row per `outcome.metrics` (a batched multi-row INSERT / UNNEST), using the run identity. **Task 0 correction:** `workspace_id`/`execution_id`/`task_run_id` (= `claimed.id`)/`task_id` are direct on `Claimed`, but `namespace`/`flow_key` are NOT scalar there — derive them from the flow source via `Surface::load(conn, &ctx).flow()` (`.namespace`/`.id`), the pattern at `claim.rs:3055/3061`. A no-metrics outcome inserts nothing.
 
 - [ ] **Step 7: Run it — passes.** Same command → PASS. Add a cascade test (delete the execution row → its metrics are gone).
 
@@ -150,7 +150,7 @@ async fn purge_metric_only_keeps_execution(pool: PgPool) {
 
 - [ ] **Step 2: Run — fails** (metricsCount still 0). `cargo test -p egret-workflow --test worker purge_executions_counts_and_deletes_metrics` → FAIL.
 
-- [ ] **Step 3: Implement.** Add `metrics: i64` to `Deleted` (every construction site); `delete_execution` counts the family's `workflow.metrics` rows (mirror the `files` count at delete.rs:255) — they cascade on the row delete. In purge_executions.rs: sum `d.metrics` into `metricsCount` (replace the `0` at :123), update the module-doc note (:39), and add the `purgeExecution:false && purgeMetric:true` metrics-only delete path (mirror logs-only) + count. `purgeMetric:false` deletes/counts no metrics.
+- [ ] **Step 3: Implement.** Add `metrics: i64` to `Deleted` (Task 0: exactly ONE construction site, delete.rs:301 → 2 edits); `delete_execution` counts the family's `workflow.metrics` rows (mirror the `files` count at delete.rs:254-262) — they cascade on the row delete. **Task 0 correction:** `purgeMetric` is currently rendered-then-DISCARDED (purge_executions.rs:190) and the Spec has NO `purge_metric` field — ADD one (default true, like the other toggles) and read it. In purge_executions.rs: sum `d.metrics` into `metricsCount` (replace the `0` at :123, in `Counts::output` / the struct at :108), update the module-doc note (:39-41). **Cascade semantic (D8):** on `purgeExecution:true` the FK cascade ALWAYS deletes metrics — `purgeMetric` there gates only the COUNT; on `purgeExecution:false && purgeMetric:true` do a metrics-only delete (mirror logs-only) + count; `purgeMetric:false` on that path deletes/counts no metrics.
 
 - [ ] **Step 4: Run — passes.** Same commands → PASS. Update the existing `purge_executions_*` `metricsCount == 0` assertion to the real count.
 
@@ -177,11 +177,11 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 - Consumes: `Metric::counter`/`Metric::timer` (Task 1); the sql handler's row count + timing (Task 0).
 - Produces: a `sql` task that emits a `rows` Counter + a `query.duration` Timer into its `Outcome.metrics`.
 
-- [ ] **Step 1: Failing test.** A `sql` task run → assert `workflow.metrics` has a `rows` counter (= the row count) and a `query.duration` timer for it. Use the sql handler's existing test harness (Task 0 says whether it needs a live engine or a mock; if live-only, gate like the existing `*_live` tests and add a unit-level assertion on the emitted `Outcome.metrics` instead).
+- [ ] **Step 1: Failing test.** A `sql` task run → assert it emits a `rows` counter (= the row count) and a `query.duration` timer. **Task 0:** the sql test harness uses a **stub `QueryExecPort`** (sql.rs:962, tests/sql_served.rs) — NO live engine — so assert on the emitted `Outcome.metrics` directly (not live-gated, no DB-persisted assertion needed here; persistence is already covered by Task 1).
 
 - [ ] **Step 2: Run — fails.** FAIL (no metrics emitted).
 
-- [ ] **Step 3: Implement.** In `sql.rs`, after the statement runs, push `Metric::counter("rows", n, tags)` and `Metric::timer("query.duration", elapsed, tags)` onto the `Outcome.metrics` (tag with the engine/datasource where cheap). No new query machinery — reuse the row count + timing the handler already has.
+- [ ] **Step 3: Implement.** In `sql.rs`: row count = `result.rows.len()` (sql.rs:449); **timing is NOT measured yet** — wrap the `execute_as_with_params` call (sql.rs:432-442) with `Instant::now()` / `.elapsed()`. Push `Metric::counter("rows", n, tags)` and `Metric::timer("query.duration", elapsed, tags)` onto the `Outcome.metrics` (tag with the engine/datasource where cheap).
 
 - [ ] **Step 4: Run — passes.** Same command → PASS.
 
