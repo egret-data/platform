@@ -10,7 +10,8 @@
 
 ## Global Constraints
 
-- Base branch `worktree-feat-workflow-metrics-query`, stacked off **#15a HEAD `67ca35eb6`** (PR #926, in CI; it owns migration 0247 `workflow.metrics`, not yet on main). Rebase `--onto origin/main 67ca35eb6` once #926 merges. The PR targets `main`.
+- Base branch `worktree-feat-workflow-metrics-query`, rebased `--onto origin/main 67ca35eb6` atop **main `1bc7174a2`** (#15a PR #926 merged); BASE **`6d37165a8`**. The PR targets `main`.
+- **Routes nest as `/ws/{workspace}/workflows/metrics/…`** (Task 0: a bare `/ws/{workspace}/metrics/…` fails the `feature_route_coverage` gate — first segment after the workspace must be a classified feature, `workflows`). Authz = `WsContext(ctx)` extractor + `egret_core::authz::require(&*st.pdp, &ctx, WF_READ)` (`WF_READ="workflow:read"`, routes.rs:126). Each route registered (routes.rs:8460) + added to utoipa `#[openapi]` (routes.rs:8849) with a distinct `operation_id`; keep `egret-server/tests/feature_route_coverage.rs` green. Page: `MAX_PAGE_LIMIT=200`, `DEFAULT_PAGE_LIMIT=50`; the PageDto field is **`rows`** (not `items`).
 - **Reads only — NO new migration.** Uses #15a's `workflow.metrics`. If a migration seems needed, STOP and reconsider.
 - **Census-neutral:** no new task type; do NOT touch `spec/schema/property-treatment.json` / README / `measure.rs`. If the `property_treatment` golden changes, something is wrong — stop.
 - **No SQL injection:** the aggregation function and the `date_trunc` bucket unit come from a fixed code-chosen allow-list (an `Aggregation` enum + a bucket enum), NEVER interpolated from the request. Query params (aggregation, dates) are parsed into typed values; a bad value is a 400.
@@ -81,7 +82,7 @@ async fn metrics_query_filters_and_isolates(pool: PgPool) {
 - [ ] **Step 2: Run — fails** (no module). `cargo test -p egret-workflow --test <bin> metrics_query_filters_and_isolates` → FAIL.
 - [ ] **Step 3: Implement the repo** (`metrics/repo.rs`): the four methods, each workspace-scoped (`WHERE workspace_id = $1 …`), `find_by_execution` ordered `timestamp DESC` with `Page` LIMIT/OFFSET + a `count(*)`; `Option` filters via `($x IS NULL OR col = $x)` (or Task 0's idiom). `MetricRow` maps the columns.
 - [ ] **Step 4: Run — passes.**
-- [ ] **Step 5: The 4 read routes + DTOs.** In routes.rs, add `GET /ws/{workspace}/metrics/executions/{execution}` (query taskId?/taskRunId?/limit?/offset? → `MetricPageDto`), `…/metrics/names/{namespace}/{flow}`, `…/metrics/names/{namespace}/{flow}/{taskId}`, `…/metrics/tasks/{namespace}/{flow}` (→ `Vec<String>`), each with the sibling authz extractor; register them (routes.rs:8460) and update the route-count/gate test if any. A route test per endpoint (happy path + cross-workspace denied/empty).
+- [ ] **Step 5: The 4 read routes + DTOs.** In routes.rs, add (prefix **`/ws/{workspace}/workflows/metrics/…`** — Task 0): `GET …/executions/{execution}` (query taskId?/taskRunId?/limit?/offset? → `MetricPageDto` with field **`rows`**), `…/names/{namespace}/{flow}`, `…/names/{namespace}/{flow}/{taskId}`, `…/tasks/{namespace}/{flow}` (→ `Vec<String>`). Each uses the `WsContext(ctx)` extractor + `authz::require(&*st.pdp,&ctx,WF_READ)`. Register (routes.rs:8460) AND add to the utoipa `#[openapi]` (routes.rs:8849) with distinct `operation_id`; keep `egret-server/tests/feature_route_coverage.rs` green (run it). A route test per endpoint (happy path + cross-workspace denied/empty).
 - [ ] **Step 6: Run the route tests + clippy.** `cargo test -p egret-workflow --test routes metrics`; `cargo clippy -p egret-workflow --all-targets -- -D warnings`.
 - [ ] **Step 7: Report for commit (do NOT git).** Leave staged-by-path; report the path list + message `"feat(workflow): metrics read repository + query routes"` + trailer.
 
@@ -97,25 +98,28 @@ async fn metrics_query_filters_and_isolates(pool: PgPool) {
 - Consumes: `workflow.metrics`; Task 0's aggregation-function set + bucket rule.
 - Produces: `Aggregation` enum (sum/avg/min/max per Task 0) with `fn sql(&self) -> &'static str`; `MetricAggregations { group_by, aggregations: Vec<MetricAggregation{name,value,date}> }`; `aggregate(...)`; 2 routes + `MetricAggregationsDto`.
 
-- [ ] **Step 1: Failing aggregate test.** Seed one metric `m` with values at known timestamps spanning ≥2 buckets. Assert `aggregate(ws, ns, flow, None, "m", start, end, Aggregation::Sum)` groups by the auto-derived bucket with the right per-bucket sums; `Avg`/`Min`/`Max` likewise; task-scoped (`Some(task)`) filters; empty window → empty; an out-of-window value is excluded.
+- [ ] **Step 1: Failing aggregate test.** Seed one metric `m` with values at known timestamps spanning ≥2 buckets, within a window whose span picks a known bucket unit. **DENSE/gap-filled result (Task 0):** assert the series has ONE entry per bucket across the whole window (including empty buckets as `value: 0.0`), present buckets carry the aggregated value; `Avg`/`Min`/`Max` likewise; task-scoped (`Some(task)`) filters; an out-of-window value is excluded.
 
 ```rust
 #[sqlx::test(migrations = "./migrations")]
-async fn metrics_aggregate_buckets_and_functions(pool: PgPool) {
-    seed_timed_metric(&pool).await; // m: 10@t0, 20@t0+Δ(same bucket), 5@t1(next bucket)
+async fn metrics_aggregate_dense_buckets_and_functions(pool: PgPool) {
+    // window spans exactly 3 buckets (e.g. 3 hours, span picks "hour"); m: 10@bkt0, 20@bkt0, 5@bkt2
+    seed_timed_metric(&pool).await;
     let a = aggregate(&pool, ws, "ns", "flow", None, "m", start, end, Aggregation::Sum).await.unwrap();
-    assert_eq!(a.aggregations.len(), 2);
-    assert_eq!(a.aggregations[0].value, 30.0); // bucket 0
-    assert_eq!(a.aggregations[1].value, 5.0);  // bucket 1
+    assert_eq!(a.group_by, "hour");
+    assert_eq!(a.aggregations.len(), 3);           // DENSE: one per bucket across the window
+    assert_eq!(a.aggregations[0].value, 30.0);     // bucket 0 present
+    assert_eq!(a.aggregations[1].value, 0.0);      // bucket 1 EMPTY -> gap-filled 0.0
+    assert_eq!(a.aggregations[2].value, 5.0);      // bucket 2 present
     let avg = aggregate(&pool, ws, "ns", "flow", None, "m", start, end, Aggregation::Avg).await.unwrap();
     assert_eq!(avg.aggregations[0].value, 15.0);
 }
 ```
 
 - [ ] **Step 2: Run — fails.**
-- [ ] **Step 3: Implement `aggregate`.** The §3.2 SQL: `date_trunc($bucket, timestamp)` + `<AGG>(value)` + `GROUP BY 1 ORDER BY 1`, workspace + ns + flow (+ optional task) + name + `[start,end)`. `$bucket` auto-derived from `end-start` per Task 0's rule (a code-chosen unit from a fixed allow-list — NOT from the request). `<AGG>` from `Aggregation::sql()`. Map rows → `MetricAggregations`.
+- [ ] **Step 3: Implement `aggregate`.** The §3.2 SQL: `date_trunc($bucket, timestamp)` + `<AGG>(value)` + `GROUP BY 1 ORDER BY 1`, workspace + ns + flow (+ optional task) + name + `timestamp >= start AND timestamp <= end` (**both inclusive**). `$bucket` auto-derived from `end-start` per Task 0's Kestra rule (**>365d month / >180d week / >1d day / >6h hour / else minute**; a code-chosen unit from a fixed allow-list — NOT from the request; the `group_by` = the unit string). `<AGG>` from `Aggregation::sql()` (sum/avg/min/max). Default window if omitted = **now−30d..now**. **Then GAP-FILL in Rust (Kestra `fillDate`):** floor `start` to the bucket, walk `+1 unit` to `end`, emit one `MetricAggregation { date, value, name }` per bucket — the SQL value where present, else `value: 0.0` (match Kestra's per-bucket `name`: `null` for empty). NO `execution_kind` filter (egret has no such column). Map → `MetricAggregations { group_by, aggregations }`.
 - [ ] **Step 4: Run — passes.**
-- [ ] **Step 5: The 2 aggregate routes + DTO.** `GET /ws/{workspace}/metrics/aggregates/{namespace}/{flow}/{metric}` and `…/{taskId}/{metric}` (query `startDate`/`endDate`/`aggregation`), parsing `aggregation` into the enum (unknown → 400) and the dates into `DateTime` (unparseable → 400); default window if `startDate` omitted (Task 0). Register + route tests (incl. a 400 for a bad aggregation).
+- [ ] **Step 5: The 2 aggregate routes + DTO.** `GET /ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{metric}` and `…/{taskId}/{metric}` (query `startDate?`/`endDate?`/`aggregation?`), parsing `aggregation` into the enum (unknown → 400) and the dates into `DateTime` (unparseable → 400); defaults = `sum`, now−30d..now. `WsContext`+`WF_READ` authz; register + utoipa `#[openapi]` + distinct `operation_id`; keep `feature_route_coverage` green. Route tests (incl. a 400 for a bad aggregation).
 - [ ] **Step 6: Clippy; report for commit.** Message `"feat(workflow): metrics aggregation routes (date-bucketed)"` + trailer. Leave staged-by-path.
 
 ---
@@ -128,20 +132,20 @@ async fn metrics_aggregate_buckets_and_functions(pool: PgPool) {
 
 **Interfaces:**
 - Consumes: `Metric` constructors (Task 0 seam).
-- Produces: `Metric::counter/gauge/timer` drop a non-finite `value` (return `None` / skip + `warn!`); the emit path filters them.
+- Produces: a `Metric::finite(self) -> Option<Metric>` adapter (drops a non-finite `value` + `warn!`); the 2 sql emit sites filter through it. The `Metric::*` constructors (return `Self`) are UNCHANGED.
 
-- [ ] **Step 1: Failing test.** `Metric::counter("x", f64::NAN, [])` (and `f64::INFINITY`, and a `Timer` of a duration that flattens non-finite — if reachable) is dropped (not produced / not in the emitted Vec) and a warn is logged; a finite value is kept. Decide the shape from Task 0: if constructors return `Metric`, change to return `Option<Metric>` (and update the sql caller to `if let Some`), OR add the finiteness filter in the emit helper that builds `Outcome.metrics`. Keep it localized.
+- [ ] **Step 1: Failing test.** **Task 0: `Metric::counter/gauge/timer` return `Self` (not `Option`) and have 3 existing unit tests — do NOT change their signatures.** Add `Metric::finite(self) -> Option<Metric>` (`None` + `warn!(name, value)` when `!self.value.is_finite()`, else `Some(self)`) and filter at the emit sites. Test the adapter:
 
 ```rust
 #[test] fn non_finite_metric_is_dropped() {
-    assert!(Metric::counter("x", f64::NAN, std::iter::empty()).is_none());
-    assert!(Metric::counter("x", f64::INFINITY, std::iter::empty()).is_none());
-    assert!(Metric::counter("x", 1.0, std::iter::empty()).is_some());
+    assert!(Metric::counter("x", f64::NAN, std::iter::empty()).finite().is_none());
+    assert!(Metric::counter("x", f64::INFINITY, std::iter::empty()).finite().is_none());
+    assert!(Metric::counter("x", 1.0, std::iter::empty()).finite().is_some());
 }
 ```
 
 - [ ] **Step 2: Run — fails.**
-- [ ] **Step 3: Implement** the finiteness guard (drop + `warn!(name, value)`), and update the sql handler's call sites so finite metrics still emit (its Task-1-era test must still pass).
+- [ ] **Step 3: Implement** `Metric::finite()` (drop + `warn!(name, value)`), and update the **2 sql emit sites (`sql.rs:465/468`)** to `if let Some(m) = Metric::counter(...).finite() { outcome.metrics.push(m); }` so finite metrics still emit (the sql Task-1-era emit test must still pass). The 3 existing `metric.rs` ctor tests stay unchanged (no signature change).
 - [ ] **Step 4: Run — passes.**
 - [ ] **Step 5: Full gates.**
 

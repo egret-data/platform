@@ -4,9 +4,9 @@
 **Roadmap:** egret-workflow Kestra-parity, package **#15b** — the read API of roadmap item #15
 (metrics). #15a (emit + store + purge) is PR #926. **#15c** = UI. The per-handler **emission
 sweep** (http/script/storage emit parity metrics) is carved to its own later package, not #15b.
-**Base:** #15b reads the `workflow.metrics` table that #15a created (migration 0247), which is NOT
-yet on `main` (PR #926 in CI), so #15b **stacks off #15a HEAD `67ca35eb6`** and rebases
-`--onto origin/main` once #926 merges. The PR targets `main`.
+**Base:** #15a (PR #926) is **merged** into `main` (`1bc7174a2`); #15b was rebased
+`--onto origin/main 67ca35eb6` and sits atop main at BASE **`6d37165a8`** (the spec+plan commit).
+The PR targets `main`.
 
 ## 1. Goal
 
@@ -95,48 +95,66 @@ FROM workflow.metrics
 WHERE workspace_id = $1 AND namespace = $2 AND flow_key = $3
   AND ($taskId IS NULL OR task_id = $taskId)
   AND name = $metric
-  AND timestamp >= $start AND timestamp < $end
+  AND timestamp >= $start AND timestamp <= $end   -- BOTH inclusive (Task 0)
 GROUP BY 1 ORDER BY 1;
 ```
 
-- `<AGG>` comes from the `Aggregation` enum's fixed SQL (`sum`/`avg`/`min`/`max`) — bound by
-  code path, not string-concatenated from the request.
-- `$bucket` (the `groupBy`) is **auto-derived from the window span** `[start, end]`, mirroring
-  Kestra's rule (D2) — Task 0 pins the exact thresholds (e.g. ≤ a day → hour; ≤ a month → day;
-  else month). `date_trunc`'s unit is one of a fixed allow-list of strings, chosen by code.
-- Result → `MetricAggregations { group_by: <bucket>, aggregations: [{ name: <metric>, value, date }] }`.
-- Empty window → `{ group_by, aggregations: [] }`.
+**Measurement corrections (Task 0 — Kestra `DateUtils` + `fillDate`):**
+- Aggregation functions = exactly **{sum, avg, min, max}** (default **sum**; an unknown value → 400).
+  `<AGG>` is the `Aggregation` enum's fixed SQL, bound by code path, never from the request.
+- `$bucket` (the `groupBy`) is auto-derived from the span `end − start` by Kestra's exact rule (D2):
+  **> 365d → month, > 180d → week, > 1d → day, > 6h → hour, else → minute**. `groupBy` is that unit
+  lowercased (= the `date_trunc` arg, from a fixed allow-list — never the request).
+- Default window if omitted: **start = now − 30d, end = now**. Both bounds **inclusive** (`<=`).
+- **The result is a DENSE, gap-filled series — NOT the sparse SQL rows.** Kestra's `fillDate()`
+  floors `start` to the bucket and walks `+1 unit` while `< end`, emitting one `MetricAggregation`
+  per bucket: the aggregated value where the SQL has a row, else **`value: 0.0`** for an empty
+  bucket. So Task 2 runs the SQL (sparse), then GAP-FILLS in Rust over the bucket sequence. Empty
+  buckets carry `value: 0.0` (not omitted). Match Kestra's per-bucket `name` field exactly (Task 0:
+  `name` is `null` for filled-empty buckets — confirm the present-bucket `name` during impl).
+- egret has **no `execution_kind` column**, so DROP Kestra's `NORMAL_KIND_CONDITION` (it filtered
+  on execution kind; egret has nothing to filter).
+- Result → `MetricAggregations { group_by: <bucket>, aggregations: [ per-bucket {name, value, date} ] }`.
 
 ### 3.3 Routes (`routes.rs`, 6, workspace-scoped under `/ws/{workspace}/`)
 
-Mirror the Kestra six, under egret's prefix + its execution-read authz (Task 0 pins the exact
-guard/extractor the sibling execution/log routes use):
+Mirror the Kestra six, under egret's prefix + its execution-read authz. **Measurement
+corrections (Task 0):** the prefix is **`/ws/{workspace}/workflows/metrics/…`** (a bare
+`/ws/{workspace}/metrics/…` fails the `feature_route_coverage` gate — the first segment after the
+workspace must be a classified feature, here `workflows`). Authz = the `WsContext(ctx)` extractor +
+`egret_core::authz::require(&*st.pdp, &ctx, WF_READ)` where `WF_READ = "workflow:read"`
+(routes.rs:126), as the sibling execution/log routes use. Each route is registered (routes.rs:8460)
+AND added to the utoipa `#[openapi(paths/components)]` (routes.rs:8849) with a **distinct
+`operation_id`**; the `feature_route_coverage` gate (`egret-server/tests/feature_route_coverage.rs`)
+must stay green.
 
-- `GET /ws/{workspace}/metrics/executions/{execution}` (query `taskId?`, `taskRunId?`, `limit?`,
-  `offset?`) → `MetricPageDto`.
-- `GET /ws/{workspace}/metrics/names/{namespace}/{flow}` → `Vec<String>`.
-- `GET /ws/{workspace}/metrics/names/{namespace}/{flow}/{taskId}` → `Vec<String>`.
-- `GET /ws/{workspace}/metrics/tasks/{namespace}/{flow}` → `Vec<String>`.
-- `GET /ws/{workspace}/metrics/aggregates/{namespace}/{flow}/{metric}` (query `startDate`,
-  `endDate`, `aggregation`) → `MetricAggregationsDto`.
-- `GET /ws/{workspace}/metrics/aggregates/{namespace}/{flow}/{taskId}/{metric}` →
+- `GET /ws/{workspace}/workflows/metrics/executions/{execution}` (query `taskId?`, `taskRunId?`,
+  `limit?`, `offset?`) → `MetricPageDto`.
+- `GET /ws/{workspace}/workflows/metrics/names/{namespace}/{flow}` → `Vec<String>`.
+- `GET /ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{taskId}` → `Vec<String>`.
+- `GET /ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}` → `Vec<String>`.
+- `GET /ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{metric}` (query
+  `startDate?`, `endDate?`, `aggregation?`) → `MetricAggregationsDto`.
+- `GET /ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{taskId}/{metric}` →
   `MetricAggregationsDto`.
 
-DTOs: `MetricRowDto` (row), `MetricPageDto { items, total, limit, offset }`,
-`MetricAggregationsDto { group_by, aggregations: [{ name, value, date }] }`. `aggregation` and the
-dates are validated (unknown aggregation / unparseable date → 400); `endDate` required, `startDate`
-optional (default a sensible window, Task 0 checks Kestra's default). The exact egret path shape is
-Task 0's to confirm against sibling routes; the above mirrors Kestra under the `/ws/{workspace}/`
-prefix.
+DTOs: `MetricRowDto` (row), `MetricPageDto { rows, total, limit, offset }` (**field is `rows`**,
+matching egret's sibling PageDtos, Task 0 — not `items`),
+`MetricAggregationsDto { group_by, aggregations: [{ name, value, date }] }`. `aggregation`/dates are
+parsed into typed values (unknown aggregation / unparseable date → 400); all three are optional with
+Kestra's defaults (aggregation `sum`, window now−30d..now). `Page` uses `MAX_PAGE_LIMIT = 200`,
+`DEFAULT_PAGE_LIMIT = 50` (repo.rs:1366/1370).
 
 ### 3.4 NaN/Inf guard (the #15a follow-up, D3)
 
-In `worker/metric.rs`, the `Metric` constructors **drop a non-finite value with a `warn!`** (D3):
-if `value.is_finite()` is false, the constructor returns `None` (or the emit helper skips it and
-logs), so a NaN/Inf Counter/Gauge/Timer never reaches `Outcome.metrics` and never persists —
-keeping aggregates (`avg`/`sum`) finite. Chosen over clamp-to-0 (dropping a bad emit is less
-misleading than inventing a 0). This changes the constructor signature or adds a checked path;
-Task 0 pins how the sql handler (the one current emitter) calls them so the change is localized.
+A NaN/Inf metric value is **dropped with a `warn!`** (D3) — never reaching `Outcome.metrics`,
+never persisting — so aggregates (`avg`/`sum`) stay finite. Chosen over clamp-to-0 (dropping a bad
+emit is less misleading than inventing a 0). **Measurement correction (Task 0):** the
+`Metric::counter/gauge/timer` constructors return `Self` (not `Option`) and have 3 existing unit
+tests. To avoid churning those, add a `Metric::finite(self) -> Option<Metric>` adapter (returns
+`None` + `warn!(name, value)` when `!value.is_finite()`) and apply it at the **2 emit sites** in the
+sql handler (`sql.rs:465/468`) — `if let Some(m) = Metric::counter(...).finite() { outcome.metrics.push(m) }`
+— rather than changing the constructor signatures. (A future emitter uses the same adapter.)
 
 ### 3.5 Reconcile
 
@@ -148,10 +166,13 @@ registration and any route-count gate test. No `property-treatment.json` move.
 - **D1** #15b = read API only (query methods + aggregate + 6 routes) + the NaN/Inf guard. The
   per-handler emission sweep is a separate later package (orthogonal — it touches handlers, not the
   query layer; #15a already proved emission with the sql handler). UI is #15c.
-- **D2** Aggregation `groupBy` bucket is **auto-derived from the window span** (mirroring Kestra),
-  not an explicit query param. Task 0 pins Kestra's exact thresholds + aggregation-function set.
-- **D3** A non-finite metric value is **dropped with a `warn!`** at construction/emit (not clamped,
-  not persisted) — so aggregates stay finite.
+- **D2** Aggregation `groupBy` bucket is **auto-derived from the window span** (Task 0's measured
+  Kestra rule: >365d month / >180d week / >1d day / >6h hour / else minute), not a query param.
+  Functions = {sum, avg, min, max} (default sum). The series is **dense/gap-filled** (empty buckets
+  = `value: 0.0`), matching Kestra's `fillDate` — §3.2. Bounds inclusive; default window now−30d..now.
+- **D3** A non-finite metric value is **dropped with a `warn!`** at emit (not clamped, not
+  persisted) — via a `Metric::finite() -> Option<Metric>` adapter at the emit sites, leaving the
+  `Metric::*` constructors (and their 3 unit tests) unchanged.
 - **D4** All routes are workspace-scoped with the same authz as the sibling execution/log read
   routes; `namespace`/`flow` map to the `namespace`/`flow_key` columns. Aggregation/date query
   params are parsed into typed values (enum/`DateTime`) and a bad value is a 400, never
