@@ -1,4 +1,10 @@
-import type { WorkflowListFlowsParams, WorkflowListTriggersParams } from "@/api/generated/model";
+import type {
+  WorkflowAggregateFlowMetricParams,
+  WorkflowAggregateTaskMetricParams,
+  WorkflowListExecutionMetricsParams,
+  WorkflowListFlowsParams,
+  WorkflowListTriggersParams,
+} from "@/api/generated/model";
 
 /**
  * Every workflow query key, prefixed `["workflows", …]` (FE-DATA-2, spec §8).
@@ -126,6 +132,38 @@ export const workflowsKeys = {
   executionNamespaces: (ws: string) => ["workflows", "ws", ws, "execution-namespaces"] as const,
   /** The distinct flow keys of one namespace's executions, the list's flow picker. */
   executionFlows: (ws: string, namespace: string) => ["workflows", "ws", ws, "execution-namespaces", namespace, "flows"] as const,
+  /** An execution's metrics (`GET …/executions/{id}/metrics`), under `execution(id)`: a refresh of the execution refreshes them. */
+  executionMetrics: (id: string, params: WorkflowListExecutionMetricsParams) =>
+    ["workflows", "execution", id, "metrics", params] as const,
+  /**
+   * A flow's metrics (the Metrics tab), under `ws`: a flow is addressed by namespace and key,
+   * which repeat across workspaces. `flowMetricNames` is the flow-level metric picker.
+   */
+  flowMetricNames: (ws: string, namespace: string, flow: string) =>
+    ["workflows", "ws", ws, "metrics", namespace, flow, "names"] as const,
+  /** The metric names one task emitted. */
+  taskMetricNames: (ws: string, namespace: string, flow: string, taskId: string) =>
+    ["workflows", "ws", ws, "metrics", namespace, flow, "names", taskId] as const,
+  /** The tasks of a flow that emitted metrics. */
+  tasksWithMetrics: (ws: string, namespace: string, flow: string) =>
+    ["workflows", "ws", ws, "metrics", namespace, flow, "tasks"] as const,
+  /** One metric aggregated across a flow's executions; `params` is the window and aggregation. */
+  flowMetricAggregate: (
+    ws: string,
+    namespace: string,
+    flow: string,
+    metric: string,
+    params: WorkflowAggregateFlowMetricParams,
+  ) => ["workflows", "ws", ws, "metrics", namespace, flow, "agg", metric, params] as const,
+  /** One task's metric aggregated across a flow's executions. */
+  taskMetricAggregate: (
+    ws: string,
+    namespace: string,
+    flow: string,
+    taskId: string,
+    metric: string,
+    params: WorkflowAggregateTaskMetricParams,
+  ) => ["workflows", "ws", ws, "metrics", namespace, flow, "agg", taskId, metric, params] as const,
   executions: (ws: string, params?: object) =>
     params
       ? (["workflows", "ws", ws, "executions", params] as const)

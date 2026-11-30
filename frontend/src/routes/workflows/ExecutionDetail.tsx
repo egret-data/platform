@@ -93,10 +93,17 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 const ExecutionTopologyTab = lazy(() => import("@/components/workflows/executions/topology/ExecutionTopologyTab"));
 
 /**
- * The execution detail's tabs (W7b spec §4), Kestra's minus Metrics and Dependencies (§2), in
+ * The execution's Metrics tab. Through `lazy()` only: it keeps the metrics table and its
+ * imports out of the execution detail's chunk, so execution-detail modules stay out of the
+ * flow list's load (scripts/assert-workflows-lazy.mjs).
+ */
+const ExecutionMetricsTab = lazy(() => import("@/components/workflows/executions/metrics/ExecutionMetricsTab"));
+
+/**
+ * The execution detail's tabs (W7b spec §4), Kestra's minus Dependencies (§2), in
  * Kestra's order; W7c added Topology (its spec §6.3).
  */
-export const EXECUTION_TABS = ["overview", "topology", "gantt", "logs", "outputs"] as const;
+export const EXECUTION_TABS = ["overview", "topology", "gantt", "logs", "outputs", "metrics"] as const;
 type ExecutionTab = (typeof EXECUTION_TABS)[number];
 const isExecutionTab = (t: string | undefined): t is ExecutionTab => (EXECUTION_TABS as readonly string[]).includes(t ?? "");
 
@@ -242,6 +249,7 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
           <TabsTrigger value="gantt">Gantt</TabsTrigger>
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="outputs">Outputs</TabsTrigger>
+          <TabsTrigger value="metrics">Metrics</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="min-h-0 flex-1 overflow-auto p-4">
           <ExecutionOverview ws={ws} execution={execution} now={now} canManage={execution.can_manage} />
@@ -265,6 +273,11 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
         </TabsContent>
         <TabsContent value="outputs" className="min-h-0 flex-1 overflow-auto p-4">
           <ExecutionOutputsTab ws={ws} execution={execution} />
+        </TabsContent>
+        <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
+          <LazyRouteArea area="Metrics" fallback={<Skeleton className="h-[32rem] w-full" />}>
+            <ExecutionMetricsTab ws={ws} execution={execution} />
+          </LazyRouteArea>
         </TabsContent>
       </Tabs>
     </>
