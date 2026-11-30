@@ -163,15 +163,17 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task 2: Cancel forwarding
+## Task 2: Cancel + release forwarding
 
 **Files:**
-- Modify: `crates/egret-workflow/src/worker/handlers/templated.rs` (`cancel`)
+- Modify: `crates/egret-workflow/src/worker/handlers/templated.rs` (`cancel` + `release`)
 - Test: `crates/egret-workflow/tests/worker.rs`
 
 **Interfaces:**
-- Consumes: the inner-derivation logic from Task 1 (factor the "render spec → parse → (type_id, spec)" into a shared private helper so `run` and `cancel` share it); `TaskHandler::cancel`; `Handlers::get`.
-- Produces: `Templated::cancel` that re-derives the inner task from the same `TaskInput` and forwards to the inner handler's `cancel`; any failure to re-resolve is a logged no-op.
+- Consumes: the `derive_inner` helper from Task 1 (render spec → inject id → parse → classify → child `TaskInput`); the `Registry` **trait** methods `cancel` and `release` (NOT `get` — not on `dyn Registry`).
+- Produces: `Templated::cancel` AND `Templated::release`, each re-deriving the inner task from the same `TaskInput` and forwarding to the registry's trait method for it; any failure to re-resolve is a logged no-op.
+
+**Why `release` too (Task 1 review finding):** `claim::run_one` calls `reg.release(outer)` after a run; `release` is on the `Registry` trait. Without a `Templated::release` override, an inner task whose `release` frees an external resource (a container or script runner) leaks it when run via `TemplatedTask`. `release` forwards exactly like `cancel` — same `derive_inner`, same `(run_id, attempt)` identity so the inner handler frees the resource it created.
 
 - [ ] **Step 1: Failing test — cancel forwards.** Register a fake cancellable handler that records the `(run_id, attempt)` it was cancelled with (an `Arc<Mutex<Option<(Uuid, usize)>>>` or an atomic flag). Build a `TemplatedTask` whose `spec` templates that fake type, call `Templated::cancel` with a `TaskInput`, and assert the fake handler's `cancel` was called with the SAME `(run_id, attempt)` as the outer input.
 
@@ -207,12 +209,25 @@ async fn cancel(&self, task: &TaskInput) -> Result<()> {
 
 - [ ] **Step 4: Run it — passes.** Same command → PASS.
 
-- [ ] **Step 5: Clippy + commit.**
+- [ ] **Step 5: Implement `release` the same way + test.** Add `Templated::release(&self, task)` mirroring `cancel`: upgrade the weak, `derive_inner`, `reg.release(&child)` (the `Registry` trait method), re-resolve failure = logged no-op. Add `templated_task_release_forwards_to_inner` using a fake handler recording its `release` identity; assert it is called with the same `(run_id, attempt)`.
+
+```rust
+async fn release(&self, task: &TaskInput) -> Result<()> {
+    let Some(reg) = self.registry.get().and_then(Weak::upgrade) else { return Ok(()); };
+    let spec_str = match render_str(spec_field(&task.spec).ok()?, &task.render) { Ok(s) => s, Err(_) => return Ok(()) };
+    let Ok(child) = self.derive_inner(task, &spec_str) else { return Ok(()); };
+    reg.release(&child).await.or_else(|e| { tracing::warn!("inner release: {e}"); Ok(()) })
+}
+```
+
+- [ ] **Step 6: Pass-1 isolation test (Task 1 review minor).** Add a test where the `spec` template produces *structure*, not just a value — e.g. `type: {{ vars.inner_type }}` with a flow var holding the inner type id (so pass 1 must run for the inner task to even have a type). Assert it runs. This proves pass 1 is not skippable (the existing success test's `{{ }}` would also resolve in pass 2).
+
+- [ ] **Step 7: Clippy + commit.**
 
 ```bash
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/worker/handlers/templated.rs crates/egret-workflow/tests/worker.rs
-git commit -m "feat(workflow): TemplatedTask — forward cancel to the inner task
+git commit -m "feat(workflow): TemplatedTask — forward cancel and release to the inner task
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
