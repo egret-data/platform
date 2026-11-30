@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -94,6 +94,29 @@ describe("ExecutionMetricsTab", () => {
     await screen.findByTestId("metrics-table");
     expect(screen.getAllByTestId("metric-row")).toHaveLength(1);
     expect(server.calls.at(-1)?.query?.get("taskRunId")).toBe("run-b");
+  });
+
+  it("drops ?page= when a filter changes", async () => {
+    const server = new FakeWorkflowServer();
+    server.metrics = Array.from({ length: 120 }, (_, i) => row(i));
+    mount(server, `${PATH}?page=2`);
+
+    expect(await screen.findByText("Showing 51–100 of 120")).toBeInTheDocument();
+    expect(screen.getByTestId("where")).toHaveTextContent("page=2");
+    await userEvent.click(screen.getByRole("combobox", { name: "Task" }));
+    await userEvent.click(await screen.findByRole("option", { name: "extract" }));
+
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("taskId=extract"));
+    expect(screen.getByTestId("where")).not.toHaveTextContent("page=");
+  });
+
+  it("moves a page past the end to the last page", async () => {
+    const server = new FakeWorkflowServer();
+    server.metrics = Array.from({ length: 60 }, (_, i) => row(i));
+    mount(server, `${PATH}?page=5`);
+
+    expect(await screen.findByText("Showing 51–60 of 60")).toBeInTheDocument();
+    expect(screen.getByTestId("where")).toHaveTextContent("page=2");
   });
 
   it("shows the empty state when there are no rows", async () => {

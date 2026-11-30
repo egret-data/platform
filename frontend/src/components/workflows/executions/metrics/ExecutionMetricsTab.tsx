@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData } from "@tanstack/react-query";
 import dayjs from "dayjs";
@@ -48,6 +48,18 @@ export default function ExecutionMetricsTab({ ws, execution }: { ws: string; exe
     },
   });
   const page = query.data?.status === 200 ? query.data.data : undefined;
+
+  // A `?page=` past the last page (rows were removed, or the URL was edited) reads empty: go to the last page.
+  const total = page?.total ?? 0;
+  const stale = page !== undefined && page.rows.length === 0 && total > 0 && pageNo > pageCount(total);
+  useEffect(() => {
+    if (!stale) return;
+    const next = new URLSearchParams(search);
+    const last = pageCount(total);
+    if (last > 1) next.set("page", String(last));
+    else next.delete("page");
+    setSearch(next, { replace: true });
+  }, [stale, total, search, setSearch]);
 
   const setFilter = (patch: Record<string, string>) => {
     const next = new URLSearchParams(search);
