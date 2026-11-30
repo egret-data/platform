@@ -67,7 +67,8 @@ pub struct Templated {
 
 impl Templated {
     /// The inner [`TaskInput`] a rendered `spec` describes: the outer input
-    /// with ONLY `type_id` and `spec` replaced. Shared with `cancel`.
+    /// with ONLY `type_id` and `spec` replaced. Shared by `run` and by
+    /// `cancel`/`release` (through `resolve_child`).
     fn derive_inner(
         &self,
         task: &TaskInput,
@@ -108,7 +109,10 @@ impl Templated {
             .ok()
             .and_then(|rendered| self.derive_inner(task, &rendered).ok());
         if child.is_none() {
-            tracing::warn!(run = %task.run_id, "TemplatedTask {what}: could not re-resolve inner task");
+            // debug, not warn: release() runs after every TemplatedTask, so an
+            // already-failed (unresolvable) spec would otherwise re-log a known
+            // failure as a warning on a normal path.
+            tracing::debug!(run = %task.run_id, "TemplatedTask {what}: could not re-resolve inner task");
         }
         Some((reg, child?))
     }
