@@ -121,6 +121,9 @@ impl Counts {
             "logsCount": self.logs,
             "storagesCount": self.storages,
             "metricsCount": 0,
+            // Declared by the schema's `x-egret-outputs`; egret has no separate
+            // execution-outputs store, so this is a parity-shaped zero.
+            "executionOutputsCount": 0,
         })
     }
 }

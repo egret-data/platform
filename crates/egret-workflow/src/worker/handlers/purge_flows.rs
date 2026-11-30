@@ -118,16 +118,7 @@ pub(crate) fn plan(spec: &Spec, cx: &RenderContext) -> std::result::Result<Plan,
     };
     let before = match b.before {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(
-            DateTime::parse_from_rfc3339(s.trim())
-                .map(|t| t.with_timezone(&Utc))
-                .map_err(|e| {
-                    format!(
-                        "`behavior.before` must be an ISO 8601 instant such as \
-                         2025-01-01T00:00:00Z, and it is {s:?}: {e}"
-                    )
-                })?,
-        ),
+        Some(Value::String(s)) => Some(super::purge_logs::parse_date(&s, "behavior.before")?),
         Some(other) => {
             return Err(format!(
                 "`behavior.before` must be an ISO 8601 instant such as 2025-01-01T00:00:00Z, \
@@ -227,6 +218,11 @@ mod tests {
         assert!(p.before.is_some() && p.keep == 1);
         let e = planned(serde_json::json!({"behavior": {"before": "soon"}})).unwrap_err();
         assert!(e.contains("behavior.before"), "{e}");
+        let p = planned(
+            serde_json::json!({"behavior": {"before": "2026-01-01T00:00:00Z[Europe/Paris]"}}),
+        )
+        .unwrap();
+        assert!(p.before.is_some());
         let e = planned(
             serde_json::json!({"behavior": {"before": "2026-01-01T00:00:00Z", "keepAmount": 2}}),
         )

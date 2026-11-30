@@ -14531,6 +14531,7 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
         "the cascade's log lines are counted: {out}"
     );
     assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert_eq!(out_u64(&out, "executionOutputsCount"), 0, "{out}");
     assert!(!execution_exists(&pool, a1).await);
     assert!(!execution_exists(&pool, a2).await);
     assert!(
