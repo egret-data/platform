@@ -13743,6 +13743,277 @@
     }
    ]
   },
+  "io.kestra.plugin.core.storage.PurgeStorage": {
+   "$metrics": [
+    {
+     "description": "Number of execution storage subtrees scanned.",
+     "name": "scanned",
+     "type": "counter",
+     "unit": ""
+    },
+    {
+     "description": "Number of execution storage subtrees matched (preview when `dryRun` is true).",
+     "name": "purged",
+     "type": "counter",
+     "unit": ""
+    },
+    {
+     "description": "Number of storage objects deleted (always 0 when `dryRun` is true).",
+     "name": "deleted.files",
+     "type": "counter",
+     "unit": ""
+    }
+   ],
+   "markdownDescription": "**Irreversible.** Always start with `dryRun: true` and review the counters before re-running with `dryRun: false`.\n\nWhen using per-namespace dedicated storage (EE), this task must be configured for each namespace to be able to clean the dedicated storage.\n\nDeletes execution files whose last-modified timestamp falls between `startDate` and `endDate`. The primary use case is reclaiming files left behind by flows that no longer exist — files that `PurgeExecutions` cannot reach because there is no execution record to delete.\n\n`namespace` matching is recursive: `namespace: io.kestra` also purges sub-namespaces such as `io.kestra.team`. Omit `namespace` to purge across every namespace under the tenant. A sub-namespace configured with its own dedicated storage is not reached by recursion — target it explicitly.\n\nSet `endDate` to (or before) your `PurgeExecutions` retention window so that only files belonging to already-purged executions are deleted.##### Examples\n> Delete execution storage files older than 7 days for a namespace.\n```yaml\nid: purge_storage\nnamespace: system\n\ntasks:\n  - id: purge\n    type: io.kestra.plugin.core.storage.PurgeStorage\n    namespace: company.team\n    endDate: \"{{ now() | dateAdd(-7, 'DAYS') }}\"\n    dryRun: false\n\n```",
+   "properties": {
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "dryRun": {
+     "$group": "reliability",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "reliability",
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "If true, only report what would be deleted without deleting anything.",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "reliability",
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "If true, only report what would be deleted without deleting anything.",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "If true, only report what would be deleted without deleting anything."
+    },
+    "endDate": {
+     "$dynamic": true,
+     "$group": "main",
+     "markdownDescription": "Set this to (or before) your `PurgeExecutions` retention window so only files of already-purged executions are deleted.",
+     "title": "Only purge files last modified before this date.",
+     "type": "string"
+    },
+    "flowId": {
+     "$dynamic": true,
+     "$group": "main",
+     "markdownDescription": "Requires `namespace` to also be set.",
+     "title": "The flow ID to be purged.",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "namespace": {
+     "$dynamic": true,
+     "$group": "main",
+     "markdownDescription": "Recursive: sub-namespaces are also purged (e.g. `io.kestra` reaches `io.kestra.team`), except sub-namespaces with their own dedicated storage, which must be targeted explicitly. Omit to purge across every namespace under the tenant.",
+     "title": "Namespace whose execution storage files should be purged.",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "startDate": {
+     "$dynamic": true,
+     "$group": "main",
+     "title": "Only purge files last modified after this date.",
+     "type": "string"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.core.storage.PurgeStorage"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "endDate",
+    "id",
+    "type"
+   ],
+   "title": "Purge execution files from the internal storage by last-modified date.",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "Number of storage objects deleted (always 0 when `dryRun` is true).",
+     "name": "deletedFilesCount",
+     "type": "integer"
+    },
+    {
+     "description": "Number of executions with at least one file in the date window (preserved when `dryRun` is true).",
+     "name": "purgedCount",
+     "type": "integer"
+    },
+    {
+     "description": "Number of execution storage subtrees scanned.",
+     "name": "scannedCount",
+     "type": "integer"
+    }
+   ]
+  },
   "io.kestra.plugin.core.storage.Reverse": {
    "markdownDescription": "Copies the source file locally, writes lines in reverse order with a configurable separator, and uploads the result. Charset defaults to UTF-8.\n\nHandy for log-like files where newest-first order is desired.##### Examples\n> \n```yaml\n    id: reverse_file\n    namespace: company.team\n\n    tasks:\n      - id: generate_file\n        type: io.kestra.plugin.scripts.shell.Commands\n        commands:\n          - echo \"1\n2\n3\" > numbers.txt\n        outputFiles:\n          - \"numbers.txt\"\n\n      - id: reverse\n        type: io.kestra.plugin.core.storage.Reverse\n        from: \"{{ outputs.generate_file.outputFiles['numbers.txt'] }}\"\n\n\n```",
    "properties": {
@@ -22942,10 +23213,10 @@
    "egret.task": 38,
    "egret.trigger": 1
   },
-  "kept_definitions": 129,
+  "kept_definitions": 130,
   "raw_bytes": 16533865,
   "raw_definitions": 1850,
-  "raw_sha256": "7b141380b55b6b73525a020e4186d645d9d681c896ebf8ad2d811e3c39e16a3e"
+  "raw_sha256": "2d5ccf5bec1e8886506d68e9f7ba0946013fb5938288313c747d2789183d1c4f"
  },
  "x-kestra-types": {
   "tasks": [

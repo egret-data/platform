@@ -777,7 +777,7 @@ async fn sweep_member(
 /// `ObjectMeta::last_modified`: RFC 3339 (S3's `DateTime` display), or the
 /// epoch seconds it falls back to. Anything else is `None`, and the object is
 /// kept: an age the store does not say is not old.
-fn parse_last_modified(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn parse_last_modified(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&chrono::Utc));
     }

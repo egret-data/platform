@@ -14724,3 +14724,152 @@ async fn purge_executions_files_only_deletes_objects_and_index_rows(pool: sqlx::
     assert!(stored(&files[1]), "another flow's object is kept");
     assert_eq!(indexed(other).await, 1, "and its index row");
 }
+
+// --------------------------------------------------------------------------
+// Package #14a Task 2: `PurgeStorage`.
+// --------------------------------------------------------------------------
+
+/// A `MemStore` whose listing reports the last-modified times a test chose
+/// (`MemStore` itself reports none).
+struct TimedStore {
+    inner: egret_storage::MemStore,
+    times: Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl egret_storage::ObjectStore for TimedStore {
+    async fn put(&self, uri: &str, bytes: Vec<u8>) -> Result<(), egret_storage::StorageError> {
+        self.inner.put(uri, bytes).await
+    }
+    async fn get(&self, uri: &str) -> Result<Vec<u8>, egret_storage::StorageError> {
+        self.inner.get(uri).await
+    }
+    async fn delete(&self, uri: &str) -> Result<(), egret_storage::StorageError> {
+        self.inner.delete(uri).await
+    }
+    async fn copy(&self, src: &str, dst: &str) -> Result<(), egret_storage::StorageError> {
+        self.inner.copy(src, dst).await
+    }
+    async fn list(
+        &self,
+        prefix: &str,
+        delimiter: Option<&str>,
+    ) -> Result<egret_storage::Listing, egret_storage::StorageError> {
+        let mut l = self.inner.list(prefix, delimiter).await?;
+        let times = self.times.lock().unwrap();
+        for o in &mut l.objects {
+            o.last_modified = times.get(&o.key).cloned();
+        }
+        Ok(l)
+    }
+}
+
+/// Run a one-task `PurgeStorage` flow with `props` (YAML lines, indented 4)
+/// and return its `purge` outputs.
+async fn run_purge_storage(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: \
+         io.kestra.plugin.core.storage.PurgeStorage\n{props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+/// A dry run reports and deletes nothing; the real run deletes the files
+/// whose last-modified is in the window, in the namespace, and no others.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_storage_dry_run_then_delete(pool: sqlx::PgPool) {
+    use egret_storage::ObjectStore;
+    use egret_workflow::storage::{uri, Caps, FileStore};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let store = std::sync::Arc::new(TimedStore {
+        inner: egret_storage::MemStore::default(),
+        times: Mutex::new(Default::default()),
+    });
+    let fs = std::sync::Arc::new(FileStore {
+        store: store.clone(),
+        bucket: "egret-test".into(),
+        prefix: "workflow/".into(),
+        caps: Caps::default(),
+        retention_days: 0,
+    });
+    let mut reg = Handlers::with_core_tasks(None);
+    egret_workflow::worker::handlers::purge_storage::register(&mut reg, Some(fs.clone()));
+
+    // (file URI, object URI) of each seeded file, with its last-modified.
+    let put = |ns: &str, flow: &str, modified: Option<&str>| {
+        let (ex, run) = (Uuid::new_v4(), Uuid::new_v4());
+        let file = format!("{}f.txt", uri::task_prefix(ns, flow, ex, "a", run).unwrap());
+        let object = fs.object_uri(ws, &file).unwrap();
+        if let Some(m) = modified {
+            let key = object.strip_prefix("s3://egret-test/").unwrap().to_string();
+            store.times.lock().unwrap().insert(key, m.to_string());
+        }
+        (file, object)
+    };
+    let in_window = put("ps", "pf", Some("2026-10-10T00:00:00Z"));
+    let in_child = put("ps.child", "pf", Some("2026-10-20T00:00:00Z"));
+    let too_new = put("ps", "pf", Some("2026-12-01T00:00:00Z"));
+    let too_old = put("ps", "pf", Some("2026-09-01T00:00:00Z"));
+    let no_time = put("ps", "pf", None);
+    let other_ns = put("elsewhere", "pf", Some("2026-10-10T00:00:00Z"));
+    let all = [
+        &in_window, &in_child, &too_new, &too_old, &no_time, &other_ns,
+    ];
+    for (_, object) in all {
+        store.put(object, b"abc".to_vec()).await.unwrap();
+    }
+    let exists = |o: &(String, String)| {
+        let store = store.clone();
+        let object = o.1.clone();
+        async move { store.get(&object).await.is_ok() }
+    };
+    let window = "    namespace: ps\n    startDate: \"2026-10-01T00:00:00Z\"\n    endDate: \"2026-11-01T00:00:00Z\"\n";
+
+    // `dryRun` defaults to true: it counts, it deletes nothing.
+    let dry = run_purge_storage(&pool, ws, &reg, window).await;
+    assert_eq!(out_u64(&dry, "scannedCount"), 5, "{dry}");
+    assert_eq!(out_u64(&dry, "purgedCount"), 2, "{dry}");
+    assert_eq!(out_u64(&dry, "deletedFilesCount"), 0, "{dry}");
+    for f in all {
+        assert!(exists(f).await, "a dry run deletes nothing: {}", f.0);
+    }
+
+    // `dryRun: false`: the two in the window (namespace and child) go.
+    let real = run_purge_storage(&pool, ws, &reg, &format!("{window}    dryRun: false\n")).await;
+    assert_eq!(out_u64(&real, "scannedCount"), 5, "{real}");
+    assert_eq!(out_u64(&real, "purgedCount"), 2, "{real}");
+    assert_eq!(out_u64(&real, "deletedFilesCount"), 2, "{real}");
+    assert!(!exists(&in_window).await, "the in-window file is gone");
+    assert!(!exists(&in_child).await, "a child namespace's file too");
+    for kept in [&too_new, &too_old, &no_time, &other_ns] {
+        assert!(exists(kept).await, "kept: {}", kept.0);
+    }
+
+    // A flow-scoped run needs its namespace.
+    let source = "id: bad\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: \
+                  io.kestra.plugin.core.storage.PurgeStorage\n    flowId: pf\n    \
+                  endDate: \"2026-11-01T00:00:00Z\"\n";
+    let ex = start_execution(&pool, ws, None, source, serde_json::json!({}))
+        .await
+        .expect("start");
+    drain(&pool, &reg).await;
+    assert_eq!(
+        run_state(&pool, ex, "purge").await.as_deref(),
+        Some("FAILED")
+    );
+}
