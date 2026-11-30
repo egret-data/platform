@@ -210,10 +210,9 @@ async fn execution_route_pages_and_filters(pool: sqlx::PgPool) {
         s.user2,
     )
     .await;
-    assert_eq!(res.status(), 200);
-    let body = common::json(res).await;
-    assert_eq!(body["total"], 0);
-    assert!(body["rows"].as_array().unwrap().is_empty());
+    // `require_exec`, like the logs / outputs routes: an execution of another
+    // workspace is a 404, never an empty page.
+    assert_eq!(res.status(), 404);
     // not a member of ws: refused
     let res = common::get(&s.app, &url, s.user2).await;
     assert!(res.status() == 403 || res.status() == 404);
@@ -451,4 +450,89 @@ async fn aggregate_routes(pool: sqlx::PgPool) {
     // not a member: refused
     let res = common::get(&s.app, &format!("{b}/aggregates/ns/flow/tm"), s.user2).await;
     assert!(res.status() == 403 || res.status() == 404);
+}
+
+/// A fresh user with NO workspace role, holding `workflow:read` on the single
+/// flow `flow` (the object-scope row the share API writes).
+async fn read_guest_on(db: &Db, owner: egret_core::UserId, flow: Uuid) -> egret_core::UserId {
+    let uid: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, name, provider, status, password_hash) \
+         VALUES ($1, 'g', 'local', 'active', 'x') RETURNING id",
+    )
+    .bind(format!("g_{}@t.local", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("guest");
+    let role: Uuid = sqlx::query_scalar(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 't') RETURNING id",
+    )
+    .bind(format!("test_metrics_share_{}", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("role");
+    sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, 'workflow:read')")
+        .bind(role)
+        .execute(&db.pool)
+        .await
+        .expect("perm");
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by) \
+         VALUES ('user', $1, $2, 'object', 'workflow', $3, 'allow', $4)",
+    )
+    .bind(uid)
+    .bind(role)
+    .bind(flow)
+    .bind(owner.0)
+    .execute(&db.pool)
+    .await
+    .expect("share");
+    egret_core::UserId(uid)
+}
+
+/// The metric routes gate at OBJECT level (like the logs / outputs routes): a
+/// caller holding `workflow:read` on one flow only reads that flow's metrics
+/// and is refused (403) another flow's, on every one of the 6 routes.
+#[sqlx::test(migrations = "../../migrations")]
+async fn metric_routes_are_gated_at_object_level(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, owner) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, owner, &["workflow:manage", "workflow:read"]).await;
+    let other_yaml = "id: other\nnamespace: ns\ntasks:\n  - id: x\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
+    let flow = common::seed_flow(&db, ws, owner, FLOW, "draft").await;
+    let other = common::seed_flow(&db, ws, owner, other_yaml, "draft").await;
+    let ex = start(&db, ws, flow).await;
+    let ex_other = start(&db, ws, other).await;
+    metric(&pool, ws, ex, Uuid::new_v4(), "x", "m1", 0.0).await;
+    let guest = read_guest_on(&db, owner, flow).await;
+    // Built AFTER the grants: the PDP snapshots them.
+    let app = common::app(&db).await;
+    let b = base(ws);
+    let win = "startDate=2026-11-30T10:00:00Z&endDate=2026-11-30T11:00:00Z";
+
+    // The granted flow and its execution: reachable.
+    for url in [
+        format!("{b}/executions/{ex}"),
+        format!("{b}/names/ns/flow"),
+        format!("{b}/names/ns/flow/x"),
+        format!("{b}/tasks/ns/flow"),
+        format!("{b}/aggregates/ns/flow/m1?{win}"),
+        format!("{b}/aggregates/ns/flow/x/m1?{win}"),
+    ] {
+        let res = common::get(&app, &url, guest).await;
+        assert_eq!(res.status(), 200, "granted: {url}");
+    }
+    // A sibling flow and its execution: object-denied on all 6.
+    for url in [
+        format!("{b}/executions/{ex_other}"),
+        format!("{b}/names/ns/other"),
+        format!("{b}/names/ns/other/x"),
+        format!("{b}/tasks/ns/other"),
+        format!("{b}/aggregates/ns/other/m1?{win}"),
+        format!("{b}/aggregates/ns/other/x/m1?{win}"),
+    ] {
+        let res = common::get(&app, &url, guest).await;
+        assert_eq!(res.status(), 403, "object-denied: {url}");
+    }
 }

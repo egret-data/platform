@@ -2766,8 +2766,9 @@ async fn eval_task_run_expression(
 // GET /api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{task_id}
 // GET /api/ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}
 //
-// Over `workflow.metrics`. Every query is scoped by the caller's workspace, so
-// another workspace's execution or flow reads as an empty answer.
+// Over `workflow.metrics`. Every query is scoped by the caller's workspace (defense
+// in depth) and each route is gated at OBJECT level (`require_exec` /
+// `require_flow`), so another workspace's execution or flow reads as an empty answer.
 
 /// One metric a task recorded.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -2849,10 +2850,11 @@ fn default_page_limit() -> i64 {
         MetricsQuery,
     ),
     responses(
-        (status = 200, description = "A page of the execution's metrics, newest first. An execution of another workspace answers an empty page.", body = MetricPageDto),
+        (status = 200, description = "A page of the execution's metrics, newest first", body = MetricPageDto),
         (status = 400, description = "A malformed `execution`, `taskRunId`, `limit` or `offset`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission on the execution's flow, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such execution in this workspace", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -2862,7 +2864,8 @@ async fn list_execution_metrics(
     Path((_ws, execution)): Path<(String, Uuid)>,
     Query(q): Query<MetricsQuery>,
 ) -> EgretResult<Json<MetricPageDto>> {
-    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    // Object-level on the execution's flow, as the logs / outputs routes.
+    require_exec(&st, &ctx, execution, WF_READ).await?;
     let page = Page {
         limit: q.limit.clamp(1, MAX_PAGE_LIMIT),
         offset: q.offset.max(0),
@@ -2906,7 +2909,7 @@ async fn list_flow_metric_names(
     WsContext(ctx): WsContext,
     Path((_ws, namespace, flow)): Path<(String, String, String)>,
 ) -> EgretResult<Json<Vec<String>>> {
-    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
     Ok(Json(
         crate::metrics::flow_metric_names(&st.db.pool, ctx.workspace_id.0, &namespace, &flow)
             .await?,
@@ -2936,7 +2939,7 @@ async fn list_task_metric_names(
     WsContext(ctx): WsContext,
     Path((_ws, namespace, flow, task_id)): Path<(String, String, String, String)>,
 ) -> EgretResult<Json<Vec<String>>> {
-    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
     Ok(Json(
         crate::metrics::task_metric_names(
             &st.db.pool,
@@ -2971,11 +2974,34 @@ async fn list_tasks_with_metrics(
     WsContext(ctx): WsContext,
     Path((_ws, namespace, flow)): Path<(String, String, String)>,
 ) -> EgretResult<Json<Vec<String>>> {
-    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
     Ok(Json(
         crate::metrics::tasks_with_metrics(&st.db.pool, ctx.workspace_id.0, &namespace, &flow)
             .await?,
     ))
+}
+
+/// Object-level `workflow:read` on the flow a metrics route names by
+/// `(namespace, flow)`: resolved in the caller's workspace, then guarded as
+/// the sibling flow reads are ([`require_flow`]). A name no flow holds (never
+/// created, or purged while its metrics remain) has no object to be granted
+/// on, so it falls back to the workspace-level permission -- the same choice
+/// [`require_exec`] makes for an execution whose flow is gone -- and answers
+/// the empty result the workspace-scoped query gives.
+async fn require_flow_by_name(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    namespace: &str,
+    flow: &str,
+) -> EgretResult<()> {
+    match st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, namespace, flow)
+        .await?
+    {
+        Some(id) => require_flow(st, ctx, id, WF_READ).await,
+        None => egret_core::authz::require(&*st.pdp, ctx, WF_READ).await,
+    }
 }
 
 /// One bucket of an aggregated metric series.
@@ -3024,7 +3050,7 @@ async fn run_metric_aggregate(
     metric: &str,
     q: MetricAggregateQuery,
 ) -> EgretResult<Json<MetricAggregationsDto>> {
-    egret_core::authz::require(&*st.pdp, ctx, WF_READ).await?;
+    require_flow_by_name(st, ctx, namespace, flow).await?;
     let agg = match q.aggregation.as_deref() {
         Some(a) => crate::metrics::Aggregation::parse(a)?,
         None => crate::metrics::Aggregation::default(),

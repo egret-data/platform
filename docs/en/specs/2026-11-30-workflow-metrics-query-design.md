@@ -116,14 +116,19 @@ GROUP BY 1 ORDER BY 1;
   on execution kind; egret has nothing to filter).
 - Result → `MetricAggregations { group_by: <bucket>, aggregations: [ per-bucket {name, value, date} ] }`.
 
-### 3.3 Routes (`routes.rs`, 6, workspace-scoped under `/ws/{workspace}/`)
+### 3.3 Routes (`routes.rs`, 6, under `/ws/{workspace}/`, gated at object level)
 
 Mirror the Kestra six, under egret's prefix + its execution-read authz. **Measurement
 corrections (Task 0):** the prefix is **`/ws/{workspace}/workflows/metrics/…`** (a bare
 `/ws/{workspace}/metrics/…` fails the `feature_route_coverage` gate — the first segment after the
 workspace must be a classified feature, here `workflows`). Authz = the `WsContext(ctx)` extractor +
-`egret_core::authz::require(&*st.pdp, &ctx, WF_READ)` where `WF_READ = "workflow:read"`
-(routes.rs:126), as the sibling execution/log routes use. Each route is registered (routes.rs:8460)
+an **object-level** `workflow:read` guard, as the sibling execution/log/flow read routes: the
+execution route calls `require_exec` (guards the execution's flow); the five flow-scoped routes
+resolve `(namespace, flow)` to the flow in the caller's workspace and call `require_flow` →
+`require_object` (a flow / folder / workspace / object grant all reach it). A name that resolves to
+no flow (never created, or purged while its metrics remain) has no object, so it falls back to the
+workspace-level `workflow:read` — the same fallback `require_exec` makes — and answers an empty
+result. The workspace binding in every SQL query stays as defense in depth. Each route is registered (routes.rs:8460)
 AND added to the utoipa `#[openapi(paths/components)]` (routes.rs:8849) with a **distinct
 `operation_id`**; the `feature_route_coverage` gate (`egret-server/tests/feature_route_coverage.rs`)
 must stay green.
@@ -173,8 +178,8 @@ registration and any route-count gate test. No `property-treatment.json` move.
 - **D3** A non-finite metric value is **dropped with a `warn!`** at emit (not clamped, not
   persisted) — via a `Metric::finite() -> Option<Metric>` adapter at the emit sites, leaving the
   `Metric::*` constructors (and their 3 unit tests) unchanged.
-- **D4** All routes are workspace-scoped with the same authz as the sibling execution/log read
-  routes; `namespace`/`flow` map to the `namespace`/`flow_key` columns. Aggregation/date query
+- **D4** All routes are workspace-scoped (SQL binding) AND gated at **object level**, like the
+  sibling execution/log/flow read routes (`require_exec` / `require_flow` → `require_object`); `namespace`/`flow` map to the `namespace`/`flow_key` columns. Aggregation/date query
   params are parsed into typed values (enum/`DateTime`) and a bad value is a 400, never
   interpolated into SQL.
 - **D5** Census-neutral — no task type, no `property-treatment.json` change.
@@ -213,8 +218,8 @@ registration and any route-count gate test. No `property-treatment.json` move.
   `aggregation` → 400; an unparseable date → 400; empty window → empty aggregations.
 - **NaN/Inf guard:** `Metric::timer(Duration)`/`counter`/`gauge` with a non-finite value is dropped
   (not in `Outcome.metrics`) + a warn is logged; a finite value is kept.
-- **Routes:** each of the 6 returns the expected shape with workspace authz; a cross-workspace
-  request is denied/empty.
+- **Routes:** each of the 6 returns the expected shape with object-level authz (a caller holding
+  `workflow:read` on one flow only is refused the others); a cross-workspace request is denied/empty.
 - **Census unchanged:** `property_treatment` golden still passes.
 - Scoped runs include `--test worker --test routes --test execution_timestamps`.
 
