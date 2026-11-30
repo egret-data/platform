@@ -36,8 +36,11 @@
 //! - **`executionsCount` counts executions deleted, a family counting every
 //!   member.** `taskOutputsCount` is the `task_runs` removed with them (egret
 //!   has no separate task-outputs store).
-//! - **`metricsCount` is always 0**: egret has no metrics subsystem, so
-//!   `purgeMetric` is accepted and does nothing.
+//! - **`metricsCount` counts `workflow.metrics` rows removed.** With
+//!   `purgeExecution` the row's cascade always deletes a family's metrics, so
+//!   `purgeMetric: false` there only suppresses the count. With
+//!   `purgeExecution: false`, `purgeMetric` deletes (and counts) the matched
+//!   executions' metrics, the row kept.
 //! - **`flowId` is the flow's key and needs a `namespace`** (Kestra's rule);
 //!   the namespace matches exactly.
 
@@ -111,6 +114,7 @@ struct Counts {
     task_outputs: u64,
     logs: u64,
     storages: u64,
+    metrics: u64,
 }
 
 impl Counts {
@@ -120,7 +124,7 @@ impl Counts {
             "taskOutputsCount": self.task_outputs,
             "logsCount": self.logs,
             "storagesCount": self.storages,
-            "metricsCount": 0,
+            "metricsCount": self.metrics,
             // Declared by the schema's `x-egret-outputs`; egret has no separate
             // execution-outputs store, so this is a parity-shaped zero.
             "executionOutputsCount": 0,
@@ -134,6 +138,7 @@ pub(crate) struct Plan {
     filter: ExecutionFilter,
     purge_execution: bool,
     purge_log: bool,
+    purge_metric: bool,
     purge_storage: bool,
     batch: i64,
 }
@@ -186,8 +191,7 @@ pub(crate) fn plan(spec: &Spec, cx: &RenderContext) -> std::result::Result<Plan,
         .map(|s| s.into_iter().map(|s| s.to_uppercase()).collect());
     let purge_execution = render(&spec.purge_execution, "purgeExecution", cx)?.unwrap_or(true);
     let purge_log = render(&spec.purge_log, "purgeLog", cx)?.unwrap_or(true);
-    // Rendered for its errors only: there is no metrics subsystem.
-    render(&spec.purge_metric, "purgeMetric", cx)?;
+    let purge_metric = render(&spec.purge_metric, "purgeMetric", cx)?.unwrap_or(true);
     let purge_storage = render(&spec.purge_storage, "purgeStorage", cx)?.unwrap_or(true);
     let batch = render(&spec.batch_size, "batchSize", cx)?.unwrap_or(DEFAULT_BATCH);
     if batch < 1 {
@@ -206,6 +210,7 @@ pub(crate) fn plan(spec: &Spec, cx: &RenderContext) -> std::result::Result<Plan,
         },
         purge_execution,
         purge_log,
+        purge_metric,
         purge_storage,
         batch,
     })
@@ -340,6 +345,9 @@ impl TaskHandler for PurgeExecutions {
                             counts.task_outputs += runs;
                             counts.logs += log_lines;
                             counts.storages += d.files.max(0) as u64;
+                            if p.purge_metric {
+                                counts.metrics += d.metrics.max(0) as u64;
+                            }
                         }
                         Err(refused) => {
                             skipped += 1;
@@ -357,6 +365,18 @@ impl TaskHandler for PurgeExecutions {
                         counts.logs += logs
                             .delete_for_execution(ws, row.id, &LogFilter::default())
                             .await?;
+                    }
+                    if p.purge_metric {
+                        counts.metrics += sqlx::query(
+                            "DELETE FROM workflow.metrics \
+                              WHERE workspace_id = $1 AND execution_id = $2",
+                        )
+                        .bind(ws)
+                        .bind(row.id)
+                        .execute(&self.pool)
+                        .await
+                        .map_err(db_err)?
+                        .rows_affected();
                     }
                     if let (true, Some(fs)) = (p.purge_storage, fs) {
                         counts.storages += purge_files_only(

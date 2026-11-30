@@ -771,6 +771,7 @@ async fn a_worker_whose_lease_was_reaped_cannot_commit(pool: sqlx::PgPool) {
         outputs: Some(serde_json::json!({ "from": "the reaped worker" })),
         message: None,
         files: Vec::new(),
+        metrics: vec![],
     };
     let mut tx = pool.begin().await.unwrap();
     let late = apply_outcome(&mut tx, &a[0], &late_outcome).await;
@@ -10300,6 +10301,7 @@ impl Registry for WritesFiles {
                 outputs,
                 message: Some("the first attempt fails, having written its file".into()),
                 files,
+                metrics: vec![],
             });
         }
         Ok(Outcome {
@@ -10307,6 +10309,7 @@ impl Registry for WritesFiles {
             outputs,
             message: None,
             files,
+            metrics: vec![],
         })
     }
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
@@ -14540,6 +14543,121 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
     );
 }
 
+async fn seed_metric_rows(pool: &sqlx::PgPool, ws: Uuid, ex: Uuid, n: usize) {
+    for i in 0..n {
+        sqlx::query(
+            "INSERT INTO workflow.metrics (workspace_id, execution_id, task_run_id, task_id, \
+             namespace, flow_key, type, name, value, timestamp) \
+             VALUES ($1, $2, gen_random_uuid(), 'a', 'ns', 'f', 'counter', $3, 1, now())",
+        )
+        .bind(ws)
+        .bind(ex)
+        .bind(format!("m{i}"))
+        .execute(pool)
+        .await
+        .expect("seed metric");
+    }
+}
+
+async fn metric_rows(pool: &sqlx::PgPool, ex: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workflow.metrics WHERE execution_id = $1")
+        .bind(ex)
+        .fetch_one(pool)
+        .await
+        .expect("count metrics")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_counts_and_deletes_metrics(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let a1 = ended_execution(&pool, ws, &reg, "pm", "fm").await;
+    let a2 = ended_execution(&pool, ws, &reg, "pm", "fm").await;
+    seed_metric_rows(&pool, ws, a1, 3).await;
+    seed_metric_rows(&pool, ws, a2, 3).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pm\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 6, "{out}");
+    assert_eq!(
+        metric_rows(&pool, a1).await + metric_rows(&pool, a2).await,
+        0
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_only_keeps_execution(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pn", "fn").await;
+    seed_metric_rows(&pool, ws, ex, 4).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pn\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    \
+         purgeLog: false\n    purgeStorage: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 4, "{out}");
+    assert!(execution_exists(&pool, ex).await, "the row is kept");
+    assert_eq!(metric_rows(&pool, ex).await, 0, "its metrics are gone");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_false_keeps_metrics_on_the_row_only_path(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pq", "fq").await;
+    seed_metric_rows(&pool, ws, ex, 2).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pq\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    \
+         purgeMetric: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert_eq!(metric_rows(&pool, ex).await, 2, "kept");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_false_on_execution_path_still_cascades_but_count_suppressed(
+    pool: sqlx::PgPool,
+) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "po", "fo").await;
+    seed_metric_rows(&pool, ws, ex, 3).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: po\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeMetric: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "count suppressed: {out}");
+    assert!(!execution_exists(&pool, ex).await);
+    assert_eq!(metric_rows(&pool, ex).await, 0, "the cascade took them");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn purge_executions_batches_of_one_still_purge_all(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
@@ -15314,4 +15432,96 @@ async fn templated_task_cancel_is_noop_when_unresolvable() {
     reg.release(&outer).await.expect("nor a release Err");
     assert_eq!(*spy.cancelled.lock().unwrap(), None);
     assert_eq!(*spy.released.lock().unwrap(), None);
+}
+
+// ---------------------------------------------------------------------------
+// Package #15a Task 1: a run's metrics are persisted with its outcome
+// ---------------------------------------------------------------------------
+
+/// A handler that emits two metrics: a counter with a tag and a 1.5 s timer.
+struct EmitsMetrics;
+
+#[async_trait::async_trait]
+impl Registry for EmitsMetrics {
+    async fn run(&self, _task: &TaskInput) -> egret_core::Result<Outcome> {
+        use egret_workflow::worker::metric::Metric;
+        Ok(Outcome {
+            metrics: vec![
+                Metric::counter("rows", 42.0, [("engine".into(), "trino".into())]),
+                Metric::timer("query.duration", std::time::Duration::from_millis(1500), []),
+            ],
+            ..Outcome::success()
+        })
+    }
+    async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
+        panic!("nothing here is killed: {}", task.task_id);
+    }
+}
+
+type MetricRow = (Uuid, String, String, String, String, f64, serde_json::Value);
+
+/// `(task_run_id, task_id, namespace/flow_key, type, name, value, tags)`.
+async fn metrics_of(pool: &sqlx::PgPool, execution: Uuid) -> Vec<MetricRow> {
+    sqlx::query_as(
+        "SELECT task_run_id, task_id, namespace || '/' || flow_key, type, name, value, tags \
+           FROM workflow.metrics WHERE execution_id = $1 ORDER BY name",
+    )
+    .bind(execution)
+    .fetch_all(pool)
+    .await
+    .expect("read the metrics")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn task_metrics_persist_and_cascade(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = start_execution(&pool, ws, None, &one_task("metered"), serde_json::json!({}))
+        .await
+        .expect("start");
+    assert_eq!(drain_with(&pool, &EmitsMetrics).await, 1);
+
+    let run: Uuid = sqlx::query_scalar("SELECT id FROM workflow.task_runs WHERE execution_id = $1")
+        .bind(ex)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let rows = metrics_of(&pool, ex).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // ORDER BY name: "query.duration" < "rows".
+    let (r_run, task, flow, ty, name, value, tags) = &rows[0];
+    assert_eq!(
+        (*r_run, task.as_str(), flow.as_str()),
+        (run, "a", "t/metered")
+    );
+    assert_eq!((ty.as_str(), name.as_str()), ("timer", "query.duration"));
+    assert!((value - 1.5).abs() < 1e-9, "a timer is stored as seconds");
+    assert_eq!(*tags, serde_json::json!({}));
+    let (_, _, _, ty, name, value, tags) = &rows[1];
+    assert_eq!(
+        (ty.as_str(), name.as_str(), *value),
+        ("counter", "rows", 42.0)
+    );
+    assert_eq!(*tags, serde_json::json!({ "engine": "trino" }));
+
+    // The execution's record: deleting it takes its metrics.
+    sqlx::query("DELETE FROM workflow.executions WHERE id = $1")
+        .bind(ex)
+        .execute(&pool)
+        .await
+        .expect("delete the execution");
+    assert!(metrics_of(&pool, ex).await.is_empty(), "cascade");
+}
+
+/// A handler that emits nothing writes no metric row.
+#[sqlx::test(migrations = "../../migrations")]
+async fn no_metrics_writes_no_rows(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = start_execution(&pool, ws, None, &one_task("quiet"), serde_json::json!({}))
+        .await
+        .expect("start");
+    let reg = Recorder::default();
+    assert_eq!(drain_with(&pool, &reg).await, 1);
+    assert!(metrics_of(&pool, ex).await.is_empty());
 }

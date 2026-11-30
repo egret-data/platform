@@ -129,7 +129,9 @@ use egret_query_api::{ExecFailureKind, Limits, Param, QueryExecPort, TabularResu
 use serde::Deserialize;
 use uuid::Uuid;
 
+use super::super::metric::Metric;
 use super::super::{Outcome, TaskHandler, TaskInput};
+use crate::executor::RunState;
 use crate::storage::{FileStore, StoredFile};
 
 /// The `type:` a flow writes. egret's own short spelling, and the one
@@ -429,6 +431,7 @@ impl TaskHandler for Sql {
             max_rows: self.max_rows,
             timeout: budget,
         };
+        let started = std::time::Instant::now();
         let result = self
             .port
             .execute_as_with_params(
@@ -440,6 +443,7 @@ impl TaskHandler for Sql {
                 limits,
             )
             .await;
+        let elapsed = started.elapsed();
 
         let result = match result {
             Ok(r) => r,
@@ -450,10 +454,20 @@ impl TaskHandler for Sql {
             Ok(outputs) => outputs,
             Err(message) => return Ok(failed(format!("{TYPE_ID}: {message}"))),
         };
-        match store_to {
-            None => Ok(Outcome::succeeded_with(outputs)),
-            Some((fs, prefix)) => store(&fs, task.workspace_id, &prefix, &result, outputs).await,
+        let rows = result.rows.len() as f64;
+        let mut outcome = match store_to {
+            None => Outcome::succeeded_with(outputs),
+            Some((fs, prefix)) => store(&fs, task.workspace_id, &prefix, &result, outputs).await?,
+        };
+        // Kestra's query tasks report on success only. No engine tag: the
+        // engine is not in scope here.
+        if outcome.state == RunState::Success {
+            outcome.metrics.push(Metric::counter("rows", rows, []));
+            outcome
+                .metrics
+                .push(Metric::timer("query.duration", elapsed, []));
         }
+        Ok(outcome)
     }
 
     /// **This handler cannot cancel, and says so instead of pretending.**
@@ -1007,6 +1021,35 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| result(&[], vec![])))
         }
+    }
+
+    /// **#15a proof emitter.** A successful statement reports how many rows it
+    /// returned and how long the engine took, like Kestra's query tasks.
+    #[tokio::test]
+    async fn a_successful_statement_emits_rows_and_query_duration_metrics() {
+        use crate::worker::metric::MetricKind;
+        let spy = Spy::answering(result(
+            &["n"],
+            vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
+        ));
+        let out = Sql::new(spy)
+            .run(&input(
+                serde_json::json!({"database": db_id().to_string(), "sql": "SELECT n FROM t"}),
+                RenderContext::new(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        let rows = out.metrics.iter().find(|m| m.name == "rows").expect("rows");
+        assert_eq!(rows.kind, MetricKind::Counter);
+        assert_eq!(rows.value, 2.0);
+        let t = out
+            .metrics
+            .iter()
+            .find(|m| m.name == "query.duration")
+            .expect("query.duration");
+        assert_eq!(t.kind, MetricKind::Timer);
+        assert!(t.value >= 0.0);
     }
 
     /// **The author's `timeout:` is what the engine is given.** W3b measured

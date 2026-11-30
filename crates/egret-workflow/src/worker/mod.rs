@@ -90,6 +90,7 @@ pub mod handlers;
 pub mod k8s;
 mod kill;
 mod labels;
+pub mod metric;
 mod pause;
 mod reaper;
 mod registry;
@@ -446,6 +447,10 @@ pub struct Outcome {
     /// objects, which the pruner sweeps (§10). Empty for every handler that
     /// writes no file.
     pub files: Vec<crate::storage::StoredFile>,
+    /// Metrics this run emitted, persisted by apply_outcome in the same
+    /// fenced transaction as `outputs` (`workflow.metrics`). Empty for every
+    /// handler that measures nothing.
+    pub metrics: Vec<metric::Metric>,
 }
 
 impl Outcome {
@@ -456,6 +461,7 @@ impl Outcome {
             outputs: None,
             message: None,
             files: Vec::new(),
+            metrics: Vec::new(),
         }
     }
     /// `SUCCESS`, carrying an output map.
@@ -465,6 +471,7 @@ impl Outcome {
             outputs: Some(outputs),
             message: None,
             files: Vec::new(),
+            metrics: Vec::new(),
         }
     }
     /// `FAILED`, with no message. Kept because Task 2's tests use it.
@@ -474,6 +481,7 @@ impl Outcome {
             outputs: None,
             message: None,
             files: Vec::new(),
+            metrics: Vec::new(),
         }
     }
     /// `FAILED`, carrying the message the task failed with.
@@ -483,6 +491,7 @@ impl Outcome {
             outputs: None,
             message: Some(message.into()),
             files: Vec::new(),
+            metrics: Vec::new(),
         }
     }
 }
