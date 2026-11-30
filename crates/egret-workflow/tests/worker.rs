@@ -1622,8 +1622,9 @@ async fn a_stored_allow_failure_run_fails_with_the_not_a_leaf_line(pool: sqlx::P
 
 /// A type Kestra ships and egret has no `TASK_TYPES` row for. It was
 /// `core.output.OutputValues` until group C1 Task 2 registered that, then
-/// `core.http.Request` until package #4 Task C3 registered that.
-const UNREGISTERED: &str = "io.kestra.plugin.core.execution.PurgeExecutions";
+/// `core.http.Request` until package #4 Task C3 registered that, then
+/// `core.execution.PurgeExecutions` until package #14a Task 1 did.
+const UNREGISTERED: &str = "io.kestra.plugin.core.log.Fetch";
 
 /// **A stored execution of a type with no `TASK_TYPES` row reaches
 /// `NoHandler` and FAILS with its line.** Such a type is
@@ -14476,6 +14477,26 @@ async fn execution_exists(pool: &sqlx::PgPool, id: Uuid) -> bool {
         .expect("exists")
 }
 
+async fn seed_log_lines(pool: &sqlx::PgPool, ws: Uuid, ex: Uuid, n: usize) {
+    use egret_workflow::logs::{LogLevel, LogLine, LogRepo};
+    let lines: Vec<LogLine> = (0..n)
+        .map(|i| LogLine {
+            workspace_id: ws,
+            execution_id: ex,
+            task_run_id: None,
+            task_id: Some("a".to_string()),
+            attempt: Some(0),
+            level: LogLevel::Info,
+            ts: chrono::Utc::now(),
+            message: format!("line {i}"),
+        })
+        .collect();
+    LogRepo::new(pool.clone())
+        .insert_batch(&lines)
+        .await
+        .expect("seed logs");
+}
+
 fn out_u64(o: &serde_json::Value, key: &str) -> u64 {
     o.get(key)
         .and_then(serde_json::Value::as_u64)
@@ -14490,6 +14511,9 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
     let a1 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
     let a2 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
     let b = ended_execution(&pool, ws, &reg, "pa", "fb").await;
+    seed_log_lines(&pool, ws, a1, 3).await;
+    seed_log_lines(&pool, ws, a2, 2).await;
+    seed_log_lines(&pool, ws, b, 4).await;
 
     let out = run_purge(
         &pool,
@@ -14501,6 +14525,11 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
 
     assert_eq!(out_u64(&out, "executionsCount"), 2, "{out}");
     assert_eq!(out_u64(&out, "taskOutputsCount"), 2, "{out}");
+    assert_eq!(
+        out_u64(&out, "logsCount"),
+        5,
+        "the cascade's log lines are counted: {out}"
+    );
     assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
     assert!(!execution_exists(&pool, a1).await);
     assert!(!execution_exists(&pool, a2).await);
@@ -14608,4 +14637,90 @@ async fn purge_executions_skips_running(pool: sqlx::PgPool) {
     );
     assert!(!execution_exists(&pool, ended).await);
     assert!(execution_exists(&pool, running).await, "running is kept");
+}
+
+/// `purgeExecution: false, purgeStorage: true`: the execution's objects and
+/// its index rows go, the row stays, and another execution's files are kept.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_files_only_deletes_objects_and_index_rows(pool: sqlx::PgPool) {
+    use egret_storage::{MemStore, ObjectStore};
+    use egret_workflow::storage::{self, uri, Caps, FileStore, StoredFile};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let mem = std::sync::Arc::new(MemStore::default());
+    let fs = std::sync::Arc::new(FileStore {
+        store: mem.clone(),
+        bucket: "egret-test".into(),
+        prefix: "workflow/".into(),
+        caps: Caps::default(),
+        retention_days: 0,
+    });
+    let mut reg = Handlers::with_core_tasks(None);
+    egret_workflow::worker::handlers::purge_executions::register(
+        &mut reg,
+        pool.clone(),
+        Some(fs.clone()),
+    );
+    let mine = ended_execution(&pool, ws, &reg, "pf", "mine").await;
+    let other = ended_execution(&pool, ws, &reg, "pf", "other").await;
+
+    let mut files = Vec::new();
+    for (ex, flow) in [(mine, "mine"), (other, "other")] {
+        let run: Uuid =
+            sqlx::query_scalar("SELECT id FROM workflow.task_runs WHERE execution_id = $1")
+                .bind(ex)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let file = format!(
+            "{}f.txt",
+            uri::task_prefix("pf", flow, ex, "a", run).unwrap()
+        );
+        mem.put(&fs.object_uri(ws, &file).unwrap(), b"abc".to_vec())
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        storage::index_task_files(
+            &mut conn,
+            ws,
+            run,
+            &[StoredFile {
+                uri: file.clone(),
+                size: 3,
+            }],
+        )
+        .await
+        .expect("index");
+        files.push(file);
+    }
+    let stored = |f: &str| mem.keys().contains(&fs.object_uri(ws, f).unwrap());
+    let indexed = |ex: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM workflow.execution_files WHERE execution_id = $1",
+            )
+            .bind(ex)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert!(stored(&files[0]) && stored(&files[1]));
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf\n    flowId: mine\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    purgeLog: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "storagesCount"), 1, "{out}");
+    assert_eq!(out_u64(&out, "executionsCount"), 0, "{out}");
+    assert!(!stored(&files[0]), "the object is gone");
+    assert_eq!(indexed(mine).await, 0, "its index row is gone");
+    assert!(execution_exists(&pool, mine).await, "the row is kept");
+    assert!(stored(&files[1]), "another flow's object is kept");
+    assert_eq!(indexed(other).await, 1, "and its index row");
 }

@@ -13,6 +13,9 @@
 //! - `purgeExecution: false, purgeStorage: true`: the objects under the
 //!   execution's own prefix and its index rows; row kept.
 //!
+//! `storagesCount` counts `execution_files` index rows, not raw objects, on
+//! both paths.
+//!
 //! With `purgeExecution` the logs go with the row (the cascade), so
 //! `purgeLog: false` cannot keep them.
 //!
@@ -211,24 +214,27 @@ fn db_err(e: sqlx::Error) -> egret_core::Error {
     ))
 }
 
-/// The `task_runs` of `root` and every execution under it, read before the
-/// delete takes them.
-async fn task_runs_of_family(pool: &PgPool, ws: Uuid, root: Uuid) -> Result<u64> {
-    let n: i64 = sqlx::query_scalar(
+/// The `(task_runs, task_logs)` of `root` and every execution under it, read
+/// before the delete cascades them away.
+async fn family_counts(pool: &PgPool, ws: Uuid, root: Uuid) -> Result<(u64, u64)> {
+    let (runs, logs): (i64, i64) = sqlx::query_as(
         "WITH RECURSIVE family(id) AS ( \
            SELECT id FROM workflow.executions WHERE id = $1 AND workspace_id = $2 \
            UNION \
            SELECT e.id FROM workflow.executions e \
              JOIN family f ON e.parent_execution_id = f.id WHERE e.workspace_id = $2 \
          ) \
-         SELECT count(*) FROM workflow.task_runs WHERE execution_id IN (SELECT id FROM family)",
+         SELECT (SELECT count(*) FROM workflow.task_runs \
+                  WHERE execution_id IN (SELECT id FROM family)), \
+                (SELECT count(*) FROM workflow.task_logs \
+                  WHERE workspace_id = $2 AND execution_id IN (SELECT id FROM family))",
     )
     .bind(root)
     .bind(ws)
     .fetch_one(pool)
     .await
     .map_err(db_err)?;
-    Ok(n as u64)
+    Ok((runs as u64, logs as u64))
 }
 
 /// `purgeExecution: false, purgeStorage: true`: the objects under one
@@ -289,6 +295,12 @@ impl TaskHandler for PurgeExecutions {
         });
         let logs = LogRepo::new(self.pool.clone());
         let fs = self.files.as_deref();
+        if p.purge_storage && fs.is_none() {
+            tracing::warn!(
+                "PurgeExecutions: purgeStorage is on but no file store is configured, \
+                 so no stored file is deleted"
+            );
+        }
         let mut counts = Counts::default();
         let (mut skipped, mut offset) = (0u64, 0i64);
         // One page per `batchSize`. Deleted rows leave the result set, so the
@@ -313,7 +325,7 @@ impl TaskHandler for PurgeExecutions {
             let mut stayed = 0i64;
             for row in &page.rows {
                 if p.purge_execution {
-                    let runs = task_runs_of_family(&self.pool, ws, row.id).await?;
+                    let (runs, log_lines) = family_counts(&self.pool, ws, row.id).await?;
                     let req = DeleteRequest {
                         workspace: ws,
                         id: row.id,
@@ -323,6 +335,7 @@ impl TaskHandler for PurgeExecutions {
                         Ok(d) => {
                             counts.executions += d.executions;
                             counts.task_outputs += runs;
+                            counts.logs += log_lines;
                             counts.storages += d.files.max(0) as u64;
                         }
                         Err(refused) => {
