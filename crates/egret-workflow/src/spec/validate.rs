@@ -6521,7 +6521,6 @@ mod tests {
             spellings: &[
                 "io.kestra.plugin.core.flow.NotARealClass",
                 "core.somenewgate",
-                "io.kestra.plugin.core.flow.PurgeFlows",
                 "core.NotARealClass",
             ],
             body: leaf_body,

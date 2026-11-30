@@ -120,7 +120,10 @@ fn render<T: serde::de::DeserializeOwned>(
 
 /// Java's `ZonedDateTime.parse`, as `TypeConverter.toZonedDateTime` reads a
 /// rendered date: RFC 3339, with an optional trailing `[Region/City]`.
-fn parse_date(s: &str, name: &str) -> std::result::Result<chrono::DateTime<chrono::Utc>, String> {
+pub(super) fn parse_date(
+    s: &str,
+    name: &str,
+) -> std::result::Result<chrono::DateTime<chrono::Utc>, String> {
     let t = s.trim();
     let t = match (t.ends_with(']'), t.rfind('[')) {
         (true, Some(i)) => &t[..i],

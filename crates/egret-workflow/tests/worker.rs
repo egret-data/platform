@@ -1622,8 +1622,9 @@ async fn a_stored_allow_failure_run_fails_with_the_not_a_leaf_line(pool: sqlx::P
 
 /// A type Kestra ships and egret has no `TASK_TYPES` row for. It was
 /// `core.output.OutputValues` until group C1 Task 2 registered that, then
-/// `core.http.Request` until package #4 Task C3 registered that.
-const UNREGISTERED: &str = "io.kestra.plugin.core.execution.PurgeExecutions";
+/// `core.http.Request` until package #4 Task C3 registered that, then
+/// `core.execution.PurgeExecutions` until package #14a Task 1 did.
+const UNREGISTERED: &str = "io.kestra.plugin.core.log.Fetch";
 
 /// **A stored execution of a type with no `TASK_TYPES` row reaches
 /// `NoHandler` and FAILS with its line.** Such a type is
@@ -14403,4 +14404,686 @@ async fn a_secret_heavy_loop_is_held_to_the_total_cap_in_clear(pool: sqlx::PgPoo
         bytes > 16_000_000 && bytes <= 16 << 20,
         "the total counts the SECRET values in clear: {bytes}"
     );
+}
+
+// --------------------------------------------------------------------------
+// Package #14a Task 1: `PurgeExecutions`.
+// --------------------------------------------------------------------------
+
+const PURGE_EXECUTIONS: &str = "io.kestra.plugin.core.execution.PurgeExecutions";
+
+fn purge_registry(pool: &sqlx::PgPool) -> Handlers {
+    let mut r = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::purge_executions::register(
+        &mut r,
+        pool.clone(),
+        egret_workflow::storage::current(),
+    );
+    r
+}
+
+/// A one-task flow `id` in namespace `ns`, started and run to its end.
+async fn ended_execution(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    ns: &str,
+    id: &str,
+) -> Uuid {
+    let source = format!(
+        "id: {id}\nnamespace: {ns}\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "a").await.as_deref(),
+        Some("SUCCESS"),
+        "the seeded execution ended"
+    );
+    ex
+}
+
+/// Run a `PurgeExecutions` task with `props` (YAML lines, indented 4) and
+/// return the purging execution's `purge` outputs.
+async fn run_purge(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: {PURGE_EXECUTIONS}\n\
+         {props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+async fn execution_exists(pool: &sqlx::PgPool, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workflow.executions WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("exists")
+}
+
+async fn seed_log_lines(pool: &sqlx::PgPool, ws: Uuid, ex: Uuid, n: usize) {
+    use egret_workflow::logs::{LogLevel, LogLine, LogRepo};
+    let lines: Vec<LogLine> = (0..n)
+        .map(|i| LogLine {
+            workspace_id: ws,
+            execution_id: ex,
+            task_run_id: None,
+            task_id: Some("a".to_string()),
+            attempt: Some(0),
+            level: LogLevel::Info,
+            ts: chrono::Utc::now(),
+            message: format!("line {i}"),
+        })
+        .collect();
+    LogRepo::new(pool.clone())
+        .insert_batch(&lines)
+        .await
+        .expect("seed logs");
+}
+
+fn out_u64(o: &serde_json::Value, key: &str) -> u64 {
+    o.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| panic!("no `{key}` in {o}"))
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let a1 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
+    let a2 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
+    let b = ended_execution(&pool, ws, &reg, "pa", "fb").await;
+    seed_log_lines(&pool, ws, a1, 3).await;
+    seed_log_lines(&pool, ws, a2, 2).await;
+    seed_log_lines(&pool, ws, b, 4).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pa\n    flowId: fa\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "executionsCount"), 2, "{out}");
+    assert_eq!(out_u64(&out, "taskOutputsCount"), 2, "{out}");
+    assert_eq!(
+        out_u64(&out, "logsCount"),
+        5,
+        "the cascade's log lines are counted: {out}"
+    );
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert_eq!(out_u64(&out, "executionOutputsCount"), 0, "{out}");
+    assert!(!execution_exists(&pool, a1).await);
+    assert!(!execution_exists(&pool, a2).await);
+    assert!(
+        execution_exists(&pool, b).await,
+        "another flow is untouched"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_batches_of_one_still_purge_all(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        all.push(ended_execution(&pool, ws, &reg, "pb", "fb").await);
+    }
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pb\n    endDate: \"2099-01-01T00:00:00Z\"\n    batchSize: 1\n",
+    )
+    .await;
+    assert_eq!(out_u64(&out, "executionsCount"), 3, "{out}");
+    for id in all {
+        assert!(!execution_exists(&pool, id).await);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_logs_only_keeps_execution(pool: sqlx::PgPool) {
+    use egret_workflow::logs::{LogLevel, LogLine, LogRepo};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pc", "fc").await;
+    let lines: Vec<LogLine> = (0..3)
+        .map(|i| LogLine {
+            workspace_id: ws,
+            execution_id: ex,
+            task_run_id: None,
+            task_id: Some("a".to_string()),
+            attempt: Some(0),
+            level: LogLevel::Info,
+            ts: chrono::Utc::now(),
+            message: format!("line {i}"),
+        })
+        .collect();
+    LogRepo::new(pool.clone())
+        .insert_batch(&lines)
+        .await
+        .expect("seed logs");
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pc\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "logsCount"), 3, "{out}");
+    assert_eq!(out_u64(&out, "executionsCount"), 0, "{out}");
+    assert!(execution_exists(&pool, ex).await, "the row is kept");
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow.task_logs WHERE execution_id = $1")
+            .bind(ex)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "its logs are gone");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_skips_running(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ended = ended_execution(&pool, ws, &reg, "pd", "fd").await;
+    // A RUNNING execution with no runs for a worker to claim.
+    let running: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.executions (workspace_id, namespace, flow_key, source, state, history) \
+         VALUES ($1, 'pd', 'fd', 'id: fd\ntasks: []\n', 'RUNNING', '[\"CREATED\",\"RUNNING\"]'::jsonb) \
+         RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&pool)
+    .await
+    .expect("seed running execution");
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pd\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(
+        out_u64(&out, "executionsCount"),
+        1,
+        "only the ended one: {out}"
+    );
+    assert!(!execution_exists(&pool, ended).await);
+    assert!(execution_exists(&pool, running).await, "running is kept");
+}
+
+/// `purgeExecution: false, purgeStorage: true`: the execution's objects and
+/// its index rows go, the row stays, and another execution's files are kept.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_files_only_deletes_objects_and_index_rows(pool: sqlx::PgPool) {
+    use egret_storage::{MemStore, ObjectStore};
+    use egret_workflow::storage::{self, uri, Caps, FileStore, StoredFile};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let mem = std::sync::Arc::new(MemStore::default());
+    let fs = std::sync::Arc::new(FileStore {
+        store: mem.clone(),
+        bucket: "egret-test".into(),
+        prefix: "workflow/".into(),
+        caps: Caps::default(),
+        retention_days: 0,
+    });
+    let mut reg = Handlers::with_core_tasks(None);
+    egret_workflow::worker::handlers::purge_executions::register(
+        &mut reg,
+        pool.clone(),
+        Some(fs.clone()),
+    );
+    let mine = ended_execution(&pool, ws, &reg, "pf", "mine").await;
+    let other = ended_execution(&pool, ws, &reg, "pf", "other").await;
+
+    let mut files = Vec::new();
+    for (ex, flow) in [(mine, "mine"), (other, "other")] {
+        let run: Uuid =
+            sqlx::query_scalar("SELECT id FROM workflow.task_runs WHERE execution_id = $1")
+                .bind(ex)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let file = format!(
+            "{}f.txt",
+            uri::task_prefix("pf", flow, ex, "a", run).unwrap()
+        );
+        mem.put(&fs.object_uri(ws, &file).unwrap(), b"abc".to_vec())
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        storage::index_task_files(
+            &mut conn,
+            ws,
+            run,
+            &[StoredFile {
+                uri: file.clone(),
+                size: 3,
+            }],
+        )
+        .await
+        .expect("index");
+        files.push(file);
+    }
+    let stored = |f: &str| mem.keys().contains(&fs.object_uri(ws, f).unwrap());
+    let indexed = |ex: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM workflow.execution_files WHERE execution_id = $1",
+            )
+            .bind(ex)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert!(stored(&files[0]) && stored(&files[1]));
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf\n    flowId: mine\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    purgeLog: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "storagesCount"), 1, "{out}");
+    assert_eq!(out_u64(&out, "executionsCount"), 0, "{out}");
+    assert!(!stored(&files[0]), "the object is gone");
+    assert_eq!(indexed(mine).await, 0, "its index row is gone");
+    assert!(execution_exists(&pool, mine).await, "the row is kept");
+    assert!(stored(&files[1]), "another flow's object is kept");
+    assert_eq!(indexed(other).await, 1, "and its index row");
+}
+
+// --------------------------------------------------------------------------
+// Package #14a Task 2: `PurgeStorage`.
+// --------------------------------------------------------------------------
+
+/// A `MemStore` whose listing reports the last-modified times a test chose
+/// (`MemStore` itself reports none).
+struct TimedStore {
+    inner: egret_storage::MemStore,
+    times: Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl egret_storage::ObjectStore for TimedStore {
+    async fn put(&self, uri: &str, bytes: Vec<u8>) -> Result<(), egret_storage::StorageError> {
+        self.inner.put(uri, bytes).await
+    }
+    async fn get(&self, uri: &str) -> Result<Vec<u8>, egret_storage::StorageError> {
+        self.inner.get(uri).await
+    }
+    async fn delete(&self, uri: &str) -> Result<(), egret_storage::StorageError> {
+        self.inner.delete(uri).await
+    }
+    async fn copy(&self, src: &str, dst: &str) -> Result<(), egret_storage::StorageError> {
+        self.inner.copy(src, dst).await
+    }
+    async fn list(
+        &self,
+        prefix: &str,
+        delimiter: Option<&str>,
+    ) -> Result<egret_storage::Listing, egret_storage::StorageError> {
+        let mut l = self.inner.list(prefix, delimiter).await?;
+        let times = self.times.lock().unwrap();
+        for o in &mut l.objects {
+            o.last_modified = times.get(&o.key).cloned();
+        }
+        Ok(l)
+    }
+}
+
+/// Run a one-task `PurgeStorage` flow with `props` (YAML lines, indented 4)
+/// and return its `purge` outputs.
+async fn run_purge_storage(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: \
+         io.kestra.plugin.core.storage.PurgeStorage\n{props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+/// A dry run reports and deletes nothing; the real run deletes the files
+/// whose last-modified is in the window, in the namespace, and no others.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_storage_dry_run_then_delete(pool: sqlx::PgPool) {
+    use egret_storage::ObjectStore;
+    use egret_workflow::storage::{uri, Caps, FileStore};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let store = std::sync::Arc::new(TimedStore {
+        inner: egret_storage::MemStore::default(),
+        times: Mutex::new(Default::default()),
+    });
+    let fs = std::sync::Arc::new(FileStore {
+        store: store.clone(),
+        bucket: "egret-test".into(),
+        prefix: "workflow/".into(),
+        caps: Caps::default(),
+        retention_days: 0,
+    });
+    let mut reg = Handlers::with_core_tasks(None);
+    egret_workflow::worker::handlers::purge_storage::register(&mut reg, Some(fs.clone()));
+
+    // (file URI, object URI) of each seeded file, with its last-modified.
+    let put = |ns: &str, flow: &str, modified: Option<&str>| {
+        let (ex, run) = (Uuid::new_v4(), Uuid::new_v4());
+        let file = format!("{}f.txt", uri::task_prefix(ns, flow, ex, "a", run).unwrap());
+        let object = fs.object_uri(ws, &file).unwrap();
+        if let Some(m) = modified {
+            let key = object.strip_prefix("s3://egret-test/").unwrap().to_string();
+            store.times.lock().unwrap().insert(key, m.to_string());
+        }
+        (file, object)
+    };
+    let in_window = put("ps", "pf", Some("2026-10-10T00:00:00Z"));
+    let in_child = put("ps.child", "pf", Some("2026-10-20T00:00:00Z"));
+    let too_new = put("ps", "pf", Some("2026-12-01T00:00:00Z"));
+    let too_old = put("ps", "pf", Some("2026-09-01T00:00:00Z"));
+    let no_time = put("ps", "pf", None);
+    let other_ns = put("elsewhere", "pf", Some("2026-10-10T00:00:00Z"));
+    let all = [
+        &in_window, &in_child, &too_new, &too_old, &no_time, &other_ns,
+    ];
+    for (_, object) in all {
+        store.put(object, b"abc".to_vec()).await.unwrap();
+    }
+    let exists = |o: &(String, String)| {
+        let store = store.clone();
+        let object = o.1.clone();
+        async move { store.get(&object).await.is_ok() }
+    };
+    let window = "    namespace: ps\n    startDate: \"2026-10-01T00:00:00Z\"\n    endDate: \"2026-11-01T00:00:00Z\"\n";
+
+    // `dryRun` defaults to true: it counts, it deletes nothing.
+    let dry = run_purge_storage(&pool, ws, &reg, window).await;
+    assert_eq!(out_u64(&dry, "scannedCount"), 5, "{dry}");
+    assert_eq!(out_u64(&dry, "purgedCount"), 2, "{dry}");
+    assert_eq!(out_u64(&dry, "deletedFilesCount"), 0, "{dry}");
+    for f in all {
+        assert!(exists(f).await, "a dry run deletes nothing: {}", f.0);
+    }
+
+    // `dryRun: false`: the two in the window (namespace and child) go.
+    let real = run_purge_storage(&pool, ws, &reg, &format!("{window}    dryRun: false\n")).await;
+    assert_eq!(out_u64(&real, "scannedCount"), 5, "{real}");
+    assert_eq!(out_u64(&real, "purgedCount"), 2, "{real}");
+    assert_eq!(out_u64(&real, "deletedFilesCount"), 2, "{real}");
+    assert!(!exists(&in_window).await, "the in-window file is gone");
+    assert!(!exists(&in_child).await, "a child namespace's file too");
+    for kept in [&too_new, &too_old, &no_time, &other_ns] {
+        assert!(exists(kept).await, "kept: {}", kept.0);
+    }
+
+    // A flow-scoped run needs its namespace.
+    let source = "id: bad\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: \
+                  io.kestra.plugin.core.storage.PurgeStorage\n    flowId: pf\n    \
+                  endDate: \"2026-11-01T00:00:00Z\"\n";
+    let ex = start_execution(&pool, ws, None, source, serde_json::json!({}))
+        .await
+        .expect("start");
+    drain(&pool, &reg).await;
+    assert_eq!(
+        run_state(&pool, ex, "purge").await.as_deref(),
+        Some("FAILED")
+    );
+}
+
+// --------------------------------------------------------------------------
+// Package #14a Task 3: `PurgeFlows` (prunes old revisions, never the live one).
+// --------------------------------------------------------------------------
+
+const PURGE_FLOWS: &str = "io.kestra.plugin.core.flow.PurgeFlows";
+
+fn purge_flows_registry(pool: &sqlx::PgPool) -> Handlers {
+    let mut r = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::purge_flows::register(&mut r, pool.clone());
+    r
+}
+
+/// A flow `id` in namespace `ns` with `revisions` versions (1..=revisions),
+/// published so that `live` (a version number) is its live revision.
+async fn flow_with_revisions(
+    db: &Db,
+    ws: Uuid,
+    by: egret_core::UserId,
+    ns: &str,
+    id: &str,
+    revisions: i32,
+    live: i32,
+) -> Uuid {
+    let source = format!(
+        "id: {id}\nnamespace: {ns}\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
+    );
+    let flow = file_flow(db, ws, by, &source).await;
+    let repo = egret_workflow::FlowRepo::new(db.clone());
+    for n in 1..=revisions {
+        let v = repo
+            .insert_version(flow, by, &serde_json::json!({ "source": source }), "")
+            .await
+            .expect("insert a revision");
+        assert_eq!(v.version, n);
+        if n == live {
+            repo.set_live(flow, v.id).await.expect("set live");
+        }
+    }
+    flow
+}
+
+async fn revisions_of(pool: &sqlx::PgPool, flow: Uuid) -> Vec<i32> {
+    sqlx::query_scalar("SELECT version FROM workflow.flow_versions WHERE flow_id = $1 ORDER BY 1")
+        .bind(flow)
+        .fetch_all(pool)
+        .await
+        .expect("read revisions")
+}
+
+/// The live revision must still resolve: the pointer is set and its row exists.
+async fn assert_live_resolves(pool: &sqlx::PgPool, flow: Uuid, version: i32) {
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT v.version FROM workflow.flows f \
+         JOIN workflow.flow_versions v ON v.id = f.live_version_id WHERE f.id = $1",
+    )
+    .bind(flow)
+    .fetch_optional(pool)
+    .await
+    .expect("read live revision");
+    assert_eq!(live, Some(version), "the flow's live revision resolves");
+}
+
+async fn run_purge_flows(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: {PURGE_FLOWS}\n{props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_prunes_old_revisions_keeping_latest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let a = flow_with_revisions(&db, ws, user, "pf_a", "fa", 4, 4).await;
+    let b = flow_with_revisions(&db, ws, user, "pf_b", "fb", 3, 3).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf_a\n    behavior:\n      keepAmount: 1\n",
+    )
+    .await;
+
+    assert_eq!(out, serde_json::json!({ "size": 3 }), "{out}");
+    assert_eq!(revisions_of(&pool, a).await, vec![4], "only the live rev");
+    assert_live_resolves(&pool, a, 4).await;
+    egret_workflow::FlowRepo::new(db.clone())
+        .get_version(ws, a, 4)
+        .await
+        .expect("the live revision is still readable");
+    assert_eq!(revisions_of(&pool, b).await, vec![1, 2, 3], "other ns kept");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_keep_amount_two_and_small_flow_untouched(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let big = flow_with_revisions(&db, ws, user, "pf_k", "big", 4, 4).await;
+    let small = flow_with_revisions(&db, ws, user, "pf_k", "small", 2, 2).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf_k\n    behavior:\n      keepAmount: 2\n",
+    )
+    .await;
+
+    assert_eq!(out, serde_json::json!({ "size": 2 }), "{out}");
+    assert_eq!(revisions_of(&pool, big).await, vec![3, 4]);
+    assert_eq!(
+        revisions_of(&pool, small).await,
+        vec![1, 2],
+        "<= keep: kept"
+    );
+    assert_live_resolves(&pool, big, 4).await;
+    assert_live_resolves(&pool, small, 2).await;
+}
+
+/// The live revision survives even when it is not among the newest N: a flow
+/// rolled back to rev 2 has rev 3 and 4 newer, and the default keepAmount 1
+/// keeps rev 4 AND the live rev 2.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_never_deletes_a_live_revision_that_is_not_the_newest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let f = flow_with_revisions(&db, ws, user, "pf_r", "rolled", 4, 2).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(&pool, ws, &reg, "    namespace: pf_r\n    flowId: rolled\n").await;
+
+    assert_eq!(out, serde_json::json!({ "size": 2 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![2, 4]);
+    assert_live_resolves(&pool, f, 2).await;
+}
+
+/// `behavior.before` deletes only the revisions created before the instant,
+/// and still never the newest or the live one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_before_limits_by_creation_time_and_keeps_newest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let f = flow_with_revisions(&db, ws, user, "pf_b", "timed", 4, 4).await;
+    let reg = purge_flows_registry(&pool);
+
+    let old = "    namespace: pf_b\n    behavior:\n      before: \"2000-01-01T00:00:00Z\"\n";
+    let out = run_purge_flows(&pool, ws, &reg, old).await;
+    assert_eq!(out, serde_json::json!({ "size": 0 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![1, 2, 3, 4]);
+
+    let future = "    namespace: pf_b\n    behavior:\n      before: \"2999-01-01T00:00:00Z\"\n";
+    let out = run_purge_flows(&pool, ws, &reg, future).await;
+    assert_eq!(out, serde_json::json!({ "size": 3 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![4]);
+    assert_live_resolves(&pool, f, 4).await;
+}
+
+/// The DELETE is scoped to the purging workspace: another workspace's flow
+/// with the same namespace AND flow id keeps every revision, and its rows are
+/// not counted in `size`.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_never_touches_another_workspaces_same_named_flow(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws1, user1) = common::seed_workspace(&db).await;
+    let (ws2, user2) = common::seed_workspace(&db).await;
+    let mine = flow_with_revisions(&db, ws1, user1, "pf_w", "same", 4, 4).await;
+    let theirs = flow_with_revisions(&db, ws2, user2, "pf_w", "same", 5, 5).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(&pool, ws1, &reg, "    namespace: pf_w\n").await;
+
+    assert_eq!(
+        out,
+        serde_json::json!({ "size": 3 }),
+        "ws2 rows not counted"
+    );
+    assert_eq!(revisions_of(&pool, mine).await, vec![4]);
+    assert_eq!(revisions_of(&pool, theirs).await, vec![1, 2, 3, 4, 5]);
+    assert_live_resolves(&pool, theirs, 5).await;
+
+    // The handler only enumerates ws1's flows, so also drive the DELETE
+    // directly with ws2's flow id under ws1: the join's workspace predicate
+    // alone must make that delete nothing.
+    let n = egret_workflow::FlowRepo::new(db.clone())
+        .prune_revisions(ws1, theirs, 1, None)
+        .await
+        .expect("prune");
+    assert_eq!(n, 0, "a foreign flow is not pruned");
+    assert_eq!(revisions_of(&pool, theirs).await, vec![1, 2, 3, 4, 5]);
 }

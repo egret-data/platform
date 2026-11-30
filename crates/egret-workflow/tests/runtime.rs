@@ -2719,6 +2719,12 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     );
     // Group C1 Task 4: `PurgeLogs`, registered beside them.
     want.push(egret_workflow::worker::handlers::purge_logs::TYPE_ID.to_string());
+    // Package #14a Task 1: `PurgeExecutions`.
+    want.push(egret_workflow::worker::handlers::purge_executions::TYPE_ID.to_string());
+    // Package #14a Task 2: `PurgeStorage`.
+    want.push(egret_workflow::worker::handlers::purge_storage::TYPE_ID.to_string());
+    // Package #14a Task 3: `PurgeFlows`.
+    want.push(egret_workflow::worker::handlers::purge_flows::TYPE_ID.to_string());
     // Package #4 Task C3: `http.Request` and Kestra's `fs.http` alias.
     want.extend([
         egret_workflow::worker::handlers::http::REQUEST.to_string(),
@@ -2792,6 +2798,10 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "egret.script.python",
             // Package #4 Task C5.
             "egret.sql",
+            // Package #14a Task 1.
+            "io.kestra.plugin.core.execution.PurgeExecutions",
+            // Package #14a Task 3.
+            "io.kestra.plugin.core.flow.PurgeFlows",
             // Package #4 Tasks C3 and C4, and the two aliases below.
             "io.kestra.plugin.core.http.Download",
             "io.kestra.plugin.core.http.Request",
@@ -2811,6 +2821,8 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "io.kestra.plugin.core.namespace.UploadFiles",
             "io.kestra.plugin.core.storage.Delete",
             "io.kestra.plugin.core.storage.PurgeCurrentExecutionFiles",
+            // Package #14a Task 2.
+            "io.kestra.plugin.core.storage.PurgeStorage",
             "io.kestra.plugin.fs.http.Download",
             "io.kestra.plugin.fs.http.Request",
             "io.kestra.plugin.scripts.python.Commands",
@@ -2820,7 +2832,13 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
         ]
     );
     // The `+ 1` before the plugins' 9 is `egret.sql` (package #4 Task C5).
-    assert_eq!(reg.type_ids().len(), core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 9);
+    // The second `+ 1` after the 5 is `PurgeExecutions` (package #14a Task 1).
+    // The third `+ 1` is `PurgeStorage` (package #14a Task 2).
+    // The fourth `+ 1` is `PurgeFlows` (package #14a Task 3).
+    assert_eq!(
+        reg.type_ids().len(),
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 9
+    );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(
         reg.orphan_sweep().is_some(),

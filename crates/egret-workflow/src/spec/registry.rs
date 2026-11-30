@@ -245,6 +245,27 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
         aliases: &[],
         references: &[],
     },
+    // Package #14a Task 1 (`worker::handlers::purge_executions`): FQCN only,
+    // no alias; `namespace` and `flowId` are filters, not references.
+    TaskTypeSpec {
+        r#type: crate::worker::handlers::purge_executions::TYPE_ID,
+        aliases: &[],
+        references: &[],
+    },
+    // Package #14a Task 2 (`worker::handlers::purge_storage`): FQCN only, no
+    // alias; `namespace` and `flowId` are filters, not references.
+    TaskTypeSpec {
+        r#type: crate::worker::handlers::purge_storage::TYPE_ID,
+        aliases: &[],
+        references: &[],
+    },
+    // Package #14a Task 3 (`worker::handlers::purge_flows`): FQCN only, no
+    // alias; `namespace` and `flowId` are filters, not references.
+    TaskTypeSpec {
+        r#type: crate::worker::handlers::purge_flows::TYPE_ID,
+        aliases: &[],
+        references: &[],
+    },
     TaskTypeSpec {
         r#type: "io.kestra.plugin.core.flow.Sleep",
         aliases: &[],
