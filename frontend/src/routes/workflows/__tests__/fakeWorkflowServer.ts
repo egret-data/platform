@@ -65,6 +65,8 @@ export class FakeWorkflowServer {
   metricNames: string[] = [];
   /** `GET …/metrics/names/{ns}/{flow}/{task}`: the metric names per task id. */
   taskMetricNames: Record<string, string[]> = {};
+  /** Answers `GET …/metrics/names/{ns}/{flow}/{task}` with this instead of `taskMetricNames`. */
+  taskNamesReply: Reply | null = null;
   /** `GET …/metrics/tasks/{ns}/{flow}`: the tasks that emitted metrics. */
   metricTasks: string[] = [];
   /** What `GET …/metrics/aggregates/…` answers; the request is in `calls`. */
@@ -271,6 +273,7 @@ export class FakeWorkflowServer {
     }
     if (method === "GET" && path.startsWith(`${base}/metrics/names/`)) {
       const parts = path.slice(`${base}/metrics/names/`.length).split("/");
+      if (parts.length > 2 && this.taskNamesReply) return this.taskNamesReply;
       return { status: 200, body: parts.length > 2 ? (this.taskMetricNames[decodeURIComponent(parts[2])] ?? []) : this.metricNames };
     }
     if (method === "GET" && path.startsWith(`${base}/metrics/tasks/`)) return { status: 200, body: this.metricTasks };

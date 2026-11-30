@@ -40,6 +40,7 @@ describe("FlowMetricsTab", () => {
     const option = optionOf(chart);
     expect(option.series[0].type).toBe("line");
     expect(option.series[0].data).toHaveLength(AGG.aggregations.length);
+    expect(option.xAxis.type).toBe("time");
 
     await userEvent.click(screen.getByTestId("metric-select"));
     expect(await screen.findByRole("option", { name: "duration" })).toBeTruthy();
@@ -47,6 +48,31 @@ describe("FlowMetricsTab", () => {
     await waitFor(() =>
       expect(s.calls.some((c) => c.path.endsWith("/aggregates/company.team/hello/rows") && c.query?.get("aggregation") === "sum")).toBe(true),
     );
+  });
+
+  it("sends the default window and the sum aggregation", async () => {
+    const s = server();
+    renderMetricsTab(s);
+    await screen.findByTestId("echarts");
+    const q = s.calls.find((c) => c.path.includes("/metrics/aggregates/"))?.query;
+    expect(q?.get("aggregation")).toBe("sum");
+    const start = Date.parse(q?.get("startDate") ?? "");
+    const end = Date.parse(q?.get("endDate") ?? "");
+    expect(Number.isNaN(start) || Number.isNaN(end)).toBe(false);
+    expect(Math.round((end - start) / 86_400_000)).toBe(30);
+  });
+
+  it("keeps the controls when a task's metric names fail, so it can be switched back", async () => {
+    const s = server();
+    s.taskNamesReply = { status: 500, body: { message: "boom" } };
+    renderMetricsTab(s);
+    await screen.findByTestId("echarts");
+    await userEvent.click(screen.getByTestId("task-select"));
+    await userEvent.click(await screen.findByRole("option", { name: "load" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("task-select"));
+    await userEvent.click(await screen.findByRole("option", { name: "All tasks" }));
+    expect(await screen.findByTestId("echarts")).toBeTruthy();
   });
 
   it("narrows the metric names to the chosen task", async () => {
@@ -65,6 +91,7 @@ describe("FlowMetricsTab", () => {
   it("says so when the flow emitted no metrics", async () => {
     const s = server();
     s.metricNames = [];
+    s.metricTasks = [];
     renderMetricsTab(s);
     expect(await screen.findByText("No metrics yet")).toBeTruthy();
     expect(screen.queryByTestId("echarts")).toBeNull();

@@ -102,17 +102,14 @@ export default function FlowMetricsTab({ ws, namespace, flowKey }: { ws: string;
         ? buildCartesianOption(
             COLUMNS,
             agg.aggregations.map((a) => [a.date, a.value]),
-            { kind: "line", xAxis: "date", yMetrics: ["value"], showLegend: false, yLabel: metric ?? undefined },
+            { kind: "line", xAxis: "date", yMetrics: ["value"], showLegend: false, xScale: "timeseries", yLabel: metric ?? undefined },
           )
         : null,
     [agg, metric],
   );
 
-  if (namesQuery.isError && !names) {
-    return <RetryAlert what="metric names" error={namesQuery.error} onRetry={() => void namesQuery.refetch()} />;
-  }
-  if (!names) return <ListSkeleton cols={4} />;
-  if (names.length === 0 && taskId === null) {
+  // The controls stay mounted through loading and errors, so a failed task can be switched away from.
+  if (names && names.length === 0 && taskId === null && !tasksQuery.isPending && tasks.length === 0) {
     return (
       <EmptyState variant="dashed" icon={ChartLine} title="No metrics yet" description="Metrics appear here once a run of this flow emits them." />
     );
@@ -121,8 +118,13 @@ export default function FlowMetricsTab({ ws, namespace, flowKey }: { ws: string;
   return (
     <div className="flex flex-col gap-4" data-testid="flow-metrics">
       <div className="flex flex-wrap items-center gap-3">
-        <Select value={task} onValueChange={setTask}>
-          <SelectTrigger className="h-9 w-auto min-w-32" aria-label="Task" data-testid="task-select">
+        <Select value={task} onValueChange={setTask} disabled={tasksQuery.isError && taskId === null}>
+          <SelectTrigger
+            className="h-9 w-auto min-w-32"
+            aria-label="Task"
+            data-testid="task-select"
+            title={tasksQuery.isError ? `The task list could not be loaded: ${readError(tasksQuery.error)}` : undefined}
+          >
             <span className="text-muted-foreground">Task:</span>
             <SelectValue />
           </SelectTrigger>
@@ -135,13 +137,13 @@ export default function FlowMetricsTab({ ws, namespace, flowKey }: { ws: string;
             ))}
           </SelectContent>
         </Select>
-        <Select value={metric ?? undefined} onValueChange={setChosen} disabled={names.length === 0}>
+        <Select value={metric ?? undefined} onValueChange={setChosen} disabled={!names || names.length === 0}>
           <SelectTrigger className="h-9 w-auto min-w-40" aria-label="Metric" data-testid="metric-select">
             <span className="text-muted-foreground">Metric:</span>
             <SelectValue placeholder="None" />
           </SelectTrigger>
           <SelectContent>
-            {names.map((n) => (
+            {(names ?? []).map((n) => (
               <SelectItem key={n} value={n}>
                 {n}
               </SelectItem>
@@ -164,8 +166,12 @@ export default function FlowMetricsTab({ ws, namespace, flowKey }: { ws: string;
         <DateTimePicker value={start} onChange={setStart} max={end ?? undefined} aria-label="Start" className="w-44" />
         <DateTimePicker value={end} onChange={setEnd} min={start ?? undefined} defaultTime="23:59" aria-label="End" className="w-44" />
       </div>
-      {metric === null ? (
-        <EmptyState variant="dashed" icon={ChartLine} title="No metrics for this task" description="Choose another task or all tasks." />
+      {namesQuery.isError && !names ? (
+        <RetryAlert what="metric names" error={namesQuery.error} onRetry={() => void namesQuery.refetch()} />
+      ) : !names ? (
+        <ListSkeleton cols={4} />
+      ) : metric === null ? (
+        <EmptyState variant="dashed" icon={ChartLine} title={taskId === null ? "No metrics yet" : "No metrics for this task"} description={taskId === null ? "Choose a task once a run emits metrics." : "Choose another task or all tasks."} />
       ) : aggQuery.isError && !agg ? (
         <RetryAlert what="metric" error={aggQuery.error} onRetry={() => void aggQuery.refetch()} />
       ) : !option ? (
