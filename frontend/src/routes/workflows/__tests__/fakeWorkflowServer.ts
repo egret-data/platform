@@ -5,6 +5,7 @@ import type {
   FlowDto,
   FlowTriggersDto,
   FlowVersionDto,
+  MetricAggregationsDto,
   MetricRowDto,
   CreateBackfillRequest,
   SetBackfillPausedRequest,
@@ -60,6 +61,16 @@ export class FakeWorkflowServer {
   metrics: MetricRowDto[] = [];
   /** Answers `GET …/metrics/executions/{id}` with this instead of `metrics`. */
   metricsReply: Reply | null = null;
+  /** `GET …/metrics/names/{ns}/{flow}`: the flow's metric names (the Metrics tab's picker). */
+  metricNames: string[] = [];
+  /** `GET …/metrics/names/{ns}/{flow}/{task}`: the metric names per task id. */
+  taskMetricNames: Record<string, string[]> = {};
+  /** `GET …/metrics/tasks/{ns}/{flow}`: the tasks that emitted metrics. */
+  metricTasks: string[] = [];
+  /** What `GET …/metrics/aggregates/…` answers; the request is in `calls`. */
+  aggregation: MetricAggregationsDto = { group_by: "day", aggregations: [] };
+  /** Answers `GET …/metrics/aggregates/…` with this instead of `aggregation`. */
+  aggregateReply: Reply | null = null;
   /** While set, `GET …/flows/{id}/versions` waits for it before answering. */
   versionsGate: Promise<void> | null = null;
   /** While set, `PUT …/flows/{id}` waits for it before answering. */
@@ -257,6 +268,14 @@ export class FakeWorkflowServer {
     }
     if (method === "GET" && new RegExp(`^${base}/metrics/executions/[^/]+$`).test(path)) {
       return this.metricsReply ?? this.metricsPage();
+    }
+    if (method === "GET" && path.startsWith(`${base}/metrics/names/`)) {
+      const parts = path.slice(`${base}/metrics/names/`.length).split("/");
+      return { status: 200, body: parts.length > 2 ? (this.taskMetricNames[decodeURIComponent(parts[2])] ?? []) : this.metricNames };
+    }
+    if (method === "GET" && path.startsWith(`${base}/metrics/tasks/`)) return { status: 200, body: this.metricTasks };
+    if (method === "GET" && path.startsWith(`${base}/metrics/aggregates/`)) {
+      return this.aggregateReply ?? { status: 200, body: this.aggregation };
     }
     if (method === "POST" && (path === `${base}/flows/validate` || path === `${flowPath}/validate`)) return this.validation;
     if (method === "POST" && path === `${base}/flows`) {

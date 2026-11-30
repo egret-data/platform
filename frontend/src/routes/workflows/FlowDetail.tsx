@@ -50,12 +50,13 @@ import {
 import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButton";
 import { FlowRevisions } from "@/routes/workflows/FlowRevisions";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
+import FlowMetricsTab from "@/components/workflows/metrics/FlowMetricsTab";
 import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 
-/** The flow detail's tabs (W7a spec §3; W7b adds Executions; W7e adds Triggers). */
-export const FLOW_TABS = ["edit", "revisions", "executions", "triggers"] as const;
+/** The flow detail's tabs (W7a spec §3; W7b adds Executions; W7e adds Triggers; #15c adds Metrics). */
+export const FLOW_TABS = ["edit", "revisions", "executions", "triggers", "metrics"] as const;
 type FlowTab = (typeof FLOW_TABS)[number];
 const isFlowTab = (t: string | undefined): t is FlowTab => (FLOW_TABS as readonly string[]).includes(t ?? "");
 
@@ -545,6 +546,7 @@ function FlowWorkspace({
           <TabsTrigger value="revisions">Revisions</TabsTrigger>
           <TabsTrigger value="executions">Executions</TabsTrigger>
           <TabsTrigger value="triggers">Triggers</TabsTrigger>
+          <TabsTrigger value="metrics">Metrics</TabsTrigger>
         </TabsList>
         <TabsContent value="edit" className="min-h-0 flex-1">
           <FlowEditPage ctx={editor} flowLayout={flowLayout} />
@@ -570,6 +572,11 @@ function FlowWorkspace({
           {/* The flow's triggers and their runtime switches (W7e spec §4.1). The drawer's YAML is
               cut from the saved draft, which the server read the triggers from. */}
           <FlowTriggersTab ws={ws} flowId={id} source={flow.source} manage={manage} onEditTrigger={editTrigger} />
+        </TabsContent>
+        <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
+          {/* One metric of the flow (or of one task) aggregated over time; metric routes key on
+              the namespace and flow key, not the uuid. */}
+          <FlowMetricsTab ws={ws} namespace={flow.namespace} flowKey={flow.flow_id} />
         </TabsContent>
       </Tabs>
 
