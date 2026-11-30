@@ -275,8 +275,15 @@ recount `spec/schema/README.md`. Census moves **once**, in the reconcile task.
 
 ## 7. Divergences (to document in egret-data/docs)
 
-- None semantically. egret matches Kestra's render → parse → reject (nested / non-runnable /
-  unparseable) → run-inner → return-inner-Output contract, including cancel reaching the inner
-  task. The egret-native mechanics (a `Weak<dyn Registry>` for re-entry; an explicit
-  `executor_level` + registry pre-check so a bad inner type fails the task instead of stalling
-  the tick) produce the same observable behaviour.
+- None materially. egret matches Kestra's render → parse → reject (nested / non-runnable /
+  unparseable) → run-inner → return-inner-Output contract, including cancel (and `release`)
+  reaching the inner task. The egret-native mechanics (a `Weak<dyn Registry>` for re-entry; an
+  explicit `executor_level` + registry pre-check so a bad inner type fails the task instead of
+  stalling the tick) produce the same observable behaviour.
+- One documented nuance (egret-native, matches Kestra's intent): `cancel`/`release` re-render
+  `spec` from the same `TaskInput` to re-derive the inner task. With a deterministic template
+  (the normal case) this yields the same inner task `run` dispatched. A `spec` built from a
+  non-deterministic templating function could in principle resolve to a different inner type at
+  cancel time; the render context is the same, so this is only reachable with an intentionally
+  non-deterministic function, and the effect is a best-effort cancel — never a wrong deletion
+  (cancel/release are addressed by the shared `(run_id, attempt)` identity).
