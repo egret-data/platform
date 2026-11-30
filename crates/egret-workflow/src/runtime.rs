@@ -858,6 +858,9 @@ pub async fn handlers_for(
     );
     // Package #14a Task 2: `PurgeStorage`, which needs only the file store.
     crate::worker::handlers::purge_storage::register(&mut handlers, crate::storage::current());
+    // Package #14a Task 3: `PurgeFlows`, which needs the pool (it prunes
+    // `workflow.flow_versions`).
+    crate::worker::handlers::purge_flows::register(&mut handlers, pool.clone());
     // Package #4 Tasks C3 and C4: `http.Request`, `http.Download` and
     // `http.SseRequest`, which need no pool: the egress policy and caps
     // (`workflow.http`), the secret source (`secret()` resolves on the http
@@ -1070,8 +1073,8 @@ impl Served {
 /// so a handler added to one and not the other fails by name.
 pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
     use crate::worker::handlers::{
-        assert, fail, http, kv, log, namespace, output_values, purge_executions, purge_logs,
-        purge_storage, ret, sleep, sql, storage,
+        assert, fail, http, kv, log, namespace, output_values, purge_executions, purge_flows,
+        purge_logs, purge_storage, ret, sleep, sql, storage,
     };
 
     // Every deployment: `Handlers::with_core_tasks`, then the storage,
@@ -1115,6 +1118,8 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
         purge_executions::TYPE_ID,
         // `handlers::purge_storage::register` (package #14a Task 2).
         purge_storage::TYPE_ID,
+        // `handlers::purge_flows::register` (package #14a Task 3).
+        purge_flows::TYPE_ID,
         // `handlers::http::register` (package #4 Tasks C3 and C4).
         http::REQUEST,
         http::DOWNLOAD,
@@ -1310,8 +1315,8 @@ mod tests {
     /// executor-level, a script type a runner serves, or one of the two
     /// deferred `egret.*` types. A new row with no handler, or a deferred type
     /// that gains one, fails here -- and the counts the comments in
-    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (42 =
-    /// 32 + 4 + 4 + 2) are this test's, so they need not be restated.
+    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (43 =
+    /// 33 + 4 + 4 + 2) are this test's, so they need not be restated.
     #[tokio::test]
     async fn every_row_is_served_executor_level_a_script_or_deferred() {
         const DEFERRED: [&str; 2] = ["egret.dataapi.call", "egret.report.send"];
@@ -1341,7 +1346,7 @@ mod tests {
         }
         assert_eq!(
             (served, executor, script, deferred),
-            (32, 4, 4, 2),
+            (33, 4, 4, 2),
             "the counts the comments quote"
         );
         for removed in ["core.http", "core.slack", "egret.dataset.refresh"] {

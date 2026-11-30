@@ -14873,3 +14873,181 @@ async fn purge_storage_dry_run_then_delete(pool: sqlx::PgPool) {
         Some("FAILED")
     );
 }
+
+// --------------------------------------------------------------------------
+// Package #14a Task 3: `PurgeFlows` (prunes old revisions, never the live one).
+// --------------------------------------------------------------------------
+
+const PURGE_FLOWS: &str = "io.kestra.plugin.core.flow.PurgeFlows";
+
+fn purge_flows_registry(pool: &sqlx::PgPool) -> Handlers {
+    let mut r = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::purge_flows::register(&mut r, pool.clone());
+    r
+}
+
+/// A flow `id` in namespace `ns` with `revisions` versions (1..=revisions),
+/// published so that `live` (a version number) is its live revision.
+async fn flow_with_revisions(
+    db: &Db,
+    ws: Uuid,
+    by: egret_core::UserId,
+    ns: &str,
+    id: &str,
+    revisions: i32,
+    live: i32,
+) -> Uuid {
+    let source = format!(
+        "id: {id}\nnamespace: {ns}\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
+    );
+    let flow = file_flow(db, ws, by, &source).await;
+    let repo = egret_workflow::FlowRepo::new(db.clone());
+    for n in 1..=revisions {
+        let v = repo
+            .insert_version(flow, by, &serde_json::json!({ "source": source }), "")
+            .await
+            .expect("insert a revision");
+        assert_eq!(v.version, n);
+        if n == live {
+            repo.set_live(flow, v.id).await.expect("set live");
+        }
+    }
+    flow
+}
+
+async fn revisions_of(pool: &sqlx::PgPool, flow: Uuid) -> Vec<i32> {
+    sqlx::query_scalar("SELECT version FROM workflow.flow_versions WHERE flow_id = $1 ORDER BY 1")
+        .bind(flow)
+        .fetch_all(pool)
+        .await
+        .expect("read revisions")
+}
+
+/// The live revision must still resolve: the pointer is set and its row exists.
+async fn assert_live_resolves(pool: &sqlx::PgPool, flow: Uuid, version: i32) {
+    let live: Option<i32> = sqlx::query_scalar(
+        "SELECT v.version FROM workflow.flows f \
+         JOIN workflow.flow_versions v ON v.id = f.live_version_id WHERE f.id = $1",
+    )
+    .bind(flow)
+    .fetch_optional(pool)
+    .await
+    .expect("read live revision");
+    assert_eq!(live, Some(version), "the flow's live revision resolves");
+}
+
+async fn run_purge_flows(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: {PURGE_FLOWS}\n{props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_prunes_old_revisions_keeping_latest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let a = flow_with_revisions(&db, ws, user, "pf_a", "fa", 4, 4).await;
+    let b = flow_with_revisions(&db, ws, user, "pf_b", "fb", 3, 3).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf_a\n    behavior:\n      keepAmount: 1\n",
+    )
+    .await;
+
+    assert_eq!(out, serde_json::json!({ "size": 3 }), "{out}");
+    assert_eq!(revisions_of(&pool, a).await, vec![4], "only the live rev");
+    assert_live_resolves(&pool, a, 4).await;
+    egret_workflow::FlowRepo::new(db.clone())
+        .get_version(ws, a, 4)
+        .await
+        .expect("the live revision is still readable");
+    assert_eq!(revisions_of(&pool, b).await, vec![1, 2, 3], "other ns kept");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_keep_amount_two_and_small_flow_untouched(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let big = flow_with_revisions(&db, ws, user, "pf_k", "big", 4, 4).await;
+    let small = flow_with_revisions(&db, ws, user, "pf_k", "small", 2, 2).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pf_k\n    behavior:\n      keepAmount: 2\n",
+    )
+    .await;
+
+    assert_eq!(out, serde_json::json!({ "size": 2 }), "{out}");
+    assert_eq!(revisions_of(&pool, big).await, vec![3, 4]);
+    assert_eq!(
+        revisions_of(&pool, small).await,
+        vec![1, 2],
+        "<= keep: kept"
+    );
+    assert_live_resolves(&pool, big, 4).await;
+    assert_live_resolves(&pool, small, 2).await;
+}
+
+/// The live revision survives even when it is not among the newest N: a flow
+/// rolled back to rev 2 has rev 3 and 4 newer, and the default keepAmount 1
+/// keeps rev 4 AND the live rev 2.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_never_deletes_a_live_revision_that_is_not_the_newest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let f = flow_with_revisions(&db, ws, user, "pf_r", "rolled", 4, 2).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(&pool, ws, &reg, "    namespace: pf_r\n    flowId: rolled\n").await;
+
+    assert_eq!(out, serde_json::json!({ "size": 2 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![2, 4]);
+    assert_live_resolves(&pool, f, 2).await;
+}
+
+/// `behavior.before` deletes only the revisions created before the instant,
+/// and still never the newest or the live one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_before_limits_by_creation_time_and_keeps_newest(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let f = flow_with_revisions(&db, ws, user, "pf_b", "timed", 4, 4).await;
+    let reg = purge_flows_registry(&pool);
+
+    let old = "    namespace: pf_b\n    behavior:\n      before: \"2000-01-01T00:00:00Z\"\n";
+    let out = run_purge_flows(&pool, ws, &reg, old).await;
+    assert_eq!(out, serde_json::json!({ "size": 0 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![1, 2, 3, 4]);
+
+    let future = "    namespace: pf_b\n    behavior:\n      before: \"2999-01-01T00:00:00Z\"\n";
+    let out = run_purge_flows(&pool, ws, &reg, future).await;
+    assert_eq!(out, serde_json::json!({ "size": 3 }), "{out}");
+    assert_eq!(revisions_of(&pool, f).await, vec![4]);
+    assert_live_resolves(&pool, f, 4).await;
+}

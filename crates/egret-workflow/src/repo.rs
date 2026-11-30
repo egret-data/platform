@@ -889,6 +889,49 @@ impl FlowRepo {
         .map_err(db_err)
     }
 
+    /// Delete the revisions of `flow` (in `ws`) beyond its newest `keep`,
+    /// returning how many went. `PurgeFlows`' primitive.
+    ///
+    /// **The live revision is never deleted**: a row is a candidate only when
+    /// it is not the one `flows.live_version_id` points at, so a flow rolled
+    /// back to an old revision keeps it (and the newest `keep`), and the
+    /// pointer's `ON DELETE SET NULL` can never fire. A flow with no live
+    /// revision (never published) has nothing to exclude and keeps its newest
+    /// `keep`; `before`, when given, further limits the deletion to revisions
+    /// created before it. Ordering is `version` (the per-flow serial, `UNIQUE (flow_id,
+    /// version)`), the column `list_versions` orders by.
+    ///
+    /// Scoped to `ws` through the `flows` join (`flow_versions` has no
+    /// `workspace_id`), so a foreign or unknown `flow` deletes nothing. One
+    /// statement, so the "newest `keep`" and the live pointer are read at one
+    /// snapshot.
+    pub async fn prune_revisions(
+        &self,
+        ws: Uuid,
+        flow: Uuid,
+        keep: i64,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<u64> {
+        let done = sqlx::query(
+            "DELETE FROM workflow.flow_versions v \
+             USING workflow.flows f \
+             WHERE f.id = v.flow_id AND f.workspace_id = $1 AND v.flow_id = $2 \
+               AND v.id IS DISTINCT FROM f.live_version_id \
+               AND v.version NOT IN ( \
+                 SELECT k.version FROM workflow.flow_versions k \
+                  WHERE k.flow_id = $2 ORDER BY k.version DESC LIMIT $3) \
+               AND ($4::timestamptz IS NULL OR v.created_at < $4)",
+        )
+        .bind(ws)
+        .bind(flow)
+        .bind(keep)
+        .bind(before)
+        .execute(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
     /// One version of `flow` in `ws`, by its per-flow number.
     ///
     /// SCOPED by `ws`, same join and reasoning as [`Self::list_versions`]. A

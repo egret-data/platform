@@ -7117,6 +7117,234 @@
     }
    ]
   },
+  "io.kestra.plugin.core.flow.PurgeFlows": {
+   "markdownDescription": "Deletes old flow revisions using a purge `behavior` (default keeps 1 latest revision), with optional namespace prefix and flow ID filters.\n\nThe latest revision of each flow is always kept.##### Examples\n> Purge old flow revisions for a namespace tree.\n```yaml\nid: purge_flow_revisions\nnamespace: system\n\ntasks:\n  - id: purge_flows\n    type: io.kestra.plugin.core.flow.PurgeFlows\n    namespace: company\n    behavior:\n      keepAmount: 2\n\n```",
+   "properties": {
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "behavior": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.plugin.core.flow.Version"
+        },
+        {
+         "$dynamic": true,
+         "default": "{\"keepAmount\":1}",
+         "markdownDescription": "Defines how old flow revisions are purged.\n\nDefault value is : `\"{\\\"keepAmount\\\":1}\"`",
+         "title": "Purge behavior"
+        }
+       ]
+      },
+      {
+       "$dynamic": true,
+       "default": "{\"keepAmount\":1}",
+       "markdownDescription": "Defines how old flow revisions are purged.\n\nDefault value is : `\"{\\\"keepAmount\\\":1}\"`",
+       "title": "Purge behavior",
+       "type": "string"
+      }
+     ],
+     "default": "{\"keepAmount\":1}",
+     "title": "Purge behavior"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "flowId": {
+     "$dynamic": true,
+     "markdownDescription": "You need to provide the `namespace` property if you want to purge a flow.",
+     "title": "The flow ID whose old revisions should be purged",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "namespace": {
+     "$dynamic": true,
+     "markdownDescription": "If `flowId` isn't provided, this is a namespace prefix, else the namespace of the flow.",
+     "title": "Namespace whose flows need to be purged, or namespace of the flow that needs to be purged",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.core.flow.PurgeFlows"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "type"
+   ],
+   "title": "Purge old flow revisions.",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The number of purged flow revisions",
+     "name": "size",
+     "type": "integer"
+    }
+   ]
+  },
   "io.kestra.plugin.core.flow.Sequential": {
    "markdownDescription": "Executes the listed tasks one after another, with optional `errors` and `finally` hooks. Useful for grouping steps when mixing with parallel constructs.##### Examples\n> \n```yaml\nid: sequential\nnamespace: company.team\n\ntasks:\n  - id: sequential\n    type: io.kestra.plugin.core.flow.Sequential\n    tasks:\n      - id: first_task\n        type: io.kestra.plugin.core.debug.Return\n        format: \"{{ task.id }} > {{ taskrun.startDate }}\"\n\n      - id: second_task\n        type: io.kestra.plugin.core.debug.Return\n        format: \"{{ task.id }} > {{ taskrun.id }}\"\n\n  - id: last\n    type: io.kestra.plugin.core.debug.Return\n    format: \"{{ task.id }} > {{ taskrun.startDate }}\"\n\n```",
    "properties": {
@@ -8055,6 +8283,22 @@
      "type": "string"
     }
    ]
+  },
+  "io.kestra.plugin.core.flow.Version": {
+   "properties": {
+    "before": {
+     "markdownDescription": "Must be an ISO-8601 instant, for example `2026-01-01T00:00:00Z`. Using this filter will never delete the latest revision or the latest non-draft revision of a flow to avoid accidental flow deletion.",
+     "title": "The date before which revisions should be purged.",
+     "type": "string"
+    },
+    "keepAmount": {
+     "markdownDescription": "The latest revision and the latest non-draft revision are always kept.",
+     "minimum": 1,
+     "title": "How many revisions should be kept for each matching flow.",
+     "type": "integer"
+    }
+   },
+   "type": "object"
   },
   "io.kestra.plugin.core.flow.WorkingDirectory": {
    "markdownDescription": "Runs child runnable tasks sequentially on the same worker filesystem so files persist between steps without wiring outputs. Flowable tasks (e.g., Parallel) are not supported inside.\n\nSupports input/output files and optional caching of directory patterns to speed repeated runs.##### Examples\n> Clone a Git repository into the Working Directory and run a Python script in a Docker container.\n```yaml\nid: git_python\nnamespace: company.team\n\ntasks:\n  - id: wdir\n    type: io.kestra.plugin.core.flow.WorkingDirectory\n    tasks:\n      - id: clone_repository\n        type: io.kestra.plugin.git.Clone\n        url: https://github.com/kestra-io/examples\n        branch: main\n\n      - id: python\n        type: io.kestra.plugin.scripts.python.Commands\n        taskRunner:\n          type: io.kestra.plugin.scripts.runner.docker.Docker\n        containerImage: ghcr.io/kestra-io/pydata:latest\n        commands:\n          - python scripts/etl_script.py\n\n```\n\n> Add input and output files within a Working Directory to use them in a Python script.\n```yaml\n    id: api_json_to_mongodb\n    namespace: company.team\n\n    tasks:\n      - id: wdir\n        type: io.kestra.plugin.core.flow.WorkingDirectory\n        outputFiles:\n          - output.json\n        inputFiles:\n          query.sql: |\n            SELECT sum(total) as total, avg(quantity) as avg_quantity\n            FROM sales;\n        tasks:\n          - id: inline_script\n            type: io.kestra.plugin.scripts.python.Script\n            taskRunner:\n              type: io.kestra.plugin.scripts.runner.docker.Docker\n            containerImage: python:3.11-slim\n            beforeCommands:\n              - pip install requests kestra > /dev/null\n            script: |\n              import requests\n              import json\n              from kestra import Kestra\n\n              with open('query.sql', 'r') as input_file:\n                  sql = input_file.read()\n\n              response = requests.get('https://api.github.com')\n              data = response.json()\n\n              with open('output.json', 'w') as output_file:\n                  json.dump(data, output_file)\n\n              Kestra.outputs({'receivedSQL': sql, 'status': response.status_code})\n\n      - id: load_to_mongodb\n        type: io.kestra.plugin.mongodb.Load\n        connection:\n          uri: mongodb://host.docker.internal:27017/\n        database: local\n        collection: github\n        from: \"{{ outputs.wdir.uris['output.json'] }}\"\n\n```\n\n> \n```yaml\nid: working_directory\nnamespace: company.team\n\ntasks:\n  - id: working_directory\n    type: io.kestra.plugin.core.flow.WorkingDirectory\n    tasks:\n      - id: first\n        type: io.kestra.plugin.scripts.shell.Commands\n        commands:\n          - 'echo \"{{ taskrun.id }}\" > {{ workingDir }}/stay.txt'\n      - id: second\n        type: io.kestra.plugin.scripts.shell.Commands\n        commands:\n          - |\n            echo '::{\"outputs\": {\"stay\":\"'$(cat {{ workingDir }}/stay.txt)'\"}}::''\n\n```\n\n> A working directory with a cache of the node_modules directory.\n```yaml\nid: node_with_cache\nnamespace: company.team\n\ntasks:\n  - id: working_dir\n    type: io.kestra.plugin.core.flow.WorkingDirectory\n    cache:\n      patterns:\n        - node_modules/**\n      ttl: PT1H\n    tasks:\n      - id: script\n        type: io.kestra.plugin.scripts.node.Script\n        beforeCommands:\n          - npm install colors\n        script: |\n          const colors = require(\"colors\");\n          console.log(colors.red(\"Hello\"));\n\n```\n\n> A working directory with a cache of the Python virtual environment.\n```yaml\nid: python_cached_dependencies\nnamespace: company.team\n\ntasks:\n  - id: working_dir\n    type: io.kestra.plugin.core.flow.WorkingDirectory\n    cache:\n      patterns:\n        - venv/**\n      ttl: PT24H\n    tasks:\n      - id: python_script\n        type: io.kestra.plugin.scripts.python.Commands\n        taskRunner:\n          type: io.kestra.plugin.core.runner.Process\n        warningOnStdErr: false\n        beforeCommands:\n          - python -m venv venv\n          - ./venv/bin/pip install pandas\n        commands:\n          - ./venv/bin/python -c \"import pandas as pd; print(pd.__version__)\"\n\n```",
@@ -23213,7 +23457,7 @@
    "egret.task": 38,
    "egret.trigger": 1
   },
-  "kept_definitions": 130,
+  "kept_definitions": 132,
   "raw_bytes": 16533865,
   "raw_definitions": 1850,
   "raw_sha256": "2d5ccf5bec1e8886506d68e9f7ba0946013fb5938288313c747d2789183d1c4f"

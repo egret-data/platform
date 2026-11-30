@@ -49,6 +49,7 @@ pub mod log;
 pub mod namespace;
 pub mod output_values;
 pub mod purge_executions;
+pub mod purge_flows;
 pub mod purge_logs;
 pub mod purge_storage;
 pub mod python;
