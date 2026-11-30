@@ -1,7 +1,7 @@
 //! `type_id` → handler dispatch.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use super::commands::OrphanSweep;
 use super::handlers::{LogSink, TracingSink};
@@ -72,6 +72,11 @@ pub struct Handlers {
     /// What the reaper's tick sweeps for work left behind by ended runs
     /// (W5a): the configured container runner, or nothing.
     sweep: Option<Arc<dyn OrphanSweep>>,
+    /// The `Arc<dyn Registry>` these handlers end up behind, for a handler
+    /// that dispatches back through it (`TemplatedTask`). Set once by
+    /// [`Handlers::into_registry`]; a `Weak`, so the registry does not own
+    /// itself.
+    late_registry: Arc<OnceLock<Weak<dyn Registry>>>,
 }
 
 impl std::fmt::Debug for Handlers {
@@ -168,6 +173,22 @@ impl Handlers {
     pub fn with_orphan_sweep(mut self, sweep: Arc<dyn OrphanSweep>) -> Self {
         self.sweep = Some(sweep);
         self
+    }
+
+    /// The cell [`Handlers::into_registry`] fills with the built registry.
+    pub(crate) fn late_registry(&self) -> Arc<OnceLock<Weak<dyn Registry>>> {
+        self.late_registry.clone()
+    }
+
+    /// These handlers as the `Arc<dyn Registry>` the worker holds, with the
+    /// late-bound cell set so a handler that re-enters the registry
+    /// (`TemplatedTask`) can reach it. Anything that builds the registry for
+    /// a real worker goes through here rather than `Arc::new`.
+    pub fn into_registry(self) -> Arc<dyn Registry> {
+        let cell = self.late_registry.clone();
+        let reg: Arc<dyn Registry> = Arc::new(self);
+        let _ = cell.set(Arc::downgrade(&reg));
+        reg
     }
 
     /// The sink and limits [`Registry::log_sink`] answers with.
@@ -289,6 +310,9 @@ impl Registry for Handlers {
     }
     fn orphan_sweep(&self) -> Option<Arc<dyn OrphanSweep>> {
         self.sweep.clone()
+    }
+    fn has_handler(&self, type_id: &str) -> bool {
+        self.get(type_id).is_some()
     }
 }
 

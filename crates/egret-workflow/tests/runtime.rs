@@ -2725,6 +2725,8 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     want.push(egret_workflow::worker::handlers::purge_storage::TYPE_ID.to_string());
     // Package #14a Task 3: `PurgeFlows`.
     want.push(egret_workflow::worker::handlers::purge_flows::TYPE_ID.to_string());
+    // Package #14b Task 1: `TemplatedTask`.
+    want.push(egret_workflow::worker::handlers::templated::TYPE_ID.to_string());
     // Package #4 Task C3: `http.Request` and Kestra's `fs.http` alias.
     want.extend([
         egret_workflow::worker::handlers::http::REQUEST.to_string(),
@@ -2823,6 +2825,8 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "io.kestra.plugin.core.storage.PurgeCurrentExecutionFiles",
             // Package #14a Task 2.
             "io.kestra.plugin.core.storage.PurgeStorage",
+            // Package #14b Task 1.
+            "io.kestra.plugin.core.templating.TemplatedTask",
             "io.kestra.plugin.fs.http.Download",
             "io.kestra.plugin.fs.http.Request",
             "io.kestra.plugin.scripts.python.Commands",
@@ -2835,9 +2839,10 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The second `+ 1` after the 5 is `PurgeExecutions` (package #14a Task 1).
     // The third `+ 1` is `PurgeStorage` (package #14a Task 2).
     // The fourth `+ 1` is `PurgeFlows` (package #14a Task 3).
+    // The fifth `+ 1` is `TemplatedTask` (package #14b Task 1).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 9
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 9
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(

@@ -56,6 +56,7 @@ KESTRA_TYPES = [
     "io.kestra.plugin.core.execution.PurgeExecutions",
     "io.kestra.plugin.core.storage.PurgeStorage",
     "io.kestra.plugin.core.flow.PurgeFlows",
+    "io.kestra.plugin.core.templating.TemplatedTask",
     "io.kestra.plugin.core.execution.SetVariables",
     "io.kestra.plugin.core.execution.UnsetVariables",
     "io.kestra.plugin.core.execution.Labels",

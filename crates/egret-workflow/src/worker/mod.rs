@@ -655,6 +655,17 @@ pub trait Registry: Send + Sync {
         Ok(())
     }
 
+    /// Whether [`Registry::run`] has a handler for `type_id`. `TemplatedTask`
+    /// asks before it dispatches an inner task, because a miss is a
+    /// `NoHandler` `Err` that aborts the tick, where the author's mistake
+    /// should be a FAILED run.
+    ///
+    /// A default of `true`: a test registry answers every type its `run`
+    /// is given. [`Handlers`] answers from its table.
+    fn has_handler(&self, _type_id: &str) -> bool {
+        true
+    }
+
     /// The sink and limits `claim::run_one` builds each attempt's
     /// [`RunLog`](crate::logs::RunLog) from.
     ///

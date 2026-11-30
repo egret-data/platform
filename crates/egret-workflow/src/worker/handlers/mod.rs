@@ -58,6 +58,7 @@ pub mod script;
 pub mod sleep;
 pub mod sql;
 pub mod storage;
+pub mod templated;
 
 use crate::logs::{LogLevel, LogLine};
 

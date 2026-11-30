@@ -266,6 +266,13 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
         aliases: &[],
         references: &[],
     },
+    // Package #14b Task 1 (`worker::handlers::templated`): FQCN only, no
+    // alias; `spec` is a rendered YAML string, not a reference.
+    TaskTypeSpec {
+        r#type: crate::worker::handlers::templated::TYPE_ID,
+        aliases: &[],
+        references: &[],
+    },
     TaskTypeSpec {
         r#type: "io.kestra.plugin.core.flow.Sleep",
         aliases: &[],

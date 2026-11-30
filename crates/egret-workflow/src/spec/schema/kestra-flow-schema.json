@@ -15113,6 +15113,196 @@
     }
    ]
   },
+  "io.kestra.plugin.core.templating.TemplatedTask": {
+   "markdownDescription": "Renders a YAML task definition from `spec` using Pebble and executes it. The rendered task must be a RunnableTask and cannot itself be `TemplatedTask`.\n\nUseful for highly dynamic task definitions driven by inputs or previous outputs.##### Examples\n> \n```yaml\nid: templated_task\nnamespace: company.team\nvariables:\n  property: uri\n  value: https://kestra.io\ntasks:\n  - id: templated_task\n    type: io.kestra.plugin.core.templating.TemplatedTask\n    spec: |\n      type: io.kestra.plugin.core.http.Download\n      {{ vars.property }}: {{ vars.value }}\n\n```",
+   "properties": {
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "spec": {
+     "$dynamic": true,
+     "title": "The templated task specification",
+     "type": "string"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.core.templating.TemplatedTask"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "spec",
+    "type"
+   ],
+   "title": "Render and run a task from a templated spec.",
+   "type": "object",
+   "x-egret-outputs": []
+  },
   "io.kestra.plugin.core.trigger.Flow": {
    "markdownDescription": "Fires when upstream Flow executions meet `dependsOn` (required) and optional trigger `when` condition. Lets you chain Flows owned by different teams.\n\nUpstream execution outputs are exposed under `trigger.outputs`; you can also pass `inputs` to the downstream Flow.##### Examples\n> 1) Trigger the `transform` flow after the `extract` flow finishes successfully. The `extract` flow generates a `date` output that is passed to the `transform` flow as an input. \n```yaml\nid: extract\nnamespace: company.team\n\ntasks:\n  - id: final_date\n    type: io.kestra.plugin.core.debug.Return\n    format: \"{{ execution.startDate | dateAdd(-2, 'DAYS') | date('yyyy-MM-dd') }}\"\n\noutputs:\n  - id: date\n    type: STRING\n    value: \"{{ outputs.final_date.value }}\"\n```\n\nThe `transform` flow is triggered after the `extract` flow finishes successfully.\n```yaml\nid: transform\nnamespace: company.team\n\ninputs:\n  - id: date\n    type: STRING\n    defaults: \"2025-01-01\"\n\nvariables:\n  result: |\n    Ingestion done in {{ trigger.executionId }}.\n    Now transforming data up to {{ inputs.date }}\n\ntasks:\n  - id: run_transform\n    type: io.kestra.plugin.core.debug.Return\n    format: \"{{ render(vars.result) }}\"\n\n  - id: log\n    type: io.kestra.plugin.core.log.Log\n    message: \"{{ render(vars.result) }}\"\n\ntriggers:\n  - id: run_after_extract\n    type: io.kestra.plugin.core.trigger.Flow\n    inputs:\n      date: \"{{ trigger.outputs.date }}\"\n    dependsOn:\n      - namespace: company.team\n        flowId: extract\n        states: [SUCCESS]\n```\n\n> 2) Trigger the `silver_layer` flow once the `bronze_layer` flow finishes successfully by 9 AM Paris time.\n\n```yaml\nid: bronze_layer\nnamespace: company.team\n\ntasks:\n  - id: raw_data\n    type: io.kestra.plugin.core.log.Log\n    message: Ingesting raw data\n```\n```yaml\nid: silver_layer\nnamespace: company.team\n\ntasks:\n  - id: transform_data\n    type: io.kestra.plugin.core.log.Log\n    message: deduplication, cleaning, and minor aggregations\n\ntriggers:\n  - id: flow_trigger\n    type: io.kestra.plugin.core.trigger.Flow\n    window:\n      deadline: \"09:00:00\"\n      timezone: Europe/Paris\n    dependsOn:\n      - namespace: company.team\n        flowId: bronze_layer\n        states: [SUCCESS]\n```\n\n> 3) Create a `System Flow` to send a Slack alert on any failure or warning state within the `company` namespace. This example uses the Slack webhook secret to notify the `#general` channel about the failed flow.\n```yaml\nid: alert\nnamespace: system\n\ntasks:\n  - id: send_alert\n    type: io.kestra.plugin.notifications.slack.SlackExecution\n    url: \"{{secret('SLACK_WEBHOOK')}}\" # format: https://hooks.slack.com/services/xzy/xyz/xyz\n    channel: \"#general\"\n    executionId: \"{{trigger.executionId}}\"\n\ntriggers:\n  - id: alert_on_failure\n    type: io.kestra.plugin.core.trigger.Flow\n    states:\n      - FAILED\n      - WARNING\n    when: \"{{flow.namespace | startsWith('company')}}\"\n```\n\n> 4) Create a `System Flow` to send a Sentry issue on any failure or warning state within the `company.payroll` namespace. This example uses the Sentry Execution task and a Flow trigger with `dependsOn`.\n```yaml\nid: sentry_execution_example\nnamespace: company.team\n\ntasks:\n- id: send_alert\n  type: io.kestra.plugin.notifications.sentry.SentryExecution\n  executionId: \"{{ trigger.executionId }}\"\n  transaction: \"/execution/id/{{ trigger.executionId }}\"\n  dsn: \"{{ secret('SENTRY_DSN') }}\"\n  level: ERROR\n\ntriggers:\n- id: failed_prod_workflows\n  type: io.kestra.plugin.core.trigger.Flow\n  dependsOn:\n  - states\n      - FAILED\n      - WARNING\n    namespace: company.payroll\n```\n\n> 5) Chain two different flows (`flow_a` and `flow_b`) and trigger `flow_b` only after `flow_a` completes successfully with matching labels. Note that this example shows two separate flows.\n```yaml\nid: flow_a\nnamespace: company.team\nlabels:\n  type: orchestration\ntasks:\n  - id: hello\n    type: io.kestra.plugin.core.log.Log\n    message: Hello World!\n---\nid: flow_b\nnamespace: company.team\ntasks:\n  - id: hello\n    type: io.kestra.plugin.core.log.Log\n    message: Hello World!\ntriggers:\n  - id: on_completion\n    type: io.kestra.plugin.core.trigger.Flow\n    dependsOn:\n      - namespace: company.team\n        flowId: flow_a\n        states: [SUCCESS]\n        labels:\n          type: orchestration\n\n```",
    "properties": {
@@ -23457,10 +23647,10 @@
    "egret.task": 38,
    "egret.trigger": 1
   },
-  "kept_definitions": 132,
+  "kept_definitions": 133,
   "raw_bytes": 16533865,
   "raw_definitions": 1850,
-  "raw_sha256": "2d5ccf5bec1e8886506d68e9f7ba0946013fb5938288313c747d2789183d1c4f"
+  "raw_sha256": "7b141380b55b6b73525a020e4186d645d9d681c896ebf8ad2d811e3c39e16a3e"
  },
  "x-kestra-types": {
   "tasks": [

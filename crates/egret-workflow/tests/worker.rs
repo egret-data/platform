@@ -15087,3 +15087,128 @@ async fn purge_flows_never_touches_another_workspaces_same_named_flow(pool: sqlx
     assert_eq!(n, 0, "a foreign flow is not pruned");
     assert_eq!(revisions_of(&pool, theirs).await, vec![1, 2, 3, 4, 5]);
 }
+
+// --------------------------------------------------------------------------
+// Package #14b Task 1: `TemplatedTask` (render, parse, validate, dispatch).
+// --------------------------------------------------------------------------
+
+const TEMPLATED: &str = "io.kestra.plugin.core.templating.TemplatedTask";
+
+/// Run a one-task flow whose `tmpl` task is a TemplatedTask over `spec` (the
+/// block-scalar body, already indented by 8) through the real registry, and
+/// return (execution, task state, message, outputs).
+async fn run_templated(
+    pool: &sqlx::PgPool,
+    spec: &str,
+) -> (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<serde_json::Value>,
+) {
+    let (_db, ws) = seed(pool).await;
+    let mut reg = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::templated::register(&mut reg);
+    let reg = reg.into_registry();
+    let source = format!(
+        "id: templated\nnamespace: tmpl_ns\nvariables:\n  msg: hello\ntasks:\n  - id: tmpl\n    type: {TEMPLATED}\n    spec: |\n{spec}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start execution");
+    drain_with(pool, &*reg).await;
+    (
+        ex,
+        run_state(pool, ex, "tmpl").await,
+        run_message(pool, ex, "tmpl").await,
+        run_outputs(pool, ex, "tmpl").await,
+    )
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_renders_and_runs_inner(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_, state, msg, outputs) = run_templated(
+        &pool,
+        "        type: io.kestra.plugin.core.debug.Return\n        format: \"{{ vars.msg }}\"\n",
+    )
+    .await;
+    assert_eq!(state.as_deref(), Some("SUCCESS"), "{msg:?}");
+    assert_eq!(outputs, Some(serde_json::json!({ "value": "hello" })));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_inner_outputs_bubble_up(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    // The inner `id` is optional (Kestra), and the `spec` is rendered BEFORE
+    // the parse.
+    let (_, state, msg, outputs) = run_templated(
+        &pool,
+        "        type: io.kestra.plugin.core.output.OutputValues\n        values:\n          a: \"{{ vars.msg }}-x\"\n",
+    )
+    .await;
+    assert_eq!(state.as_deref(), Some("SUCCESS"), "{msg:?}");
+    assert_eq!(
+        outputs,
+        Some(serde_json::json!({ "values": { "a": "hello-x" } }))
+    );
+}
+
+async fn assert_templated_fails(pool: &sqlx::PgPool, spec: &str, message: &str) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_, state, msg, _) = run_templated(pool, spec).await;
+    assert_eq!(state.as_deref(), Some("FAILED"), "{msg:?}");
+    let got = msg.unwrap_or_default();
+    assert!(got.contains(message), "want {message:?} in {got:?}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_rejects_nested_templatedtask(pool: sqlx::PgPool) {
+    assert_templated_fails(
+        &pool,
+        &format!("        type: {TEMPLATED}\n        spec: x\n"),
+        "cannot itself be a TemplatedTask",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_rejects_flowable(pool: sqlx::PgPool) {
+    assert_templated_fails(
+        &pool,
+        "        type: io.kestra.plugin.core.flow.Sequential\n        tasks:\n          - id: a\n            type: io.kestra.plugin.core.debug.Return\n            format: x\n",
+        "must be a runnable task",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_rejects_executor_level(pool: sqlx::PgPool) {
+    assert_templated_fails(
+        &pool,
+        "        type: io.kestra.plugin.core.execution.Labels\n        labels:\n          a: b\n",
+        "must be a runnable task",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_rejects_unknown_type(pool: sqlx::PgPool) {
+    // FAILED with a message, not a NoHandler `Err` that aborts the tick.
+    assert_templated_fails(
+        &pool,
+        "        type: io.example.NoSuchTask\n",
+        "no task handler for type 'io.example.NoSuchTask'",
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_rejects_unparseable_spec(pool: sqlx::PgPool) {
+    assert_templated_fails(
+        &pool,
+        "        type: [unclosed\n",
+        "could not parse the templated task spec",
+    )
+    .await;
+}
