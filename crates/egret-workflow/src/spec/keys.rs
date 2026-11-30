@@ -363,6 +363,8 @@ pub(crate) fn leaf_keys(t: &str) -> Option<Vec<&'static str>> {
         h::purge_storage::TYPE_ID => wire_fields_of::<h::purge_storage::Spec>(),
         // Package #14a Task 3.
         h::purge_flows::TYPE_ID => wire_fields_of::<h::purge_flows::Spec>(),
+        // Package #14b Task 1.
+        h::templated::TYPE_ID => wire_fields_of::<h::templated::Spec>(),
         h::storage::WRITE => wire_fields_of::<h::storage::WriteSpec>(),
         h::storage::SIZE => wire_fields_of::<h::storage::UriSpec>(),
         h::storage::DELETE => wire_fields_of::<h::storage::DeleteSpec>(),

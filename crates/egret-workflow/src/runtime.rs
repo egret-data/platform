@@ -392,7 +392,7 @@ pub fn spawn_with_logs(
     cancel: CancellationToken,
 ) -> RuntimeHandle {
     if !cfg.enabled {
-        return spawn(pool, Arc::new(handlers), cfg, cancel);
+        return spawn(pool, handlers.into_registry(), cfg, cancel);
     }
     let repo = LogRepo::new(pool.clone());
     let writer_stop = CancellationToken::new();
@@ -402,7 +402,9 @@ pub fn spawn_with_logs(
         PruneConfig::new(cfg.log_retention_days),
         cancel.clone(),
     );
-    let reg: Arc<dyn Registry> = Arc::new(handlers.with_log_sink(Arc::new(sink), cfg.log_limits));
+    let reg: Arc<dyn Registry> = handlers
+        .with_log_sink(Arc::new(sink), cfg.log_limits)
+        .into_registry();
 
     // W9a (spec §10): the execution-file pruner, on its own task beside the
     // log pruner, when this process has a store. Its retention is the
@@ -861,6 +863,10 @@ pub async fn handlers_for(
     // Package #14a Task 3: `PurgeFlows`, which needs the pool (it prunes
     // `workflow.flow_versions`).
     crate::worker::handlers::purge_flows::register(&mut handlers, pool.clone());
+    // Package #14b Task 1: `TemplatedTask`, which dispatches its rendered
+    // inner task back through the registry these handlers end up in
+    // (`Handlers::into_registry` binds it).
+    crate::worker::handlers::templated::register(&mut handlers);
     // Package #4 Tasks C3 and C4: `http.Request`, `http.Download` and
     // `http.SseRequest`, which need no pool: the egress policy and caps
     // (`workflow.http`), the secret source (`secret()` resolves on the http
@@ -1074,7 +1080,7 @@ impl Served {
 pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
     use crate::worker::handlers::{
         assert, fail, http, kv, log, namespace, output_values, purge_executions, purge_flows,
-        purge_logs, purge_storage, ret, sleep, sql, storage,
+        purge_logs, purge_storage, ret, sleep, sql, storage, templated,
     };
 
     // Every deployment: `Handlers::with_core_tasks`, then the storage,
@@ -1120,6 +1126,8 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
         purge_storage::TYPE_ID,
         // `handlers::purge_flows::register` (package #14a Task 3).
         purge_flows::TYPE_ID,
+        // `handlers::templated::register` (package #14b Task 1).
+        templated::TYPE_ID,
         // `handlers::http::register` (package #4 Tasks C3 and C4).
         http::REQUEST,
         http::DOWNLOAD,
@@ -1346,7 +1354,7 @@ mod tests {
         }
         assert_eq!(
             (served, executor, script, deferred),
-            (33, 4, 4, 2),
+            (34, 4, 4, 2),
             "the counts the comments quote"
         );
         for removed in ["core.http", "core.slack", "egret.dataset.refresh"] {
