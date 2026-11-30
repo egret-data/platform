@@ -5,6 +5,7 @@ import type {
   FlowDto,
   FlowTriggersDto,
   FlowVersionDto,
+  MetricRowDto,
   CreateBackfillRequest,
   SetBackfillPausedRequest,
   SetTriggerDisabledRequest,
@@ -55,6 +56,10 @@ export class FakeWorkflowServer {
   versionsReply: Reply | null = null;
   /** What `GET …/executions` lists, unfiltered: the flow's Executions tab reads it. */
   executions: ExecutionListItemDto[] = [];
+  /** What `GET …/metrics/executions/{id}` answers (the execution's Metrics tab), filtered and cut by the query. */
+  metrics: MetricRowDto[] = [];
+  /** Answers `GET …/metrics/executions/{id}` with this instead of `metrics`. */
+  metricsReply: Reply | null = null;
   /** While set, `GET …/flows/{id}/versions` waits for it before answering. */
   versionsGate: Promise<void> | null = null;
   /** While set, `PUT …/flows/{id}` waits for it before answering. */
@@ -215,6 +220,16 @@ export class FakeWorkflowServer {
     return { status: 200, body: { results } };
   }
 
+  private metricsPage(): Reply {
+    const q = this.calls[this.calls.length - 1]?.query;
+    const limit = Number(q?.get("limit") ?? 50);
+    const offset = Number(q?.get("offset") ?? 0);
+    const rows = this.metrics
+      .filter((m) => !q?.get("taskId") || m.taskId === q.get("taskId"))
+      .filter((m) => !q?.get("taskRunId") || m.taskRunId === q.get("taskRunId"));
+    return { status: 200, body: { rows: rows.slice(offset, offset + limit), total: rows.length, limit, offset } };
+  }
+
   install(): void {
     vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
       const method = (init?.method ?? "GET").toUpperCase();
@@ -239,6 +254,9 @@ export class FakeWorkflowServer {
     if (method === "GET" && path === `${base}/flows`) return { status: 200, body: this.flow ? [this.flow] : [] };
     if (method === "GET" && path === `${base}/executions`) {
       return { status: 200, body: { rows: this.executions, total: this.executions.length, limit: 50, offset: 0, worker_enabled: this.flow?.worker_enabled ?? true } };
+    }
+    if (method === "GET" && new RegExp(`^${base}/metrics/executions/[^/]+$`).test(path)) {
+      return this.metricsReply ?? this.metricsPage();
     }
     if (method === "POST" && (path === `${base}/flows/validate` || path === `${flowPath}/validate`)) return this.validation;
     if (method === "POST" && path === `${base}/flows`) {

@@ -41,6 +41,7 @@ import type { GanttRunSlots } from "@/components/workflows/executions/gantt/Gant
 import ExecutionLogsTab from "@/components/workflows/executions/logs/ExecutionLogsTab";
 import { logEndedAt } from "@/components/workflows/executions/logs/useLogFollow";
 import { LogView } from "@/components/workflows/executions/logs/LogView";
+import ExecutionMetricsTab from "@/components/workflows/executions/metrics/ExecutionMetricsTab";
 import ExecutionOutputsTab from "@/components/workflows/executions/outputs/ExecutionOutputsTab";
 import { OutputsTree } from "@/components/workflows/executions/outputs/OutputsTree";
 import {
@@ -93,10 +94,10 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 const ExecutionTopologyTab = lazy(() => import("@/components/workflows/executions/topology/ExecutionTopologyTab"));
 
 /**
- * The execution detail's tabs (W7b spec §4), Kestra's minus Metrics and Dependencies (§2), in
+ * The execution detail's tabs (W7b spec §4), Kestra's minus Dependencies (§2), in
  * Kestra's order; W7c added Topology (its spec §6.3).
  */
-export const EXECUTION_TABS = ["overview", "topology", "gantt", "logs", "outputs"] as const;
+export const EXECUTION_TABS = ["overview", "topology", "gantt", "logs", "outputs", "metrics"] as const;
 type ExecutionTab = (typeof EXECUTION_TABS)[number];
 const isExecutionTab = (t: string | undefined): t is ExecutionTab => (EXECUTION_TABS as readonly string[]).includes(t ?? "");
 
@@ -242,6 +243,7 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
           <TabsTrigger value="gantt">Gantt</TabsTrigger>
           <TabsTrigger value="logs">Logs</TabsTrigger>
           <TabsTrigger value="outputs">Outputs</TabsTrigger>
+          <TabsTrigger value="metrics">Metrics</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="min-h-0 flex-1 overflow-auto p-4">
           <ExecutionOverview ws={ws} execution={execution} now={now} canManage={execution.can_manage} />
@@ -265,6 +267,9 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
         </TabsContent>
         <TabsContent value="outputs" className="min-h-0 flex-1 overflow-auto p-4">
           <ExecutionOutputsTab ws={ws} execution={execution} />
+        </TabsContent>
+        <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
+          <ExecutionMetricsTab ws={ws} execution={execution} />
         </TabsContent>
       </Tabs>
     </>

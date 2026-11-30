@@ -284,7 +284,7 @@ describe("ExecutionDetail: the Topology tab (W7c spec §6.3)", () => {
     new Server(ok(execution("SUCCESS")));
     renderPage();
     await screen.findByRole("heading", { level: 1, name: EXEC });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Topology", "Gantt", "Logs", "Outputs"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Topology", "Gantt", "Logs", "Outputs", "Metrics"]);
   });
 
   it("opens from its URL, and loads the execution's graph", async () => {

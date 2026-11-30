@@ -106,14 +106,14 @@ describe("WorkflowsRoutes", () => {
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
   });
 
-  it.each(["gantt", "logs", "outputs"])("keeps the execution's %s tab", async (tab) => {
+  it.each(["gantt", "logs", "outputs", "metrics"])("keeps the execution's %s tab", async (tab) => {
     renderAt(`/explore/eng/workflows/executions/e-1/${tab}`);
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
     expect(screen.getByTestId("path")).toHaveTextContent(`/explore/eng/workflows/executions/e-1/${tab}`);
   });
 
   it("sends an unknown execution tab to overview", async () => {
-    renderAt("/explore/eng/workflows/executions/e-1/metrics");
+    renderAt("/explore/eng/workflows/executions/e-1/nonsense");
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview"), {
       timeout: 4000,
     });
