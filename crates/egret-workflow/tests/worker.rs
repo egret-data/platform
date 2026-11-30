@@ -771,6 +771,7 @@ async fn a_worker_whose_lease_was_reaped_cannot_commit(pool: sqlx::PgPool) {
         outputs: Some(serde_json::json!({ "from": "the reaped worker" })),
         message: None,
         files: Vec::new(),
+        metrics: vec![],
     };
     let mut tx = pool.begin().await.unwrap();
     let late = apply_outcome(&mut tx, &a[0], &late_outcome).await;
@@ -10300,6 +10301,7 @@ impl Registry for WritesFiles {
                 outputs,
                 message: Some("the first attempt fails, having written its file".into()),
                 files,
+                metrics: vec![],
             });
         }
         Ok(Outcome {
@@ -10307,6 +10309,7 @@ impl Registry for WritesFiles {
             outputs,
             message: None,
             files,
+            metrics: vec![],
         })
     }
     async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
@@ -15314,4 +15317,96 @@ async fn templated_task_cancel_is_noop_when_unresolvable() {
     reg.release(&outer).await.expect("nor a release Err");
     assert_eq!(*spy.cancelled.lock().unwrap(), None);
     assert_eq!(*spy.released.lock().unwrap(), None);
+}
+
+// ---------------------------------------------------------------------------
+// Package #15a Task 1: a run's metrics are persisted with its outcome
+// ---------------------------------------------------------------------------
+
+/// A handler that emits two metrics: a counter with a tag and a 1.5 s timer.
+struct EmitsMetrics;
+
+#[async_trait::async_trait]
+impl Registry for EmitsMetrics {
+    async fn run(&self, _task: &TaskInput) -> egret_core::Result<Outcome> {
+        use egret_workflow::worker::metric::Metric;
+        Ok(Outcome {
+            metrics: vec![
+                Metric::counter("rows", 42.0, [("engine".into(), "trino".into())]),
+                Metric::timer("query.duration", std::time::Duration::from_millis(1500), []),
+            ],
+            ..Outcome::success()
+        })
+    }
+    async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
+        panic!("nothing here is killed: {}", task.task_id);
+    }
+}
+
+type MetricRow = (Uuid, String, String, String, String, f64, serde_json::Value);
+
+/// `(task_run_id, task_id, namespace/flow_key, type, name, value, tags)`.
+async fn metrics_of(pool: &sqlx::PgPool, execution: Uuid) -> Vec<MetricRow> {
+    sqlx::query_as(
+        "SELECT task_run_id, task_id, namespace || '/' || flow_key, type, name, value, tags \
+           FROM workflow.metrics WHERE execution_id = $1 ORDER BY name",
+    )
+    .bind(execution)
+    .fetch_all(pool)
+    .await
+    .expect("read the metrics")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn task_metrics_persist_and_cascade(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = start_execution(&pool, ws, None, &one_task("metered"), serde_json::json!({}))
+        .await
+        .expect("start");
+    assert_eq!(drain_with(&pool, &EmitsMetrics).await, 1);
+
+    let run: Uuid = sqlx::query_scalar("SELECT id FROM workflow.task_runs WHERE execution_id = $1")
+        .bind(ex)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let rows = metrics_of(&pool, ex).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // ORDER BY name: "query.duration" < "rows".
+    let (r_run, task, flow, ty, name, value, tags) = &rows[0];
+    assert_eq!(
+        (*r_run, task.as_str(), flow.as_str()),
+        (run, "a", "t/metered")
+    );
+    assert_eq!((ty.as_str(), name.as_str()), ("timer", "query.duration"));
+    assert!((value - 1.5).abs() < 1e-9, "a timer is stored as seconds");
+    assert_eq!(*tags, serde_json::json!({}));
+    let (_, _, _, ty, name, value, tags) = &rows[1];
+    assert_eq!(
+        (ty.as_str(), name.as_str(), *value),
+        ("counter", "rows", 42.0)
+    );
+    assert_eq!(*tags, serde_json::json!({ "engine": "trino" }));
+
+    // The execution's record: deleting it takes its metrics.
+    sqlx::query("DELETE FROM workflow.executions WHERE id = $1")
+        .bind(ex)
+        .execute(&pool)
+        .await
+        .expect("delete the execution");
+    assert!(metrics_of(&pool, ex).await.is_empty(), "cascade");
+}
+
+/// A handler that emits nothing writes no metric row.
+#[sqlx::test(migrations = "../../migrations")]
+async fn no_metrics_writes_no_rows(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = start_execution(&pool, ws, None, &one_task("quiet"), serde_json::json!({}))
+        .await
+        .expect("start");
+    let reg = Recorder::default();
+    assert_eq!(drain_with(&pool, &reg).await, 1);
+    assert!(metrics_of(&pool, ex).await.is_empty());
 }

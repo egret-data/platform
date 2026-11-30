@@ -3138,6 +3138,57 @@ async fn apply_outcome_with(
     apply_outcome_on(conn, gate, claimed, outcome, carried).await
 }
 
+/// Record a run's metrics in the outcome's own transaction (`workflow.metrics`,
+/// migration 0247). Called after the lease fence, beside the file index, so a
+/// stale worker records nothing; an outcome with no metrics runs no statement.
+///
+/// `namespace` and `flow_key` are not columns of the run: they come from the
+/// execution's frozen flow source, the same parse `Surface` keeps as `flow()`.
+async fn insert_metrics(
+    conn: &mut PgConnection,
+    ctx: &ExecutionCtx,
+    claimed: &Claimed,
+    metrics: &[super::metric::Metric],
+) -> Result<()> {
+    if metrics.is_empty() {
+        return Ok(());
+    }
+    let flow = crate::spec::parse(&ctx.source).map_err(|e| {
+        worker_err(WorkerError::Corrupt(
+            claimed.id,
+            format!("the flow source no longer parses: {e:?}"),
+        ))
+    })?;
+    let types: Vec<&str> = metrics.iter().map(|m| m.kind.as_str()).collect();
+    let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+    let values: Vec<f64> = metrics.iter().map(|m| m.value).collect();
+    let tags: Vec<Value> = metrics.iter().map(|m| serde_json::json!(m.tags)).collect();
+    let stamps: Vec<DateTime<Utc>> = metrics.iter().map(|m| m.timestamp).collect();
+    sqlx::query(
+        "INSERT INTO workflow.metrics \
+           (workspace_id, execution_id, task_run_id, task_id, namespace, flow_key, \
+            type, name, value, tags, timestamp) \
+         SELECT $1, $2, $3, $4, $5, $6, m.type, m.name, m.value, m.tags, m.ts \
+           FROM UNNEST($7::text[], $8::text[], $9::float8[], $10::jsonb[], $11::timestamptz[]) \
+                AS m(type, name, value, tags, ts)",
+    )
+    .bind(claimed.workspace_id)
+    .bind(claimed.execution_id)
+    .bind(claimed.id)
+    .bind(&claimed.task_id)
+    .bind(&flow.namespace)
+    .bind(&flow.id)
+    .bind(&types)
+    .bind(&names)
+    .bind(&values)
+    .bind(&tags)
+    .bind(&stamps)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// The body of [`apply_outcome_with`] (and of the test-only
 /// [`apply_outcome`]). Private: a connection plus a gate is what only those
 /// two hand it.
@@ -3209,6 +3260,7 @@ async fn apply_outcome_on(
     // normally identical; nothing here can make them so.
     crate::storage::index_task_files(conn, claimed.workspace_id, claimed.id, &outcome.files)
         .await?;
+    insert_metrics(conn, &ctx, claimed, &outcome.metrics).await?;
 
     // **Spec §5.2: a child's copy-out becomes its block's snapshot pointer.**
     // It is written here, after the fence above, so a stale worker returns

@@ -109,6 +109,7 @@ pub(super) fn outcome_for(
             outputs: Some(outputs),
             message: Some(format!("{type_id}: {why}")),
             files,
+            metrics: vec![],
         };
     }
     if result.exit_code == 0 {
@@ -122,6 +123,7 @@ pub(super) fn outcome_for(
         outputs: Some(outputs),
         message: Some(format!("{type_id}: {}", command_failed(result.exit_code))),
         files,
+        metrics: vec![],
     }
 }
 
