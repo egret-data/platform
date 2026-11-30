@@ -14,8 +14,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isTerminalState } from "@/components/workflows/executionState";
-import { LIST_POLL_MS, PAGE_SIZE, pageCount } from "@/routes/workflows/executionsListModel";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
+
+// Defined locally (not imported from executionsListModel) so this detail-chunk tab does not
+// statically pull the flow list's chunk, which would drag execution-detail-only modules
+// (actions.ts) into the flow list's load — see scripts/assert-workflows-lazy.mjs.
+const METRICS_PAGE_SIZE = 50;
+const METRICS_POLL_MS = 5000;
+const pageCount = (total: number) => Math.max(1, Math.ceil(total / METRICS_PAGE_SIZE));
 
 const readError = (e: unknown) =>
   e instanceof ApiError && e.message ? `${e.message.replace(/\.+$/, "")}.` : "the request failed. Check your connection and try again.";
@@ -35,15 +41,15 @@ export default function ExecutionMetricsTab({ ws, execution }: { ws: string; exe
   const params = {
     ...(taskId ? { taskId } : {}),
     ...(taskRunId ? { taskRunId } : {}),
-    limit: PAGE_SIZE,
-    offset: (pageNo - 1) * PAGE_SIZE,
+    limit: METRICS_PAGE_SIZE,
+    offset: (pageNo - 1) * METRICS_PAGE_SIZE,
   };
   const live = !isTerminalState(execution.state);
   const query = useWorkflowListExecutionMetrics(ws, execution.id, params, {
     query: {
       queryKey: workflowsKeys.executionMetrics(execution.id, params),
       placeholderData: keepPreviousData,
-      refetchInterval: live ? LIST_POLL_MS : false,
+      refetchInterval: live ? METRICS_POLL_MS : false,
       refetchIntervalInBackground: false,
     },
   });
@@ -179,7 +185,7 @@ function MetricsTable({ rows }: { rows: MetricRowDto[] }) {
 function Pager({ page, pageNo, setPage }: { page: MetricPageDto; pageNo: number; setPage: (n: number) => void }) {
   const pages = pageCount(page.total);
   if (pages <= 1 && pageNo <= 1) return null;
-  const first = (pageNo - 1) * PAGE_SIZE + 1;
+  const first = (pageNo - 1) * METRICS_PAGE_SIZE + 1;
   const last = first + page.rows.length - 1;
   return (
     <div data-testid="metrics-pager" className="text-sm text-muted-foreground">

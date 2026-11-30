@@ -41,7 +41,6 @@ import type { GanttRunSlots } from "@/components/workflows/executions/gantt/Gant
 import ExecutionLogsTab from "@/components/workflows/executions/logs/ExecutionLogsTab";
 import { logEndedAt } from "@/components/workflows/executions/logs/useLogFollow";
 import { LogView } from "@/components/workflows/executions/logs/LogView";
-import ExecutionMetricsTab from "@/components/workflows/executions/metrics/ExecutionMetricsTab";
 import ExecutionOutputsTab from "@/components/workflows/executions/outputs/ExecutionOutputsTab";
 import { OutputsTree } from "@/components/workflows/executions/outputs/OutputsTree";
 import {
@@ -92,6 +91,13 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
  * and `@dagrejs/dagre`, which the rest of the page never needs (`scripts/assert-workflows-lazy.mjs`).
  */
 const ExecutionTopologyTab = lazy(() => import("@/components/workflows/executions/topology/ExecutionTopologyTab"));
+
+/**
+ * The execution's Metrics tab. Through `lazy()` only: it keeps the metrics table and its
+ * imports out of the execution detail's chunk, so execution-detail modules stay out of the
+ * flow list's load (scripts/assert-workflows-lazy.mjs).
+ */
+const ExecutionMetricsTab = lazy(() => import("@/components/workflows/executions/metrics/ExecutionMetricsTab"));
 
 /**
  * The execution detail's tabs (W7b spec §4), Kestra's minus Dependencies (§2), in
@@ -269,7 +275,9 @@ function ExecutionFrame({ ws, tab, execution }: { ws: string; tab: ExecutionTab;
           <ExecutionOutputsTab ws={ws} execution={execution} />
         </TabsContent>
         <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
-          <ExecutionMetricsTab ws={ws} execution={execution} />
+          <LazyRouteArea area="Metrics" fallback={<Skeleton className="h-[32rem] w-full" />}>
+            <ExecutionMetricsTab ws={ws} execution={execution} />
+          </LazyRouteArea>
         </TabsContent>
       </Tabs>
     </>

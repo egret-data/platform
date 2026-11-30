@@ -50,7 +50,6 @@ import {
 import { DisabledReasons, ReasonButton } from "@/components/workflows/ReasonButton";
 import { FlowRevisions } from "@/routes/workflows/FlowRevisions";
 import ExecutionsList from "@/routes/workflows/ExecutionsList";
-import FlowMetricsTab from "@/components/workflows/metrics/FlowMetricsTab";
 import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { workflowsKeys } from "@/routes/workflows/queryKeys";
 import { DetailHeader } from "@/components/layout/DetailHeader";
@@ -80,6 +79,13 @@ export type CarriedDraft = { unsavedSource: string };
  * which stay out of this chunk (`scripts/assert-workflows-lazy.mjs`).
  */
 const FileSessions = lazy(() => import("@/components/workflows/editor/files/FileSessions"));
+
+/**
+ * The flow's Metrics tab. Through `lazy()` only: it brings echarts (via EChartsRenderer) and the
+ * chart option builder, which the flow list and the other flow tabs never need — keeping them out
+ * of the flow pages' chunk (scripts/assert-workflows-lazy.mjs).
+ */
+const FlowMetricsTab = lazy(() => import("@/components/workflows/metrics/FlowMetricsTab"));
 
 const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
@@ -576,7 +582,9 @@ function FlowWorkspace({
         <TabsContent value="metrics" className="min-h-0 flex-1 overflow-auto p-4">
           {/* One metric of the flow (or of one task) aggregated over time; metric routes key on
               the namespace and flow key, not the uuid. */}
-          <FlowMetricsTab ws={ws} namespace={flow.namespace} flowKey={flow.flow_id} />
+          <LazyRouteArea area="Metrics" fallback={<ListSkeleton cols={2} />}>
+            <FlowMetricsTab ws={ws} namespace={flow.namespace} flowKey={flow.flow_id} />
+          </LazyRouteArea>
         </TabsContent>
       </Tabs>
 
