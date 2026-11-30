@@ -137,10 +137,10 @@ pub struct ValidationReport {
 /// reads `Flow::sla` and `worker::claim::settle` acts on it. But only half —
 /// `SLA.Type` has two subtypes and they are two different mechanisms in the
 /// artifact (see [`crate::sla`]), of which `EXECUTION_ASSERTION` is enforced
-/// and `MAX_DURATION` is not. So the row stays and its PREDICATE narrows:
-/// [`FeaturePresence::sla`] is now *declares a `MAX_DURATION`*, and a flow
-/// whose `sla:` is assertions only publishes without the warning, because for
-/// that flow the warning would be false. Warning about an enforced feature is
+/// and `MAX_DURATION` was not. The row first narrowed to "declares a
+/// `MAX_DURATION`"; **package #16 then enforced `MAX_DURATION` too** (evaluator,
+/// per-execution column, waker) and the row, with its
+/// `FeaturePresence` field, is gone. Warning about an enforced feature is
 /// the mirror of the divergence `plan::pause_gap` refuses — *"a publish that
 /// says yes over an executor that says no"* — and it costs a user the same
 /// way: they read the warning and work around a rule that is already working.
@@ -177,7 +177,6 @@ pub struct ValidationReport {
 /// named a package that no longer exists, or none. The prose above is history
 /// and still speaks of W-numbers.
 const NOT_YET_ENFORCED: &[(&str, &str)] = &[
-    ("sla", "roadmap package #16 lifts it"),
     ("checks", "roadmap package #16 lifts it"),
     (
         "quotas",
@@ -330,14 +329,6 @@ fn is_runnable_child(task: &Task) -> bool {
 /// through and no longer reading.
 #[derive(Debug, Default)]
 struct FeaturePresence {
-    /// **Declares a `MAX_DURATION`**, not "declares an `sla:`" — W8 Task 6.
-    ///
-    /// See [`NOT_YET_ENFORCED`]'s doc: `EXECUTION_ASSERTION` is enforced from
-    /// W8 Task 6 and `MAX_DURATION` is not, so the flow-level question this
-    /// warning answers is no longer the same as "is the key present".
-    /// `an_execution_assertion_only_sla_does_not_warn_and_a_max_duration_does`
-    /// is the pair that pins it.
-    sla: bool,
     checks: bool,
     quotas: bool,
     triggers: bool,
@@ -880,14 +871,6 @@ pub fn validate_for_run(flow: &Flow) -> ValidationReport {
     validate_flow_level_fields(flow, &mut report);
 
     let features = FeaturePresence {
-        // **The narrowing, and it is the whole of it** -- W8 Task 6. `matches!`
-        // over the variant rather than a text needle: a flow can write either
-        // subtype, both, or the same subtype twice, and only the presence of a
-        // `MAX_DURATION` makes "not yet enforced" a true sentence.
-        sla: flow
-            .sla
-            .iter()
-            .any(|s| matches!(s, Sla::MaxDuration { .. })),
         checks: !flow.checks.is_empty(),
         quotas: !flow.quotas.is_empty(),
         // Narrowed at W7a's final review: Schedule, Webhook and Flow fire;
@@ -1268,12 +1251,26 @@ fn validate_flow_level_fields(flow: &Flow, report: &mut ValidationReport) {
             });
         }
         if let Sla::MaxDuration { duration, .. } = sla {
-            if duration.is_none() {
-                report.errors.push(Finding {
+            match duration {
+                None => report.errors.push(Finding {
                     code: "sla_duration_required",
                     message: format!("sla '{}' is missing a required duration", common.id),
                     path: format!("sla[{i}].duration"),
-                });
+                }),
+                // A duration the enforcer cannot parse would otherwise be a
+                // silently unenforced SLA.
+                Some(d) => {
+                    if let Err(e) = crate::trigger::duration::parse_duration(d) {
+                        report.errors.push(Finding {
+                            code: "sla_duration_invalid",
+                            message: format!(
+                                "sla '{}' has an invalid duration '{d}': {e}",
+                                common.id
+                            ),
+                            path: format!("sla[{i}].duration"),
+                        });
+                    }
+                }
             }
         }
     }
@@ -2946,7 +2943,6 @@ fn validate_trigger(trigger: &Trigger, report: &mut ValidationReport) {
 
 fn emit_not_yet_enforced(features: &FeaturePresence, report: &mut ValidationReport) {
     let present: [(&str, bool); NOT_YET_ENFORCED.len()] = [
-        ("sla", features.sla),
         ("checks", features.checks),
         ("quotas", features.quotas),
         ("triggers", features.triggers),
@@ -3968,7 +3964,6 @@ mod tests {
         assert_eq!(
             NOT_YET_ENFORCED,
             &[
-                ("sla", "roadmap package #16 lifts it"),
                 ("checks", "roadmap package #16 lifts it"),
                 (
                     "quotas",
@@ -3986,7 +3981,7 @@ mod tests {
              evidence this constant's doc carries. **A row can also NARROW** -- \
              `sla` did at W8 Task 6 -- and that moves `FeaturePresence`, not \
              this list, which is why \
-             `an_execution_assertion_only_sla_does_not_warn_and_a_max_duration_does` \
+             `neither_sla_subtype_warns` \
              exists beside this test rather than inside it"
         );
 
@@ -4162,7 +4157,7 @@ mod tests {
     /// that already works; one that stopped warning altogether would hide the
     /// `MAX_DURATION` gap. The pair below is what separates them.
     #[test]
-    fn an_execution_assertion_only_sla_does_not_warn_and_a_max_duration_does() {
+    fn neither_sla_subtype_warns() {
         let assertion_only = parse(
             "id: f\nnamespace: a.b\nsla:\n  - id: a\n    type: EXECUTION_ASSERTION\n    \
              behavior: CANCEL\n    assert: \"{{ false }}\"\ntasks:\n  - id: t\n    type: core.log\n",
@@ -4189,12 +4184,11 @@ mod tests {
         .unwrap();
         let r = validate(&has_max_duration);
         assert!(
-            r.warnings
+            !r.warnings
                 .iter()
                 .any(|w| w.code == "not_yet_enforced" && w.path == "sla"),
-            "a `MAX_DURATION` beside an enforced assertion must still warn -- \
-             nothing in this crate evaluates one, and the flow above is the \
-             MIXED case, which is the one a per-key predicate gets wrong: {:?}",
+            "a `MAX_DURATION` is enforced since package #16 (evaluator + waker), \
+             so it must not warn, mixed with an assertion or not: {:?}",
             r.warnings
         );
         assert!(r.errors.is_empty(), "{r:?}");
@@ -4208,10 +4202,31 @@ mod tests {
              tasks:\n  - id: t\n    type: core.log\n",
         )
         .unwrap();
-        assert!(validate(&reversed)
+        assert!(!validate(&reversed)
             .warnings
             .iter()
             .any(|w| w.code == "not_yet_enforced" && w.path == "sla"));
+    }
+
+    #[test]
+    fn a_max_duration_sla_with_an_unparseable_duration_is_refused() {
+        let doc = |d: &str| {
+            format!(
+                "id: f\nnamespace: a.b\nsla:\n  - id: d\n    type: MAX_DURATION\n    \
+                 behavior: FAIL\n    duration: {d}\ntasks:\n  - id: t\n    type: core.log\n"
+            )
+        };
+        for bad in ["PT1.5S", "P400D"] {
+            let r = validate(&parse(&doc(bad)).unwrap());
+            assert!(
+                r.errors
+                    .iter()
+                    .any(|e| e.code == "sla_duration_invalid" && e.path == "sla[0].duration"),
+                "{bad}: {r:?}"
+            );
+        }
+        let r = validate(&parse(&doc("PT1H")).unwrap());
+        assert!(r.errors.is_empty(), "{r:?}");
     }
 
     #[test]
