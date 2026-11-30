@@ -1440,6 +1440,25 @@
       "version": "ignored",
       "workerSelector": "ignored"
     },
+    "io.kestra.plugin.core.templating.TemplatedTask": {
+      "allowFailure": "honoured",
+      "allowWarning": "honoured",
+      "assets": "ignored",
+      "description": "honoured",
+      "disabled": "honoured",
+      "id": "honoured",
+      "logLevel": "honoured",
+      "logToFile": "honoured",
+      "policyRefs": "ignored",
+      "retry": "honoured",
+      "runIf": "honoured",
+      "spec": "honoured",
+      "taskCache": "honoured",
+      "timeout": "honoured",
+      "type": "honoured",
+      "version": "ignored",
+      "workerSelector": "ignored"
+    },
     "io.kestra.plugin.core.trigger.Flow": {
       "allowConcurrent": "ignored",
       "assets": "ignored",
