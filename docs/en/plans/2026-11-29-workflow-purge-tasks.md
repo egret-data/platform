@@ -10,10 +10,11 @@
 
 ## Global Constraints
 
-- Base branch `worktree-feat+workflow-purge-tasks`, off **#13b HEAD `c77de6460`** (branch `worktree-feat+workflow-task-cache`). The PR targets `worktree-feat+workflow-task-cache` while #13b is open; it retargets the default branch as the stack merges.
-- **Migration-free** expected (reuses existing tables/delete paths). Task 0 confirms.
+- Base branch `worktree-feat+workflow-purge-tasks`, rebased `--onto origin/main c77de6460` atop **`main`** (BASE `57ae8c7b9`; #13 PR #922 + #13b PR #923 are merged). The PR targets the default branch (`main`).
+- **Migration-free** (confirmed by Task 0). All work is DML on existing tables + file store; no schema change. (PurgeFlows's keep-latest-N DELETE and PurgeStorage's file-store scan are *not* migrations.)
 - **Census moves ONLY in Task 4.** Handler tasks (1-3) do not touch `spec/keys.rs`, `spec/schema/measure.rs`, `spec/schema/property-treatment.json`.
-- Reuse existing primitives: `worker::delete::delete_execution`, `logs::repo::delete_for_execution`, `bulk::resolve_ids_by_query`, `execution_filter`/`ExecutionFilter`, `storage/prune.rs` scan, `repo::purge`. Add no new deletion SQL unless Task 0 proves a primitive is missing.
+- Reuse existing primitives where they exist: `worker::delete::delete_execution`, `logs::repo::delete_for_execution`, `bulk::resolve_ids_by_query`, `execution_filter`/`ExecutionFilter`. **Task 0 proved two are missing:** PurgeStorage builds a new `FileStore`-listing scan (no SQL — file store only; `storage/prune.rs` does NOT have a namespace/flow + last-modified + dry-run scan), and PurgeFlows adds new keep-latest-N DML over `workflow.flow_versions` (D9 — `repo::purge` hard-deletes a trashed flow, which is a different operation). Both exceptions are explicitly permitted (the constraint allowed new SQL once Task 0 proved a primitive missing).
+- **PurgeFlows semantics (D9, user decision 2026-11-30):** true Kestra parity — prune old `flow_versions` keeping the latest `keepAmount` (default 1), never deleting the live revision. NOT "purge trashed flows". Output `size: Long` = revisions deleted.
 - `purgeMetric` is a **no-op** (egret has no metrics subsystem → #15); `metricsCount` is always 0.
 - A **non-terminated** execution in range is **skipped** (a `DeleteRefused`), never an error.
 - Every new task type is registered in all places of the new-task-type footprint (Task 0 enumerates them).
@@ -29,8 +30,8 @@
 ## File Structure
 
 - `crates/egret-workflow/src/worker/handlers/purge_executions.rs` *(new)* — PurgeExecutions handler: render filter, resolve ids, batch, map toggles onto delete primitives, sum counts.
-- `crates/egret-workflow/src/worker/handlers/purge_storage.rs` *(new)* — PurgeStorage handler: scan storage by last-modified window, dry-run or delete.
-- `crates/egret-workflow/src/worker/handlers/purge_flows.rs` *(new)* — PurgeFlows handler: purge soft-deleted flow revisions.
+- `crates/egret-workflow/src/worker/handlers/purge_storage.rs` *(new)* — PurgeStorage handler: own `FileStore`-listing scan by namespace/flow + last-modified window, dry-run or delete.
+- `crates/egret-workflow/src/worker/handlers/purge_flows.rs` *(new)* — PurgeFlows handler: prune old `flow_versions` keeping latest `keepAmount` (keep-latest-N DML; never the live revision).
 - `crates/egret-workflow/src/worker/handlers/mod.rs` + the registry/dispatch + schema allow-list *(modify)* — register the three types (the 7-place footprint from Task 0).
 - `crates/egret-workflow/src/spec/schema/{property-treatment.json,README.md}` *(modify, Task 4 only)* — refused → honoured; recount.
 - `crates/egret-workflow/tests/worker.rs` *(modify)* — integration tests per type.
@@ -141,9 +142,12 @@ async fn purge_executions_skips_running(pool: PgPool) {
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/worker/handlers/purge_executions.rs \
         crates/egret-workflow/src/worker/handlers/mod.rs \
-        crates/egret-workflow/src/worker/registry.rs \
+        crates/egret-workflow/src/worker/delete.rs \
+        crates/egret-workflow/src/runtime.rs \
         crates/egret-workflow/src/spec/registry.rs \
-        crates/egret-workflow/tests/worker.rs
+        crates/egret-workflow/src/spec/keys.rs \
+        crates/egret-workflow/tests/worker.rs crates/egret-workflow/tests/runtime.rs crates/egret-workflow/tests/served.rs
+# Footprint per Task 0 §6 (authoritative): handlers/mod.rs; runtime.rs handlers_for(:851)+served_for(:1070-1110,+use); spec/registry.rs TASK_TYPES(:243); spec/keys.rs leaf_keys(:359); tests runtime.rs(:2720,:2807)+served.rs. delete.rs only if delete_prefix was lifted to pub(crate) for files-only. Census is Task 4.
 git commit -m "feat(workflow): PurgeExecutions task — batch-delete executions by filter
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
@@ -161,28 +165,31 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 - Test: `crates/egret-workflow/tests/worker.rs`
 
 **Interfaces:**
-- Consumes: the `storage/prune.rs` scan primitive (Task 0); `FileStore`.
-- Produces: a `PurgeStorage` task `{namespace?, flowId?, <after>?, <before>?, dryRun=false}` that deletes execution storage files in the last-modified window and outputs scanned/deleted counts.
+- Consumes: `FileStore` listing + `storage::prune::own_prefix` (`prune.rs:524`, `pub(crate)`) and `parse_last_modified` (`prune.rs:780`, **private — expose to `pub(crate)` as part of this task**). There is **no** reusable `prune.rs` scan (Task 0 finding 1).
+- Produces: a `PurgeStorage` task `{namespace?, flowId?, startDate?, endDate(required), dryRun=true}` that scans execution storage files in the last-modified window and deletes them (unless dry-run). `flowId` requires `namespace`. Output `{ scannedCount, purgedCount, deletedFilesCount }` (Kestra `PurgeStorage.java:149-167`); `deletedFilesCount == 0` when `dryRun`.
 
 - [ ] **Step 1: Failing test — dry-run vs real.**
 
 ```rust
 #[sqlx::test(migrations = "./migrations")]
 async fn purge_storage_dry_run_then_delete(pool: PgPool) {
-    // Seed storage files with known last-modified times.
-    // dryRun:true -> reports a non-zero deleted count but files still exist.
+    // Seed storage files with known last-modified times (in and out of the window).
+    // dryRun:true -> reports a non-zero purgedCount, deletedFilesCount == 0, files still exist.
     let dry = run_flow(&pool, PURGE_STORAGE_DRYRUN_FLOW).await;
-    assert!(output_int(&dry, "purge", "filesDeleted") > 0);
+    assert!(output_int(&dry, "purge", "purgedCount") > 0);
+    assert_eq!(output_int(&dry, "purge", "deletedFilesCount"), 0);
     assert!(storage_file_exists(&pool, some_file).await);
     // dryRun:false -> files in the window are gone; files outside survive.
     let real = run_flow(&pool, PURGE_STORAGE_FLOW).await;
-    assert!(!storage_file_exists(&pool, some_file).await);
+    assert!(output_int(&real, "purge", "deletedFilesCount") > 0);
+    assert!(!storage_file_exists(&pool, in_window_file).await);
+    assert!(storage_file_exists(&pool, out_of_window_file).await);
 }
 ```
 
 - [ ] **Step 2: Run it — fails.** `cargo test -p egret-workflow --test worker purge_storage_dry_run_then_delete` → FAIL.
 
-- [ ] **Step 3: Register + implement.** Register the type; implement `run` reusing the `storage/prune.rs` scan over the namespace/flow + last-modified window; when `dryRun`, count without deleting; else delete and count. Output the scanned/deleted counts with the field names from §2.2 (confirm exact names from the Java `Output` in Task 0).
+- [ ] **Step 3: Register + implement.** Register the type (Task-0 footprint, not census). Implement `run`: build the store prefix for the namespace/flow (reuse `own_prefix` / the `FileStore` prefix machinery), list objects under it, filter by `parse_last_modified` within `[startDate, endDate]`, count `scannedCount` (subtrees scanned) and `purgedCount` (executions/subtrees with ≥1 matching file). When `dryRun` (default **true**), stop there with `deletedFilesCount = 0`; otherwise delete the matching objects via `fs.store.delete_prefix`/object delete and set `deletedFilesCount`. Enforce `endDate` non-null and `flowId ⇒ namespace` like `purge_logs.rs:184-187` / Kestra `PurgeStorage.java:121-123`.
 
 - [ ] **Step 4: Run it — passes.** Same command → PASS.
 
@@ -192,9 +199,12 @@ async fn purge_storage_dry_run_then_delete(pool: PgPool) {
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/worker/handlers/purge_storage.rs \
         crates/egret-workflow/src/worker/handlers/mod.rs \
-        crates/egret-workflow/src/worker/registry.rs \
+        crates/egret-workflow/src/storage/prune.rs \
+        crates/egret-workflow/src/runtime.rs \
         crates/egret-workflow/src/spec/registry.rs \
-        crates/egret-workflow/tests/worker.rs
+        crates/egret-workflow/src/spec/keys.rs \
+        crates/egret-workflow/tests/worker.rs crates/egret-workflow/tests/runtime.rs crates/egret-workflow/tests/served.rs
+# (prune.rs only if parse_last_modified was exposed; runtime.rs = handlers_for + served_for; keys.rs = leaf_keys arm; runtime/served tests = registered-type lists — per Task 0 §6)
 git commit -m "feat(workflow): PurgeStorage task — delete execution files by last-modified window
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
@@ -209,27 +219,39 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 - Modify: the footprint files (not census)
 - Test: `crates/egret-workflow/tests/worker.rs`
 
-**Interfaces:**
-- Consumes: `repo::purge(ws, id)` (Task 0); the soft-deleted-revision enumeration (Task 0).
-- Produces: a `PurgeFlows` task that purges soft-deleted flow revisions in the namespace filter and outputs the deleted count.
+**IMPORTANT — semantics corrected by D9 (user decision 2026-11-30).** PurgeFlows is **NOT** "purge trashed flows". It prunes **old revision history**: for each flow matched by the namespace filter (+ optional `flowId`), delete rows in `workflow.flow_versions` beyond the newest `keepAmount` (default 1), **never** the live/current revision. `repo::purge` (hard-delete trashed flow) is the wrong primitive; this needs new keep-latest-N DML (permitted — Task 0 proved no `deleteRevisions` primitive exists).
 
-- [ ] **Step 1: Failing test.**
+**Pre-step — pin the `flow_versions` schema (no code).** Read the `workflow.flow_versions` table definition (migrations) + `FlowRepo::insert_version` (`repo.rs:818`) and `list_versions` to record: the revision-ordering column (e.g. `revision` / `created_at` / a serial), the `flow_id` FK, and how the **live/current** revision is identified (a `flows.current_version`/`live_revision` pointer, or "max revision", or a boolean). The keep-latest-N DELETE must be anchored on these exact columns and MUST exclude the live revision even if it is not in the newest N by number. Add the finding to `measurement.md`.
+
+**Interfaces:**
+- Consumes: `FlowRepo::list(ws, &ListFilter{namespace, ..})` (`repo.rs:546`) to enumerate flows in the namespace (exact match; note the Kestra-prefix divergence); the `flow_versions` schema (pre-step).
+- Produces: a `PurgeFlows` task `{namespace?, flowId?, keepAmount=1}` that prunes old revisions and outputs `{ size }` (`Long`) — the total number of revisions deleted (Kestra `PurgeFlows.java:131-138`).
+
+- [ ] **Step 1: Failing test — prune keeps latest N and the live revision.**
 
 ```rust
 #[sqlx::test(migrations = "./migrations")]
-async fn purge_flows_removes_soft_deleted_revisions(pool: PgPool) {
-    // Seed a soft-deleted flow revision and a live flow in the same namespace.
-    // Run PurgeFlows -> the soft-deleted revision is gone, the live flow stays;
-    // output.count == 1.
+async fn purge_flows_prunes_old_revisions_keeping_latest(pool: PgPool) {
+    // Seed one flow with 4 revisions (rev 1..4), rev 4 live; plus another flow
+    // in a different namespace with 3 revisions (must be untouched by the ns filter).
+    // Run PurgeFlows { namespace: A, keepAmount: 1 }.
     let run = run_flow(&pool, PURGE_FLOWS_FLOW).await;
-    assert_eq!(output_int(&run, "purge", "count"), 1);
-    assert!(flow_exists(&pool, live_flow).await);
+    assert_eq!(output_int(&run, "purge", "size"), 3);      // revs 1,2,3 deleted
+    assert_eq!(revision_count(&pool, flow_a).await, 1);     // only the live rev 4 remains
+    assert!(revision_exists(&pool, flow_a, 4).await);       // live revision survives
+    assert_eq!(revision_count(&pool, flow_b).await, 3);     // other namespace untouched
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn purge_flows_keep_amount_two_and_small_flow_untouched(pool: PgPool) {
+    // keepAmount:2 on a 4-revision flow -> deletes 2, keeps newest 2 (incl. live).
+    // A flow with <= keepAmount revisions -> size contribution 0, nothing deleted.
 }
 ```
 
-- [ ] **Step 2: Run it — fails.** `cargo test -p egret-workflow --test worker purge_flows_removes_soft_deleted_revisions` → FAIL.
+- [ ] **Step 2: Run it — fails.** `cargo test -p egret-workflow --test worker purge_flows_prunes_old_revisions_keeping_latest` → FAIL (type refused).
 
-- [ ] **Step 3: Register + implement.** Register the type; implement `run` by enumerating soft-deleted revisions in the namespace and calling `repo::purge` for each, counting successes. Output field name per §2.3 / the Java `Output` (Task 0).
+- [ ] **Step 3: Register + implement.** Register the type (Task-0 footprint, not census). Implement `run`: enumerate the namespace's flows; for each, run a keep-latest-N DELETE over `flow_versions` — delete rows whose revision is below the newest `keepAmount`, **excluding the live revision** (anchor on the pre-step columns; e.g. `DELETE … WHERE flow_id = $1 AND id <> <live> AND revision NOT IN (SELECT revision … ORDER BY revision DESC LIMIT $keep)`), workspace-scoped. Sum the rows deleted into `size`. Default `keepAmount = 1`.
 
 - [ ] **Step 4: Run it — passes.** Same command → PASS.
 
@@ -239,10 +261,13 @@ async fn purge_flows_removes_soft_deleted_revisions(pool: PgPool) {
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/worker/handlers/purge_flows.rs \
         crates/egret-workflow/src/worker/handlers/mod.rs \
-        crates/egret-workflow/src/worker/registry.rs \
+        crates/egret-workflow/src/repo.rs \
+        crates/egret-workflow/src/runtime.rs \
         crates/egret-workflow/src/spec/registry.rs \
-        crates/egret-workflow/tests/worker.rs
-git commit -m "feat(workflow): PurgeFlows task — purge soft-deleted flow revisions
+        crates/egret-workflow/src/spec/keys.rs \
+        crates/egret-workflow/tests/worker.rs crates/egret-workflow/tests/runtime.rs crates/egret-workflow/tests/served.rs
+# (repo.rs = the keep-latest-N DELETE; runtime.rs = handlers_for + served_for; keys.rs = leaf_keys arm; runtime/served tests = registered-type lists — per Task 0 §6)
+git commit -m "feat(workflow): PurgeFlows task — prune old flow revisions, keeping latest keepAmount
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
@@ -280,7 +305,7 @@ cargo test -p egret-workflow --lib property_treatment measure
 
 Expected: PASS.
 
-- [ ] **Step 5: Bilingual docs.** In `egret-data/docs` (Platform › Workflows › Tasks), document the three types, their fields, outputs, and the four divergences (purgeMetric no-op / metricsCount 0; taskOutputsCount = task_runs; namespace ACL → workspace boundary; partial-toggle paths). Update EN and VI per the docs-bilingual convention.
+- [ ] **Step 5: Bilingual docs.** In `egret-data/docs` (Platform › Workflows › Tasks), document the three types, their fields, outputs, and the divergences: purgeMetric no-op / metricsCount 0; taskOutputsCount = task_runs; namespace ACL → workspace boundary; partial-toggle (purgeExecution:false) paths; **PurgeStorage** dryRun default true + its own file-store last-modified scan; **PurgeFlows** = revision-history prune keeping latest `keepAmount` (NOT trashed-flow deletion), output `size`; namespace matching is **exact** (Kestra uses a prefix); PurgeExecutions window is `created_at` half-open (Kestra end-date inclusive). Update EN and VI per the docs-bilingual convention.
 
 - [ ] **Step 6: Full gates.**
 
