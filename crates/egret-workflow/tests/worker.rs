@@ -14543,6 +14543,121 @@ async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
     );
 }
 
+async fn seed_metric_rows(pool: &sqlx::PgPool, ws: Uuid, ex: Uuid, n: usize) {
+    for i in 0..n {
+        sqlx::query(
+            "INSERT INTO workflow.metrics (workspace_id, execution_id, task_run_id, task_id, \
+             namespace, flow_key, type, name, value, timestamp) \
+             VALUES ($1, $2, gen_random_uuid(), 'a', 'ns', 'f', 'counter', $3, 1, now())",
+        )
+        .bind(ws)
+        .bind(ex)
+        .bind(format!("m{i}"))
+        .execute(pool)
+        .await
+        .expect("seed metric");
+    }
+}
+
+async fn metric_rows(pool: &sqlx::PgPool, ex: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workflow.metrics WHERE execution_id = $1")
+        .bind(ex)
+        .fetch_one(pool)
+        .await
+        .expect("count metrics")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_counts_and_deletes_metrics(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let a1 = ended_execution(&pool, ws, &reg, "pm", "fm").await;
+    let a2 = ended_execution(&pool, ws, &reg, "pm", "fm").await;
+    seed_metric_rows(&pool, ws, a1, 3).await;
+    seed_metric_rows(&pool, ws, a2, 3).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pm\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 6, "{out}");
+    assert_eq!(
+        metric_rows(&pool, a1).await + metric_rows(&pool, a2).await,
+        0
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_only_keeps_execution(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pn", "fn").await;
+    seed_metric_rows(&pool, ws, ex, 4).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pn\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    \
+         purgeLog: false\n    purgeStorage: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 4, "{out}");
+    assert!(execution_exists(&pool, ex).await, "the row is kept");
+    assert_eq!(metric_rows(&pool, ex).await, 0, "its metrics are gone");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_false_keeps_metrics_on_the_row_only_path(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pq", "fq").await;
+    seed_metric_rows(&pool, ws, ex, 2).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pq\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n    \
+         purgeMetric: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert_eq!(metric_rows(&pool, ex).await, 2, "kept");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_metric_false_on_execution_path_still_cascades_but_count_suppressed(
+    pool: sqlx::PgPool,
+) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "po", "fo").await;
+    seed_metric_rows(&pool, ws, ex, 3).await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: po\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeMetric: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "count suppressed: {out}");
+    assert!(!execution_exists(&pool, ex).await);
+    assert_eq!(metric_rows(&pool, ex).await, 0, "the cascade took them");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn purge_executions_batches_of_one_still_purge_all(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();

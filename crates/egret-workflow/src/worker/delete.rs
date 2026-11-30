@@ -66,6 +66,8 @@ pub struct Deleted {
     pub executions: u64,
     /// `workflow.execution_files` rows of the family (D4's `files`).
     pub files: i64,
+    /// `workflow.metrics` rows of the family (they cascade with the rows).
+    pub metrics: i64,
     /// S8: Flow-trigger fires whose `trigger_execution_id` was set to NULL.
     pub detached: u64,
 }
@@ -261,6 +263,15 @@ async fn delete_once(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+    let metrics: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workflow.metrics \
+          WHERE workspace_id = $1 AND execution_id = ANY($2)",
+    )
+    .bind(ws)
+    .bind(&ids)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
     // 9. D3: the objects, member by member.
     if let (true, Some(fs)) = (req.delete_storage, fs) {
         for m in &family {
@@ -304,6 +315,7 @@ async fn delete_once(
         state,
         executions: family.len() as u64,
         files,
+        metrics,
         detached,
     }))
 }
