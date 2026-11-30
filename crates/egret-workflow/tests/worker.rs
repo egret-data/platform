@@ -15051,3 +15051,38 @@ async fn purge_flows_before_limits_by_creation_time_and_keeps_newest(pool: sqlx:
     assert_eq!(revisions_of(&pool, f).await, vec![4]);
     assert_live_resolves(&pool, f, 4).await;
 }
+
+/// The DELETE is scoped to the purging workspace: another workspace's flow
+/// with the same namespace AND flow id keeps every revision, and its rows are
+/// not counted in `size`.
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_flows_never_touches_another_workspaces_same_named_flow(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws1, user1) = common::seed_workspace(&db).await;
+    let (ws2, user2) = common::seed_workspace(&db).await;
+    let mine = flow_with_revisions(&db, ws1, user1, "pf_w", "same", 4, 4).await;
+    let theirs = flow_with_revisions(&db, ws2, user2, "pf_w", "same", 5, 5).await;
+    let reg = purge_flows_registry(&pool);
+
+    let out = run_purge_flows(&pool, ws1, &reg, "    namespace: pf_w\n").await;
+
+    assert_eq!(
+        out,
+        serde_json::json!({ "size": 3 }),
+        "ws2 rows not counted"
+    );
+    assert_eq!(revisions_of(&pool, mine).await, vec![4]);
+    assert_eq!(revisions_of(&pool, theirs).await, vec![1, 2, 3, 4, 5]);
+    assert_live_resolves(&pool, theirs, 5).await;
+
+    // The handler only enumerates ws1's flows, so also drive the DELETE
+    // directly with ws2's flow id under ws1: the join's workspace predicate
+    // alone must make that delete nothing.
+    let n = egret_workflow::FlowRepo::new(db.clone())
+        .prune_revisions(ws1, theirs, 1, None)
+        .await
+        .expect("prune");
+    assert_eq!(n, 0, "a foreign flow is not pruned");
+    assert_eq!(revisions_of(&pool, theirs).await, vec![1, 2, 3, 4, 5]);
+}
