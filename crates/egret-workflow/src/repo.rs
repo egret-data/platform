@@ -1383,7 +1383,7 @@ impl Page {
     /// `OFFSET` is an ERROR in Postgres, not an empty page, so a repository
     /// that passed one straight through would turn a malformed query string
     /// into a 500.
-    fn clamped(self) -> (i64, i64) {
+    pub(crate) fn clamped(self) -> (i64, i64) {
         (self.limit.clamp(1, MAX_PAGE_LIMIT), self.offset.max(0))
     }
 }

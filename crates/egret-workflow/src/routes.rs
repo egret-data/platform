@@ -2759,6 +2759,396 @@ async fn eval_task_run_expression(
     )))
 }
 
+// ---------- Metrics read (package #15b) ----------
+//
+// GET /api/ws/{workspace}/workflows/metrics/executions/{execution}
+// GET /api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}
+// GET /api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{task_id}
+// GET /api/ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}
+//
+// Over `workflow.metrics`. Every query is scoped by the caller's workspace (defense
+// in depth) and each route is gated at OBJECT level (`require_exec` /
+// `require_flow`), so another workspace's execution or flow reads as an empty answer.
+
+/// One metric a task recorded.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricRowDto {
+    pub id: Uuid,
+    pub execution_id: Uuid,
+    pub task_run_id: Uuid,
+    pub task_id: String,
+    pub namespace: String,
+    pub flow_key: String,
+    /// `counter` | `gauge` | `timer` (a timer's value is in seconds).
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub value: f64,
+    #[schema(value_type = Object)]
+    pub tags: serde_json::Value,
+    pub timestamp: DateTime<Utc>,
+}
+
+impl From<crate::metrics::MetricRow> for MetricRowDto {
+    fn from(r: crate::metrics::MetricRow) -> Self {
+        Self {
+            id: r.id,
+            execution_id: r.execution_id,
+            task_run_id: r.task_run_id,
+            task_id: r.task_id,
+            namespace: r.namespace,
+            flow_key: r.flow_key,
+            kind: r.kind,
+            name: r.name,
+            value: r.value,
+            tags: r.tags,
+            timestamp: r.timestamp,
+        }
+    }
+}
+
+/// One page of metrics, with the size of the whole match and the window that
+/// was actually served (`limit` is clamped to 1..=200).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct MetricPageDto {
+    pub rows: Vec<MetricRowDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// `GET …/metrics/executions/{execution}`'s query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct MetricsQuery {
+    /// Only metrics of this task (the YAML's task `id`).
+    pub task_id: Option<String>,
+    /// Only metrics of this task run.
+    pub task_run_id: Option<Uuid>,
+    /// Page size, clamped to 1..=200 (default 50).
+    #[serde(default = "default_page_limit")]
+    #[param(minimum = 1, maximum = 200, default = 50)]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+fn default_page_limit() -> i64 {
+    DEFAULT_PAGE_LIMIT
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/executions/{execution}",
+    operation_id = "list_execution_metrics",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("execution" = Uuid, Path, description = "Execution id"),
+        MetricsQuery,
+    ),
+    responses(
+        (status = 200, description = "A page of the execution's metrics, newest first", body = MetricPageDto),
+        (status = 400, description = "A malformed `execution`, `taskRunId`, `limit` or `offset`", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission on the execution's flow, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such execution in this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn list_execution_metrics(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, execution)): Path<(String, Uuid)>,
+    Query(q): Query<MetricsQuery>,
+) -> EgretResult<Json<MetricPageDto>> {
+    // Object-level on the execution's flow, as the logs / outputs routes.
+    require_exec(&st, &ctx, execution, WF_READ).await?;
+    let page = Page {
+        limit: q.limit.clamp(1, MAX_PAGE_LIMIT),
+        offset: q.offset.max(0),
+    };
+    let found = crate::metrics::find_by_execution(
+        &st.db.pool,
+        ctx.workspace_id.0,
+        execution,
+        q.task_id.as_deref(),
+        q.task_run_id,
+        page,
+    )
+    .await?;
+    Ok(Json(MetricPageDto {
+        rows: found.rows.into_iter().map(MetricRowDto::from).collect(),
+        total: found.total,
+        limit: page.limit,
+        offset: page.offset,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}",
+    operation_id = "list_flow_metric_names",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "Flow namespace"),
+        ("flow" = String, Path, description = "Flow id"),
+    ),
+    responses(
+        (status = 200, description = "The distinct metric names the flow recorded, sorted", body = Vec<String>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn list_flow_metric_names(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, namespace, flow)): Path<(String, String, String)>,
+) -> EgretResult<Json<Vec<String>>> {
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
+    Ok(Json(
+        crate::metrics::flow_metric_names(&st.db.pool, ctx.workspace_id.0, &namespace, &flow)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{task_id}",
+    operation_id = "list_task_metric_names",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "Flow namespace"),
+        ("flow" = String, Path, description = "Flow id"),
+        ("task_id" = String, Path, description = "Task id"),
+    ),
+    responses(
+        (status = 200, description = "The distinct metric names the task recorded, sorted", body = Vec<String>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn list_task_metric_names(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, namespace, flow, task_id)): Path<(String, String, String, String)>,
+) -> EgretResult<Json<Vec<String>>> {
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
+    Ok(Json(
+        crate::metrics::task_metric_names(
+            &st.db.pool,
+            ctx.workspace_id.0,
+            &namespace,
+            &flow,
+            &task_id,
+        )
+        .await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}",
+    operation_id = "list_tasks_with_metrics",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "Flow namespace"),
+        ("flow" = String, Path, description = "Flow id"),
+    ),
+    responses(
+        (status = 200, description = "The distinct task ids of the flow that recorded a metric, sorted", body = Vec<String>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn list_tasks_with_metrics(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, namespace, flow)): Path<(String, String, String)>,
+) -> EgretResult<Json<Vec<String>>> {
+    require_flow_by_name(&st, &ctx, &namespace, &flow).await?;
+    Ok(Json(
+        crate::metrics::tasks_with_metrics(&st.db.pool, ctx.workspace_id.0, &namespace, &flow)
+            .await?,
+    ))
+}
+
+/// Object-level `workflow:read` on the flow a metrics route names by
+/// `(namespace, flow)`: resolved in the caller's workspace, then guarded as
+/// the sibling flow reads are ([`require_flow`]). A name no flow holds (never
+/// created, or purged while its metrics remain) has no object to be granted
+/// on, so it falls back to the workspace-level permission -- the same choice
+/// [`require_exec`] makes for an execution whose flow is gone -- and answers
+/// the empty result the workspace-scoped query gives.
+async fn require_flow_by_name(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    namespace: &str,
+    flow: &str,
+) -> EgretResult<()> {
+    match st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, namespace, flow)
+        .await?
+    {
+        Some(id) => require_flow(st, ctx, id, WF_READ).await,
+        None => egret_core::authz::require(&*st.pdp, ctx, WF_READ).await,
+    }
+}
+
+/// One bucket of an aggregated metric series.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct MetricAggregationDto {
+    /// The metric name; null for a bucket without data.
+    pub name: Option<String>,
+    pub value: f64,
+    pub date: DateTime<Utc>,
+}
+
+/// A dense date-bucketed series (buckets without data carry `0.0`).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct MetricAggregationsDto {
+    /// The bucket unit: `month` | `week` | `day` | `hour` | `minute`, derived
+    /// from the span of the window.
+    pub group_by: String,
+    pub aggregations: Vec<MetricAggregationDto>,
+}
+
+/// `GET …/metrics/aggregates/…`'s query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct MetricAggregateQuery {
+    /// RFC 3339 start of the window (inclusive); default now - 30 days.
+    pub start_date: Option<String>,
+    /// RFC 3339 end of the window (inclusive); default now.
+    pub end_date: Option<String>,
+    /// `sum` (default) | `avg` | `min` | `max`.
+    pub aggregation: Option<String>,
+}
+
+fn parse_metric_date(name: &str, v: &str) -> EgretResult<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(v)
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| Error::InvalidInput(format!("{name} must be an RFC 3339 timestamp")))
+}
+
+async fn run_metric_aggregate(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    namespace: &str,
+    flow: &str,
+    task_id: Option<&str>,
+    metric: &str,
+    q: MetricAggregateQuery,
+) -> EgretResult<Json<MetricAggregationsDto>> {
+    require_flow_by_name(st, ctx, namespace, flow).await?;
+    let agg = match q.aggregation.as_deref() {
+        Some(a) => crate::metrics::Aggregation::parse(a)?,
+        None => crate::metrics::Aggregation::default(),
+    };
+    let now = Utc::now();
+    let end = match q.end_date.as_deref() {
+        Some(v) => parse_metric_date("endDate", v)?,
+        None => now,
+    };
+    let start = match q.start_date.as_deref() {
+        Some(v) => parse_metric_date("startDate", v)?,
+        None => now - chrono::Duration::days(30),
+    };
+    let out = crate::metrics::aggregate(
+        &st.db.pool,
+        ctx.workspace_id.0,
+        namespace,
+        flow,
+        task_id,
+        metric,
+        start,
+        end,
+        agg,
+    )
+    .await?;
+    Ok(Json(MetricAggregationsDto {
+        group_by: out.group_by,
+        aggregations: out
+            .aggregations
+            .into_iter()
+            .map(|a| MetricAggregationDto {
+                name: a.name,
+                value: a.value,
+                date: a.date,
+            })
+            .collect(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{metric}",
+    operation_id = "aggregate_flow_metric",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "Flow namespace"),
+        ("flow" = String, Path, description = "Flow id"),
+        ("metric" = String, Path, description = "Metric name"),
+        MetricAggregateQuery,
+    ),
+    responses(
+        (status = 200, description = "A dense date-bucketed series", body = MetricAggregationsDto),
+        (status = 400, description = "An unknown `aggregation`, an unparseable date, or startDate after endDate", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn aggregate_flow_metric(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, namespace, flow, metric)): Path<(String, String, String, String)>,
+    Query(q): Query<MetricAggregateQuery>,
+) -> EgretResult<Json<MetricAggregationsDto>> {
+    run_metric_aggregate(&st, &ctx, &namespace, &flow, None, &metric, q).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{task_id}/{metric}",
+    operation_id = "aggregate_task_metric",
+    tag = "workflow",
+    params(
+        WorkspacePath,
+        ("namespace" = String, Path, description = "Flow namespace"),
+        ("flow" = String, Path, description = "Flow id"),
+        ("task_id" = String, Path, description = "Task id"),
+        ("metric" = String, Path, description = "Metric name"),
+        MetricAggregateQuery,
+    ),
+    responses(
+        (status = 200, description = "A dense date-bucketed series for one task", body = MetricAggregationsDto),
+        (status = 400, description = "An unknown `aggregation`, an unparseable date, or startDate after endDate", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn aggregate_task_metric(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, namespace, flow, task_id, metric)): Path<(String, String, String, String, String)>,
+    Query(q): Query<MetricAggregateQuery>,
+) -> EgretResult<Json<MetricAggregationsDto>> {
+    run_metric_aggregate(&st, &ctx, &namespace, &flow, Some(&task_id), &metric, q).await
+}
+
 // ---------- Execution logs (W11 Task 5, spec §6) ----------
 //
 // GET /api/ws/{workspace}/workflows/executions/{id}/logs
@@ -8629,6 +9019,30 @@ pub fn management_router() -> Router<WorkflowState> {
             get(download_execution_logs),
         )
         .route(
+            "/ws/{workspace}/workflows/metrics/executions/{execution}",
+            get(list_execution_metrics),
+        )
+        .route(
+            "/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}",
+            get(list_flow_metric_names),
+        )
+        .route(
+            "/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{task_id}",
+            get(list_task_metric_names),
+        )
+        .route(
+            "/ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}",
+            get(list_tasks_with_metrics),
+        )
+        .route(
+            "/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{metric}",
+            get(aggregate_flow_metric),
+        )
+        .route(
+            "/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{task_id}/{metric}",
+            get(aggregate_task_metric),
+        )
+        .route(
             "/ws/{workspace}/workflows/executions/{id}/file",
             get(crate::storage::routes::download_execution_file),
         )
@@ -8877,6 +9291,12 @@ pub fn management_router() -> Router<WorkflowState> {
         eval_execution_expression,
         eval_task_run_expression,
         get_execution_logs,
+        list_execution_metrics,
+        list_flow_metric_names,
+        list_task_metric_names,
+        list_tasks_with_metrics,
+        aggregate_flow_metric,
+        aggregate_task_metric,
         delete_execution,
         set_execution_labels,
         labels_executions_by_ids,
@@ -8984,6 +9404,8 @@ pub fn management_router() -> Router<WorkflowState> {
         LogLevel,
         LogLineDto,
         LogPageDto,
+        MetricRowDto,
+        MetricPageDto,
         DetailedErrorBody,
         WorkflowNamespaceDto,
         WorkflowNamespaceDetailDto,

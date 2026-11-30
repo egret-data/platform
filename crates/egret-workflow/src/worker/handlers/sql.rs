@@ -462,10 +462,13 @@ impl TaskHandler for Sql {
         // Kestra's query tasks report on success only. No engine tag: the
         // engine is not in scope here.
         if outcome.state == RunState::Success {
-            outcome.metrics.push(Metric::counter("rows", rows, []));
+            let emitted = [
+                Metric::counter("rows", rows, []),
+                Metric::timer("query.duration", elapsed, []),
+            ];
             outcome
                 .metrics
-                .push(Metric::timer("query.duration", elapsed, []));
+                .extend(emitted.into_iter().filter_map(Metric::finite));
         }
         Ok(outcome)
     }
