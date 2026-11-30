@@ -975,10 +975,108 @@ pub async fn wake(pool: &PgPool, limit: i64) -> Result<Vec<Uuid>> {
             }
         }
     }
+    // Package #16: `MAX_DURATION` SLA deadlines. An execution has no task run
+    // that a wait is parked on for this, so a sibling due-query against the
+    // `sla_deadline` column (written by `write_sla_deadline`) finds it. Every
+    // one is attempted and the first error returned after the loop.
+    for execution in due_sla_deadlines(pool, limit).await? {
+        match enforce_sla_deadline(pool, execution).await {
+            Ok(true) => woken.push(execution),
+            // Lost the race, already terminal, or `behavior: NONE`; nothing woken.
+            Ok(false) => {}
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
     match first_err {
         Some(e) => Err(e),
         None => Ok(woken),
     }
+}
+
+/// Executions whose `sla_deadline` (package #16) is now due. A plain `SELECT`
+/// like [`due_deferred_starts`] -- concurrent pollers may both return an id;
+/// [`enforce_sla_deadline`]'s guarded `UPDATE` is the claim. **No state
+/// filter**: every non-terminal state (`PAUSED`, `RETRYING`, ...) must fire, and
+/// a terminal row carrying a stale deadline is cleared harmlessly there. The
+/// partial index `workflow_executions_sla_deadline` (migration 0248) serves it.
+async fn due_sla_deadlines(exec: impl sqlx::PgExecutor<'_>, limit: i64) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM workflow.executions \
+          WHERE sla_deadline IS NOT NULL \
+            AND sla_deadline <= now() \
+          ORDER BY sla_deadline \
+          LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(exec)
+    .await
+    .map_err(db_err)
+}
+
+/// Settle one execution whose `MAX_DURATION` deadline has passed, to the state
+/// the violated SLA's `behavior` names. Returns `true` when this call settled
+/// it, `false` when it did nothing (lost the race, already terminal or
+/// `KILLING`, or `behavior: NONE`).
+///
+/// **Exactly-once**: the guarded `UPDATE ... SET sla_deadline = NULL WHERE
+/// sla_deadline IS NOT NULL AND sla_deadline <= now()` is the claim. It takes
+/// the row lock; a concurrent loser re-evaluates the `WHERE` against the
+/// committed row, matches nothing, and returns `false`. Clearing the deadline in
+/// the same statement also means `NONE` and "not actually violated" never
+/// rescan.
+///
+/// Terminal and `KILLING` executions are not settled (the deadline is already
+/// cleared), mirroring [`sla_terminal`]'s skips: a kill in progress wins, and a
+/// finished execution has nothing left to fail.
+async fn enforce_sla_deadline(pool: &PgPool, execution_id: Uuid) -> Result<bool> {
+    transaction!(pool, |at| {
+        let (conn, gate) = at.parts();
+        let claimed = sqlx::query(
+            "UPDATE workflow.executions SET sla_deadline = NULL \
+              WHERE id = $1 AND sla_deadline IS NOT NULL AND sla_deadline <= now()",
+        )
+        .bind(execution_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if claimed == 0 {
+            return Ok(false);
+        }
+        let (ctx, state, now) = load(conn, execution_id, Stack::Fresh(gate.clone())).await?;
+        let last = state.history.last();
+        if last.is_some_and(|s| s.is_terminal()) || last == Some(&RunState::Killing) {
+            return Ok(false);
+        }
+        // `load`'s `now` is `now() - created_at` in ms off the transaction's
+        // one `now()`: exactly the elapsed time the deadline was set against.
+        let elapsed = chrono::TimeDelta::milliseconds(now.0);
+        let surface = Surface::load(conn, &ctx).await?;
+        let Some(flow) = surface.flow() else {
+            return Ok(false);
+        };
+        let Some(violation) = crate::sla::max_duration_violation(&flow.sla, elapsed) else {
+            return Ok(false);
+        };
+        let Some(terminal) = crate::sla::state_for(violation.behavior) else {
+            return Ok(true);
+        };
+        tracing::warn!(
+            execution = %execution_id,
+            sla = %violation.sla_id,
+            reason = %violation.reason,
+            "MAX_DURATION SLA violated"
+        );
+        let before = state.clone();
+        let mut next = state;
+        apply(&mut next, &Command::SetExecutionState { state: terminal });
+        settle(conn, &ctx, &before, next, now, None).await?;
+        Ok(true)
+    })
 }
 
 /// Parked `Subflow` children (`worker::subflow::spawn_one`) whose

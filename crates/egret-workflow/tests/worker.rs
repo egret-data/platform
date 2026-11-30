@@ -15650,3 +15650,143 @@ async fn a_loop_sub_execution_gets_no_sla_deadline(pool: sqlx::PgPool) {
     assert!(!subs.is_empty(), "the loop must have spawned an iteration");
     assert!(subs.iter().all(|(_, d)| d.is_none()), "{subs:?}");
 }
+
+// --------------------------------------------------------------------------
+// Package #16 Task 2: the waker enforces a due `sla_deadline`.
+// --------------------------------------------------------------------------
+
+/// Pull the deadline into the past, and `created_at` with it (the monitor
+/// measures elapsed time from `created_at`; the flow's real durations are far
+/// too long to wait out).
+async fn make_sla_deadline_due(pool: &sqlx::PgPool, ex: Uuid) {
+    sqlx::query(
+        "UPDATE workflow.executions \
+            SET created_at = now() - interval '2 hours', \
+                sla_deadline = now() - interval '1 hour' \
+          WHERE id = $1",
+    )
+    .bind(ex)
+    .execute(pool)
+    .await
+    .expect("backdate created_at and sla_deadline");
+}
+
+async fn sla_deadline_is_null(pool: &sqlx::PgPool, ex: Uuid) -> bool {
+    sla_deadline_offset_secs(pool, ex).await.is_none()
+}
+
+async fn last_state(pool: &sqlx::PgPool, ex: Uuid) -> String {
+    kill_history(pool, ex)
+        .await
+        .last()
+        .cloned()
+        .expect("non-empty history")
+}
+
+async fn started_with_behavior(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    id: &str,
+    behavior: &str,
+    tasks: &str,
+) -> Uuid {
+    let source = max_duration_flow(id, &[("m", "PT1H")], tasks).replace("behavior: FAIL", behavior);
+    start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start execution")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_fail_settles_failed_exactly_once(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-wake-fail", &[("m", "PT1H")]).await;
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+    make_sla_deadline_due(&pool, ex).await;
+
+    let woken = wake(&pool, 8).await.expect("wake");
+    assert_eq!(woken, vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "FAILED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+
+    let history_after = kill_history(&pool, ex).await;
+    let again = wake(&pool, 8).await.expect("wake again");
+    assert!(again.is_empty(), "a second wake must be a no-op: {again:?}");
+    assert_eq!(kill_history(&pool, ex).await, history_after);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_cancel_settles_cancelled(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex =
+        started_with_behavior(&pool, ws, "sla-wake-cancel", "behavior: CANCEL", SLA_LOG_TASK).await;
+    make_sla_deadline_due(&pool, ex).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "CANCELLED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_none_behavior_clears_the_deadline_and_keeps_the_state(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_behavior(&pool, ws, "sla-wake-none", "behavior: NONE", SLA_LOG_TASK).await;
+    make_sla_deadline_due(&pool, ex).await;
+    wake(&pool, 8).await.expect("wake");
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+    assert!(sla_deadline_is_null(&pool, ex).await, "must not rescan");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_future_sla_deadline_is_untouched(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-wake-future", &[("m", "PT1H")]).await;
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(last_state(&pool, ex).await, "RUNNING");
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_paused_execution_past_its_sla_deadline_is_settled(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let tasks = "  - id: pause\n    type: io.kestra.plugin.core.flow.Pause\n  - id: last\n    type: io.kestra.plugin.core.log.Log\n    message: after\n";
+    let ex = started_with_behavior(&pool, ws, "sla-wake-paused", "behavior: FAIL", tasks).await;
+    // Whatever the engine parked it as, force the non-RUNNING live state.
+    sqlx::query(
+        "UPDATE workflow.executions \
+            SET state = 'PAUSED', history = history || '[\"PAUSED\"]'::jsonb WHERE id = $1",
+    )
+    .bind(ex)
+    .execute(&pool)
+    .await
+    .expect("execution -> PAUSED");
+    make_sla_deadline_due(&pool, ex).await;
+    assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
+    assert_eq!(last_state(&pool, ex).await, "FAILED");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_execution_with_a_stale_sla_deadline_is_only_cleared(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-wake-stale", &[("m", "PT1H")]).await;
+    sqlx::query(
+        "UPDATE workflow.executions \
+            SET state = 'SUCCESS', history = history || '[\"SUCCESS\"]'::jsonb WHERE id = $1",
+    )
+    .bind(ex)
+    .execute(&pool)
+    .await
+    .expect("execution -> SUCCESS");
+    make_sla_deadline_due(&pool, ex).await;
+    let history_before = kill_history(&pool, ex).await;
+
+    assert!(wake(&pool, 8).await.expect("wake").is_empty());
+    assert_eq!(kill_history(&pool, ex).await, history_before);
+    assert_eq!(last_state(&pool, ex).await, "SUCCESS");
+    assert!(sla_deadline_is_null(&pool, ex).await);
+}
