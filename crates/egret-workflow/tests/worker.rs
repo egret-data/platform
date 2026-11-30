@@ -15111,7 +15111,7 @@ async fn run_templated(
     egret_workflow::worker::handlers::templated::register(&mut reg);
     let reg = reg.into_registry();
     let source = format!(
-        "id: templated\nnamespace: tmpl_ns\nvariables:\n  msg: hello\ntasks:\n  - id: tmpl\n    type: {TEMPLATED}\n    spec: |\n{spec}"
+        "id: templated\nnamespace: tmpl_ns\nvariables:\n  msg: hello\n  inner_type: io.kestra.plugin.core.debug.Return\ntasks:\n  - id: tmpl\n    type: {TEMPLATED}\n    spec: |\n{spec}"
     );
     let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
         .await
@@ -15211,4 +15211,107 @@ async fn templated_task_rejects_unparseable_spec(pool: sqlx::PgPool) {
         "could not parse the templated task spec",
     )
     .await;
+}
+
+/// Pass 1 must run for the inner task to even have a type: the `{{ }}` is the
+/// STRUCTURE of the spec, which pass 2 (the inner handler's own properties)
+/// can never supply.
+#[sqlx::test(migrations = "../../migrations")]
+async fn templated_task_pass1_renders_structure(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_, state, msg, outputs) = run_templated(
+        &pool,
+        "        type: \"{{ vars.inner_type }}\"\n        format: structural\n",
+    )
+    .await;
+    assert_eq!(state.as_deref(), Some("SUCCESS"), "{msg:?}");
+    assert_eq!(outputs, Some(serde_json::json!({ "value": "structural" })));
+}
+
+/// Records the `(run_id, attempt)` its `cancel` / `release` was called with.
+#[derive(Default)]
+struct Spy {
+    cancelled: Mutex<Option<(Uuid, usize)>>,
+    released: Mutex<Option<(Uuid, usize)>>,
+}
+
+struct SpyHandler(std::sync::Arc<Spy>);
+
+#[async_trait::async_trait]
+impl egret_workflow::worker::TaskHandler for SpyHandler {
+    fn type_id(&self) -> &'static str {
+        "test.spy"
+    }
+    async fn run(&self, _task: &TaskInput) -> egret_core::Result<Outcome> {
+        Ok(Outcome::success())
+    }
+    async fn cancel(&self, task: &TaskInput) -> egret_core::Result<()> {
+        *self.0.cancelled.lock().unwrap() = Some((task.run_id, task.attempt));
+        Ok(())
+    }
+    async fn release(&self, task: &TaskInput) -> egret_core::Result<()> {
+        *self.0.released.lock().unwrap() = Some((task.run_id, task.attempt));
+        Ok(())
+    }
+}
+
+fn templated_outer(spec: &str) -> TaskInput {
+    TaskInput {
+        workspace_id: Uuid::new_v4(),
+        execution_id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(),
+        task_id: "tmpl".to_string(),
+        type_id: TEMPLATED.to_string(),
+        value: None,
+        attempt: 3,
+        spec: serde_json::json!({ "spec": spec }),
+        render: egret_workflow::runners::RenderContext::new(),
+        timeout: None,
+        working_dir: None,
+        principal: None,
+        claimed_at: chrono::Utc::now(),
+        log: egret_workflow::logs::RunLog::discard(),
+    }
+}
+
+fn spy_registry() -> (std::sync::Arc<Spy>, std::sync::Arc<dyn Registry>) {
+    let spy = std::sync::Arc::new(Spy::default());
+    let mut reg = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::templated::register(&mut reg);
+    reg.add(std::sync::Arc::new(SpyHandler(spy.clone())));
+    (spy, reg.into_registry())
+}
+
+#[tokio::test]
+async fn templated_task_cancel_forwards_to_inner() {
+    let (spy, reg) = spy_registry();
+    let outer = templated_outer("type: test.spy\n");
+    reg.cancel(&outer).await.expect("cancel");
+    assert_eq!(
+        *spy.cancelled.lock().unwrap(),
+        Some((outer.run_id, outer.attempt))
+    );
+}
+
+#[tokio::test]
+async fn templated_task_release_forwards_to_inner() {
+    let (spy, reg) = spy_registry();
+    let outer = templated_outer("type: test.spy\n");
+    reg.release(&outer).await.expect("release");
+    assert_eq!(
+        *spy.released.lock().unwrap(),
+        Some((outer.run_id, outer.attempt))
+    );
+}
+
+#[tokio::test]
+async fn templated_task_cancel_is_noop_when_unresolvable() {
+    let (spy, reg) = spy_registry();
+    let outer = templated_outer("type: [unclosed\n");
+    reg.cancel(&outer)
+        .await
+        .expect("a cancel Err must not escape");
+    reg.release(&outer).await.expect("nor a release Err");
+    assert_eq!(*spy.cancelled.lock().unwrap(), None);
+    assert_eq!(*spy.released.lock().unwrap(), None);
 }

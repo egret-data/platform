@@ -96,6 +96,23 @@ impl Templated {
         Ok(child)
     }
 
+    /// The registry and inner input for `cancel` / `release`, or `None`
+    /// (logged) when the spec cannot be re-resolved.
+    fn resolve_child(
+        &self,
+        task: &TaskInput,
+        what: &str,
+    ) -> Option<(Arc<dyn Registry>, TaskInput)> {
+        let reg = self.registry.get().and_then(Weak::upgrade)?;
+        let child = Self::render_spec(task)
+            .ok()
+            .and_then(|rendered| self.derive_inner(task, &rendered).ok());
+        if child.is_none() {
+            tracing::warn!(run = %task.run_id, "TemplatedTask {what}: could not re-resolve inner task");
+        }
+        Some((reg, child?))
+    }
+
     fn render_spec(task: &TaskInput) -> std::result::Result<String, String> {
         let spec: Spec = serde_json::from_value(task.spec.clone()).map_err(|e| e.to_string())?;
         let Some(serde_json::Value::String(text)) = spec.spec else {
@@ -148,9 +165,29 @@ impl TaskHandler for Templated {
         reg.run(&child).await
     }
 
-    /// Task 2 forwards this to the inner task; until then, a logged no-op.
+    /// Forward to the inner task, re-derived from the same input. Any failure
+    /// to re-resolve is a logged no-op: a cancel `Err` must not fail the run.
     async fn cancel(&self, task: &TaskInput) -> Result<()> {
-        tracing::debug!(task_id = %task.task_id, "TemplatedTask cancel: nothing forwarded yet");
+        let Some((reg, child)) = self.resolve_child(task, "cancel") else {
+            return Ok(());
+        };
+        // The child keeps the outer `(run_id, attempt)`, so the inner handler
+        // names (and stops) the same external resource it started.
+        if let Err(e) = reg.cancel(&child).await {
+            tracing::warn!(run = %task.run_id, "TemplatedTask inner cancel: {e}");
+        }
+        Ok(())
+    }
+
+    /// Forward to the inner task so a handler that holds an external resource
+    /// (a container, a pod) frees it; `claim::run_one` calls this on the outer.
+    async fn release(&self, task: &TaskInput) -> Result<()> {
+        let Some((reg, child)) = self.resolve_child(task, "release") else {
+            return Ok(());
+        };
+        if let Err(e) = reg.release(&child).await {
+            tracing::warn!(run = %task.run_id, "TemplatedTask inner release: {e}");
+        }
         Ok(())
     }
 }
