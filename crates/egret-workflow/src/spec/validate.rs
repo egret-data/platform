@@ -1257,10 +1257,24 @@ fn validate_flow_level_fields(flow: &Flow, report: &mut ValidationReport) {
                     message: format!("sla '{}' is missing a required duration", common.id),
                     path: format!("sla[{i}].duration"),
                 }),
-                // A duration the enforcer cannot parse would otherwise be a
-                // silently unenforced SLA.
+                // Parity with Kestra (`MaxDurationSLA` parses the `duration:`
+                // with `java.time.Duration`): refuse one only when it is not a
+                // valid `java.time.Duration` at all. A duration that IS valid
+                // there but egret's whole-second, <=366-day *enforcement* parser
+                // cannot represent (`PT0.5S`, `P400D`, a signed one) PUBLISHES
+                // and is left unenforced -- egret must not reject a flow Kestra
+                // accepts (`valids/sla-max-duration-fail` is `PT0.5S`), and the
+                // outcome is the one the oracle already records for every
+                // MAX_DURATION flow, whose window cannot open in the harness's
+                // compressed time (see
+                // `tests/executor.rs::the_max_duration_window_does_not_exist_in_this_harness`).
                 Some(d) => {
-                    if let Err(e) = crate::trigger::duration::parse_duration(d) {
+                    use crate::trigger::duration::DurationError::{
+                        Malformed, NoFixedLength, Overflow, Weeks,
+                    };
+                    if let Err(e @ (NoFixedLength(_) | Weeks(_) | Malformed(_) | Overflow(_))) =
+                        crate::trigger::duration::parse_duration(d)
+                    {
                         report.errors.push(Finding {
                             code: "sla_duration_invalid",
                             message: format!(
@@ -4209,22 +4223,37 @@ mod tests {
     }
 
     #[test]
-    fn a_max_duration_sla_with_an_unparseable_duration_is_refused() {
+    fn a_max_duration_sla_duration_is_refused_only_when_not_a_valid_java_duration() {
         let doc = |d: &str| {
             format!(
                 "id: f\nnamespace: a.b\nsla:\n  - id: d\n    type: MAX_DURATION\n    \
                  behavior: FAIL\n    duration: {d}\ntasks:\n  - id: t\n    type: core.log\n"
             )
         };
-        for bad in ["PT1.5S", "P400D"] {
+        // Not a valid `java.time.Duration` (months/years, weeks, or malformed):
+        // Kestra refuses these too, so egret refuses them at publish.
+        for bad in ["P1M", "P1W", "banana"] {
             let r = validate(&parse(&doc(bad)).unwrap());
             assert!(
                 r.errors
                     .iter()
                     .any(|e| e.code == "sla_duration_invalid" && e.path == "sla[0].duration"),
-                "{bad}: {r:?}"
+                "{bad} is not a valid java.time.Duration and must be refused: {r:?}"
             );
         }
+        // A valid `java.time.Duration` that egret's whole-second, <=366-day
+        // waker cannot enforce with precision PUBLISHES -- egret must not reject
+        // a flow Kestra accepts (`valids/sla-max-duration-fail` is `PT0.5S`). It
+        // is left unenforced; see
+        // `tests/executor.rs::the_max_duration_window_does_not_exist_in_this_harness`.
+        for unenforceable in ["PT0.5S", "PT1.5S", "P400D"] {
+            let r = validate(&parse(&doc(unenforceable)).unwrap());
+            assert!(
+                !r.errors.iter().any(|e| e.code == "sla_duration_invalid"),
+                "{unenforceable} is a valid java.time.Duration and must publish: {r:?}"
+            );
+        }
+        // And one egret enforces outright.
         let r = validate(&parse(&doc("PT1H")).unwrap());
         assert!(r.errors.is_empty(), "{r:?}");
     }

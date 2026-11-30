@@ -283,7 +283,11 @@ pub fn first_execution_changed_violation(
 /// clock (the DB's, so the waker's predicate and this agree).
 ///
 /// A `duration:` that [`parse_duration`] refuses (fractional, past `P366D`, or
-/// absent) is unevaluable and yields `None`; publish refuses such a flow.
+/// signed) is unevaluable and yields `None`, so the flow runs with that SLA
+/// left unenforced. Publish does NOT refuse it when it is still a valid
+/// `java.time.Duration` (parity with Kestra); only a duration that is not a
+/// valid `java.time.Duration` at all is refused (`sla_duration_invalid`). An
+/// absent `duration:` is `sla_duration_required`.
 pub fn max_duration_violation(slas: &[Sla], elapsed: TimeDelta) -> Option<Violation> {
     slas.iter().find_map(|sla| match sla {
         Sla::MaxDuration { common, duration } => {

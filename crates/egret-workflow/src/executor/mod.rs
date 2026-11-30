@@ -4580,11 +4580,6 @@ mod tests {
                 "dependency_namespace_required",
             ],
         },
-        PublishedButRefused {
-            id: "valids/sla-max-duration-fail",
-            cause: "package #16: egret enforces MAX_DURATION via a periodic waker and its duration parser is whole-second resolution (<= 366d); the fixture's sub-second `PT0.5S` duration cannot be enforced with meaningful precision, so egret refuses it at publish (`sla_duration_invalid`) rather than silently not enforcing it",
-            codes: &["sla_duration_invalid"],
-        },
         // 9a Task 6 removed the three `Pause` rows (`valids/pause-behavior`,
         // `valids/pause-errors-finally-after-execution`, `valids/pause_on_pause`):
         // a `Pause` with a body is a full flowable now, so none is refused and
