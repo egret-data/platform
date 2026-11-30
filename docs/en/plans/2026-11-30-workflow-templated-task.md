@@ -28,9 +28,11 @@
 
 ## File Structure
 
-- `crates/egret-workflow/src/worker/handlers/templated.rs` *(new)* — the `Templated` handler: `type_id`, late-bound `Weak<dyn Registry>`, `run` (render/parse/validate/dispatch), `cancel` (re-derive + forward).
+- `crates/egret-workflow/src/worker/handlers/templated.rs` *(new)* — the `Templated` handler: `type_id`, late-bound `Weak<dyn Registry>`, `run` (render/parse/validate/dispatch), `cancel` (re-derive + forward), shared `derive_inner` helper.
 - `crates/egret-workflow/src/worker/handlers/mod.rs` *(modify)* — `pub mod templated;`.
-- `crates/egret-workflow/src/runtime.rs` *(modify)* — construct `Templated` with the shared cell, register it, and after the `Arc<dyn Registry>` is built `cell.set(Arc::downgrade(&reg))`; add to `served_for` + `use`.
+- `crates/egret-workflow/src/worker/mod.rs` *(modify, Task 0 correction)* — add `has_handler(&self, type_id: &str) -> bool` to the `Registry` trait (`:628`); `get` is NOT on the trait so the `dyn Registry` holder cannot pre-check otherwise.
+- `crates/egret-workflow/src/worker/registry.rs` *(modify)* — implement `has_handler` on `Handlers` as `self.get(type_id).is_some()`, and on the test double at `:395`.
+- `crates/egret-workflow/src/runtime.rs` *(modify, Task 0 correction)* — the `Arc<dyn Registry>` is built in `spawn_with_logs` (`:405`, `:395` disabled path), NOT in `handlers_for` (`:803`). So: `handlers_for` creates the `Arc<OnceLock<Weak<dyn Registry>>>` cell, constructs `Templated` with a clone, registers it, and RETURNS the cell (thread it out of `handlers_for`'s tuple); the Arc-build sites call `cell.set(Arc::downgrade(&reg))` after building `reg`. Also add TemplatedTask to `served_for` + the `use`.
 - `crates/egret-workflow/src/spec/registry.rs` *(modify)* — `TASK_TYPES` row.
 - `crates/egret-workflow/src/spec/keys.rs` *(modify)* — `leaf_keys` arm.
 - `crates/egret-workflow/src/spec/schema/{kestra-flow-schema.json,trim.py}` *(modify, Task 1)* — `$defs` re-export.
@@ -90,7 +92,7 @@ async fn templated_task_renders_and_runs_inner(pool: PgPool) {
 
 - [ ] **Step 2: Run it — fails.** `cargo test -p egret-workflow --test worker templated_task_renders_and_runs_inner` → FAIL (type refused as `unknown_task_type`).
 
-- [ ] **Step 3: Register the type + `$defs` re-export.** Add `templated.rs` with the handler skeleton and register it in every footprint place (NOT census). Add `io.kestra.plugin.core.templating.TemplatedTask` to `trim.py` `KESTRA_TYPES` and re-export `kestra-flow-schema.json` from the pinned `kestra:v2.0.0-rc13` image. In `runtime.rs`: create `let cell = Arc::new(OnceLock::new());`, construct `Templated { registry: cell.clone() }`, register it, and AFTER the `Arc<dyn Registry> reg` is built add `let _ = cell.set(Arc::downgrade(&reg));`.
+- [ ] **Step 3: Register the type + `$defs` re-export + the `Registry` trait method.** Add `templated.rs` with the handler skeleton and register it in every footprint place (10 places per Task 0; NO `validate.rs` edit). Add `io.kestra.plugin.core.templating.TemplatedTask` to `trim.py` `KESTRA_TYPES` and re-export `kestra-flow-schema.json` from the pinned `kestra:v2.0.0-rc13` image. Add `has_handler(&self, type_id: &str) -> bool` to the `Registry` trait (`worker/mod.rs:628`) and implement it on `Handlers` (`self.get(type_id).is_some()`) and the test double (`registry.rs:395`). In `runtime.rs`: `handlers_for` creates `let cell = Arc::new(OnceLock::new());`, constructs `Templated { registry: cell.clone() }`, registers it, and RETURNS `cell` (thread it through `handlers_for`'s return tuple); each `Arc<dyn Registry>` build site (`spawn_with_logs` `:405`, disabled path `:395`) does `let _ = cell.set(Arc::downgrade(&reg));` after building `reg`. A test that builds its own Arc sets the cell itself.
 
 - [ ] **Step 4: Implement `run`.**
 
@@ -98,32 +100,32 @@ async fn templated_task_renders_and_runs_inner(pool: PgPool) {
 async fn run(&self, task: &TaskInput) -> Result<Outcome> {
     // 1. pass-1 render of the `spec` string field (see log.rs for reading a raw string field)
     let spec_str = match render_str(spec_field(&task.spec)?, &task.render) {
-        Ok(s) => s, Err(e) => return Ok(failed(format!("could not render spec: {e}"))),
+        Ok(s) => s, Err(e) => return Ok(Outcome::failed_with(format!("could not render spec: {e}"))),
     };
-    // 2. parse one task standalone (Task 0's call) -> (type_id, leaf_spec) or flowable/err
-    let inner = match parse_inner_task(&spec_str) {
-        Ok(i) => i, Err(e) => return Ok(failed(format!("could not parse the templated task spec: {e}"))),
-    };
-    // 3. validate -> Failed (NOT Err)
-    if inner.type_id == TYPE_ID { return Ok(failed("the templated task cannot itself be a TemplatedTask")); }
-    if !inner.is_runnable_leaf { return Ok(failed("the templated task must be a runnable task")); }
-    if executor_level(&inner.type_id) { return Ok(failed("the templated task must be a runnable task")); }
+    // 2+3. shared helper: inject synthetic id (outer task_id), parse models::Task standalone,
+    //      extract (type_id, leaf spec); classify. Returns the reason to FAIL, or the inner.
+    //      derive_inner is reused by cancel (Task 2).
     let reg = match self.registry.get().and_then(Weak::upgrade) {
-        Some(r) => r, None => return Ok(failed("the task registry is unavailable")),
+        Some(r) => r, None => return Ok(Outcome::failed_with("the task registry is unavailable")),
     };
-    if reg.get_handler(&inner.type_id).is_none() {   // Handlers::get via the registry
-        return Ok(failed(format!("no task handler for type '{}'", inner.type_id)));
+    let child = match self.derive_inner(task, &spec_str) {
+        Ok(c) => c,                                   // c: TaskInput (type_id+spec replaced)
+        Err(DeriveErr::Parse(e))   => return Ok(Outcome::failed_with(format!("could not parse the templated task spec: {e}"))),
+        Err(DeriveErr::Nested)     => return Ok(Outcome::failed_with("the templated task cannot itself be a TemplatedTask")),
+        Err(DeriveErr::NotRunnable)=> return Ok(Outcome::failed_with("the templated task must be a runnable task")),  // flowable OR executor_level
+    };
+    // the ONLY unknown-type catch: unknown parses as Leaf, so check the registry (has_handler
+    // is a NEW Registry trait method — `get` is not on `dyn Registry`). NEVER dispatch an
+    // unknown type: reg.run on a miss is a NoHandler Err that aborts the tick.
+    if !reg.has_handler(&child.type_id) {
+        return Ok(Outcome::failed_with(format!("no task handler for type '{}'", child.type_id)));
     }
-    // 4. build inner TaskInput: clone outer, replace type_id + spec
-    let mut child = task.clone();
-    child.type_id = inner.type_id;
-    child.spec = inner.spec;
     // 5. dispatch; return the inner Outcome unchanged
     reg.run(&child).await
 }
 ```
 
-(Anchor every call on Task 0's exact signatures; `failed(..)` is the `Outcome{Failed}` helper Task 0 pinned. `reg.run` returning `Err` is a genuine worker error and propagates — only the inner handler's own `Err` can produce it, which is correct.)
+Where `derive_inner(task, spec_str)` (shared with cancel): inject `id: <task.task_id>` into the rendered map, `serde_norway::from_str::<models::Task>` (Task 0's exact call), reject `type == TYPE_ID` (Nested), require `TaskKind::Leaf` else `NotRunnable` (flowable), reject `executor_level(type)` as `NotRunnable`, then build `child = task.clone()` with `type_id`+`spec` (the Leaf spec) replaced. Anchor every call on Task 0's exact signatures; `Outcome::failed_with` is the failure constructor Task 0 pinned. `reg.run` returning `Err` is a genuine worker error and propagates — only the inner handler's own `Err` can produce it (we pre-checked `has_handler`), which is correct.
 
 - [ ] **Step 5: Run it — passes.** Same command → PASS.
 
@@ -145,12 +147,15 @@ templated_task_inner_outputs_bubble_up           // inner task with outputs -> e
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/worker/handlers/templated.rs \
         crates/egret-workflow/src/worker/handlers/mod.rs \
+        crates/egret-workflow/src/worker/mod.rs \
+        crates/egret-workflow/src/worker/registry.rs \
         crates/egret-workflow/src/runtime.rs \
         crates/egret-workflow/src/spec/registry.rs \
         crates/egret-workflow/src/spec/keys.rs \
         crates/egret-workflow/src/spec/schema/trim.py \
         crates/egret-workflow/src/spec/schema/kestra-flow-schema.json \
         crates/egret-workflow/tests/worker.rs crates/egret-workflow/tests/runtime.rs crates/egret-workflow/tests/served.rs
+# worker/mod.rs = Registry::has_handler trait method; worker/registry.rs = its Handlers + test-double impls
 git commit -m "feat(workflow): TemplatedTask — render + run a templated inner task
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
@@ -187,15 +192,16 @@ async fn templated_task_cancel_forwards_to_inner() {
 ```rust
 async fn cancel(&self, task: &TaskInput) -> Result<()> {
     // tolerant re-derivation: any failure -> logged no-op (cancel Err must not fail the run)
-    let Some(child) = self.derive_inner(task) else {           // shared helper from Task 1
+    let Some(reg) = self.registry.get().and_then(Weak::upgrade) else { return Ok(()); };
+    // re-render spec from the same TaskInput, then derive_inner (shared with run, Task 1)
+    let spec_str = match render_str(spec_field(&task.spec).ok()?, &task.render) { Ok(s) => s, Err(_) => return Ok(()) };
+    let Ok(child) = self.derive_inner(task, &spec_str) else {
         tracing::warn!(run = %task.run_id, "TemplatedTask cancel: could not re-resolve inner task");
         return Ok(());
     };
-    let Some(reg) = self.registry.get().and_then(Weak::upgrade) else { return Ok(()); };
-    match reg.get_handler(&child.type_id) {
-        Some(h) => h.cancel(&child).await,     // same (run_id, attempt) => same external name
-        None => Ok(()),
-    }
+    // reg.cancel is the TRAIT method (get is not on dyn Registry); a no-handler miss is its own
+    // no-op. Same (run_id, attempt) on `child` => the inner handler computes the same external name.
+    reg.cancel(&child).await.or_else(|e| { tracing::warn!("inner cancel: {e}"); Ok(()) })
 }
 ```
 

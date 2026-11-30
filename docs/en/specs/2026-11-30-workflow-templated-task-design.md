@@ -85,8 +85,13 @@ Measured semantics:
 - `runners::render_str` — render a raw template string against a `RenderContext` (pass 1).
   `Property::render` — how a leaf handler renders its own `Property<…>` fields (pass 2). (Pattern
   in `worker/handlers/log.rs`.)
-- `spec::registry::executor_level(t) -> bool` (`spec/registry.rs:437`) + `EXECUTOR_LEVEL`
-  (`:429`) — an executor-level task (e.g. `Exit`, flowables) is not a worker-runnable.
+- `spec::registry::executor_level(t) -> bool` (`spec/registry.rs:458`) + `EXECUTOR_LEVEL`
+  (`:450`) — an executor-level task (e.g. `Exit`, flowables) is not a worker-runnable. *(Task 0
+  corrected these line numbers; see `measurement.md` for the authoritative `path:line` of every
+  primitive. `TaskInput` derives `Clone` (`:252`); `Outcome` has 4 fields incl. `message` —
+  build a failure with `Outcome::failed_with(msg)`. Footprint = 10 places; NO `validate.rs` edit
+  (TemplatedTask is in no refusal fixture, unlike #14a's PurgeFlows). Allow-list entry is at
+  `kestra-flow-schema.json:23785`.)*
 - `models::Task` deserializer — parses a single task map into a `TaskKind` (`Leaf { spec }` for a
   runnable leaf; a flowable variant otherwise), stripping `id/type/description/retry/timeout/
   disabled/runIf` from the leaf `spec`. This is exactly the surface a handler expects
@@ -112,12 +117,26 @@ pub struct Templated {
 }
 ```
 
-- `handlers_for` creates the `Arc<OnceLock<…>>` cell, constructs `Templated` with a clone,
-  registers it, builds the `Arc<dyn Registry> reg`, then `cell.set(Arc::downgrade(&reg))`.
+- **Measurement correction (Task 0):** the `Arc<dyn Registry>` is built in
+  `runtime::spawn_with_logs` (`runtime.rs:405`, and `:395` in the disabled path), **not** in
+  `handlers_for` (`runtime.rs:803`), which returns a bare `(Handlers, Option<RunnerKind>)`. So
+  the `OnceLock` cell cannot be `set` inside `handlers_for`. `handlers_for` creates the cell,
+  constructs `Templated` with a clone, registers it, and **returns the cell** (or stores it so
+  the Arc-build site can reach it); `spawn_with_logs` (and the disabled path) call
+  `cell.set(Arc::downgrade(&reg))` right after building `reg`. A caller that builds its own Arc
+  for tests sets the cell itself.
 - `Weak` (not `Arc`) so the handler → registry → handler cycle does not leak.
 - At run/cancel the handler `registry.get()?.upgrade()`s the weak. An unset or dropped cell
   means the registry is gone / misconfigured: `run` returns `Ok(Outcome{Failed})` with a clear
   message (never a panic, never a stalling `Err`).
+- **The lookup method is on `Handlers`, not the `Registry` trait** (Task 0): `Registry`
+  (`worker/mod.rs:628`) exposes only `run`/`cancel`/`release`/`log_sink`/`orphan_sweep`, so
+  `reg.get(..)` does not compile through `Weak<dyn Registry>`. Add a `Registry` trait method
+  `has_handler(&self, type_id: &str) -> bool` (no default; implemented on `Handlers` as
+  `self.get(type_id).is_some()`, and on the test double at `registry.rs:395`). The `run`
+  no-handler pre-check (§3.2 step 3) uses it. Do **not** substitute `spec::registry::known_type`
+  (publishable ≠ has-a-handler) and do **not** blanket-catch `reg.run` `Err` (that masks a
+  genuine inner worker failure).
 
 **D1.** The inner task is dispatched through the **same** registry the worker uses, so a
 `TemplatedTask` can run exactly the set of types that deployment serves — no second vocabulary.
@@ -127,7 +146,12 @@ pub struct Templated {
 1. **Render `spec` (pass 1).** `spec` is an `Object` string field (like `log.rs`'s `message`),
    rendered with `render_str(&self.spec_string, &task.render)`. A render error → `Failed` with
    the render message (mirrors a leaf whose own field fails to render).
-2. **Parse** the rendered YAML into `models::Task`.
+2. **Parse** the rendered YAML into `models::Task`. **Measurement correction (Task 0):**
+   `models::Task` **requires both `id` and `type`** (`task.rs:1026-27`/`wire.rs:60`), whereas
+   Kestra's Jackson tolerates a missing `id`. So inject a synthetic `id` (the outer `task_id`)
+   into the rendered map before `serde_norway::from_str::<models::Task>` — the parsed inner `id`
+   is unused (the outer `task_id` is kept on the inner `TaskInput`), so this is safe and matches
+   Kestra, which also ignores the inner id.
 3. **Validate → `Failed` on any of** (each with a Kestra-faithful message):
    - parse failure → "could not parse the templated task spec: {e}";
    - inner `type` == `io.kestra.plugin.core.templating.TemplatedTask` → "the templated task
@@ -136,8 +160,12 @@ pub struct Templated {
      be a runnable task";
    - `executor_level(type)` → "the templated task must be a runnable task" (executor-level
      tasks are not worker-runnable);
-   - no handler registered for `type` → "no task handler for type '{type}'".
-   All of these are `Ok(Outcome { state: Failed, … })` — **not** `Err` (§3.3).
+   - `!reg.has_handler(type)` → "no task handler for type '{type}'". **This is the only check
+     that catches an unknown type** — Task 0 found an unknown type parses as a `TaskKind::Leaf`
+     (the deserializer's default arm), not a parse error, so neither the parse nor the `Leaf`
+     check rejects it; the registry lookup does.
+   All of these are `Ok(Outcome { state: Failed, … })` — built with `Outcome::failed_with(msg)`
+   (Task 0) — **not** `Err` (§3.3).
 4. **Build the inner `TaskInput`** = `task.clone()` with `type_id` and `spec` replaced by the
    parsed inner task's type and leaf `spec`. Everything else is carried **unchanged**:
    `workspace_id, execution_id, run_id, task_id, value, attempt, render, timeout, working_dir,
@@ -162,10 +190,13 @@ Kestra-style message.
 
 `TemplatedTask::cancel(task)` re-derives the inner task and forwards:
 
-1. Render `spec` from the same `TaskInput` (deterministic — same `render`), parse, extract the
-   inner type + leaf `spec` (the §3.2 steps, but tolerant: any failure → logged no-op).
+1. Render `spec` from the same `TaskInput` (deterministic — same `render`), parse (with the
+   id-injection of §3.2 step 2), extract the inner type + leaf `spec` via the shared
+   `derive_inner` helper — tolerant: any failure → logged no-op.
 2. Build the same inner `TaskInput` (same `run_id`, `attempt`, etc.).
-3. `reg.get(inner.type_id)?.cancel(&inner).await`.
+3. `reg.cancel(&inner).await` — the **trait** method (not `get`, which is not on `dyn Registry`;
+   §3.1). `Registry::cancel` does the same type lookup and a miss is its own no-op, so cancel
+   needs no `has_handler` pre-check. A cancel of a type with no handler is harmless.
 
 Because the inner input carries the **same `(run_id, attempt)`**, the inner handler's
 `cancel` — which is addressed by identity and must compute the same external name
