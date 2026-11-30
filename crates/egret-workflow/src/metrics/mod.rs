@@ -4,6 +4,6 @@
 pub mod repo;
 
 pub use repo::{
-    find_by_execution, flow_metric_names, task_metric_names, tasks_with_metrics, MetricPage,
-    MetricRow,
+    aggregate, find_by_execution, flow_metric_names, task_metric_names, tasks_with_metrics,
+    Aggregation, MetricAggregation, MetricAggregations, MetricPage, MetricRow,
 };

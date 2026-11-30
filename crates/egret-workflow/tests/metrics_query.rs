@@ -13,7 +13,8 @@
 
 use egret_metastore::Db;
 use egret_workflow::metrics::{
-    find_by_execution, flow_metric_names, task_metric_names, tasks_with_metrics,
+    aggregate, find_by_execution, flow_metric_names, task_metric_names, tasks_with_metrics,
+    Aggregation,
 };
 use egret_workflow::repo::Page;
 use serde_json::{json, Value};
@@ -237,5 +238,217 @@ async fn names_and_tasks_routes(pool: sqlx::PgPool) {
     assert_eq!(common::json(res).await, json!([]));
     // not a member: refused
     let res = common::get(&s.app, &format!("{b}/tasks/ns/flow"), s.user2).await;
+    assert!(res.status() == 403 || res.status() == 404);
+}
+
+// ---------- aggregation (Task 2) ----------
+
+async fn timed(pool: &sqlx::PgPool, ws: Uuid, ex: Uuid, task: &str, name: &str, v: f64, ts: &str) {
+    sqlx::query(
+        "INSERT INTO workflow.metrics (workspace_id, execution_id, task_run_id, task_id, \
+           namespace, flow_key, type, name, value, tags, timestamp) \
+         VALUES ($1, $2, $3, $4, 'ns', 'flow', 'counter', $5, $6, '{}', $7::timestamptz)",
+    )
+    .bind(ws)
+    .bind(ex)
+    .bind(Uuid::new_v4())
+    .bind(task)
+    .bind(name)
+    .bind(v)
+    .bind(ts)
+    .execute(pool)
+    .await
+    .expect("seed timed metric");
+}
+
+fn t(s: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+}
+
+/// Metric `tm`: hour 10 holds 10 + 20 (task x) and 4 (task y); hour 11 is
+/// empty; hour 12 holds 5. One point is past the window, one is in ws2.
+async fn seed_timed(pool: &sqlx::PgPool) -> Seed {
+    let s = seed(pool).await;
+    timed(
+        pool,
+        s.ws,
+        s.exec_a,
+        "x",
+        "tm",
+        10.0,
+        "2026-11-30T10:05:00Z",
+    )
+    .await;
+    timed(
+        pool,
+        s.ws,
+        s.exec_a,
+        "x",
+        "tm",
+        20.0,
+        "2026-11-30T10:50:00Z",
+    )
+    .await;
+    timed(pool, s.ws, s.exec_a, "y", "tm", 4.0, "2026-11-30T10:10:00Z").await;
+    timed(pool, s.ws, s.exec_a, "x", "tm", 5.0, "2026-11-30T12:00:00Z").await;
+    timed(
+        pool,
+        s.ws,
+        s.exec_a,
+        "x",
+        "tm",
+        999.0,
+        "2026-11-30T20:00:00Z",
+    )
+    .await;
+    timed(
+        pool,
+        s.ws2,
+        s.exec_c,
+        "x",
+        "tm",
+        777.0,
+        "2026-11-30T10:06:00Z",
+    )
+    .await;
+    s
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn metrics_aggregate_dense_buckets_and_functions(pool: sqlx::PgPool) {
+    let s = seed_timed(&pool).await;
+    // 7.5h span -> hour buckets
+    let (start, end) = (t("2026-11-30T10:00:00Z"), t("2026-11-30T17:30:00Z"));
+    let run = |task, agg| aggregate(&pool, s.ws, "ns", "flow", task, "tm", start, end, agg);
+    let a = run(None, Aggregation::Sum).await.unwrap();
+    assert_eq!(a.group_by, "hour");
+    assert_eq!(a.aggregations.len(), 8);
+    assert_eq!(a.aggregations[0].value, 34.0);
+    assert_eq!(a.aggregations[0].name.as_deref(), Some("tm"));
+    assert_eq!(a.aggregations[0].date, t("2026-11-30T10:00:00Z"));
+    assert_eq!(a.aggregations[1].value, 0.0);
+    assert_eq!(a.aggregations[1].name, None);
+    assert_eq!(a.aggregations[2].value, 5.0);
+    assert!(a.aggregations[3..].iter().all(|b| b.value == 0.0));
+    let avg = run(None, Aggregation::Avg).await.unwrap();
+    assert_eq!(avg.aggregations[0].value, 34.0 / 3.0);
+    let min = run(None, Aggregation::Min).await.unwrap();
+    assert_eq!(min.aggregations[0].value, 4.0);
+    let max = run(None, Aggregation::Max).await.unwrap();
+    assert_eq!(max.aggregations[0].value, 20.0);
+    // task-scoped
+    let y = run(Some("y"), Aggregation::Sum).await.unwrap();
+    assert_eq!(y.aggregations[0].value, 4.0);
+    assert_eq!(y.aggregations[2].value, 0.0);
+    // another workspace sees only its own
+    let o = aggregate(
+        &pool,
+        s.ws2,
+        "ns",
+        "flow",
+        None,
+        "tm",
+        start,
+        end,
+        Aggregation::Sum,
+    )
+    .await
+    .unwrap();
+    assert_eq!(o.aggregations[0].value, 777.0);
+    // the unit follows the span: 3 days -> day; 20 minutes -> minute
+    let d = aggregate(
+        &pool,
+        s.ws,
+        "ns",
+        "flow",
+        None,
+        "tm",
+        t("2026-11-28T00:00:00Z"),
+        t("2026-11-30T23:00:00Z"),
+        Aggregation::Sum,
+    )
+    .await
+    .unwrap();
+    assert_eq!(d.group_by, "day");
+    assert_eq!(d.aggregations.len(), 3);
+    let m = aggregate(
+        &pool,
+        s.ws,
+        "ns",
+        "flow",
+        None,
+        "tm",
+        t("2026-11-30T10:00:00Z"),
+        t("2026-11-30T10:20:00Z"),
+        Aggregation::Sum,
+    )
+    .await
+    .unwrap();
+    assert_eq!(m.group_by, "minute");
+    assert_eq!(m.aggregations.len(), 21);
+    // an empty window is still a dense zero series
+    let e = aggregate(
+        &pool,
+        s.ws,
+        "ns",
+        "flow",
+        None,
+        "nope",
+        start,
+        end,
+        Aggregation::Sum,
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.aggregations.len(), 8);
+    assert!(e
+        .aggregations
+        .iter()
+        .all(|b| b.value == 0.0 && b.name.is_none()));
+}
+
+#[test]
+fn aggregation_parses_and_rejects() {
+    assert_eq!(Aggregation::parse("avg").unwrap().sql(), "avg");
+    assert_eq!(Aggregation::default().sql(), "sum");
+    assert!(Aggregation::parse("sum; drop table x").is_err());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn aggregate_routes(pool: sqlx::PgPool) {
+    let s = seed_timed(&pool).await;
+    let b = base(s.ws);
+    let win = "startDate=2026-11-30T10:00:00Z&endDate=2026-11-30T17:30:00Z";
+    let res = common::get(&s.app, &format!("{b}/aggregates/ns/flow/tm?{win}"), s.user).await;
+    assert_eq!(res.status(), 200);
+    let body: Value = common::json(res).await;
+    assert_eq!(body["group_by"], "hour");
+    assert_eq!(body["aggregations"].as_array().unwrap().len(), 8);
+    assert_eq!(body["aggregations"][0]["value"], 34.0);
+    assert_eq!(body["aggregations"][1]["name"], Value::Null);
+    let res = common::get(
+        &s.app,
+        &format!("{b}/aggregates/ns/flow/y/tm?{win}&aggregation=max"),
+        s.user,
+    )
+    .await;
+    let body: Value = common::json(res).await;
+    assert_eq!(body["aggregations"][0]["value"], 4.0);
+    // bad aggregation / date / reversed window -> 400
+    for q in [
+        "aggregation=median",
+        "startDate=yesterday",
+        "startDate=2026-11-30T16:00:00Z&endDate=2026-11-30T10:00:00Z",
+    ] {
+        let res = common::get(&s.app, &format!("{b}/aggregates/ns/flow/tm?{q}"), s.user).await;
+        assert_eq!(res.status(), 400, "{q}");
+    }
+    // defaults: 30-day window -> day buckets
+    let res = common::get(&s.app, &format!("{b}/aggregates/ns/flow/tm"), s.user).await;
+    assert_eq!(common::json(res).await["group_by"], "day");
+    // not a member: refused
+    let res = common::get(&s.app, &format!("{b}/aggregates/ns/flow/tm"), s.user2).await;
     assert!(res.status() == 403 || res.status() == 404);
 }
