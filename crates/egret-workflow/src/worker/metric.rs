@@ -82,11 +82,33 @@ impl Metric {
     ) -> Self {
         Self::new(MetricKind::Timer, name, duration.as_secs_f64(), tags)
     }
+
+    /// `None` (with a warning) for a NaN or infinite value, so it is dropped at
+    /// emit and never persisted.
+    pub fn finite(self) -> Option<Self> {
+        if self.value.is_finite() {
+            Some(self)
+        } else {
+            tracing::warn!(name = %self.name, value = self.value, "dropping non-finite metric");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_drops_nan_and_infinity() {
+        assert!(Metric::counter("x", f64::NAN, []).finite().is_none());
+        assert!(Metric::counter("x", f64::INFINITY, []).finite().is_none());
+        assert!(Metric::gauge("x", f64::NEG_INFINITY, []).finite().is_none());
+        assert!(Metric::counter("x", 1.0, []).finite().is_some());
+        assert!(Metric::timer("x", Duration::from_secs(1), [])
+            .finite()
+            .is_some());
+    }
 
     #[test]
     fn timer_value_is_seconds() {
