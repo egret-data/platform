@@ -14404,3 +14404,208 @@ async fn a_secret_heavy_loop_is_held_to_the_total_cap_in_clear(pool: sqlx::PgPoo
         "the total counts the SECRET values in clear: {bytes}"
     );
 }
+
+// --------------------------------------------------------------------------
+// Package #14a Task 1: `PurgeExecutions`.
+// --------------------------------------------------------------------------
+
+const PURGE_EXECUTIONS: &str = "io.kestra.plugin.core.execution.PurgeExecutions";
+
+fn purge_registry(pool: &sqlx::PgPool) -> Handlers {
+    let mut r = Handlers::with_core_tasks(egret_workflow::storage::current());
+    egret_workflow::worker::handlers::purge_executions::register(
+        &mut r,
+        pool.clone(),
+        egret_workflow::storage::current(),
+    );
+    r
+}
+
+/// A one-task flow `id` in namespace `ns`, started and run to its end.
+async fn ended_execution(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    ns: &str,
+    id: &str,
+) -> Uuid {
+    let source = format!(
+        "id: {id}\nnamespace: {ns}\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "a").await.as_deref(),
+        Some("SUCCESS"),
+        "the seeded execution ended"
+    );
+    ex
+}
+
+/// Run a `PurgeExecutions` task with `props` (YAML lines, indented 4) and
+/// return the purging execution's `purge` outputs.
+async fn run_purge(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    reg: &Handlers,
+    props: &str,
+) -> serde_json::Value {
+    let source = format!(
+        "id: purger\nnamespace: purge_ns\ntasks:\n  - id: purge\n    type: {PURGE_EXECUTIONS}\n\
+         {props}"
+    );
+    let ex = start_execution(pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start purge execution");
+    drain(pool, reg).await;
+    assert_eq!(
+        run_state(pool, ex, "purge").await.as_deref(),
+        Some("SUCCESS"),
+        "the purge ran"
+    );
+    run_outputs(pool, ex, "purge").await.expect("outputs")
+}
+
+async fn execution_exists(pool: &sqlx::PgPool, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workflow.executions WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("exists")
+}
+
+fn out_u64(o: &serde_json::Value, key: &str) -> u64 {
+    o.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(|| panic!("no `{key}` in {o}"))
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_deletes_matching(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let a1 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
+    let a2 = ended_execution(&pool, ws, &reg, "pa", "fa").await;
+    let b = ended_execution(&pool, ws, &reg, "pa", "fb").await;
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pa\n    flowId: fa\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "executionsCount"), 2, "{out}");
+    assert_eq!(out_u64(&out, "taskOutputsCount"), 2, "{out}");
+    assert_eq!(out_u64(&out, "metricsCount"), 0, "{out}");
+    assert!(!execution_exists(&pool, a1).await);
+    assert!(!execution_exists(&pool, a2).await);
+    assert!(
+        execution_exists(&pool, b).await,
+        "another flow is untouched"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_batches_of_one_still_purge_all(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        all.push(ended_execution(&pool, ws, &reg, "pb", "fb").await);
+    }
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pb\n    endDate: \"2099-01-01T00:00:00Z\"\n    batchSize: 1\n",
+    )
+    .await;
+    assert_eq!(out_u64(&out, "executionsCount"), 3, "{out}");
+    for id in all {
+        assert!(!execution_exists(&pool, id).await);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_logs_only_keeps_execution(pool: sqlx::PgPool) {
+    use egret_workflow::logs::{LogLevel, LogLine, LogRepo};
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ex = ended_execution(&pool, ws, &reg, "pc", "fc").await;
+    let lines: Vec<LogLine> = (0..3)
+        .map(|i| LogLine {
+            workspace_id: ws,
+            execution_id: ex,
+            task_run_id: None,
+            task_id: Some("a".to_string()),
+            attempt: Some(0),
+            level: LogLevel::Info,
+            ts: chrono::Utc::now(),
+            message: format!("line {i}"),
+        })
+        .collect();
+    LogRepo::new(pool.clone())
+        .insert_batch(&lines)
+        .await
+        .expect("seed logs");
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pc\n    endDate: \"2099-01-01T00:00:00Z\"\n    purgeExecution: false\n",
+    )
+    .await;
+
+    assert_eq!(out_u64(&out, "logsCount"), 3, "{out}");
+    assert_eq!(out_u64(&out, "executionsCount"), 0, "{out}");
+    assert!(execution_exists(&pool, ex).await, "the row is kept");
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow.task_logs WHERE execution_id = $1")
+            .bind(ex)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0, "its logs are gone");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn purge_executions_skips_running(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let reg = purge_registry(&pool);
+    let ended = ended_execution(&pool, ws, &reg, "pd", "fd").await;
+    // A RUNNING execution with no runs for a worker to claim.
+    let running: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.executions (workspace_id, namespace, flow_key, source, state, history) \
+         VALUES ($1, 'pd', 'fd', 'id: fd\ntasks: []\n', 'RUNNING', '[\"CREATED\",\"RUNNING\"]'::jsonb) \
+         RETURNING id",
+    )
+    .bind(ws)
+    .fetch_one(&pool)
+    .await
+    .expect("seed running execution");
+
+    let out = run_purge(
+        &pool,
+        ws,
+        &reg,
+        "    namespace: pd\n    endDate: \"2099-01-01T00:00:00Z\"\n",
+    )
+    .await;
+
+    assert_eq!(
+        out_u64(&out, "executionsCount"),
+        1,
+        "only the ended one: {out}"
+    );
+    assert!(!execution_exists(&pool, ended).await);
+    assert!(execution_exists(&pool, running).await, "running is kept");
+}

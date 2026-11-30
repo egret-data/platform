@@ -357,6 +357,8 @@ pub(crate) fn leaf_keys(t: &str) -> Option<Vec<&'static str>> {
         h::assert::TYPE_ID => wire_fields_of::<h::assert::Spec>(),
         // Group C1 Task 4.
         h::purge_logs::TYPE_ID => wire_fields_of::<h::purge_logs::Spec>(),
+        // Package #14a Task 1.
+        h::purge_executions::TYPE_ID => wire_fields_of::<h::purge_executions::Spec>(),
         h::storage::WRITE => wire_fields_of::<h::storage::WriteSpec>(),
         h::storage::SIZE => wire_fields_of::<h::storage::UriSpec>(),
         h::storage::DELETE => wire_fields_of::<h::storage::DeleteSpec>(),

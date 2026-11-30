@@ -53,6 +53,7 @@ KESTRA_TYPES = [
     "io.kestra.plugin.core.output.OutputValues",
     "io.kestra.plugin.core.execution.Assert",
     "io.kestra.plugin.core.log.PurgeLogs",
+    "io.kestra.plugin.core.execution.PurgeExecutions",
     "io.kestra.plugin.core.execution.SetVariables",
     "io.kestra.plugin.core.execution.UnsetVariables",
     "io.kestra.plugin.core.execution.Labels",

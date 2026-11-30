@@ -4371,6 +4371,375 @@
    "type": "object",
    "x-egret-outputs": []
   },
+  "io.kestra.plugin.core.execution.PurgeExecutions": {
+   "markdownDescription": "Deletes historical execution data by namespace/flow, bounded by `startDate`/`endDate`, and optionally filtered by states. Each category can be toggled (`purgeExecution`, `purgeLog`, `purgeMetric`, `purgeStorage`).\n\nRespects Namespace authorization checks (there must be purge rights on the target namespace); default batch size is 100. Irreversible — use carefully in production.##### Examples\n> Purge all flow execution data for flows that ended more than one month ago.\n```yaml\nid: purge_exections\nnamespace: system\n\ntasks:\n  - id: purge\n    type: io.kestra.plugin.core.execution.PurgeExecutions\n    endDate: \"{{ now() | dateAdd(-1, 'MONTHS') }}\"\n    states:\n      - KILLED\n      - FAILED\n      - WARNING\n      - SUCCESS\n\n```",
+   "properties": {
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "batchSize": {
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "default": "100",
+       "markdownDescription": "Deletion is done in batches of this many executions (default 100). If executions have a large number of logs, use `PurgeLogs` instead to control how many log rows are deleted per transaction.\n\nDefault value is : `100`",
+       "title": "The size of the bulk delete",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "default": "100",
+       "markdownDescription": "Deletion is done in batches of this many executions (default 100). If executions have a large number of logs, use `PurgeLogs` instead to control how many log rows are deleted per transaction.\n\nDefault value is : `100`",
+       "title": "The size of the bulk delete",
+       "type": "string"
+      }
+     ],
+     "default": "100",
+     "title": "The size of the bulk delete"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "endDate": {
+     "$dynamic": true,
+     "markdownDescription": "All data of flows executed before this date will be purged.",
+     "title": "The date before which data should be purged.",
+     "type": "string"
+    },
+    "flowId": {
+     "$dynamic": true,
+     "markdownDescription": "You need to provide the `namespace` properties if you want to purge a flow.",
+     "title": "The flow ID to be purged",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "namespace": {
+     "$dynamic": true,
+     "markdownDescription": "If `flowId` isn't provided, this is a namespace prefix, else the namespace of the flow.",
+     "title": "Namespace whose flows need to be purged, or namespace of the flow that needs to be purged",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "purgeExecution": {
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge executions",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge executions",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Flag specifying whether to purge executions"
+    },
+    "purgeLog": {
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "This will only purge logs from executions, not from triggers, and it will do it execution by execution.\nThe `io.kestra.plugin.core.log.PurgeLogs` task is a better fit to purge, as it will purge logs in bulk and will also purge logs not tied to an execution like trigger logs.\n\nDefault value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution logs",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "This will only purge logs from executions, not from triggers, and it will do it execution by execution.\nThe `io.kestra.plugin.core.log.PurgeLogs` task is a better fit to purge, as it will purge logs in bulk and will also purge logs not tied to an execution like trigger logs.\n\nDefault value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution logs",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Flag specifying whether to purge execution logs"
+    },
+    "purgeMetric": {
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution's metrics.",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution's metrics.",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Flag specifying whether to purge execution's metrics."
+    },
+    "purgeStorage": {
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution's files from the Kestra's internal storage",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Flag specifying whether to purge execution's files from the Kestra's internal storage",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Flag specifying whether to purge execution's files from the Kestra's internal storage"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "startDate": {
+     "$dynamic": true,
+     "markdownDescription": "All data of flows executed after this date will be purged.",
+     "title": "The date after which data should be purged",
+     "type": "string"
+    },
+    "states": {
+     "$dynamic": true,
+     "items": {
+      "$dynamic": true,
+      "enum": [
+       "CREATED",
+       "SUBMITTED",
+       "RUNNING",
+       "PAUSED",
+       "RESTARTED",
+       "KILLING",
+       "SUCCESS",
+       "WARNING",
+       "FAILED",
+       "KILLED",
+       "CANCELLED",
+       "QUEUED",
+       "RETRYING",
+       "RETRIED",
+       "SKIPPED",
+       "BREAKPOINT",
+       "RESUBMITTED"
+      ],
+      "type": "string"
+     },
+     "markdownDescription": "If not set, executions for any states will be purged.",
+     "title": "The state of the executions to be purged",
+     "type": "array"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.core.execution.PurgeExecutions"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "endDate",
+    "id",
+    "type"
+   ],
+   "title": "Purge executions, logs, metrics, and storage files.",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The count of deleted execution outputs",
+     "name": "executionOutputsCount",
+     "type": "integer"
+    },
+    {
+     "description": "The count of deleted executions",
+     "name": "executionsCount",
+     "type": "integer"
+    },
+    {
+     "description": "The count of deleted logs",
+     "name": "logsCount",
+     "type": "integer"
+    },
+    {
+     "description": "The count of deleted metrics",
+     "name": "metricsCount",
+     "type": "integer"
+    },
+    {
+     "description": "The count of deleted storage files",
+     "name": "storagesCount",
+     "type": "integer"
+    },
+    {
+     "description": "The count of deleted task outputs",
+     "name": "taskOutputsCount",
+     "type": "integer"
+    }
+   ]
+  },
   "io.kestra.plugin.core.execution.SetVariables": {
    "markdownDescription": "Renders a map and merges it into the execution variables, making them available via `{{ vars.* }}`. By default, existing keys are overwritten; set `overwrite` to false to fail when a key already exists.\n\nDeep merges preserve nested maps rather than replacing them entirely.##### Examples\n> Set variables\n```yaml\nid: variables\nnamespace: company.team\n\nvariables:\n  name: World\n\ntasks:\n  - id: set_vars\n    type: io.kestra.plugin.core.execution.SetVariables\n    variables:\n      message: Hello\n      name: Loïc\n  - id: hello\n    type: io.kestra.plugin.core.log.Log\n    message: \"{{ vars.message }} {{ vars.name }}\"\n```",
    "properties": {
@@ -22564,7 +22933,7 @@
  },
  "x-egret-source": {
   "export": "GET /api/v1/plugins/schemas/flow",
-  "exported_at": "2026-11-27",
+  "exported_at": "2026-11-30",
   "image_id": "sha256:28f59bf175e1158158022db31c5addebe4801747faf41e8bad83065c787fc4bd",
   "kestra_version": "2.0.0-rc13"
  },
@@ -22573,10 +22942,10 @@
    "egret.task": 38,
    "egret.trigger": 1
   },
-  "kept_definitions": 128,
+  "kept_definitions": 129,
   "raw_bytes": 16533865,
   "raw_definitions": 1850,
-  "raw_sha256": "e3fc6241c9cf2ec22312c08c15fb435ce6d2242cc369a8bb3ef9e7603f0ba3aa"
+  "raw_sha256": "7b141380b55b6b73525a020e4186d645d9d681c896ebf8ad2d811e3c39e16a3e"
  },
  "x-kestra-types": {
   "tasks": [
