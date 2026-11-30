@@ -15719,8 +15719,14 @@ async fn sla_deadline_fail_settles_failed_exactly_once(pool: sqlx::PgPool) {
 async fn sla_deadline_cancel_settles_cancelled(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
     let (_db, ws) = seed(&pool).await;
-    let ex =
-        started_with_behavior(&pool, ws, "sla-wake-cancel", "behavior: CANCEL", SLA_LOG_TASK).await;
+    let ex = started_with_behavior(
+        &pool,
+        ws,
+        "sla-wake-cancel",
+        "behavior: CANCEL",
+        SLA_LOG_TASK,
+    )
+    .await;
     make_sla_deadline_due(&pool, ex).await;
     assert_eq!(wake(&pool, 8).await.expect("wake"), vec![ex]);
     assert_eq!(last_state(&pool, ex).await, "CANCELLED");
@@ -15731,7 +15737,8 @@ async fn sla_deadline_cancel_settles_cancelled(pool: sqlx::PgPool) {
 async fn sla_deadline_none_behavior_clears_the_deadline_and_keeps_the_state(pool: sqlx::PgPool) {
     egret_test_db::assert_database_url_is_exported();
     let (_db, ws) = seed(&pool).await;
-    let ex = started_with_behavior(&pool, ws, "sla-wake-none", "behavior: NONE", SLA_LOG_TASK).await;
+    let ex =
+        started_with_behavior(&pool, ws, "sla-wake-none", "behavior: NONE", SLA_LOG_TASK).await;
     make_sla_deadline_due(&pool, ex).await;
     wake(&pool, 8).await.expect("wake");
     assert_eq!(last_state(&pool, ex).await, "RUNNING");
