@@ -9,6 +9,8 @@ This package is **frontend only** and consumes #15b's routes.
 against #15b's API contract, but its **execution stacks on #15b**: branch off #15b HEAD after #15b
 merges, regen the client, then build. The PR targets `main` (retargets as the stack settles).
 
+> **Task 0 reconciliation (2026-11-30, measured on the #15b-merged branch):** #15b is MERGED (PR #927); its orval client is already generated + committed (`gen:api` is a no-op). The repo has **no i18n** (no i18next/`t()`/keys file) — the metrics tabs use hard-coded sentence-case English literals like every sibling, so §3.4's i18n sub-point and D6's "i18n" are void. The chart is built with the thin **`EChartsRenderer` + `buildCartesianOption`** wrapper (mirroring `FunnelChart`), not the dataset-query `ChartRenderer`. There is no shared `@tanstack/react-table` paged component — the server-paged table mirrors `ExecutionsList.tsx`'s hand-rolled pager over `ui/table`. Tests mount the real component through the real orval hooks over a stubbed `fetch` (`FakeWorkflowServer`/`FileServer`), mocking only `EChartsRenderer`. The flow routes key on `(namespace, flow key)` — the flow tab takes `namespace`+`flowKey` (`FlowDto.flow_id`), not the uuid. See the plan's reconciliation box + `measurement.md` for exact seams.
+
 ## 1. Goal
 
 Expose the metrics #15a stores and #15b serves, in egret's React frontend: an **execution Metrics
