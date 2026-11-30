@@ -4186,6 +4186,7 @@ async fn begin(
     // `persist` serialises, so they ride the same UPDATE as the terminal state.
     stamps::stamp_attempt_ends(before, state, now);
     persist(conn, ctx, before, state, release, &marks, seq).await?;
+    write_sla_deadline(conn, ctx, &surface, before, state).await?;
     // Package #6 Task A4 (spec D4): a `Loop` with no values ends here, and
     // carries its counters all the same.
     spawn::empty_loop_counters(conn, ctx, before, state).await?;
@@ -5820,6 +5821,58 @@ fn sla_terminal(surface: &Surface, ctx: &ExecutionCtx, state: &ExecutionState) -
         rendered
     })?;
     crate::sla::state_for(violation.behavior)
+}
+
+/// Package #16: the `MAX_DURATION` deadline column, kept beside the state
+/// `persist` has just written.
+///
+/// **Set** at the FIRST `RUNNING` entry ([`stamps::Entered::running`]) when the
+/// flow declares a parseable `MAX_DURATION` and this is not a loop iteration
+/// (a flow-level SLA is not inherited by one, see [`sla_terminal`]):
+/// `created_at + min(durations)`, computed in SQL so there is no Rust/DB clock
+/// skew. **Cleared** when the settle ends terminal ([`stamps::Entered::terminal`]).
+async fn write_sla_deadline(
+    conn: &mut PgConnection,
+    ctx: &ExecutionCtx,
+    surface: &Surface,
+    before: &ExecutionState,
+    state: &ExecutionState,
+) -> Result<()> {
+    let entered = stamps::Entered::of(&before.history, &state.history, false);
+    if entered.terminal {
+        sqlx::query("UPDATE workflow.executions SET sla_deadline = NULL WHERE id = $1")
+            .bind(ctx.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    } else if entered.running && !surface.is_loop_iteration() {
+        let Some(flow) = surface.flow() else {
+            return Ok(());
+        };
+        let shortest = flow
+            .sla
+            .iter()
+            .filter_map(|s| match s {
+                crate::models::Sla::MaxDuration { duration, .. } => {
+                    crate::trigger::duration::parse_duration(duration.as_deref()?).ok()
+                }
+                _ => None,
+            })
+            .min();
+        if let Some(shortest) = shortest {
+            sqlx::query(
+                "UPDATE workflow.executions \
+                    SET sla_deadline = created_at + make_interval(secs => $2) \
+                  WHERE id = $1",
+            )
+            .bind(ctx.id)
+            .bind(shortest.num_seconds() as f64)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+    }
+    Ok(())
 }
 
 /// W9a Task 11: what a render produced beside the state (see `settle`): the

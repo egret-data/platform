@@ -15525,3 +15525,128 @@ async fn no_metrics_writes_no_rows(pool: sqlx::PgPool) {
     assert_eq!(drain_with(&pool, &reg).await, 1);
     assert!(metrics_of(&pool, ex).await.is_empty());
 }
+
+// --------------------------------------------------------------------------
+// Package #16: `sla_deadline`, set at the first RUNNING entry and cleared at
+// the terminal one.
+// --------------------------------------------------------------------------
+
+/// A flow with the given `MAX_DURATION` SLAs (`(id, duration)`) over `tasks`.
+fn max_duration_flow(id: &str, slas: &[(&str, &str)], tasks: &str) -> String {
+    let mut s = format!("id: {id}\nnamespace: t\n");
+    if !slas.is_empty() {
+        s.push_str("sla:\n");
+        for (sid, d) in slas {
+            s.push_str(&format!(
+                "  - id: {sid}\n    type: MAX_DURATION\n    behavior: FAIL\n    duration: {d}\n"
+            ));
+        }
+    }
+    s.push_str("tasks:\n");
+    s.push_str(tasks);
+    s
+}
+
+const SLA_LOG_TASK: &str = "  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
+
+/// `(sla_deadline - created_at)` in seconds, `None` when the column is NULL.
+async fn sla_deadline_offset_secs(pool: &sqlx::PgPool, ex: Uuid) -> Option<f64> {
+    sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (sla_deadline - created_at))::float8 \
+           FROM workflow.executions WHERE id = $1",
+    )
+    .bind(ex)
+    .fetch_one(pool)
+    .await
+    .expect("read sla_deadline")
+}
+
+async fn started_with_slas(pool: &sqlx::PgPool, ws: Uuid, id: &str, slas: &[(&str, &str)]) -> Uuid {
+    start_execution(
+        pool,
+        ws,
+        None,
+        &max_duration_flow(id, slas, SLA_LOG_TASK),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start execution")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_is_created_at_plus_the_max_duration(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-dl-one", &[("m", "PT1H")]).await;
+    assert_eq!(
+        kill_history(&pool, ex).await.last().map(String::as_str),
+        Some("RUNNING")
+    );
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_is_null_without_a_max_duration(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-dl-none", &[]).await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, None);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_is_the_shortest_of_several_max_durations(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(
+        &pool,
+        ws,
+        "sla-dl-min",
+        &[("long", "PT1H"), ("short", "PT30M")],
+    )
+    .await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(1800.0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sla_deadline_is_cleared_at_the_terminal_state(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let ex = started_with_slas(&pool, ws, "sla-dl-clear", &[("m", "PT1H")]).await;
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    let reg = core_handlers();
+    drain(&pool, &reg).await;
+    assert_eq!(
+        kill_history(&pool, ex).await.last().map(String::as_str),
+        Some("SUCCESS")
+    );
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, None);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_loop_sub_execution_gets_no_sla_deadline(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let (_db, ws) = seed(&pool).await;
+    let tasks = "  - id: loop\n    type: io.kestra.plugin.core.flow.Loop\n    values: '[\"x\"]'\n    tasks:\n      - id: item\n        type: io.kestra.plugin.core.log.Log\n        message: hi\n";
+    let ex = start_execution(
+        &pool,
+        ws,
+        None,
+        &max_duration_flow("sla-dl-loop", &[("m", "PT1H")], tasks),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("start execution");
+    // The parent carries a deadline; the iteration is a child row that must
+    // not inherit one.
+    assert_eq!(sla_deadline_offset_secs(&pool, ex).await, Some(3600.0));
+    let subs: Vec<(Uuid, Option<f64>)> = sqlx::query_as(
+        "SELECT id, EXTRACT(EPOCH FROM (sla_deadline - created_at))::float8 \
+           FROM workflow.executions WHERE parent_execution_id = $1",
+    )
+    .bind(ex)
+    .fetch_all(&pool)
+    .await
+    .expect("read sub-executions");
+    assert!(!subs.is_empty(), "the loop must have spawned an iteration");
+    assert!(subs.iter().all(|(_, d)| d.is_none()), "{subs:?}");
+}
