@@ -127,13 +127,20 @@ fn reference_path(pattern: &str, path: &str) -> bool {
 
 #[test]
 fn path_glob_matches_the_java_glob_cases() {
+    // Values are Java-21 `getPathMatcher("glob:")` ground truth (= Kestra). `**` is a plain
+    // char-level wildcard that also eats `/`; there is NO special `**/`=globstar-dir token.
     for (p, t, want) in [
-        ("**/*.csv", "a.csv", true), ("**/*.csv", "sub/deep/a.csv", true),
-        ("**", "a/b/c", true), ("*", "a/b", false), ("a/*/b", "a/x/b", true),
-        ("a/*/b", "a/x/y/b", false), ("logs/*/out.log", "logs/1/out.log", true),
+        ("**/*.csv", "a.csv", false),            // `**/` needs a real `/`; root file NOT matched
+        ("**/*.csv", "sub/a.csv", true), ("**/*.csv", "sub/deep/a.csv", true),
+        ("**", "a/b/c", true), ("**", "a.csv", true),
+        ("*", "a/b", false), ("*.csv", "a.csv", true),
+        ("a/*/b", "a/x/b", true), ("a/*/b", "a/x/y/b", false),
+        ("logs/*/out.log", "logs/1/out.log", true),
         ("[ab].txt", "a.txt", true), ("[ab].txt", "c.txt", false),
         ("[!ab].txt", "c.txt", true), ("[a-c]x", "bx", true), ("[a-c]x", "dx", false),
-        ("a/**/b", "a/b", true), ("data?.json", "data1.json", true), ("data?.json", "data/.json", false),
+        ("a/**/b", "a/b", false),                // `**` is char-level; `a/b` lacks the middle `/`
+        ("a/**/b", "a/x/b", true), ("a/**/b", "a/x/y/b", true),
+        ("data?.json", "data1.json", true), ("data?.json", "data/.json", false),
     ] {
         assert_eq!(path_glob_match(p, t), want, "{p:?} vs {t:?}");
     }
@@ -227,7 +234,9 @@ fn path_glob_agrees_with_the_reference_exhaustively() {
         }
         out
     }
-    let pats = all(&["a", "b", "/", "*", "**", "?", "[ab]", "[!a]", "[a-b]"], 3);
+    // pattern tokens include `**` but NO `**/` (there is no globstar-dir token); length 4 so the
+    // >300k assertion is reachable (length 3 yields only ~99k pairs).
+    let pats = all(&["a", "b", "/", "*", "**", "?", "[ab]", "[!a]", "[a-b]"], 4);
     let texts = all(&["a", "b", "/"], 4);
     let mut checked = 0u64;
     for p in &pats {

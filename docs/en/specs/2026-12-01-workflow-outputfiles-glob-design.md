@@ -96,8 +96,12 @@ Add `path_glob_match_within(pattern: &str, rel_path: &str, budget: &mut u64) -> 
 
 - `*` / `?` / `[...]` match **within one name component** (never consume `/`), per Java `glob:`.
 - `**` is **character-level**: it matches zero or more characters **including** `/` (crosses
-  directories) — `**/x` matches `x` and `a/b/x`; `a/**/b` matches `a/b`, `a/x/b`, …; a lone `**`
-  matches everything. (Not segment-level — `a/**b` is legal and `**` may sit adjacent to text.)
+  directories), exactly as Java `glob:` (verified against Java 21 `getPathMatcher`, which is what
+  Kestra uses). A `/` in the pattern is a literal that must be met, so `**/x` matches `a/b/x` but
+  **not** root `x`, and `a/**/b` matches `a/x/b` / `a/x/y/b` but **not** `a/b` — a known Java-glob
+  property that Kestra shares; egret matches it exactly rather than diverging to the more permissive
+  "globstar" convention. A lone `**` matches everything. (Not segment-level — `**` is a plain
+  wildcard that also eats `/`, and may sit adjacent to text.)
 - `[...]`: ranges and leading-`!` negation, `^` literal, matched against one char (not `/`).
 - Returns `None` when the shared `GLOB_STEP_BUDGET` is exhausted (caller fails the task by name,
   exactly as `glob_match_within` does today).
