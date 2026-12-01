@@ -9,6 +9,13 @@
 
 mod common;
 
+use std::sync::Arc;
+
+use egret_core::{Error, Result as CoreResult};
+use egret_workflow::scripts::RunnerSpec;
+use egret_workflow::worker::commands::{CommandsResult, LineObserver, TaskCommands, TaskRunner};
+use egret_workflow::worker::handlers::script::{register, FixedFeatureState, ScriptRuntime};
+use egret_workflow::worker::TaskInput;
 use egret_workflow::worker::{tick_with, Handlers, WorkerTiming};
 use sqlx::PgPool;
 
@@ -1384,4 +1391,122 @@ async fn a_blocks_failed_finish_claim_runs_neither_errors_nor_finally(pool: PgPo
     .await
     .expect("count");
     assert_eq!(hooks, 0, "V3: no `e`/`z` run after a failed finish claim");
+}
+
+/// Stands in for the cluster: what the Kubernetes runner's copy-out leaves in
+/// the store (the child's directory), without a pod. The block's prepare and
+/// finish claims never see which runner produced the object.
+#[derive(Debug)]
+struct CopyForward(Arc<egret_workflow::storage::FileStore>);
+
+#[async_trait::async_trait]
+impl TaskRunner for CopyForward {
+    async fn run(
+        &self,
+        task: &TaskInput,
+        _commands: &TaskCommands,
+        _spec: &RunnerSpec,
+        _observer: &dyn LineObserver,
+    ) -> CoreResult<CommandsResult> {
+        if let Some(wd) = &task.working_dir {
+            let bytes = self
+                .0
+                .store
+                .get(&wd.start_from)
+                .await
+                .map_err(|e| Error::Internal(anyhow::anyhow!("{e}")))?;
+            self.0
+                .store
+                .put(&wd.carry_to, bytes)
+                .await
+                .map_err(|e| Error::Internal(anyhow::anyhow!("{e}")))?;
+        }
+        Ok(CommandsResult::default())
+    }
+
+    async fn adopt(
+        &self,
+        _task: &TaskInput,
+        _commands: &TaskCommands,
+        _spec: &RunnerSpec,
+        _observer: &dyn LineObserver,
+    ) -> CoreResult<Option<CommandsResult>> {
+        Ok(None)
+    }
+
+    async fn cancel(
+        &self,
+        _task: &TaskInput,
+        _grace: std::time::Duration,
+        _spec: &RunnerSpec,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+
+    async fn release(&self, _task: &TaskInput, _spec: &RunnerSpec) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
+fn kubernetes_registry() -> Handlers {
+    use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
+    let files = egret_workflow::storage::install_mem_for_tests();
+    let mut reg = Handlers::with_core_tasks(Some(files.clone()));
+    register(
+        &mut reg,
+        Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
+            runner_kind: egret_workflow::scripts::RunnerKind::Kubernetes,
+            runner: Arc::new(CopyForward(files.clone())),
+            plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
+                r#type: egret_workflow::scripts::KUBERNETES_RUNNER.to_string(),
+                values: PluginConfigurationValues {
+                    allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
+                    allowed_types: None,
+                },
+            }]),
+            features: Arc::new(FixedFeatureState(true)),
+            files: Some(files),
+            pool: None,
+        }),
+    );
+    reg
+}
+
+/// A Kubernetes child runs on its block's snapshot (the refusal is lifted):
+/// its copy-out is checked against the block's `outputFiles` like a Docker
+/// child's (spec §5.3), so a declared directory fails the CHILD by name, not
+/// with the old "Docker runner only" message. The child's own check catches it
+/// before the finish claim could, which is why V3 (a failed FINISH claim
+/// skips `errors:`/`finally:`) is judged with a `Return` child above: a
+/// script child cannot reach a finish claim that fails on a directory.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_kubernetes_child_runs_on_the_snapshot_and_its_copy_out_is_checked(pool: PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = egret_metastore::Db { pool: pool.clone() };
+    let (ws, _user) = common::seed_workspace(&db).await;
+    let reg = kubernetes_registry();
+    let src = HOOKED_BLOCK
+        .replace(
+            "      - id: a\n        type: io.kestra.plugin.core.execution.Fail\n",
+            "      - id: a\n        type: io.kestra.plugin.scripts.shell.Commands\n        taskRunner:\n          type: io.kestra.plugin.ee.kubernetes.runner.Kubernetes\n        containerImage: alpine:3.20\n        commands:\n          - 'true'\n",
+        )
+        .replace(
+            "      a.txt: one\n",
+            "      a.txt: one\n      sub/x.txt: x\n    outputFiles:\n      - sub\n",
+        );
+    let ex = egret_workflow::worker::start_execution(&pool, ws, None, &src, serde_json::json!({}))
+        .await
+        .expect("start");
+    settle(&pool, &reg, ex, 40).await;
+
+    let (state, message) = child_row(&pool, ex, "a").await;
+    let message = message.unwrap_or_default();
+    assert_eq!(state, "FAILED", "{message:?}");
+    assert!(
+        message.contains("DIRECTORY") && message.contains("outputFiles"),
+        "the child must fail on its copy-out check, not on a runner refusal: {message:?}"
+    );
+    assert!(!message.contains("Docker runner only"), "{message:?}");
+    assert_eq!(block_row(&pool, ex).await.0, "FAILED");
 }
