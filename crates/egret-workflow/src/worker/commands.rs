@@ -3310,6 +3310,26 @@ fn unterminated_class(rel: &str) -> bool {
     false
 }
 
+/// `output_problem` plus the refusals a WorkingDirectory `outputFiles` needs.
+/// The WorkingDirectory collector (`wildcard_match`) is `*`/`?` within ONE
+/// directory only and treats `[` literally, so the advanced globs script tasks
+/// now accept (`**`, `[...]`, a wildcard in a directory segment) are refused by
+/// name here rather than silently mis-collected. Parity is a #20 follow-up.
+pub(crate) fn workingdir_output_problem(rel: &str) -> Option<String> {
+    if rel.contains("**") || rel.contains('[') {
+        return Some(format!(
+            "{rel:?}: `**` and `[...]` in a WorkingDirectory `outputFiles` are not implemented by egret (roadmap package #20); `*` and `?` in the file name are"
+        ));
+    }
+    let (dir, _file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    if is_pattern(dir) {
+        return Some(format!(
+            "{rel:?}: a wildcard in a directory of a WorkingDirectory `outputFiles` is not implemented by egret (roadmap package #20); only the file name may be a pattern"
+        ));
+    }
+    output_problem(rel)
+}
+
 /// A declared output is a Java `glob:` pattern minus `{...}`: `*`/`?`/`[...]`
 /// within a name component, `**` across directories (W#17c). Refused by name,
 /// never silently: brace alternation (roadmap #20), a backslash escape, a
@@ -5095,6 +5115,19 @@ mod tests {
     fn output_problem_still_refuses_unsafe_names() {
         assert!(output_problem("../x*.csv").is_some());
         assert!(output_problem("/abs/*.csv").is_some());
+    }
+
+    #[test]
+    fn workingdir_output_problem_refuses_advanced_globs() {
+        for bad in ["**/*.csv", "[ab].txt", "logs/*/out.txt"] {
+            let p = workingdir_output_problem(bad).unwrap_or_else(|| panic!("{bad} accepted"));
+            assert!(p.contains("roadmap package #20"), "{p}");
+        }
+        for ok in ["*.csv", "sub/data-?.csv", "out.txt"] {
+            assert_eq!(workingdir_output_problem(ok), None, "{ok}");
+        }
+        assert!(workingdir_output_problem("report.{csv,tsv}").is_some());
+        assert!(workingdir_output_problem("../x*.csv").is_some());
     }
 
     #[test]

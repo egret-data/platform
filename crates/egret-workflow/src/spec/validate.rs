@@ -2625,7 +2625,9 @@ fn walk_task(
                     }),
                     Some(names) => {
                         for name in names {
-                            if let Some(problem) = crate::worker::commands::output_problem(name) {
+                            if let Some(problem) =
+                                crate::worker::commands::workingdir_output_problem(name)
+                            {
                                 report.errors.push(Finding {
                                     code: "working_directory_output_files_invalid",
                                     message: format!("task '{}': {problem}", task.id),
@@ -3222,6 +3224,35 @@ mod tests {
         assert!(
             refused(&log).is_none(),
             "the control: a Log child is runnable"
+        );
+    }
+
+    /// A WorkingDirectory collects `*`/`?` within one directory only, so the
+    /// advanced globs script tasks accept are refused by name at save time.
+    #[test]
+    fn a_working_directory_refuses_advanced_output_globs() {
+        let flow = |glob: &str| {
+            parse(&format!(
+                "id: f\nnamespace: a.b\ntasks:\n  - id: wd\n    type: core.workingdirectory\n    \
+                 outputFiles:\n      - \"{glob}\"\n    tasks:\n      - id: child\n        \
+                 type: io.kestra.plugin.core.log.Log\n        message: hi\n"
+            ))
+            .unwrap_or_else(|e| panic!("{glob}: {e:?}"))
+        };
+        let refused = |glob: &str| {
+            validate(&flow(glob))
+                .errors
+                .into_iter()
+                .find(|e| e.code == "working_directory_output_files_invalid")
+        };
+        let finding = refused("**/*.csv").expect("`**` is refused");
+        assert!(
+            finding.message.contains("roadmap package #20"),
+            "{finding:?}"
+        );
+        assert!(
+            refused("*.csv").is_none(),
+            "the control: `*.csv` is accepted"
         );
     }
 
