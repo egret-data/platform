@@ -17,7 +17,7 @@
 - **Process runner stays refused** (security, §3) — `runner: PROCESS` reuses the existing `CODE_RUNNER_REFUSED` / `PROCESS_RUNNER` wording. **No Windows runner** — `targetOS: WINDOWS` is a §3.2 kept-design refusal. No new `TaskCommands.targetOS` field / Windows seam (`LINUX`/`AUTO` are the current `\n` behavior).
 - Conventional Commits; English. **No `Closes #N`** in the PR body. Commit trailer `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`. Stage by explicit path; never `git add -A`.
 - Before any push: `cargo fmt --all --check` AND `cargo clippy --workspace --all-targets -- -D warnings` clean.
-- Scoped test runs include `--test worker --test routes --test execution_timestamps`; Task 3 adds the census goldens. Read the real `test result:` line, never a `| tail`'d exit code. No `timeout` (not on macOS). Postgres for DB-gated tests: `DATABASE_URL=postgres://egret:egret@localhost:55434/egret`.
+- Scoped test runs include `--test worker --test routes --test execution_timestamps --test scripts_gate --test publish`; Task 3 adds the census goldens. **`scripts_gate` + `publish` are mandatory here** because this package edits `COMMON_REFUSED` (`scripts/mod.rs`) + the roadmap-package test + `keys::lift_of`: those two suites encode the OLD `runner`/`targetOS` refusal contract and go red when it is lifted, but are invisible to the diff-based SDD reviews (lesson from #17c PR #931). Read the real `test result:` line, never a `| tail`'d exit code. No `timeout` (not on macOS). Postgres for DB-gated tests: `DATABASE_URL=postgres://egret:egret@localhost:55434/egret`.
 - Docs: user-visible; the bilingual `egret-data/docs` update is owed as the combined #17 follow-up docs PR (out of scope here; tracked).
 
 ---
@@ -41,6 +41,7 @@
 - [ ] **taskRunner vs runner precedence.** Confirm `out.task_runner` is `Option<RunnerSpec>` (:370) set by the `taskRunner` arm; confirm resolving `runner` AFTER the loop (reading `out.task_runner.is_none()`) is order-independent vs where `runner`/`taskRunner` appear in the map.
 - [ ] **lift_of + coherence.** `keys::lift_of:152` `"runner" | "targetOS" => Some(Package(17))`; tests `lift_of_script_and_plugin_rows` (keys.rs:1329-1330) and `a_refused_script_property_names_the_package_that_lifts_it` (scripts/mod.rs:1024-1061, the `runner`→#17 case). Grep for any test asserting "every refused property has a lift_of row" / "every lift_of row is refused" coherence, so the list move + lift_of change stay consistent. Confirm `Lift` enum (keys.rs:59-93) has `KeptDesign(&str)` → "`{why} (roadmap §3.2)`" for the targetOS:WINDOWS wording reference.
 - [ ] **Census mechanism + baseline.** How `measure.rs` classifies a property (reads `refused_properties()`/`implemented_properties()`), and the exact command to regenerate `property-treatment.json` (the bless/update path — grep `property-treatment` in measure.rs / schema README). Record the current `runner`/`targetOS` rows (refused ×4 types) and the README Result line + per-row counts to recount (expect +8 honoured / −8 refused cells across the 4 script rows).
+- [ ] **Grep-all-tests sweep (the #17c-lesson reliable defence).** Before lifting, `grep -rn` the lifted keys and old refusal across **all** of `crates/egret-workflow/tests/` AND `src/`: `runner`, `targetOS`, `roadmap package #17`, `CODE_NOT_IMPLEMENTED`-on-runner/targetOS. Record every hit's test binary so Tasks 1–3 run it — the diff-based SDD reviews cannot see a pre-existing test that the lift invalidates. Expect `scripts_gate` + `publish` hits (now in the scoped bar); report any beyond those.
 - [ ] **Migration verdict** (expect free) and BASE (`git rev-parse HEAD` after rebase onto fresh main post-#931).
 
 ---
@@ -137,7 +138,7 @@ if let Some(lr) = legacy_runner {
 - [ ] **Step 5: Scoped + clippy + commit.**
 
 ```bash
-DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps
+DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps --test scripts_gate --test publish
 cargo fmt --all --check
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs
@@ -207,7 +208,7 @@ fn target_os_unknown_value_is_refused() {
 - [ ] **Step 5: Scoped + clippy + commit.**
 
 ```bash
-DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps
+DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps --test scripts_gate --test publish
 cargo fmt --all --check
 cargo clippy -p egret-workflow --all-targets -- -D warnings
 git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs
@@ -241,7 +242,7 @@ Expected: PASS (the regenerated JSON matches `measure.rs`'s computed treatment).
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps
+DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps --test scripts_gate --test publish
 ```
 
 - [ ] **Step 6: Commit.**
