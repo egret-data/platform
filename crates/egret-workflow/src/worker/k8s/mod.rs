@@ -17,6 +17,7 @@
 //! | log: `PodLogService` follows `usingTimestamps()`, `LoggingOutputStream` splits off the timestamp and calls `logConsumer.accept(line, false)` — every line as stdout | **egret separates stderr** (fix round 1): a shell script's fd 2 goes to a file `files-out` streams, so stderr stays ERROR as W11 measured; only a non-shell `interpreter` keeps the merged stream (INFO), with a WARN line saying so — see [`pod_spec::stderr_is_separable`] |
 //! | `LoggingOutputStream` also drops a line whose `hashCode` it has seen before | **not ported**: it drops a legitimately repeated line (`echo retry` twice). egret skips only the exact `(kubelet timestamp, line)` pairs it has already read, and only across a reconnect (`runner::Seen`) |
 //! | pods identified by labels | pods also get a deterministic NAME, [`pod_spec::pod_name`], keyed by **(run, attempt)** — the re-attach key |
+//! | `WorkingDirectory` children (no Kestra counterpart: the EE runner is not in the OSS tree) | the block's snapshot is restored by `tar -x` into `files-in` before `ready` ([`runner`]'s `restore_snapshot`, through `snapshot::admit`) and carried out by `tar -c .` of the working dir from `files-out` before `ended`, as `DockerRunner`'s `docker cp` pair |
 
 pub mod pod_spec;
 pub mod runner;

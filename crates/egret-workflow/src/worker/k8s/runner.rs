@@ -382,7 +382,7 @@ impl KubernetesRunner {
         reattached: bool,
     ) -> Result<CommandsResult> {
         // ---- start: upload the inputs, wait for main ---------------------
-        let mut uploaded = !cmds.has_inputs();
+        let mut uploaded = !pod_spec::needs_files_in(task, cmds);
         let mut pulling_since: Option<tokio::time::Instant> = None;
         loop {
             let p = self.get(name).await?;
@@ -414,7 +414,7 @@ impl KubernetesRunner {
             if !uploaded {
                 match phase(status_of(&p, FILES_IN)) {
                     Phase::Running => {
-                        self.upload(name, cmds).await?;
+                        self.upload(name, task, cmds).await?;
                         uploaded = true;
                     }
                     // A previous holder uploaded and `files-in` has exited.
@@ -531,6 +531,17 @@ impl KubernetesRunner {
         }
         if let Some(e) = ended {
             return Err(e);
+        }
+
+        // ---- the snapshot the next child starts from (spec §3.1) -----------
+        //
+        // Taken whatever the exit code: a child that failed still leaves the
+        // work it did, and the block's finish claim reads it. Before the
+        // outputs, as the Docker runner's.
+        if let Some(wd) = &task.working_dir {
+            if let Some(problem) = self.carry_out_snapshot(name, wd).await? {
+                result.failure = Some(problem);
+            }
         }
 
         // ---- outputs --------------------------------------------------------
@@ -710,12 +721,13 @@ impl KubernetesRunner {
         reattach_window(&self.logs, task).await
     }
 
-    /// Upload the input files into `files-in`, verify them, then `ready`.
-    async fn upload(&self, name: &str, cmds: &TaskCommands) -> Result<()> {
+    /// Restore the block's snapshot (a `WorkingDirectory` child), stage the
+    /// input files into `files-in`, verify them, then `ready`.
+    async fn upload(&self, name: &str, task: &TaskInput, cmds: &TaskCommands) -> Result<()> {
         let mut tries = 0;
         loop {
             tries += 1;
-            match self.upload_once(name, cmds).await {
+            match self.upload_once(name, task, cmds).await {
                 Err(Error::Internal(e)) if tries < UPLOAD_ATTEMPTS => {
                     tracing::warn!(pod = %name, "uploading the input files failed, retrying: {e}");
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -725,7 +737,29 @@ impl KubernetesRunner {
         }
     }
 
-    async fn upload_once(&self, name: &str, cmds: &TaskCommands) -> Result<()> {
+    async fn upload_once(&self, name: &str, task: &TaskInput, cmds: &TaskCommands) -> Result<()> {
+        // The block's snapshot first, then this child's own inputs, which may
+        // overwrite a file of it: the Docker order (`commands.rs`).
+        if let Some(wd) = &task.working_dir {
+            self.restore_snapshot(name, wd).await?;
+        }
+        if cmds.has_inputs() {
+            self.extract_and_verify_inputs(name, cmds).await?;
+        }
+        let marker = format!("{MARKERS_DIR}/{READY_MARKER}");
+        let out = self
+            .exec(name, FILES_IN, vec!["touch".into(), marker], None, 4096)
+            .await?;
+        if !out.success {
+            return Err(internal("uploading the ready marker", out.stderr.trim()));
+        }
+        Ok(())
+    }
+
+    /// Stage the input files into `files-in` and verify their sizes (Kestra's
+    /// `verifyFileUpload`): the `tar -x` and `wc -c` steps, unchanged from when
+    /// they were [`upload_once`](Self::upload_once)'s whole body.
+    async fn extract_and_verify_inputs(&self, name: &str, cmds: &TaskCommands) -> Result<()> {
         let sources = cmds.tar_sources()?;
         let out = self
             .exec_within(
@@ -780,14 +814,6 @@ impl KubernetesRunner {
                     out.stderr.trim()
                 ),
             ));
-        }
-
-        let marker = format!("{MARKERS_DIR}/{READY_MARKER}");
-        let out = self
-            .exec(name, FILES_IN, vec!["touch".into(), marker], None, 4096)
-            .await?;
-        if !out.success {
-            return Err(internal("uploading the ready marker", out.stderr.trim()));
         }
         Ok(())
     }
@@ -969,6 +995,219 @@ impl KubernetesRunner {
             }
         }
         Ok(())
+    }
+
+    /// Internal storage for the snapshots; the Docker runner's `snapshot_store`
+    /// (`commands.rs`), same message.
+    fn snapshot_store(&self) -> Result<std::sync::Arc<crate::storage::FileStore>> {
+        self.files.clone().ok_or_else(|| {
+            Error::Internal(anyhow::anyhow!(
+                "a WorkingDirectory needs internal storage for its snapshots, and none is installed"
+            ))
+        })
+    }
+
+    /// Restore the snapshot a `WorkingDirectory` child starts from into the
+    /// working-dir emptyDir (spec §3.1): the stored archive is read from the
+    /// store, admitted by [`snapshot::admit`](crate::worker::snapshot::admit)
+    /// on the way (a link or a name that climbs is refused before the pod sees
+    /// it), and written to the stdin of a `tar -x` exec in `files-in` -- the
+    /// same command, drain and verdict as the input files' ([`extract_command`],
+    /// [`extract_verdict`]). Runs BEFORE the child's own inputs, which may
+    /// overwrite a file of it, and before `ready`.
+    ///
+    /// A snapshot the store does not hold is the store's failure (`Err`), not an
+    /// empty directory: the caller has already checked the block's pointer.
+    ///
+    /// The exec/status plumbing deliberately copies [`exec_inner`](Self::exec_inner)
+    /// rather than extending its `write_tar`-only (`BTreeMap<_, TarSource>`)
+    /// stdin parameter: there is no raw-stream stdin on that path.
+    async fn restore_snapshot(
+        &self,
+        name: &str,
+        wd: &crate::worker::WorkingDirCarry,
+    ) -> Result<()> {
+        use crate::worker::snapshot::SnapshotError;
+        let files = self.snapshot_store()?;
+        let mut stored = files.store.get_stream(&wd.start_from).await.map_err(|e| {
+            Error::Internal(anyhow::anyhow!(
+                "the working-directory snapshot {} could not be read: {e}",
+                wd.start_from
+            ))
+        })?;
+        let ap = AttachParams::default()
+            .container(FILES_IN)
+            .stdin(true)
+            .stdout(true)
+            .stderr(true)
+            .max_stdin_buf_size(64 * 1024)
+            .max_stdout_buf_size(64 * 1024)
+            .max_stderr_buf_size(64 * 1024);
+        let mut proc = match self.pods().exec(name, extract_command(), &ap).await {
+            Ok(p) => p,
+            Err(kube::Error::Api(ae)) if ae.code == 404 => return Err(deleted(name)),
+            Err(e) if is_forbidden(&e) => return Err(self.exec_forbidden(FILES_IN, e)),
+            Err(e) => return Err(internal(&format!("exec in {FILES_IN}"), e)),
+        };
+        let status = proc
+            .take_status()
+            .ok_or_else(|| internal("exec", "no status channel"))?;
+        let stdout = proc.stdout();
+        let writer = proc.stdin();
+        let stderr = proc.stderr();
+        let errs = tokio::spawn(async move { read_capped(stderr, 16 * 1024, true).await });
+        let progress = Progress::new();
+        let proc_ref = &proc;
+        let run = async {
+            // The snapshot streams from the store, admitted on the way, into the
+            // exec's stdin; a failure part-way aborts the exec, or `tar -x`
+            // would wait for the rest of an archive that is never coming.
+            let write = async {
+                let Some(w) = writer else {
+                    return Ok(());
+                };
+                let mut w = ProgressWriter {
+                    inner: w,
+                    progress: Some(progress.clone()),
+                };
+                let admitted = crate::worker::snapshot::admit(&mut stored, &mut w, wd.cap).await;
+                let wrote = match admitted {
+                    Ok(_) => w.shutdown().await.map_err(TarError::Write),
+                    // Our side stopped at the store: `tar -x` would wait for the
+                    // rest of an archive that is never coming -- a WRITE failure,
+                    // judged below from the exec's status (as `judge_write`).
+                    Err(SnapshotError::Io(e)) => Err(TarError::Write(e)),
+                    // An over-cap / refused / corrupt snapshot is egret's: abort
+                    // the exec and fail with `Internal`, as Docker's copy-in.
+                    Err(e) => {
+                        proc_ref.abort();
+                        return Err(Error::Internal(anyhow::anyhow!(
+                            "the working-directory snapshot {} could not be restored: {e}",
+                            wd.start_from
+                        )));
+                    }
+                };
+                progress.touch();
+                match wrote {
+                    Ok(()) => Ok(()),
+                    Err(TarError::Write(e)) => {
+                        Err(internal("writing the snapshot to the exec's stdin", e))
+                    }
+                    Err(other) => Err(staging_error(other)),
+                }
+            };
+            let read = async {
+                let (out, overflowed) = read_capped(stdout, 64 * 1024, false).await;
+                if overflowed {
+                    proc_ref.abort();
+                }
+                (out, overflowed)
+            };
+            tokio::join!(write, read)
+        };
+        let Some((wrote, (_out, overflowed))) = until_idle(run, &progress, UPLOAD_IDLE).await
+        else {
+            proc.abort();
+            return Err(internal(
+                &format!("exec in {FILES_IN}"),
+                format!("no byte moved for {UPLOAD_IDLE:?} (the snapshot restore stalled)"),
+            ));
+        };
+        let stderr = errs.await.map(|(b, _)| b).unwrap_or_default();
+        let status = if overflowed { None } else { status.await };
+        let _ = proc.join().await;
+        // The admission failure (egret's) outranks tar's own status.
+        if let Err(e) = wrote {
+            // A write that failed because `tar -x` EXITED non-zero is the pod's
+            // failure, judged below from the status, exactly as `judge_write`
+            // does for the input files.
+            if status.as_ref().and_then(|s| s.reason.as_deref()) != Some(EXITED) {
+                return Err(e);
+            }
+        }
+        extract_verdict(&ExecOut {
+            stdout: Vec::new(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            success: status.as_ref().and_then(|s| s.status.as_deref()) == Some("Success"),
+            reason: status.as_ref().and_then(|s| s.reason.clone()),
+        })
+    }
+
+    /// Copy the working-dir emptyDir out as the snapshot a child leaves behind
+    /// (spec §3.1): `tar -c` in `files-out` (which mounts the same volume), the
+    /// stream admitted by [`snapshot::admit`](crate::worker::snapshot::admit)
+    /// and written straight into the store under `wd.carry_to` -- no copy on the
+    /// worker's disk, no whole archive in memory. Runs after `main` ended
+    /// whatever its exit code (a failed child still leaves the work it did) and
+    /// before the outputs are collected.
+    ///
+    /// `Ok(Some(problem))` is the AUTHOR's: an archive over the cap, or a
+    /// symbolic link in the directory. The object is removed and the child
+    /// fails with the problem; the block's pointer does not move. `Err` is
+    /// egret's: the store did not answer, or the stream broke off.
+    async fn carry_out_snapshot(
+        &self,
+        name: &str,
+        wd: &crate::worker::WorkingDirCarry,
+    ) -> Result<Option<String>> {
+        use crate::worker::snapshot::{admit, SnapshotError};
+        let files = self.snapshot_store()?;
+        let mut out = self.exec_out(name, snapshot_tar_create()).await?;
+        let (mut writer, mut reader) = tokio::io::duplex(256 * 1024);
+        let store = files.store.clone();
+        let uri = wd.carry_to.clone();
+        let upload = async move { store.put_stream(&uri, &mut reader, None).await };
+        let admission = async {
+            let res = admit(&mut out.stdout, &mut writer, wd.cap).await;
+            // Closing the write half is what ends the upload; an admission that
+            // failed part-way leaves a short object, removed below.
+            drop(writer);
+            res
+        };
+        let both = async { tokio::join!(admission, upload) };
+        let Some((admitted, stored)) = until_idle(both, &out.progress, EXEC_TIMEOUT).await else {
+            out.abort().await;
+            let _ = files.store.delete(&wd.carry_to).await;
+            return Err(stalled("."));
+        };
+        match admitted {
+            Ok(_) => {
+                if let Err(e) = stored {
+                    out.abort().await;
+                    let _ = files.store.delete(&wd.carry_to).await;
+                    return Err(Error::Internal(anyhow::anyhow!(
+                        "the working-directory snapshot {} could not be stored: {e}",
+                        wd.carry_to
+                    )));
+                }
+                let exit = out.finish().await;
+                if exit.success() {
+                    return Ok(None);
+                }
+                let _ = files.store.delete(&wd.carry_to).await;
+                if exit.exited_non_zero() {
+                    // `tar -c` died part-way (a file that vanished or shrank):
+                    // the pod's failure, the task's, as `download` judges it.
+                    return Ok(Some(tar_died(".", "", &exit.stderr)));
+                }
+                Err(exit.lost("."))
+            }
+            Err(e @ (SnapshotError::TooLarge { .. } | SnapshotError::Refused(_))) => {
+                out.abort().await;
+                let _ = files.store.delete(&wd.carry_to).await;
+                Ok(Some(e.to_string()))
+            }
+            Err(e) => {
+                let exit = out.finish().await;
+                let _ = files.store.delete(&wd.carry_to).await;
+                if exit.exited_non_zero() {
+                    return Ok(Some(tar_died(".", &e.to_string(), &exit.stderr)));
+                }
+                Err(Error::Internal(anyhow::anyhow!(
+                    "the working directory of {name} could not be carried out: {e}"
+                )))
+            }
+        }
     }
 
     /// `cmd` in `files-out`, its stdout handed back as a stream (W9a Task 6)
@@ -1851,6 +2090,14 @@ fn tar_create(rel: &str) -> Vec<String> {
     ]
 }
 
+/// `tar -c` of the WHOLE working directory, to stdout: the `WorkingDirectory`
+/// copy-out (spec §3.1). The `.` member's own root entry is dropped by
+/// [`snapshot::admit`](crate::worker::snapshot::admit), which also strips
+/// leading `./`, so what is stored is exactly what was admitted.
+fn snapshot_tar_create() -> Vec<String> {
+    tar_create(".")
+}
+
 fn stalled(what: &str) -> Error {
     internal(
         &format!("reading {what:?} out of {FILES_OUT}"),
@@ -2188,6 +2435,22 @@ mod tests {
         assert!(del(sup_old, true), "superseded, kept, 8 days: deleted");
         assert!(!del(unknown, false), "unknown here: never ours");
         assert!(!del(unknown, true), "unknown here: never ours");
+    }
+
+    #[test]
+    fn the_snapshot_copy_out_archives_the_whole_working_dir_to_stdout() {
+        assert_eq!(
+            snapshot_tar_create(),
+            vec!["tar", "-c", "-f", "-", "-C", WORKING_DIR, "--", "."],
+            "`admit` drops the archive's own `./` root entry, so `.` is the member"
+        );
+    }
+
+    #[test]
+    fn the_snapshot_copy_in_extracts_into_the_working_dir_root() {
+        let cmd = extract_command();
+        assert_eq!(cmd.last().map(String::as_str), Some(WORKING_DIR));
+        assert!(cmd[2].contains("tar -x -f - -C \"$1\""), "{cmd:?}");
     }
 
     #[test]
