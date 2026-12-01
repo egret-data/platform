@@ -110,10 +110,15 @@
 //!   [`TaskCommands::stored_inputs`], staged by the script handler from
 //!   namespace files -- `storage::nsfiles::stage` -- and streamed from the
 //!   store like any other stored input.)*
-//! * **No registry credentials, no `shmSize`, `deviceRequests`, `privileged`,
-//!   `networkMode`, volumes.** W5a Task 5 implements `pullPolicy`, `cpu.cpus`,
-//!   `memory.memory` and `delete` (see [`create_args_with`]); every other Kestra
-//!   `Docker` property is refused at save by `scripts::parse`, never ignored.
+//! * **Only the resource knobs, never the daemon's reach.** `pullPolicy`,
+//!   `cpu.cpus`, `memory.{memory,memorySwap,memoryReservation,memorySwappiness,
+//!   oomKillDisable}`, `shmSize`, `killGracePeriod` and `delete` are implemented
+//!   (see [`create_args_with`]), under the operator's
+//!   `workflow.docker.max_resources`; every other Kestra `Docker` property is
+//!   refused at save by `scripts::parse`, never ignored, each with its reason in
+//!   the roadmap §3. The honoured knobs take effect where the host's cgroup
+//!   supports them (on cgroup v2 the daemon silently discards
+//!   `memorySwappiness`/`oomKillDisable`; egret still emits the flags).
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -1273,6 +1278,9 @@ pub struct DockerRunner {
     /// [`TASKRUN_LABEL`]'s. `None` in production: the sweep sees every egret
     /// task container on the daemon. See [`DockerRunner::with_sweep_label`].
     sweep_label: Option<String>,
+    /// The operator's ceilings (`workflow.docker.max_resources`, package #17a),
+    /// applied to every spec before `docker create`; `Default` bounds nothing.
+    caps: crate::scripts::docker_resources::DockerCaps,
 }
 
 impl Default for DockerRunner {
@@ -1293,6 +1301,7 @@ impl DockerRunner {
             files: None,
             kept_retention: None,
             sweep_label: None,
+            caps: Default::default(),
         }
     }
 
@@ -1305,6 +1314,25 @@ impl DockerRunner {
     pub fn with_sweep_label(mut self, label: impl Into<String>) -> Self {
         self.sweep_label = Some(label.into());
         self
+    }
+
+    /// The same runner, clamping every task's resource values to `caps`
+    /// (`workflow.docker.max_resources`, package #17a). The default bounds nothing.
+    pub fn with_caps(mut self, caps: crate::scripts::docker_resources::DockerCaps) -> Self {
+        self.caps = caps;
+        self
+    }
+
+    /// `docker create`'s argv for `spec` **after** the operator's ceilings.
+    pub(crate) fn create_argv(
+        &self,
+        task: &TaskInput,
+        commands: &TaskCommands,
+        spec: &RunnerSpec,
+        name: &str,
+        env_file: Option<&std::path::Path>,
+    ) -> Vec<String> {
+        create_args_with(task, commands, &self.caps.clamp(spec), name, env_file)
     }
 
     /// The same runner, whose orphan sweep removes a kept (`delete: false`)
@@ -1654,7 +1682,8 @@ impl TaskRunner for DockerRunner {
     /// Remove the attempt's container: `docker rm --force`, which is
     /// `killContainerCmd` + delete, Kestra's two shipped defaults
     /// (`$default$killGracePeriod` = `Duration.ZERO`, `$default$delete` =
-    /// `true`) in one call. A grace period is deliberately not offered.
+    /// `true`) in one call. The grace is the task's `taskRunner.killGracePeriod`
+    /// (package #17a), `0` when unset, which is W5a's path exactly.
     ///
     /// **Addressed by (run, attempt), as the Kubernetes runner's pod** -- see
     /// [`container_name`] for why that no longer lets a reaped worker kill its
@@ -1815,7 +1844,7 @@ impl DockerRunner {
         // K=V` (which the host's `ps` would show). The guard unlinks the file
         // on every path out of `docker create`, `?` included.
         let env_file = SecretEnvFile::write(name, &commands.secret_env)?;
-        let borrowed_args = create_args_with(
+        let borrowed_args = self.create_argv(
             task,
             commands,
             spec,
@@ -2995,6 +3024,10 @@ fn parse_docker_ps(stdout: &str) -> Vec<ListedContainer> {
 ///   default, written out), `ALWAYS` is `always`, `NEVER` is `never`.
 /// * `cpu.cpus` → `--cpus`, `memory.memory` → `--memory`, as written; a value
 ///   the daemon cannot parse fails `create`, i.e. the task, with its words.
+/// * `memory.{memorySwap,memoryReservation,memorySwappiness,oomKillDisable}` →
+///   `--memory-swap` / `--memory-reservation` / `--memory-swappiness` /
+///   `--oom-kill-disable`, and `shmSize` → `--shm-size`, all as written (the
+///   operator ceilings are applied first, by [`DockerRunner::create_argv`]).
 /// * `delete: false` → the [`DELETE_LABEL`] label, which the orphan sweep reads.
 ///
 /// **No disk bound** (final review I5, a known limit): Docker has no portable
@@ -3043,6 +3076,25 @@ pub(crate) fn create_args_with(
     if let Some(memory) = &spec.memory {
         create.push("--memory".into());
         create.push(memory.clone());
+    }
+    if let Some(swap) = &spec.memory_swap {
+        create.push("--memory-swap".into());
+        create.push(swap.clone());
+    }
+    if let Some(reservation) = &spec.memory_reservation {
+        create.push("--memory-reservation".into());
+        create.push(reservation.clone());
+    }
+    if let Some(swappiness) = spec.memory_swappiness {
+        create.push("--memory-swappiness".into());
+        create.push(swappiness.to_string());
+    }
+    if spec.oom_kill_disable {
+        create.push("--oom-kill-disable".into());
+    }
+    if let Some(shm) = &spec.shm_size {
+        create.push("--shm-size".into());
+        create.push(shm.clone());
     }
     for (k, v) in labels(task) {
         create.push("--label".into());
@@ -3729,6 +3781,117 @@ mod tests {
                 "`delete: false` must be visible to the orphan sweep: {a:?}"
             );
         }
+    }
+
+    /// **The six resource knobs reach `docker create`** (package #17a), each as
+    /// its own flag, and a default spec carries none of them.
+    #[test]
+    fn create_args_carry_the_resource_knobs() {
+        let task = leased(1_700_000_000);
+        let cmds = TaskCommands {
+            container_image: "alpine:3.20".into(),
+            commands: vec!["echo hi".into()],
+            ..TaskCommands::default()
+        };
+        let pair = |args: &[String], flag: &str| -> Option<String> {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|i| args[i + 1].clone())
+        };
+
+        let d = create_args(
+            &task,
+            &cmds,
+            &RunnerSpec::defaults(crate::scripts::RunnerKind::Docker),
+            "n",
+        );
+        for flag in [
+            "--memory-swap",
+            "--memory-reservation",
+            "--memory-swappiness",
+            "--oom-kill-disable",
+            "--shm-size",
+        ] {
+            assert!(
+                !d.iter().any(|a| a == flag),
+                "{flag} is absent by default: {d:?}"
+            );
+        }
+
+        let spec = RunnerSpec {
+            memory: Some("512m".into()),
+            memory_swap: Some("1g".into()),
+            memory_reservation: Some("256m".into()),
+            memory_swappiness: Some(0),
+            oom_kill_disable: true,
+            shm_size: Some("128m".into()),
+            ..RunnerSpec::defaults(crate::scripts::RunnerKind::Docker)
+        };
+        let a = create_args(&task, &cmds, &spec, "n");
+        assert_eq!(pair(&a, "--memory").as_deref(), Some("512m"));
+        assert_eq!(pair(&a, "--memory-swap").as_deref(), Some("1g"));
+        assert_eq!(pair(&a, "--memory-reservation").as_deref(), Some("256m"));
+        assert_eq!(pair(&a, "--memory-swappiness").as_deref(), Some("0"));
+        assert_eq!(pair(&a, "--shm-size").as_deref(), Some("128m"));
+        assert!(a.iter().any(|x| x == "--oom-kill-disable"), "{a:?}");
+        // Still a flag-shaped image can never be a flag: the flags end at `--`.
+        let at = a
+            .iter()
+            .position(|x| x == "alpine:3.20")
+            .expect("the image");
+        assert_eq!(a[at - 1], "--", "{a:?}");
+        assert!(
+            a[..at - 1].iter().position(|x| x == "--").is_none(),
+            "{a:?}"
+        );
+    }
+
+    /// **The operator's ceilings apply to what `docker create` is given**: the
+    /// runner clamps the author's spec (package #17a). A runner with no caps
+    /// passes the author's values through.
+    #[test]
+    fn the_runner_clamps_the_authors_values_to_its_ceilings() {
+        let task = leased(1_700_000_000);
+        let cmds = TaskCommands {
+            container_image: "alpine:3.20".into(),
+            commands: vec!["echo hi".into()],
+            ..TaskCommands::default()
+        };
+        let pair = |args: &[String], flag: &str| -> Option<String> {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|i| args[i + 1].clone())
+        };
+        let author = RunnerSpec {
+            cpu: Some("8".into()),
+            memory: Some("16g".into()),
+            memory_swap: Some("-1".into()),
+            memory_reservation: Some("4g".into()),
+            shm_size: Some("1g".into()),
+            ..RunnerSpec::defaults(crate::scripts::RunnerKind::Docker)
+        };
+        let cfg = egret_config::DockerMaxResources {
+            cpus: Some("2".into()),
+            memory: Some("2g".into()),
+            memory_swap: Some("3g".into()),
+            memory_reservation: Some("1g".into()),
+            shm_size: Some("256m".into()),
+        };
+        let capped = DockerRunner::new().with_caps(
+            crate::scripts::docker_resources::DockerCaps::from_config(&cfg).expect("caps"),
+        );
+
+        let a = capped.create_argv(&task, &cmds, &author, "n", None);
+        assert_eq!(pair(&a, "--cpus").as_deref(), Some("2"));
+        assert_eq!(pair(&a, "--memory").as_deref(), Some("2g"));
+        assert_eq!(pair(&a, "--memory-swap").as_deref(), Some("3g"));
+        assert_eq!(pair(&a, "--memory-reservation").as_deref(), Some("1g"));
+        assert_eq!(pair(&a, "--shm-size").as_deref(), Some("256m"));
+
+        let open = DockerRunner::new().create_argv(&task, &cmds, &author, "n", None);
+        assert_eq!(pair(&open, "--cpus").as_deref(), Some("8"));
+        assert_eq!(pair(&open, "--memory").as_deref(), Some("16g"));
+        assert_eq!(pair(&open, "--memory-swap").as_deref(), Some("-1"));
     }
 
     /// **An image spelled like a flag stays the IMAGE** (final review I1): the

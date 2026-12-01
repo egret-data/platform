@@ -354,24 +354,42 @@ fn an_unknown_runner_type_is_refused() {
 fn the_docker_runner_matches_the_fixture() {
     let e = expected();
     let d = &e["task_runners"][scripts::DOCKER_RUNNER];
-    assert_eq!(
-        set(&d["implemented_in_w5a"]),
-        owned(scripts::DOCKER_IMPLEMENTED)
-    );
-    assert_eq!(set(&d["refused_in_w5a"]), owned(scripts::DOCKER_REFUSED));
+    // Package #17a moved these out of the fixture's `refused_in_w5a` (the
+    // fixture records what W5a refused; the moves are applied here, as
+    // `outputDirectory`/`namespaceFiles`/`runner` were).
+    let moved: BTreeSet<String> = owned(&["killGracePeriod", "shmSize"]);
+    let moved_memory: BTreeSet<String> = owned(&[
+        "memoryReservation",
+        "memorySwap",
+        "memorySwappiness",
+        "oomKillDisable",
+    ]);
+    let fixture_refused = set(&d["refused_in_w5a"]);
+    let still_refused: BTreeSet<String> = fixture_refused.difference(&moved).cloned().collect();
+    let implemented: BTreeSet<String> = set(&d["implemented_in_w5a"])
+        .union(&moved)
+        .cloned()
+        .collect();
+    assert_eq!(implemented, owned(scripts::DOCKER_IMPLEMENTED));
+    assert_eq!(still_refused, owned(scripts::DOCKER_REFUSED));
     let union: BTreeSet<String> = owned(scripts::DOCKER_IMPLEMENTED)
         .union(&owned(scripts::DOCKER_REFUSED))
         .cloned()
         .collect();
     assert_eq!(union, set(&d["accepted_properties"]));
+    let memory_implemented: BTreeSet<String> = set(&d["memory_properties"]["implemented_in_w5a"])
+        .union(&moved_memory)
+        .cloned()
+        .collect();
+    let memory_refused: BTreeSet<String> = set(&d["memory_properties"]["refused_in_w5a"])
+        .difference(&moved_memory)
+        .cloned()
+        .collect();
     assert_eq!(
-        set(&d["memory_properties"]["implemented_in_w5a"]),
+        memory_implemented,
         owned(scripts::DOCKER_MEMORY_IMPLEMENTED)
     );
-    assert_eq!(
-        set(&d["memory_properties"]["refused_in_w5a"]),
-        owned(scripts::DOCKER_MEMORY_REFUSED)
-    );
+    assert_eq!(memory_refused, owned(scripts::DOCKER_MEMORY_REFUSED));
     assert_eq!(
         set(&d["cpu_properties"]["implemented_in_w5a"]),
         owned(scripts::DOCKER_CPU_IMPLEMENTED)
@@ -405,7 +423,7 @@ fn the_docker_runner_matches_the_fixture() {
     assert_eq!(r.cpu.as_deref(), Some("1.5"));
     assert_eq!(r.memory.as_deref(), Some("512MB"));
 
-    for prop in set(&d["refused_in_w5a"]) {
+    for prop in &still_refused {
         let errs = refusals(
             scripts::SHELL_COMMANDS,
             &runner(
@@ -420,8 +438,15 @@ fn the_docker_runner_matches_the_fixture() {
             "{prop}"
         );
         assert_eq!(errs[0].path, format!("taskRunner.{prop}"));
+        assert!(
+            errs[0].message.contains("(roadmap \u{a7}3.1)")
+                || errs[0].message.contains("(roadmap \u{a7}3.2)")
+                || errs[0].message.contains("(roadmap package #17)"),
+            "{prop} names where its refusal is recorded: {}",
+            errs[0].message
+        );
     }
-    for sub in set(&d["memory_properties"]["refused_in_w5a"]) {
+    for sub in &memory_refused {
         let errs = refusals(
             scripts::SHELL_COMMANDS,
             &runner(

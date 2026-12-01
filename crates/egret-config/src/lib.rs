@@ -1287,6 +1287,13 @@ pub struct WorkflowConfig {
     #[serde(default)]
     pub kubernetes: WorkflowKubernetesConfig,
 
+    /// `[workflow.docker]` -- the Docker runner's operator bounds, read only
+    /// when [`WorkflowConfig::container_runner`] is `docker` (a dev/test
+    /// runner; the chart refuses it in production). None of it is
+    /// author-settable. `EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__MEMORY=2g`.
+    #[serde(default)]
+    pub docker: WorkflowDockerConfig,
+
     /// `[workflow.plugin_host]` -- the image and JVM that run Kestra plugin
     /// tasks (`type: kestra.<FQCN>`, W5b spec §7). None of it is
     /// author-settable. `EGRET_WORKFLOW__PLUGIN_HOST__IMAGE=egret-plugin-host:dev`.
@@ -1724,6 +1731,45 @@ impl Default for WorkflowKubernetesConfig {
     }
 }
 
+/// `[workflow.docker]`: egret's side of every Docker task container
+/// (package #17a). Mirrors [`WorkflowKubernetesConfig`]'s `max_resources`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowDockerConfig {
+    /// The most a task container may ask for. See [`DockerMaxResources`].
+    #[serde(default)]
+    pub max_resources: DockerMaxResources,
+}
+
+/// The ceilings for the Docker runner's resource knobs. An author's value
+/// above its ceiling is **lowered to it** (never refused), exactly as a
+/// Kubernetes request or limit is capped. An unset ceiling leaves that knob
+/// unbounded, so a deployment that sets none behaves as it always did.
+///
+/// Values use Docker's spelling: sizes are `512m`, `2g`, `1gb` (`b`, `k`, `m`,
+/// `g`, `t`, with an optional `b` or `ib`; a bare number is bytes), `cpus` is a
+/// decimal such as `1.5`. A malformed ceiling refuses to start the Docker runner.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DockerMaxResources {
+    /// Ceiling for `cpu.cpus`.
+    #[serde(default)]
+    pub cpus: Option<String>,
+    /// Ceiling for `memory.memory`.
+    #[serde(default)]
+    pub memory: Option<String>,
+    /// Ceiling for `memory.memorySwap` (memory + swap; an author's `-1`,
+    /// unlimited swap, is lowered to it). Must not be below `memory`.
+    #[serde(default)]
+    pub memory_swap: Option<String>,
+    /// Ceiling for `memory.memoryReservation`.
+    #[serde(default)]
+    pub memory_reservation: Option<String>,
+    /// Ceiling for `shmSize`.
+    #[serde(default)]
+    pub shm_size: Option<String>,
+}
+
 /// Kubernetes requests and limits, as quantities written the Kubernetes way
 /// (`500m`, `1`, `256Mi`). `None` leaves that side unset.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -2118,6 +2164,7 @@ fn default_workflow() -> WorkflowConfig {
         plugin_configurations: PluginConfigurations::default(),
         container_runner: ContainerRunner::None,
         kubernetes: WorkflowKubernetesConfig::default(),
+        docker: WorkflowDockerConfig::default(),
         plugin_host: PluginHostConfig::default(),
         http: WorkflowHttpConfig::default(),
         python_index_url: default_python_index_url(),
@@ -3645,6 +3692,52 @@ values = { allowed-images = [] }
                 default_workflow().kubernetes,
                 WorkflowKubernetesConfig::default()
             );
+            Ok(())
+        });
+    }
+
+    /// Package #17a: `[workflow.docker.max_resources]` exists, defaults to no
+    /// ceiling at all (the dev default is unchanged), and the serde fallback
+    /// for a `[workflow]` section that predates it agrees.
+    #[test]
+    fn docker_max_resources_defaults_to_unbounded() {
+        figment::Jail::expect_with(|_jail| {
+            let cfg: Config = Config::figment().extract()?;
+            assert_eq!(cfg.workflow.docker, WorkflowDockerConfig::default());
+            let m = &cfg.workflow.docker.max_resources;
+            assert_eq!(m.cpus, None);
+            assert_eq!(m.memory, None);
+            assert_eq!(m.memory_swap, None);
+            assert_eq!(m.memory_reservation, None);
+            assert_eq!(m.shm_size, None);
+            assert_eq!(default_workflow().docker, WorkflowDockerConfig::default());
+            Ok(())
+        });
+    }
+
+    /// Package #17a: every `max_resources` ceiling is reachable from the
+    /// environment, spelled snake_case like every other key here. `cpus` is a
+    /// bare decimal (no unit), which figment's `Env` provider coerces to a
+    /// number; like every other `Option<String>` quantity in this crate (the
+    /// Kubernetes `cpu`/`memory` fields next door), a bare-numeric value for it
+    /// goes through TOML, so this round-trip exercises the suffixed size keys
+    /// (and their snake_case) and leaves `cpus` to the defaults/TOML path.
+    #[test]
+    fn docker_max_resources_is_settable_from_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__MEMORY", "2g");
+            jail.set_env("EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__MEMORY_SWAP", "3g");
+            jail.set_env(
+                "EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__MEMORY_RESERVATION",
+                "1g",
+            );
+            jail.set_env("EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__SHM_SIZE", "256m");
+            let cfg: Config = Config::figment().extract()?;
+            let m = &cfg.workflow.docker.max_resources;
+            assert_eq!(m.memory.as_deref(), Some("2g"));
+            assert_eq!(m.memory_swap.as_deref(), Some("3g"));
+            assert_eq!(m.memory_reservation.as_deref(), Some("1g"));
+            assert_eq!(m.shm_size.as_deref(), Some("256m"));
             Ok(())
         });
     }

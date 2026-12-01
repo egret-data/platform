@@ -881,10 +881,11 @@ impl TaskHandler for Script {
             .and_then(|parsed| parsed.task_runner)
             .filter(|spec| spec.kind == self.rt.runner_kind)
             .unwrap_or_else(|| RunnerSpec::defaults(self.rt.runner_kind));
-        self.rt
-            .runner
-            .cancel(task, std::time::Duration::ZERO, &spec)
-            .await
+        // `killGracePeriod` is the author's: the container gets that long to
+        // stop (`docker stop --time`) before it is killed. Unset is Kestra's
+        // default `PT0S`. `release` (after the outcome committed) keeps grace 0.
+        let grace = spec.kill_grace_period.unwrap_or(std::time::Duration::ZERO);
+        self.rt.runner.cancel(task, grace, &spec).await
     }
 
     /// **After the outcome committed** (`claim::run_one`; final review I3):
@@ -2140,6 +2141,36 @@ pub(crate) mod tests {
             spy.cancel_graces.lock().unwrap().as_slice(),
             [std::time::Duration::ZERO],
             "a script task cancels with grace 0: W5a's cancel, unchanged (W5b)"
+        );
+    }
+
+    /// **`taskRunner.killGracePeriod` is the grace the runner is asked to stop
+    /// with** (package #17a): `docker stop --time <grace>` before the removal.
+    /// A task that sets none keeps W5a's grace 0 (the test above).
+    #[tokio::test]
+    async fn cancel_passes_the_kill_grace_period_to_the_runner() {
+        let spy = Spy::ok(CommandsResult::default());
+        let task = TaskInput {
+            run_id: uuid::Uuid::from_u128(9),
+            ..input(
+                scripts::ALIAS_CONTAINER,
+                serde_json::json!({
+                    "image": "alpine:3.20",
+                    "commands": ["echo one"],
+                    "taskRunner": {
+                        "type": scripts::DOCKER_RUNNER,
+                        "killGracePeriod": "PT7S"
+                    }
+                }),
+            )
+        };
+        open(spy.clone())
+            .cancel(&task)
+            .await
+            .expect("a container can be stopped");
+        assert_eq!(
+            spy.cancel_graces.lock().unwrap().as_slice(),
+            [std::time::Duration::from_secs(7)]
         );
     }
 
