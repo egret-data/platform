@@ -1142,6 +1142,8 @@ mod tests {
         )
         .expect_err("refused");
         assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+        assert_eq!(errs[0].path, "targetOS");
         assert!(errs[0].message.contains("§3.2"), "{}", errs[0].message);
         assert!(
             errs[0].message.to_lowercase().contains("windows"),
@@ -1152,11 +1154,14 @@ mod tests {
 
     #[test]
     fn target_os_unknown_value_is_refused() {
-        assert!(parse(
+        let errs = parse(
             SHELL_COMMANDS,
-            &json!({"commands": ["x"], "targetOS": "SOLARIS"})
+            &json!({"commands": ["x"], "targetOS": "SOLARIS"}),
         )
-        .is_err());
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "targetOS");
     }
 
     #[test]

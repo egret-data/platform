@@ -102,8 +102,9 @@
 //!   §6.2) -- `workflow.storage.max_file_bytes` and `max_task_bytes` bound
 //!   what a task stores. An `inputFiles` value that is a `kestra://` URI is
 //!   staged from the store ([`TaskCommands::stored_inputs`]).
-//! * **No `targetOS`.** It needs a seam this crate does not have (Windows
-//!   workers). [`TaskCommands::input_files`] carries the inline case -- a
+//! * **No `targetOS` seam.** `LINUX`/`AUTO` are the current `\n` join (a
+//!   save-time no-op, package #17e); `WINDOWS` is refused at save (§3.2, no
+//!   Windows worker). [`TaskCommands::input_files`] carries the inline case -- a
 //!   script written by the handler itself, or an author's literal contents.
 //!   *(2026-10-05, W9b Task 5: `namespaceFiles` arrive as
 //!   [`TaskCommands::stored_inputs`], staged by the script handler from
