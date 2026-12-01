@@ -52,7 +52,7 @@ In the 2026-10-18 count of 84, C2 accounted for 12 entries. The other 72, by cau
   - missing: `max`/`min`, ten Pebble filters, the `null`/`empty`/`map`/`json` tests;
   - `secret()` resolves only in `kestra.*` plugin tasks.
 - **Plugins:** `RunnableTask`s from 3 jars (9 JDBC classes) only.
-- **Runners:** `WorkingDirectory` runs on Docker only.
+- **Runners:** `WorkingDirectory` runs on both the Docker and Kubernetes runners (#17b).
 - **Python `uv` binary download (#17d):** `uvAutoInstallEnabled`, `uvInstallerVersion` and `uvInstallerSha256` stay refused. They make a task download and run a package-manager installer binary, which is a supply-chain decision egret does not take inside a task. `dependencies:` is honoured with pip only (`pip install --index-url <workflow.python_index_url> --target $WORKING_DIR/.pydeps`), so egress is one operator-controlled index; direct references, URLs and paths in a spec are refused because they would bypass it.
 
 ## 2. Order
@@ -187,7 +187,7 @@ Each package goes through the usual flow: spec (or a spec section) → plan → 
 6. **#6:** gains flow-level `outputs:` evaluation. `valids/after-execution` stays baselined because its `afterExecution:` renders `{{ execution.outputs.final }}` and egret never evaluates flow `outputs:` (`worker/render.rs:279-284`). *Closed 2026-10-29: #6 evaluates them and `after-execution` banked (Task B2).*
 7. **#7:** when it builds restart in place it must remove the `errors`, `finally` and `afterExecution` runs, as Kestra's `ExecutionService` does (`ExS:339-351`). Latent today: `run_of` takes a task's first run, so an execution-level restart would read a stale end-hook run. *Closed 2026-11-13: 7a removes those runs (emptied, with renewed task-run ids) on restart.*
 8. **#9:** owns `Pause` `finally:` (refused naming #9 until then).
-9. **#17:** a `WorkingDirectory` block whose prepare or finish claim fails ends `FAILED` without running its `errors`/`finally` (the V3 rule, pinned by a test in `tests/working_dir_claims.rs`); revisit with the Kubernetes runner.
+9. **#17:** a `WorkingDirectory` block whose prepare or finish claim fails ends `FAILED` without running its `errors`/`finally` (the V3 rule, pinned by a test in `tests/working_dir_claims.rs`); revisit with the Kubernetes runner. *Closed 2026-12-01 (#17b): a WorkingDirectory child runs on the Kubernetes runner too (the snapshot is copied in and out, `tests/working_dir_claims.rs::a_kubernetes_child_runs_on_the_snapshot_and_its_copy_out_is_checked`); the V3 finish-claim rule is runner-agnostic and stays proven by the Return-child test `a_blocks_failed_finish_claim_runs_neither_errors_nor_finally`.*
 10. **#5:** owns `valids/task-runif-taskswithstate` (Pebble `empty` test in `runIf`).
 
 ## 3. What stays different, and why
@@ -196,7 +196,7 @@ Each package goes through the usual flow: spec (or a spec section) → plan → 
 
 These stay because matching Kestra would open a cross-workspace hole, an SSRF, or an unbounded resource in a multi-tenant deployment. Kestra OSS is single-tenant.
 - **Workspace features and allowlists:** containers and plugins sit behind workspace features, off by default, plus a global image and type allowlist (§8 item 1).
-- **Runners:** the `Process` task runner is refused, and the chart refuses the Docker runner in production (§8 item 2). `WorkingDirectory` gets Kubernetes in #17 instead.
+- **Runners:** the `Process` task runner is refused, and the chart refuses the Docker runner in production (§8 item 2). `WorkingDirectory` runs on both (#17b). The Kubernetes runner's identity, placement and security PodSpec keys (`namespace`, `serviceAccountName`, `nodeSelector`, `tolerations`, `affinity`, `hostNetwork`, `hostPath`, `securityContext`, `privileged`, `priorityClassName`, `volumes`) are **operator config, not author-settable**: they are refused by name at parse (`scripts::KUBERNETES_REFUSED`), because an author-set ServiceAccount, host mount, privileged container or placement would break a multi-tenant cluster's isolation. The Kubernetes runner is Enterprise-only in Kestra, so this is egret's posture, not a measured divergence.
 - **`secret()` in KV values:** `secret()` inside a KV `Set`/`Put` value stays refused at publish, so a secret is never persisted in clear. The rest of §8 item 3 is lifted by #10.
 - **`http()` in expressions:** refused, because it renders on the control plane (§8 item 4). The http tasks in #4 run on workers behind an egress policy.
 - **http task egress (built in #4, user Q1, 2026-10-28).** Kestra's http tasks reach any address, follow redirects unvetted, and let the flow choose a proxy or trust every certificate. egret's run in the egret process, so they share its network position: every resolved address must be public unless the host is in `workflow.http.allow_hosts`, the vetted addresses are pinned, every redirect hop is vetted again, `Authorization`/`Proxy-Authorization`/`Cookie` are dropped across origins, no proxy is used, and `options.proxy`, trust-all, `DIGEST`, `encryptBody` and a `uri` with userinfo are refused (spec `2026-10-28-workflow-http-design.md` D1–D4).
@@ -437,7 +437,7 @@ Out of the count are: abstract classes and interfaces; the purge-behaviour subty
 | flow.Sleep | supported | registry.rs:235, handlers/sleep.rs |
 | flow.Subflow | partial: `revision`, `labels`, `inheritLabels`, `scheduleDate` and `restartBehavior` are not modelled; `namespace`, `flowId`, `inputs`, `wait` and `transmitFailed` are | plan.rs:1340, models/task.rs:481-510 vs kestra flow/Subflow.java:87-144 |
 | flow.Switch | partial: no `finally:` | plan.rs:1308, models/task.rs:326 |
-| flow.WorkingDirectory | partial: **Docker runner only, refused on Kubernetes**, and the chart refuses Docker in production | plan.rs:1276; docs/en/specs/2026-10-16-workflow-working-directory-design.md:3,112 |
+| flow.WorkingDirectory | implemented on Docker and Kubernetes (#17b); the chart refuses Docker in production | plan.rs:1276; docs/en/specs/2026-10-16-workflow-working-directory-design.md:3,112 |
 | http.Request | **missing**. A `core.http` registry row exists with no handler, so it is refused at publish and start as `task_type_not_served`. *2026-10-28: supported (#4), alias `fs.http.Request`; `core.http` removed* | registry.rs:161; crates/egret-bin/src/main.rs:1861-1864 |
 | http.Download | **missing**. *2026-10-28: supported (#4), alias `fs.http.Download`* | not in TASK_TYPES |
 | http.SseRequest | **missing**. *2026-10-28: supported (#4)* | not in TASK_TYPES |
