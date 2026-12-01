@@ -56,6 +56,7 @@ use serde_json::Value;
 
 use crate::models::{Flow, Task, TaskKind};
 
+pub mod docker_resources;
 pub mod gate;
 pub(crate) mod pydeps;
 
@@ -227,8 +228,17 @@ const PYTHON_REFUSED: &[&str] = &[
     "uvInstallerVersion",
 ];
 
-/// Docker runner: implemented properties (Task 1).
-pub const DOCKER_IMPLEMENTED: &[&str] = &["cpu", "delete", "memory", "pullPolicy", "type"];
+/// Docker runner: implemented properties (Task 1; package #17a added
+/// `killGracePeriod` and `shmSize`).
+pub const DOCKER_IMPLEMENTED: &[&str] = &[
+    "cpu",
+    "delete",
+    "killGracePeriod",
+    "memory",
+    "pullPolicy",
+    "shmSize",
+    "type",
+];
 /// Docker runner: accepted by the artifact, refused by W5a (Task 1). Includes
 /// the schema-hidden `image` Kestra still accepts.
 pub const DOCKER_REFUSED: &[&str] = &[
@@ -240,12 +250,10 @@ pub const DOCKER_REFUSED: &[&str] = &[
     "fileHandlingStrategy",
     "host",
     "image",
-    "killGracePeriod",
     "networkMode",
     "portBindings",
     "privileged",
     "resume",
-    "shmSize",
     "user",
     "version",
     "volumes",
@@ -253,15 +261,16 @@ pub const DOCKER_REFUSED: &[&str] = &[
 ];
 /// Docker `cpu`: a closed object with one property, implemented.
 pub const DOCKER_CPU_IMPLEMENTED: &[&str] = &["cpus"];
-/// Docker `memory`: `memory` implemented, the other five refused.
-pub const DOCKER_MEMORY_IMPLEMENTED: &[&str] = &["memory"];
-pub const DOCKER_MEMORY_REFUSED: &[&str] = &[
-    "kernelMemory",
+/// Docker `memory`: five of the six sub-properties are implemented
+/// (package #17a); `kernelMemory` is refused as unsupported.
+pub const DOCKER_MEMORY_IMPLEMENTED: &[&str] = &[
+    "memory",
     "memoryReservation",
     "memorySwap",
     "memorySwappiness",
     "oomKillDisable",
 ];
+pub const DOCKER_MEMORY_REFUSED: &[&str] = &["kernelMemory"];
 /// Kubernetes runner: the closed set W5a implements; anything else is refused.
 pub const KUBERNETES_IMPLEMENTED: &[&str] = &["delete", "pullPolicy", "resources", "type"];
 /// Kubernetes runner: the well-known identity, placement and security
@@ -348,6 +357,22 @@ pub struct RunnerSpec {
     pub cpu: Option<String>,
     /// Docker only: `memory.memory`, as written.
     pub memory: Option<String>,
+    /// Docker only: `memory.memorySwap`, as written (`-1` is unlimited swap).
+    pub memory_swap: Option<String>,
+    /// Docker only: `memory.memoryReservation`, as written.
+    pub memory_reservation: Option<String>,
+    /// Docker only: `memory.memorySwappiness`, 0–100.
+    pub memory_swappiness: Option<u8>,
+    /// Docker only: `memory.oomKillDisable`. Only ever `true` together with
+    /// `memory` (the parser refuses it otherwise: a container whose OOM killer
+    /// is off and whose memory is unbounded can exhaust the host).
+    pub oom_kill_disable: bool,
+    /// Docker only: `shmSize`, as written.
+    pub shm_size: Option<String>,
+    /// Docker only: `killGracePeriod`, the time `docker stop` gives the
+    /// container before SIGKILL when the task is killed. `None` is Kestra's
+    /// default `PT0S` (kill at once).
+    pub kill_grace_period: Option<std::time::Duration>,
 }
 
 impl RunnerSpec {
@@ -361,6 +386,12 @@ impl RunnerSpec {
             resources: None,
             cpu: None,
             memory: None,
+            memory_swap: None,
+            memory_reservation: None,
+            memory_swappiness: None,
+            oom_kill_disable: false,
+            shm_size: None,
+            kill_grace_period: None,
         }
     }
 }
@@ -842,17 +873,91 @@ fn parse_runner(value: &Value, errs: &mut Vec<ScriptRefusal>) -> Option<RunnerSp
                     .and_then(|mut m| m.remove("cpus"))
             }
             "memory" => {
-                spec.memory = closed_object(
+                if let Some(mut m) = closed_object(
                     value,
                     &path,
                     DOCKER_MEMORY_IMPLEMENTED,
                     DOCKER_MEMORY_REFUSED,
                     errs,
-                )
-                .and_then(|mut m| m.remove("memory"))
+                ) {
+                    spec.memory = m.remove("memory");
+                    spec.memory_swap = take_size(&mut m, "memorySwap", true, &path, errs);
+                    spec.memory_reservation =
+                        take_size(&mut m, "memoryReservation", false, &path, errs);
+                    if let Some(raw) = m.remove("memorySwappiness") {
+                        match raw.trim().parse::<u8>() {
+                            Ok(n) if n <= 100 => spec.memory_swappiness = Some(n),
+                            _ => errs.push(refusal(
+                                CODE_INVALID,
+                                format!("{path}.memorySwappiness"),
+                                format!(
+                                    "'{path}.memorySwappiness' must be a whole number from 0 to \
+                                     100, got '{raw}'"
+                                ),
+                            )),
+                        }
+                    }
+                    match m.remove("oomKillDisable").as_deref() {
+                        Some("true") => spec.oom_kill_disable = true,
+                        Some("false") | None => {}
+                        Some(other) => errs.push(refusal(
+                            CODE_INVALID,
+                            format!("{path}.oomKillDisable"),
+                            format!("'{path}.oomKillDisable' must be true or false, got '{other}'"),
+                        )),
+                    }
+                }
+            }
+            "shmSize" => {
+                spec.shm_size =
+                    scalar(value, &path, errs).and_then(|raw| check_size(raw, &path, false, errs))
+            }
+            "killGracePeriod" => {
+                if let Some(raw) = scalar(value, &path, errs) {
+                    if raw.trim_start().starts_with('-') {
+                        errs.push(refusal(
+                            CODE_INVALID,
+                            path.clone(),
+                            format!("'{path}' must not be negative, got '{raw}'"),
+                        ));
+                    } else if let Some(d) = crate::trigger::parse_duration(&raw.to_uppercase())
+                        .ok()
+                        .and_then(|td| td.to_std().ok())
+                    {
+                        spec.kill_grace_period = Some(d);
+                    } else {
+                        errs.push(refusal(
+                            CODE_INVALID,
+                            path.clone(),
+                            format!(
+                                "'{path}' must be an ISO-8601 duration such as PT30S or PT2M, \
+                                 got '{raw}'"
+                            ),
+                        ));
+                    }
+                }
             }
             "resources" => spec.resources = parse_resources(value, errs),
             other => unreachable!("runner property '{other}' has no reader"),
+        }
+    }
+    if kind == RunnerKind::Docker && spec.memory.is_none() {
+        // `docker create --memory-swap` is meaningless without `--memory`, and
+        // `--oom-kill-disable` without it lets a task take the host down.
+        if spec.memory_swap.is_some() {
+            errs.push(refusal(
+                CODE_INVALID,
+                "taskRunner.memory.memorySwap",
+                "'taskRunner.memory.memorySwap' requires 'taskRunner.memory.memory' to be set",
+            ));
+        }
+        if spec.oom_kill_disable {
+            errs.push(refusal(
+                CODE_INVALID,
+                "taskRunner.memory.oomKillDisable",
+                "'taskRunner.memory.oomKillDisable: true' requires \
+                 'taskRunner.memory.memory' to be set, or the task can exhaust the host's memory",
+            ));
         }
     }
     (errs.len() == before).then_some(spec)
@@ -900,6 +1005,42 @@ fn closed_object(
         }
     }
     Some(out)
+}
+
+/// A Docker size at `path` (`512m`, `2g`, ...), positive; `allow_unlimited`
+/// also accepts `-1` (`memorySwap`'s unlimited swap).
+fn check_size(
+    raw: String,
+    path: &str,
+    allow_unlimited: bool,
+    errs: &mut Vec<ScriptRefusal>,
+) -> Option<String> {
+    let ok = (allow_unlimited && raw.trim() == "-1")
+        || docker_resources::parse_bytes(&raw).is_some_and(|n| n > 0);
+    if ok {
+        return Some(raw);
+    }
+    errs.push(refusal(
+        CODE_INVALID,
+        path,
+        format!(
+            "'{path}' must be a positive Docker size such as 512m or 2g (units b, k, m, g, t){}, \
+             got '{raw}'",
+            if allow_unlimited { " or -1" } else { "" }
+        ),
+    ));
+    None
+}
+
+fn take_size(
+    members: &mut BTreeMap<String, String>,
+    key: &str,
+    allow_unlimited: bool,
+    parent: &str,
+    errs: &mut Vec<ScriptRefusal>,
+) -> Option<String> {
+    let raw = members.remove(key)?;
+    check_size(raw, &format!("{parent}.{key}"), allow_unlimited, errs)
 }
 
 fn parse_resources(value: &Value, errs: &mut Vec<ScriptRefusal>) -> Option<Resources> {
@@ -1510,6 +1651,149 @@ mod tests {
             errs[0].message.contains("(roadmap package #17)"),
             "{}",
             errs[0].message
+        );
+    }
+
+    /// Runs `parse` on a shell task whose Docker `taskRunner` is `props` plus
+    /// the type, and returns the parsed runner.
+    fn docker_runner(props: serde_json::Value) -> Result<RunnerSpec, Vec<ScriptRefusal>> {
+        let mut runner = props;
+        runner["type"] = json!(DOCKER_RUNNER);
+        parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "taskRunner": runner}),
+        )
+        .map(|t| t.task_runner.expect("a taskRunner was written"))
+    }
+
+    #[test]
+    fn the_six_resource_knobs_are_read() {
+        let r = docker_runner(json!({
+            "memory": {
+                "memory": "512m", "memorySwap": "1g", "memoryReservation": "256m",
+                "memorySwappiness": 10, "oomKillDisable": true
+            },
+            "shmSize": "128m",
+            "killGracePeriod": "PT5S"
+        }))
+        .expect("accepted");
+        assert_eq!(r.memory.as_deref(), Some("512m"));
+        assert_eq!(r.memory_swap.as_deref(), Some("1g"));
+        assert_eq!(r.memory_reservation.as_deref(), Some("256m"));
+        assert_eq!(r.memory_swappiness, Some(10));
+        assert!(r.oom_kill_disable);
+        assert_eq!(r.shm_size.as_deref(), Some("128m"));
+        assert_eq!(r.kill_grace_period, Some(std::time::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn the_knobs_default_to_unset() {
+        let r = docker_runner(json!({})).expect("accepted");
+        assert_eq!(r.memory_swap, None);
+        assert_eq!(r.memory_reservation, None);
+        assert_eq!(r.memory_swappiness, None);
+        assert!(!r.oom_kill_disable);
+        assert_eq!(r.shm_size, None);
+        assert_eq!(r.kill_grace_period, None);
+    }
+
+    #[test]
+    fn swappiness_is_zero_to_one_hundred() {
+        for ok in [json!(0), json!(100), json!("60")] {
+            assert!(
+                docker_runner(json!({"memory": {"memorySwappiness": ok}})).is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in [json!(101), json!(-1), json!("lots"), json!("1.5")] {
+            let errs =
+                docker_runner(json!({"memory": {"memorySwappiness": bad}})).expect_err("refused");
+            assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_INVALID);
+            assert_eq!(errs[0].path, "taskRunner.memory.memorySwappiness");
+        }
+    }
+
+    #[test]
+    fn memory_swap_requires_memory() {
+        let errs = docker_runner(json!({"memory": {"memorySwap": "1g"}})).expect_err("refused");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "taskRunner.memory.memorySwap");
+        assert!(errs[0].message.contains("requires"), "{}", errs[0].message);
+        assert!(
+            errs[0].message.contains("memory.memory"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    /// Host-OOM safety: with the OOM killer off and no memory limit a task can
+    /// take the host down, so `oomKillDisable: true` needs `memory`.
+    /// `false` is the default and is harmless alone.
+    #[test]
+    fn oom_kill_disable_requires_memory() {
+        let errs = docker_runner(json!({"memory": {"oomKillDisable": true}})).expect_err("refused");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].path, "taskRunner.memory.oomKillDisable");
+        assert!(errs[0].message.contains("requires"), "{}", errs[0].message);
+        assert!(docker_runner(json!({"memory": {"oomKillDisable": false}})).is_ok());
+        assert!(docker_runner(json!({"memory": {"memory": "1g", "oomKillDisable": true}})).is_ok());
+    }
+
+    #[test]
+    fn sizes_are_dockers_spelling_and_positive() {
+        let with_memory = |sub: serde_json::Value| {
+            let mut m = json!({"memory": "1g"});
+            for (k, v) in sub.as_object().expect("object") {
+                m[k] = v.clone();
+            }
+            docker_runner(json!({"memory": m}))
+        };
+        assert!(
+            with_memory(json!({"memorySwap": "-1"})).is_ok(),
+            "-1 is unlimited swap"
+        );
+        assert!(with_memory(json!({"memoryReservation": "512MB"})).is_ok());
+        for (key, bad) in [
+            ("memorySwap", "lots"),
+            ("memorySwap", "0"),
+            ("memoryReservation", "-1"),
+            ("memoryReservation", "1x"),
+        ] {
+            let errs = with_memory(json!({ key: bad })).expect_err("refused");
+            assert_eq!(errs.len(), 1, "{key}={bad}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_INVALID);
+            assert_eq!(errs[0].path, format!("taskRunner.memory.{key}"));
+        }
+        assert!(docker_runner(json!({"shmSize": "64m"})).is_ok());
+        for bad in ["0", "-1", "big", "1 gb"] {
+            let errs = docker_runner(json!({"shmSize": bad})).expect_err("refused");
+            assert_eq!(errs[0].code, CODE_INVALID, "{bad}");
+            assert_eq!(errs[0].path, "taskRunner.shmSize");
+        }
+    }
+
+    #[test]
+    fn kill_grace_period_is_a_non_negative_iso_duration() {
+        for (raw, secs) in [("PT0S", 0), ("PT30S", 30), ("PT2M", 120), ("pt1h", 3600)] {
+            let r = docker_runner(json!({"killGracePeriod": raw})).expect(raw);
+            assert_eq!(
+                r.kill_grace_period,
+                Some(std::time::Duration::from_secs(secs)),
+                "{raw}"
+            );
+        }
+        for bad in ["-PT5S", "5", "soon", "PT"] {
+            let errs = docker_runner(json!({"killGracePeriod": bad})).expect_err("refused");
+            assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_INVALID, "{bad}");
+            assert_eq!(errs[0].path, "taskRunner.killGracePeriod");
+        }
+        assert!(
+            docker_runner(json!({"killGracePeriod": "-PT5S"})).expect_err("refused")[0]
+                .message
+                .contains("negative")
         );
     }
 

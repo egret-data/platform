@@ -87,9 +87,17 @@
       "memory": {
        "type": "object",
        "title": "Limits the memory usage.",
-       "properties": {"memory": {"type": "string", "title": "The hard memory limit, e.g. 512m or 2g."}},
+       "properties": {
+        "memory": {"type": "string", "title": "The hard memory limit, e.g. 512m or 2g."},
+        "memorySwap": {"type": "string", "title": "Memory plus swap, e.g. 1g, or -1 for unlimited swap. Needs memory."},
+        "memoryReservation": {"type": "string", "title": "The soft memory limit, e.g. 256m."},
+        "memorySwappiness": {"type": ["integer", "string"], "title": "How eagerly the kernel swaps the container's pages, 0 to 100."},
+        "oomKillDisable": {"type": "boolean", "title": "Keep the kernel's OOM killer off for this container. Needs memory."}
+       },
        "additionalProperties": false
-      }
+      },
+      "shmSize": {"type": "string", "title": "Size of /dev/shm, e.g. 128m. The operator may cap it."},
+      "killGracePeriod": {"type": "string", "format": "duration", "default": "PT0S", "title": "How long a killed task's container gets to stop (SIGTERM) before it is killed, e.g. PT30S."}
      },
      "required": ["type"],
      "additionalProperties": false

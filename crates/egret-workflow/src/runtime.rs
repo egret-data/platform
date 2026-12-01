@@ -893,9 +893,14 @@ pub async fn handlers_for(
         match cfg.container_runner {
             egret_config::ContainerRunner::None => return Ok((handlers, None)),
             egret_config::ContainerRunner::Docker => {
+                let caps = crate::scripts::docker_resources::DockerCaps::from_config(
+                    &cfg.docker.max_resources,
+                )
+                .map_err(|e| egret_core::Error::Internal(anyhow::anyhow!("workflow.docker.{e}")))?;
                 let mut r = DockerRunner::new()
                     .with_logs(LogRepo::new(pool.clone()))
-                    .with_kept_retention(kept_retention);
+                    .with_kept_retention(kept_retention)
+                    .with_caps(caps);
                 // W9a Task 5: stored inputs stream from the installed store.
                 if let Some(files) = crate::storage::current() {
                     r = r.with_files(files);
@@ -1379,6 +1384,26 @@ mod tests {
         assert_eq!(got, built(&cfg).await);
         // The control: a runner adds keys, so neither side is trivially equal.
         assert!(got != served_for(&super::tests::cfg(egret_config::ContainerRunner::None)));
+    }
+
+    /// A malformed `workflow.docker.max_resources` stops the Docker runner at
+    /// start with the key and the value, instead of failing every task.
+    #[tokio::test]
+    async fn a_malformed_docker_ceiling_refuses_to_start_the_docker_runner() {
+        let mut cfg = cfg(egret_config::ContainerRunner::Docker);
+        cfg.docker.max_resources.memory = Some("lots".into());
+        let err = handlers_for(
+            &cfg,
+            unconnected_pool(),
+            Arc::new(NoSecrets),
+            Arc::new(NoQuery),
+        )
+        .await
+        .map(|_| ())
+        .expect_err("a malformed ceiling");
+        let text = err.to_string();
+        assert!(text.contains("workflow.docker.max_resources"), "{text}");
+        assert!(text.contains("lots"), "{text}");
     }
 
     /// The Kubernetes arm cannot be built without a cluster. Its keys are the
