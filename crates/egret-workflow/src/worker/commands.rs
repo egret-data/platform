@@ -3238,49 +3238,110 @@ pub(crate) fn staged_name_problem(rel: &str) -> Option<String> {
     None
 }
 
-/// Is a declared output a pattern (`*` or `?` in its file name) rather than a
-/// literal name.
+/// Is a declared output a glob rather than a literal name. (`{` cannot appear --
+/// `output_problem` refuses it.)
 pub(crate) fn is_pattern(rel: &str) -> bool {
-    rel.contains(['*', '?'])
+    rel.contains(['*', '?', '['])
 }
 
-/// [`relative_problem`] for a DECLARED output, which may be a non-recursive
-/// glob (W5a Task 5 fix round 1, following `w5a-scripts.json`
-/// `egret_expected.output_files`: `*.csv` keys `a.csv`, `b.csv` and not
-/// `sub/c.csv`).
-///
-/// `*` (any run of characters) and `?` (one character) are accepted in the
-/// FILE NAME -- the last segment -- and match within the one directory the
-/// rest of the name gives (`sub/*.csv`). Refused by name, never ignored: a
-/// wildcard in a directory segment, `**`, and `[...]` classes (not
-/// implemented; `scripts::parse` refuses a literal one at save).
+/// Replace glob metacharacters with a literal placeholder so the name-safety
+/// rules can judge the shape (`*`/`**`/`?` -> `x`; each `[...]` -> `x`).
+fn deglob(rel: &str) -> String {
+    let c: Vec<char> = rel.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '*' | '?' => {
+                out.push('x');
+                i += 1;
+                while i < c.len() && c[i] == '*' {
+                    i += 1;
+                }
+            }
+            '[' => {
+                out.push('x');
+                i += 1;
+                if i < c.len() && c[i] == '!' {
+                    i += 1;
+                }
+                while i < c.len() && c[i] != ']' {
+                    i += 1;
+                }
+                if i < c.len() {
+                    i += 1; // skip ']'
+                }
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// True if a `[...]` class is opened and never closed.
+fn unterminated_class(rel: &str) -> bool {
+    let c: Vec<char> = rel.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '[' {
+            i += 1;
+            if i < c.len() && c[i] == '!' {
+                i += 1;
+            }
+            let mut closed = false;
+            while i < c.len() {
+                if c[i] == ']' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// A declared output is a Java `glob:` pattern minus `{...}`: `*`/`?`/`[...]`
+/// within a name component, `**` across directories (W#17c). Refused by name,
+/// never silently: brace alternation (roadmap #20), a backslash escape, a
+/// malformed class, an over-long pattern, and the unsafe-name rules of
+/// `relative_problem`.
 pub(crate) fn output_problem(rel: &str) -> Option<String> {
-    if rel.contains('[') || rel.contains("**") {
+    if rel.contains('{') || rel.contains('}') {
         return Some(format!(
-            "{rel:?}: `**` and `[...]` in `outputFiles` are not implemented by egret \
-             (roadmap package #17); `*` and `?` in the file name are"
+            "{rel:?}: `{{...}}` brace alternation in `outputFiles` is not implemented by egret \
+             (roadmap package #20); write one pattern per alternative"
         ));
     }
-    let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-    if is_pattern(file) && file.len() > MAX_PATTERN_BYTES {
+    // Java `glob:` treats `\` as an escape (`\*` is a literal `*`); egret does not implement
+    // escaping, so refuse it by name rather than silently treat `\` as a literal.
+    if rel.contains('\\') {
         return Some(format!(
-            "an `outputFiles` pattern's file name is {} bytes, over the {MAX_PATTERN_BYTES} \
-             a file name can have",
-            file.len()
+            "{rel:?}: a `\\` escape in `outputFiles` is not implemented by egret \
+             (roadmap package #20); egret has no backslash-escaping"
         ));
     }
-    if is_pattern(dir) {
+    if unterminated_class(rel) {
         return Some(format!(
-            "{rel:?}: a wildcard in a directory of `outputFiles` is not implemented by \
-             egret (roadmap package #17); only the file name may be a pattern"
+            "{rel:?}: a `[` in `outputFiles` opens a character class that is never closed with `]`"
         ));
     }
-    let literal = file.replace(['*', '?'], "x");
-    let probe = if dir.is_empty() {
-        literal
-    } else {
-        format!("{dir}/{literal}")
-    };
+    if is_pattern(rel) && rel.len() > MAX_PATTERN_BYTES {
+        return Some(format!(
+            "an `outputFiles` pattern is {} bytes, over the {MAX_PATTERN_BYTES} a file name can have",
+            rel.len()
+        ));
+    }
+    let probe = deglob(rel);
     relative_problem(&probe).map(|p| p.replace(&format!("{probe:?}"), &format!("{rel:?}")))
 }
 
@@ -4941,8 +5002,6 @@ mod tests {
         assert!(output_problem(&format!("*{}", "a".repeat(MAX_PATTERN_BYTES - 1))).is_none());
     }
 
-    /// The pattern rules: `*`/`?` in the file name only; `**`, `[...]` and a
-    /// wildcard directory are refused by name; the literal rules still hold.
     /// W9a Task 5 fix round 1, M1: a NUL (or any control character) in a
     /// name is refused -- a C-string reader stops at the NUL, so
     /// `x\0/../../etc/passwd` would not be the name egret checked.
@@ -4963,27 +5022,57 @@ mod tests {
         assert_eq!(relative_problem("d/caf\u{e9}.csv"), None);
     }
 
-    /// Spec §5 / D4: the two `outputFiles` refusals name the roadmap package.
+    /// W#17c: `**`, `[...]` and directory wildcards are accepted; `{...}`,
+    /// `\` and a malformed class are refused by name.
     #[test]
-    fn an_unsupported_output_pattern_names_roadmap_package_17() {
-        assert_eq!(
-            output_problem("**/x").unwrap(),
-            "\"**/x\": `**` and `[...]` in `outputFiles` are not implemented by egret \
-             (roadmap package #17); `*` and `?` in the file name are"
-        );
-        assert_eq!(
-            output_problem("*/x.csv").unwrap(),
-            "\"*/x.csv\": a wildcard in a directory of `outputFiles` is not implemented by \
-             egret (roadmap package #17); only the file name may be a pattern"
-        );
+    fn output_problem_accepts_advanced_globs() {
+        for ok in [
+            "**/*.csv",
+            "logs/*/out.log",
+            "[ab].txt",
+            "[!x]*.json",
+            "a/**/b.txt",
+        ] {
+            assert_eq!(output_problem(ok), None, "{ok:?} should be accepted now");
+        }
     }
 
     #[test]
-    fn an_output_pattern_is_a_file_name_glob_and_nothing_wider() {
+    fn output_problem_refuses_brace_alternation_naming_20() {
+        let p = output_problem("report.{csv,tsv}").expect("refused");
+        assert!(p.contains("roadmap package #20"), "{p}");
+        assert!(p.contains("brace"), "{p}");
+    }
+
+    #[test]
+    fn output_problem_refuses_unterminated_class() {
+        assert!(output_problem("a[bc.txt").is_some());
+    }
+
+    #[test]
+    fn output_problem_refuses_backslash_escape_naming_20() {
+        let p = output_problem("a\\*b").expect("refused");
+        assert!(p.contains("roadmap package #20"), "{p}");
+    }
+
+    #[test]
+    fn output_problem_whole_pattern_length_cap() {
+        let long = format!("{}/*.csv", "d".repeat(MAX_PATTERN_BYTES));
+        assert!(output_problem(&long).is_some());
+    }
+
+    #[test]
+    fn output_problem_still_refuses_unsafe_names() {
+        assert!(output_problem("../x*.csv").is_some());
+        assert!(output_problem("/abs/*.csv").is_some());
+    }
+
+    #[test]
+    fn an_output_pattern_is_a_glob() {
         assert_eq!(output_problem("*.csv"), None);
         assert_eq!(output_problem("sub/data-?.csv"), None);
         assert_eq!(output_problem("out.txt"), None);
-        for bad in ["**/x", "a/**", "[ab].csv", "*/x.csv", "../*.csv", "/tmp/*"] {
+        for bad in ["../*.csv", "/tmp/*", "x.{a,b}", "[ab"] {
             assert!(output_problem(bad).is_some(), "{bad} must be refused");
         }
         // An input name is still literal.
@@ -5005,9 +5094,8 @@ mod tests {
         for (bad, needle) in [
             ("../secret", "climbs out"),
             ("/etc/passwd", "absolute path"),
-            ("**/x.csv", "not implemented"),
-            ("[ab].csv", "not implemented"),
-            ("*/x.csv", "not implemented"),
+            ("x.{a,b}", "not implemented"),
+            ("[ab", "never closed"),
             ("", "must not be empty"),
         ] {
             let err = output_problem(bad).expect("an escaping name must be refused");
