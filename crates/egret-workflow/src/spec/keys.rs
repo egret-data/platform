@@ -149,7 +149,6 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
             // Script-only keys (Task 8).
             if crate::scripts::kind_of(t).is_some() {
                 match key {
-                    "targetOS" => return Some(Package(17)),
                     "dependencies"
                     | "dependencyCacheEnabled"
                     | "packageManager"
@@ -1326,7 +1325,6 @@ mod tests {
         use Lift::*;
         let py = crate::scripts::PYTHON_SCRIPT;
         let sh = crate::scripts::SHELL_COMMANDS;
-        assert_eq!(lift_of(Site::Task(sh), "targetOS"), Some(Package(17)));
         assert_eq!(lift_of(Site::Task(py), "pythonVersion"), Some(Package(17)));
         assert_eq!(lift_of(Site::Task(sh), "pythonVersion"), None);
         assert_eq!(

@@ -174,6 +174,7 @@ const COMMON_IMPLEMENTED: &[&str] = &[
     "outputDirectory",
     "outputFiles",
     "runner",
+    "targetOS",
     "taskRunner",
     "timeout",
     "warningOnStdErr",
@@ -200,20 +201,14 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
 
 /// Refused on all four types. Four of these are base-`Task` properties
 /// (`assets`, `policyRefs`, `version`, `workerSelector`) that
-/// egret's `Task` model would otherwise drop without effect; the other
-/// (`targetOS`) is the script tasks' own. `runner` left this list in package
-/// #17e (honoured as the deprecated alias of `taskRunner`). `outputDirectory` left
+/// egret's `Task` model would otherwise drop without effect. `runner` and
+/// `targetOS` left this list in package #17e (`runner` honoured as the
+/// deprecated alias of `taskRunner`; `targetOS` LINUX/AUTO accepted). `outputDirectory` left
 /// this list in W9a Task 6: it is implemented over internal storage.
 /// *(2026-10-05, W9b Task 5: `namespaceFiles` left it too, staged from
 /// namespace files -- `storage::nsfiles::stage`.)* `logLevel` and `logToFile`
 /// left it in package #13: egret's `Task` model now reads them.
-const COMMON_REFUSED: &[&str] = &[
-    "assets",
-    "policyRefs",
-    "targetOS",
-    "version",
-    "workerSelector",
-];
+const COMMON_REFUSED: &[&str] = &["assets", "policyRefs", "version", "workerSelector"];
 
 /// Refused on the two `python.*` types only.
 const PYTHON_REFUSED: &[&str] = &[
@@ -629,6 +624,23 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
                     key,
                     "'runner' is a deprecated RunnerType; egret accepts 'DOCKER' or 'PROCESS' \
                      (prefer 'taskRunner')",
+                )),
+            },
+            "targetOS" => match value.as_str() {
+                // egret joins commands with "\n" (TargetOS.LINUX); AUTO never resolves to
+                // Windows for a container/pod runner, so both are the current behaviour.
+                Some("LINUX") | Some("AUTO") => {}
+                Some("WINDOWS") => errs.push(refusal(
+                    CODE_NOT_IMPLEMENTED,
+                    key,
+                    "targetOS 'WINDOWS' is not supported by egret: it runs tasks in Linux \
+                     containers and pods and has no Windows runner (roadmap §3.2)",
+                )),
+                _ => errs.push(refusal(
+                    CODE_INVALID,
+                    key,
+                    "'targetOS' accepts 'LINUX' or 'AUTO' (egret runs tasks in Linux \
+                     containers/pods)",
                 )),
             },
             // `timeout` is the `Task` model's; nothing to read here.
@@ -1110,6 +1122,41 @@ mod tests {
             t.task_runner.as_ref().map(|r| r.kind),
             Some(RunnerKind::Kubernetes)
         );
+    }
+
+    #[test]
+    fn target_os_linux_and_auto_are_accepted() {
+        for v in ["LINUX", "AUTO"] {
+            assert!(
+                parse(SHELL_COMMANDS, &json!({"commands": ["x"], "targetOS": v})).is_ok(),
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_os_windows_is_refused_as_kept_design() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "targetOS": "WINDOWS"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("§3.2"), "{}", errs[0].message);
+        assert!(
+            errs[0].message.to_lowercase().contains("windows"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    #[test]
+    fn target_os_unknown_value_is_refused() {
+        assert!(parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "targetOS": "SOLARIS"})
+        )
+        .is_err());
     }
 
     #[test]
