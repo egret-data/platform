@@ -173,6 +173,8 @@ const COMMON_IMPLEMENTED: &[&str] = &[
     "namespaceFiles",
     "outputDirectory",
     "outputFiles",
+    "runner",
+    "targetOS",
     "taskRunner",
     "timeout",
     "warningOnStdErr",
@@ -199,20 +201,14 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
 
 /// Refused on all four types. Four of these are base-`Task` properties
 /// (`assets`, `policyRefs`, `version`, `workerSelector`) that
-/// egret's `Task` model would otherwise drop without effect; the other two
-/// (`runner`, `targetOS`) are the script tasks' own. `outputDirectory` left
+/// egret's `Task` model would otherwise drop without effect. `runner` and
+/// `targetOS` left this list in package #17e (`runner` honoured as the
+/// deprecated alias of `taskRunner`; `targetOS` LINUX/AUTO accepted). `outputDirectory` left
 /// this list in W9a Task 6: it is implemented over internal storage.
 /// *(2026-10-05, W9b Task 5: `namespaceFiles` left it too, staged from
 /// namespace files -- `storage::nsfiles::stage`.)* `logLevel` and `logToFile`
 /// left it in package #13: egret's `Task` model now reads them.
-const COMMON_REFUSED: &[&str] = &[
-    "assets",
-    "policyRefs",
-    "runner",
-    "targetOS",
-    "version",
-    "workerSelector",
-];
+const COMMON_REFUSED: &[&str] = &["assets", "policyRefs", "version", "workerSelector"];
 
 /// Refused on the two `python.*` types only.
 const PYTHON_REFUSED: &[&str] = &[
@@ -447,6 +443,12 @@ fn refusal(
     }
 }
 
+/// The deprecated `runner` RunnerType, captured during the loop and resolved after it.
+enum LegacyRunner {
+    Docker,
+    Process,
+}
+
 /// Parse a script task's leaf `spec` (see the module doc) into a
 /// [`ScriptTask`], or every reason it cannot be saved.
 ///
@@ -493,6 +495,7 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
     let implemented = kind.implemented_properties();
     let refused = kind.refused_properties();
     let mut legacy_image: Option<String> = None;
+    let mut legacy_runner: Option<LegacyRunner> = None;
 
     for (key, value) in map {
         let key = key.as_str();
@@ -613,9 +616,55 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
                 out.warning_on_std_err = boolean(value, key, &mut errs).unwrap_or(true)
             }
             "taskRunner" => out.task_runner = parse_runner(value, &mut errs),
+            "runner" => match value.as_str() {
+                Some("DOCKER") => legacy_runner = Some(LegacyRunner::Docker),
+                Some("PROCESS") => legacy_runner = Some(LegacyRunner::Process),
+                _ => errs.push(refusal(
+                    CODE_INVALID,
+                    key,
+                    "'runner' is a deprecated RunnerType; egret accepts 'DOCKER' or 'PROCESS' \
+                     (prefer 'taskRunner')",
+                )),
+            },
+            "targetOS" => match value.as_str() {
+                // egret joins commands with "\n" (TargetOS.LINUX); AUTO never resolves to
+                // Windows for a container/pod runner, so both are the current behaviour.
+                Some("LINUX") | Some("AUTO") => {}
+                Some("WINDOWS") => errs.push(refusal(
+                    CODE_NOT_IMPLEMENTED,
+                    key,
+                    "targetOS 'WINDOWS' is not supported by egret: it runs tasks in Linux \
+                     containers and pods and has no Windows runner (roadmap §3.2)",
+                )),
+                _ => errs.push(refusal(
+                    CODE_INVALID,
+                    key,
+                    "'targetOS' accepts 'LINUX' or 'AUTO' (egret runs tasks in Linux \
+                     containers/pods)",
+                )),
+            },
             // `timeout` is the `Task` model's; nothing to read here.
             "timeout" => {}
             other => unreachable!("implemented property '{other}' has no reader"),
+        }
+    }
+
+    // Kestra: `runner` is used only when `taskRunner` is not set.
+    if let Some(lr) = legacy_runner {
+        if out.task_runner.is_none() {
+            match lr {
+                LegacyRunner::Docker => {
+                    out.task_runner = Some(RunnerSpec::defaults(RunnerKind::Docker));
+                }
+                LegacyRunner::Process => errs.push(refusal(
+                    CODE_RUNNER_REFUSED,
+                    "runner",
+                    format!(
+                        "runner 'PROCESS' is refused by egret: it would run the task's commands \
+                         inside the egret server; use '{DOCKER_RUNNER}' or '{KUBERNETES_RUNNER}'"
+                    ),
+                )),
+            }
         }
     }
 
@@ -1019,14 +1068,121 @@ mod tests {
         assert!(parse_outputfiles_errors(&["**/*.csv", "[ab].txt", "logs/*/o.log"]).is_empty());
     }
 
+    #[test]
+    fn runner_docker_selects_the_docker_runner() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "DOCKER"}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Docker)
+        );
+    }
+
+    #[test]
+    fn runner_process_is_refused_for_security() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "PROCESS"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_RUNNER_REFUSED);
+        assert_eq!(errs[0].path, "runner");
+        assert!(
+            errs[0].message.contains("inside the egret server"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    #[test]
+    fn runner_is_ignored_when_task_runner_is_set() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "PROCESS", "taskRunner": {"type": KUBERNETES_RUNNER}}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Kubernetes)
+        );
+    }
+
+    #[test]
+    fn runner_docker_is_ignored_when_task_runner_is_set() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "DOCKER", "taskRunner": {"type": KUBERNETES_RUNNER}}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Kubernetes)
+        );
+    }
+
+    #[test]
+    fn target_os_linux_and_auto_are_accepted() {
+        for v in ["LINUX", "AUTO"] {
+            assert!(
+                parse(SHELL_COMMANDS, &json!({"commands": ["x"], "targetOS": v})).is_ok(),
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_os_windows_is_refused_as_kept_design() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "targetOS": "WINDOWS"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+        assert_eq!(errs[0].path, "targetOS");
+        assert!(errs[0].message.contains("§3.2"), "{}", errs[0].message);
+        assert!(
+            errs[0].message.to_lowercase().contains("windows"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    #[test]
+    fn target_os_unknown_value_is_refused() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "targetOS": "SOLARIS"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "targetOS");
+    }
+
+    #[test]
+    fn runner_unknown_value_is_refused() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "BANANA"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "runner");
+    }
+
     /// Spec §5 / D4: a refusal names the roadmap package that lifts it, from
     /// `keys::lift_of`, and never a retired W-number.
     #[test]
     fn a_refused_script_property_names_the_package_that_lifts_it() {
         use crate::spec::keys::{lift_of, Site};
-        let cases: [(&str, &str, &str); 5] = [
+        let cases: [(&str, &str, &str); 4] = [
             (SHELL_COMMANDS, "version", "roadmap package #13"),
-            (SHELL_COMMANDS, "runner", "roadmap package #17"),
             (
                 SHELL_COMMANDS,
                 "workerSelector",

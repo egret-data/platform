@@ -97,7 +97,7 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
         // the moves are applied here.
         let mut implemented_now = set(&t["implemented_in_w5a"]);
         let mut refused_now = set(&t["refused_in_w5a"]);
-        for moved in ["outputDirectory", "namespaceFiles"] {
+        for moved in ["outputDirectory", "namespaceFiles", "runner", "targetOS"] {
             implemented_now.insert(moved.to_string());
             assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
         }
@@ -144,6 +144,9 @@ fn every_refused_property_is_refused_by_name() {
             if prop == "outputDirectory" || prop == "namespaceFiles" {
                 continue; // implemented since W9a Task 6 and W9b Task 5
             }
+            if prop == "runner" || prop == "targetOS" {
+                continue; // honoured since package #17e (`runner` alias; `targetOS` LINUX/AUTO)
+            }
             if prop == "logLevel" || prop == "logToFile" || prop == "taskCache" {
                 continue; // honoured since packages #13 / #13b (read by `models::Task`)
             }
@@ -157,9 +160,9 @@ fn every_refused_property_is_refused_by_name() {
             checked += 1;
         }
     }
-    // 7 + 7 + 14 + 14 (W5a's 11 + 11 + 18 + 18, less `outputDirectory`,
-    // `namespaceFiles`, `logLevel`, `logToFile` and `taskCache`).
-    assert_eq!(checked, 38, "the loop saw every refused property");
+    // W5a's 11 + 11 + 18 + 18, less `outputDirectory`, `namespaceFiles`,
+    // `logLevel`, `logToFile`, `taskCache`, `runner` and `targetOS` (30 in all).
+    assert_eq!(checked, 30, "the loop saw every refused property");
 }
 
 /// The four base-task properties, named one by one: these are the ones that
@@ -935,16 +938,16 @@ async fn publish_is_refused_with_each_named_error() {
     assert!(body.contains("is refused by egret"), "{body}");
 
     // 5. An unimplemented property, by name. (`namespaceFiles` was this
-    // property until W9b Task 5 implemented it; `targetOS` still is.)
+    // property until W9b Task 5 implemented it; `targetOS: LINUX` is a no-op since #17e.)
     let (s, body) = publish(
         &app,
         ws,
         user,
-        &flow("w5a.prop", &format!("{SHELL}    targetOS: LINUX\n")),
+        &flow("w5a.prop", &format!("{SHELL}    version: 1\n")),
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("property 'targetOS'"), "{body}");
+    assert!(body.contains("property 'version'"), "{body}");
 
     // And the control: the same task, allowed, publishes.
     let (s, body) = publish(&app, ws, user, &flow("w5a.ok", SHELL)).await;
