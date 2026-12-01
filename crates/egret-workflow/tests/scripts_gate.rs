@@ -1342,12 +1342,15 @@ fn output_file_patterns_save_and_unimplemented_ones_are_refused_by_name() {
         }
         // Refused by name: unsafe names, and the globs egret does not implement
         // (`{...}` brace alternation and `\` escapes -> #20; an unterminated class).
-        for bad in ["/etc/passwd", "../x.csv", "report.{csv,tsv}", "a\\*b", "a[bc.txt"] {
+        for bad in [
+            "/etc/passwd",
+            "../x.csv",
+            "report.{csv,tsv}",
+            "a\\*b",
+            "a[bc.txt",
+        ] {
             let r = refusals(kind.fqcn(), &spec_of(json!([bad])));
-            assert!(
-                r.iter().any(|r| r.path == "outputFiles"),
-                "{bad}: {r:?}"
-            );
+            assert!(r.iter().any(|r| r.path == "outputFiles"), "{bad}: {r:?}");
         }
     }
 }
