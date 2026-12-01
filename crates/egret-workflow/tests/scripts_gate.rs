@@ -438,6 +438,13 @@ fn the_docker_runner_matches_the_fixture() {
             "{prop}"
         );
         assert_eq!(errs[0].path, format!("taskRunner.{prop}"));
+        assert!(
+            errs[0].message.contains("(roadmap \u{a7}3.1)")
+                || errs[0].message.contains("(roadmap \u{a7}3.2)")
+                || errs[0].message.contains("(roadmap package #17)"),
+            "{prop} names where its refusal is recorded: {}",
+            errs[0].message
+        );
     }
     for sub in &memory_refused {
         let errs = refusals(

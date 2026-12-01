@@ -271,6 +271,92 @@ pub const DOCKER_MEMORY_IMPLEMENTED: &[&str] = &[
     "oomKillDisable",
 ];
 pub const DOCKER_MEMORY_REFUSED: &[&str] = &["kernelMemory"];
+/// `DOCKER_MEMORY_REFUSED` with the text that follows `'<path>' ` in the
+/// refusal: `kernelMemory` is a Docker limitation, not an egret choice.
+const DOCKER_MEMORY_REFUSED_WHY: &[(&str, &str)] = &[(
+    "kernelMemory",
+    "is removed in current Docker and cannot be honoured",
+)];
+/// Docker runner properties egret refuses **for security**, each with its reason
+/// (roadmap section 3.1). They stay refused: the roadmap rule is that no
+/// refusal is permanent unless section 3 says why, and these are listed there.
+pub const DOCKER_SECURITY_REFUSED: &[(&str, &str)] = &[
+    (
+        "config",
+        "registry credentials and daemon configuration are the operator's, not the author's",
+    ),
+    (
+        "credentials",
+        "registry credentials are the operator's, not the author's",
+    ),
+    (
+        "deviceRequests",
+        "it passes host devices and GPUs through to the task",
+    ),
+    (
+        "extraHosts",
+        "it can alias internal names (SSRF, host.docker.internal)",
+    ),
+    (
+        "host",
+        "it would repoint the worker at another Docker daemon",
+    ),
+    (
+        "networkMode",
+        "host and container: modes break network isolation",
+    ),
+    (
+        "portBindings",
+        "it publishes host ports, which a batch task has no use for",
+    ),
+    (
+        "privileged",
+        "it would give the task full control of the host",
+    ),
+    (
+        "user",
+        "it can run the task as any uid, root included; egret controls the identity a task runs as",
+    ),
+    (
+        "volumes",
+        "a host bind mount is full access to the host filesystem",
+    ),
+];
+/// Docker runner properties egret refuses because egret's **execution model**
+/// has no seam for them (roadmap section 3.2).
+pub const DOCKER_DESIGN_REFUSED: &[(&str, &str)] = &[
+    (
+        "entryPoint",
+        "egret spends the container entrypoint on the script interpreter",
+    ),
+    (
+        "fileHandlingStrategy",
+        "egret stages files with `docker cp`, never a bind mount or a named volume",
+    ),
+    (
+        "resume",
+        "egret always re-attaches to the attempt's container by name",
+    ),
+    (
+        "wait",
+        "an egret run always attaches to the container and collects its outputs",
+    ),
+];
+/// Refused as before, wording unchanged: `image` is the schema-hidden legacy
+/// alias, `version` the base-`Task` property.
+pub const DOCKER_LEGACY_REFUSED: &[&str] = &["image", "version"];
+
+/// What follows `task runner property '<key>' on <type> ` for a refused Docker
+/// property: its class and, for a kept-design refusal, the roadmap section.
+fn docker_refusal_why(key: &str) -> String {
+    if let Some((_, reason)) = DOCKER_SECURITY_REFUSED.iter().find(|(k, _)| *k == key) {
+        return format!("is refused by egret and stays refused: {reason} (roadmap \u{a7}3.1)");
+    }
+    if let Some((_, reason)) = DOCKER_DESIGN_REFUSED.iter().find(|(k, _)| *k == key) {
+        return format!("is refused by egret and stays refused: {reason} (roadmap \u{a7}3.2)");
+    }
+    "is accepted by Kestra but is not implemented by egret (roadmap package #17)".to_string()
+}
 /// Kubernetes runner: the closed set W5a implements; anything else is refused.
 pub const KUBERNETES_IMPLEMENTED: &[&str] = &["delete", "pullPolicy", "resources", "type"];
 /// Kubernetes runner: the well-known identity, placement and security
@@ -825,21 +911,23 @@ fn parse_runner(value: &Value, errs: &mut Vec<ScriptRefusal>) -> Option<RunnerSp
             let (code, why) = match kind {
                 RunnerKind::Docker if DOCKER_REFUSED.contains(&key) => (
                     CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED,
-                    "is accepted by Kestra but is not implemented by egret (roadmap package #17)",
+                    docker_refusal_why(key),
                 ),
                 RunnerKind::Docker => (
                     CODE_RUNNER_PROPERTY_UNKNOWN,
-                    "is unknown: neither Kestra nor egret accepts it",
+                    "is unknown: neither Kestra nor egret accepts it".to_string(),
                 ),
                 RunnerKind::Kubernetes if KUBERNETES_REFUSED.contains(&key) => (
                     CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED,
                     "is set by the egret operator (`workflow.kubernetes.*`), not by the task \
-                     (roadmap §3.1)",
+                     (roadmap §3.1)"
+                        .to_string(),
                 ),
                 RunnerKind::Kubernetes => (
                     CODE_RUNNER_PROPERTY_UNKNOWN,
                     "is not a property egret's Kubernetes runner knows; it accepts only \
-                     pullPolicy, resources and delete",
+                     pullPolicy, resources and delete"
+                        .to_string(),
                 ),
             };
             errs.push(refusal(
@@ -877,7 +965,7 @@ fn parse_runner(value: &Value, errs: &mut Vec<ScriptRefusal>) -> Option<RunnerSp
                     value,
                     &path,
                     DOCKER_MEMORY_IMPLEMENTED,
-                    DOCKER_MEMORY_REFUSED,
+                    DOCKER_MEMORY_REFUSED_WHY,
                     errs,
                 ) {
                     spec.memory = m.remove("memory");
@@ -969,7 +1057,7 @@ fn closed_object(
     value: &Value,
     path: &str,
     implemented: &[&str],
-    refused: &[&str],
+    refused: &[(&str, &str)],
     errs: &mut Vec<ScriptRefusal>,
 ) -> Option<BTreeMap<String, String>> {
     let Value::Object(map) = value else {
@@ -990,11 +1078,11 @@ fn closed_object(
             if let Some(s) = scalar(v, &sub, errs) {
                 out.insert(key.clone(), s);
             }
-        } else if refused.contains(&key.as_str()) {
+        } else if let Some((_, why)) = refused.iter().find(|(k, _)| *k == key.as_str()) {
             errs.push(refusal(
                 CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED,
                 sub.clone(),
-                format!("'{sub}' is accepted by Kestra but is not implemented by egret (roadmap package #17)"),
+                format!("'{sub}' {why}"),
             ));
         } else {
             errs.push(refusal(
@@ -1538,8 +1626,10 @@ mod tests {
         }
     }
 
-    /// Spec §5: the runner properties, `resources` and the Kubernetes closed
-    /// set say `(roadmap package #17)`.
+    /// The Kubernetes runner's closed set and `resources` say
+    /// `(roadmap package #17)` (package 17b lifts them); the Docker runner's
+    /// refusals are classified, see
+    /// `a_security_refusal_stays_refused_and_cites_roadmap_3_1`.
     #[test]
     fn a_refused_runner_property_names_roadmap_package_17() {
         let run = |runner: serde_json::Value| {
@@ -1549,20 +1639,6 @@ mod tests {
             )
             .expect_err("refused")
         };
-        let errs = run(json!({"type": DOCKER_RUNNER, "volumes": ["/a:/b"]}));
-        assert_eq!(
-            errs[0].message,
-            format!(
-                "task runner property 'volumes' on {DOCKER_RUNNER} is accepted by Kestra but is \
-                 not implemented by egret (roadmap package #17)"
-            )
-        );
-        let errs = run(json!({"type": DOCKER_RUNNER, "memory": {"kernelMemory": "1"}}));
-        assert_eq!(
-            errs[0].message,
-            "'taskRunner.memory.kernelMemory' is accepted by Kestra but is not implemented by \
-             egret (roadmap package #17)"
-        );
         let errs = run(json!({"type": KUBERNETES_RUNNER, "namespace": "x"}));
         assert_eq!(
             errs[0].message,
@@ -1639,19 +1715,150 @@ mod tests {
         }
     }
 
+    /// Package #17a replaced the Docker placeholder wording (#17b had pinned it
+    /// unchanged): `volumes` now stays refused for security, roadmap 3.1.
     #[test]
-    fn the_docker_refusal_message_is_unchanged() {
-        // The Docker arm is #17a's: this package must not touch its wording.
+    fn the_docker_refusal_message_is_the_classified_one() {
         let errs = parse(
             SHELL_COMMANDS,
             &json!({"commands": ["x"], "taskRunner": {"type": DOCKER_RUNNER, "volumes": []}}),
         )
         .expect_err("refused");
         assert!(
-            errs[0].message.contains("(roadmap package #17)"),
+            errs[0].message.contains("stays refused")
+                && errs[0].message.contains("(roadmap \u{a7}3.1)"),
             "{}",
             errs[0].message
         );
+        assert!(
+            !errs[0].message.contains("(roadmap package #17)"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    /// Package #17a: the refused Docker keys split into exactly the security
+    /// table, the design table and the two legacy keys -- a key added to
+    /// `DOCKER_REFUSED` without a reason (roadmap rule: no refusal is permanent
+    /// unless section 3 says why) fails here.
+    #[test]
+    fn every_refused_docker_property_has_exactly_one_reason() {
+        let security: Vec<&str> = DOCKER_SECURITY_REFUSED.iter().map(|(k, _)| *k).collect();
+        let design: Vec<&str> = DOCKER_DESIGN_REFUSED.iter().map(|(k, _)| *k).collect();
+        for key in DOCKER_REFUSED {
+            let n = [
+                security.contains(key),
+                design.contains(key),
+                DOCKER_LEGACY_REFUSED.contains(key),
+            ]
+            .iter()
+            .filter(|b| **b)
+            .count();
+            assert_eq!(n, 1, "'{key}' needs exactly one class");
+        }
+        let classed = security.len() + design.len() + DOCKER_LEGACY_REFUSED.len();
+        assert_eq!(
+            classed,
+            DOCKER_REFUSED.len(),
+            "a table names a key DOCKER_REFUSED lacks"
+        );
+        assert!(
+            DOCKER_MEMORY_REFUSED
+                .iter()
+                .eq(DOCKER_MEMORY_REFUSED_WHY.iter().map(|(k, _)| k)),
+            "the two kernelMemory lists agree"
+        );
+    }
+
+    #[test]
+    fn a_security_refusal_stays_refused_and_cites_roadmap_3_1() {
+        for key in [
+            "privileged",
+            "host",
+            "networkMode",
+            "extraHosts",
+            "deviceRequests",
+            "volumes",
+            "portBindings",
+            "config",
+            "credentials",
+            "user",
+        ] {
+            let errs = docker_runner(json!({ key: "x" })).expect_err("refused");
+            assert_eq!(errs.len(), 1, "{key}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED, "{key}");
+            assert_eq!(errs[0].path, format!("taskRunner.{key}"));
+            assert!(
+                errs[0].message.contains("stays refused"),
+                "{key}: {}",
+                errs[0].message
+            );
+            assert!(
+                errs[0].message.contains("(roadmap \u{a7}3.1)"),
+                "{key}: {}",
+                errs[0].message
+            );
+            assert!(
+                !errs[0].message.contains("roadmap package #17"),
+                "the placeholder is gone: {}",
+                errs[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn an_execution_model_refusal_cites_roadmap_3_2() {
+        for key in ["entryPoint", "fileHandlingStrategy", "wait", "resume"] {
+            let errs = docker_runner(json!({ key: "x" })).expect_err("refused");
+            assert_eq!(errs.len(), 1, "{key}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED, "{key}");
+            assert!(
+                errs[0].message.contains("stays refused"),
+                "{key}: {}",
+                errs[0].message
+            );
+            assert!(
+                errs[0].message.contains("(roadmap \u{a7}3.2)"),
+                "{key}: {}",
+                errs[0].message
+            );
+        }
+        let errs = docker_runner(json!({"entryPoint": ["/bin/sh"]})).expect_err("refused");
+        assert!(
+            errs[0].message.contains("entrypoint"),
+            "it says what egret spends it on: {}",
+            errs[0].message
+        );
+    }
+
+    /// `kernelMemory` is a Docker limitation, not an egret choice, so it cites
+    /// neither section of the roadmap.
+    #[test]
+    fn kernel_memory_is_refused_as_removed_in_docker() {
+        let errs = docker_runner(json!({"memory": {"kernelMemory": "64m"}})).expect_err("refused");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].code, CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED);
+        assert_eq!(errs[0].path, "taskRunner.memory.kernelMemory");
+        assert_eq!(
+            errs[0].message,
+            "'taskRunner.memory.kernelMemory' is removed in current Docker and cannot be honoured"
+        );
+    }
+
+    /// `image` (schema-hidden legacy) and `version` (base-`Task`) keep their
+    /// existing refusal exactly (spec 3.3).
+    #[test]
+    fn image_and_version_keep_their_existing_docker_refusal() {
+        for key in ["image", "version"] {
+            let errs = docker_runner(json!({ key: "x" })).expect_err("refused");
+            assert_eq!(
+                errs[0].message,
+                format!(
+                    "task runner property '{key}' on {DOCKER_RUNNER} is accepted by Kestra but is \
+                     not implemented by egret (roadmap package #17)"
+                )
+            );
+        }
     }
 
     /// Runs `parse` on a shell task whose Docker `taskRunner` is `props` plus
