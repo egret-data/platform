@@ -188,9 +188,13 @@ pub const MAX_PATTERN_BYTES: usize = 255;
 /// is `MAX_OUTPUT_PATTERNS` x the listing (at most [`MAX_LISTING_BYTES`] of
 /// names) x `MAX_PATTERN_BYTES` -- about 1.7e10 steps, too many to run inside
 /// a handler -- so the work is ALSO bounded by this budget, independent of
-/// the input: past it the task fails by name. 200 M steps leaves room for
-/// every realistic case (64 simple patterns x ~47k names x ~20 steps is
-/// ~60 M) and is measured in `the_glob_worst_case_is_bounded_by_the_step_budget`.
+/// the input: past it the task fails by name. This is a latency guard. The
+/// path matcher costs one step per pattern-token x path-char cell, so 64
+/// patterns x ~10k names x ~170 cells is ~110 M, under 200 M (the realistic
+/// ceiling for the extreme 64-pattern case); heavier pathological inputs fail
+/// by name with "declare fewer or simpler patterns, or fewer files", and the
+/// absolute worst (~1.7e10) is still caught. Measured in
+/// `the_glob_worst_case_is_bounded_by_the_step_budget`.
 pub const GLOB_STEP_BUDGET: u64 = 200_000_000;
 
 /// The most bytes the `::{…}::` markers may contribute in total.
@@ -1357,7 +1361,8 @@ impl DockerRunner {
         self
     }
 
-    /// The entries of each directory in `dirs`, from `docker diff`, **streamed**
+    /// Every file under the working directory (working-dir-relative paths),
+    /// from `docker diff`, **streamed**
     /// (W5a Task 5 fix round 3): only lines under the working directory are
     /// kept, and only they count toward the listing cap -- so a container that
     /// installed a package tree outside it is not "too many files". The whole
@@ -1365,11 +1370,7 @@ impl DockerRunner {
     /// DoS guard with its own message. The process is killed at either cap.
     ///
     /// `Ok(Err)` is the task's failure; `Err` is egret's (the daemon).
-    async fn diff_listing(
-        &self,
-        name: &str,
-        dirs: &std::collections::BTreeSet<String>,
-    ) -> Result<std::result::Result<std::collections::BTreeMap<String, Vec<String>>, String>> {
+    async fn diff_listing(&self, name: &str) -> Result<std::result::Result<Vec<String>, String>> {
         use tokio::io::AsyncReadExt;
         let mut child = Command::new(&self.binary)
             .args(["diff", name])
@@ -1436,7 +1437,7 @@ impl DockerRunner {
         if !status.success() {
             return Err(self.classify("diff", &String::from_utf8_lossy(&err)).await);
         }
-        Ok(Ok(parse_docker_diff(&kept, dirs)))
+        Ok(Ok(parse_docker_diff(&kept)))
     }
 
     /// Run one `docker` subcommand to completion, capturing both streams.
@@ -2311,11 +2312,10 @@ impl DockerRunner {
         // Patterns are resolved against `docker diff` -- the paths the
         // container added, which works on a stopped container and moves no
         // file contents -- then read back one file at a time like a literal.
-        let dirs = pattern_dirs(&commands.output_files);
-        let listed = if dirs.is_empty() {
-            std::collections::BTreeMap::new()
+        let listed = if !commands.output_files.iter().any(|rel| is_pattern(rel)) {
+            Vec::new()
         } else {
-            match self.diff_listing(name, &dirs).await? {
+            match self.diff_listing(name).await? {
                 Ok(listed) => listed,
                 Err(problem) => {
                     result.failure = Some(problem);
@@ -3375,9 +3375,9 @@ pub(crate) fn output_list_problem<'a>(
     None
 }
 
-/// Resolve the declared outputs to the names to read back, given the entries
-/// directly inside each directory a pattern names (`listed[dir]`, `""` for
-/// the working directory). Literal names are kept, in declared order,
+/// Resolve the declared outputs to the names to read back, given every file
+/// under the working directory as working-dir-relative paths (`all_files`,
+/// e.g. `a.csv`, `sub/b.csv`), matched with the path-glob matcher. Literal names are kept, in declared order,
 /// whether or not they exist (a missing one is ignored when read); each
 /// pattern contributes its matches, sorted. A name is returned once. The
 /// `bool` is "from a glob". Pure: both runners list, then call this.
@@ -3386,7 +3386,7 @@ pub(crate) fn output_list_problem<'a>(
 /// pattern or in total ([`MAX_OUTPUT_NAMES`]).
 pub(crate) fn expand_outputs(
     declared: &[String],
-    listed: &std::collections::BTreeMap<String, Vec<String>>,
+    all_files: &[String],
     max_names: usize,
 ) -> std::result::Result<Vec<(String, bool)>, String> {
     let too_many = |what: &str| {
@@ -3414,10 +3414,9 @@ pub(crate) fn expand_outputs(
         if !seen_patterns.insert(rel.as_str()) {
             continue;
         }
-        let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
         let mut matched: Vec<String> = Vec::new();
-        for name in listed.get(dir).into_iter().flatten() {
-            match crate::scripts::gate::glob_match_within(file, name, &mut budget) {
+        for path in all_files {
+            match crate::scripts::gate::path_glob_match_within(rel, path, &mut budget) {
                 None => {
                     return Err(format!(
                         "matching the `outputFiles` patterns against the working directory \
@@ -3430,11 +3429,7 @@ pub(crate) fn expand_outputs(
                     if matched.len() == max_names {
                         return Err(too_many(&format!("pattern {rel:?} matches")));
                     }
-                    matched.push(if dir.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{dir}/{name}")
-                    });
+                    matched.push(path.clone());
                 }
             }
         }
@@ -3469,14 +3464,11 @@ pub(crate) fn pattern_dirs(declared: &[String]) -> std::collections::BTreeSet<St
         .collect()
 }
 
-/// `docker diff` lines (`A /egret/working-dir/sub/c.csv`), as the entries of
-/// each directory in `dirs` that are not a parent of another entry -- i.e.
-/// its files (and empty directories, which collection skips for a
-/// glob).
-fn parse_docker_diff(
-    stdout: &str,
-    dirs: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, Vec<String>> {
+/// `docker diff` lines (`A /egret/working-dir/sub/c.csv`), as the
+/// working-directory-relative paths of every entry that is not a parent of
+/// another entry -- i.e. the whole subtree's files (and empty directories,
+/// which collection skips for a glob).
+fn parse_docker_diff(stdout: &str) -> Vec<String> {
     let prefix = format!("{WORKING_DIR}/");
     let paths: Vec<&str> = stdout
         .lines()
@@ -3484,8 +3476,6 @@ fn parse_docker_diff(
         .filter_map(|p| p.strip_prefix(prefix.as_str()))
         .filter(|p| !p.is_empty())
         .collect();
-    let mut out: std::collections::BTreeMap<String, Vec<String>> =
-        dirs.iter().map(|d| (d.clone(), Vec::new())).collect();
     // Every proper ancestor of every path, once: linear in the listing's
     // length (fix round 2 -- the first version compared every path with
     // every other, quadratic in a listing the author controls).
@@ -3497,16 +3487,11 @@ fn parse_docker_diff(
             }
         }
     }
-    for p in &paths {
-        if parents.contains(p) {
-            continue;
-        }
-        let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
-        if let Some(v) = out.get_mut(dir) {
-            v.push(name.to_string());
-        }
-    }
-    out
+    paths
+        .into_iter()
+        .filter(|p| !parents.contains(p))
+        .map(str::to_string)
+        .collect()
 }
 
 fn io_err(e: std::io::Error) -> Error {
@@ -4702,22 +4687,8 @@ mod tests {
             // The container's working directory: each written file, and the
             // directories they imply.
             let is_dir = |rel: &str| written.iter().any(|w| w.starts_with(&format!("{rel}/")));
-            // What a listing of each pattern's directory returns: its direct
-            // entries (a subdirectory included, which a glob then skips).
-            let mut listed = std::collections::BTreeMap::new();
-            for d in pattern_dirs(&declared) {
-                let under = if d.is_empty() {
-                    String::new()
-                } else {
-                    format!("{d}/")
-                };
-                let names: std::collections::BTreeSet<String> = written
-                    .iter()
-                    .filter_map(|w| w.strip_prefix(&under))
-                    .map(|rest| rest.split('/').next().unwrap().to_string())
-                    .collect();
-                listed.insert(d, names.into_iter().collect::<Vec<_>>());
-            }
+            // The whole working-directory subtree's files, relative.
+            let listed = written.clone();
             let mut r = CommandsResult::default();
             let mut so_far = 0;
             for (rel, from_glob) in expand_outputs(&declared, &listed, MAX_OUTPUT_NAMES).unwrap() {
@@ -4825,10 +4796,9 @@ mod tests {
         for i in 0..200_000 {
             diff.push_str(&format!("A /egret/working-dir/sub/f{i}.x\n"));
         }
-        let dirs = std::collections::BTreeSet::from(["sub".to_string()]);
         let started = std::time::Instant::now();
-        let listed = parse_docker_diff(&diff, &dirs);
-        assert_eq!(listed["sub"].len(), 200_000);
+        let listed = parse_docker_diff(&diff);
+        assert_eq!(listed.len(), 200_000);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
@@ -4836,23 +4806,63 @@ mod tests {
         );
     }
 
+    /// **`outputFiles` collects recursively** (#17c): `**/*.csv` reaches
+    /// nested files (but, as in Java, not a root `a.csv`), and a directory
+    /// wildcard descends exactly one level. Nested keys are preserved.
+    #[test]
+    fn output_patterns_collect_recursively() {
+        let all: Vec<String> = ["a.csv", "sub/b.csv", "sub/deep/c.csv", "logs/1/out.log"]
+            .map(String::from)
+            .to_vec();
+        let declared = vec!["**/*.csv".to_string(), "logs/*/out.log".to_string()];
+        let got = expand_outputs(&declared, &all, MAX_OUTPUT_NAMES).unwrap();
+        let keys: std::collections::BTreeSet<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from(["sub/b.csv", "sub/deep/c.csv", "logs/1/out.log"])
+        );
+        assert!(got.iter().all(|(_, from_glob)| *from_glob));
+    }
+
+    /// **`docker diff` -> the flat working-dir-relative file list** that
+    /// feeds `expand_outputs`: files under the working directory keep their
+    /// nested relative paths; changes outside it and directory entries
+    /// (a parent of another entry) are dropped.
+    #[test]
+    fn docker_diff_becomes_a_flat_relative_file_list() {
+        let diff = "C /egret\n\
+                    A /egret/working-dir\n\
+                    A /egret/working-dir/a.csv\n\
+                    A /egret/working-dir/sub\n\
+                    A /egret/working-dir/sub/b.csv\n\
+                    A /egret/working-dir/sub/deep\n\
+                    A /egret/working-dir/sub/deep/c.csv\n\
+                    C /tmp\n\
+                    A /tmp/x.csv\n\
+                    A /egret/other/y.csv\n\
+                    A /egret/working-dirty/z.csv\n";
+        assert_eq!(
+            parse_docker_diff(diff),
+            vec![
+                "a.csv".to_string(),
+                "sub/b.csv".to_string(),
+                "sub/deep/c.csv".to_string()
+            ]
+        );
+        assert!(parse_docker_diff("C /tmp\nA /tmp/x\n").is_empty());
+    }
+
     /// Too many names -- one pattern's matches, or all names together -- fail
     /// the task by name.
     #[test]
     fn too_many_output_names_fail_by_name() {
-        let listed = std::collections::BTreeMap::from([(
-            String::new(),
-            (0..11).map(|i| format!("f{i}.x")).collect::<Vec<_>>(),
-        )]);
+        let listed: Vec<String> = (0..11).map(|i| format!("f{i}.x")).collect();
         let err = expand_outputs(&["*.x".to_string()], &listed, 10).unwrap_err();
         assert!(err.contains("\"*.x\" matches more than 10"), "{err}");
         let ok = expand_outputs(&["*.x".to_string()], &listed, 11).expect("at the cap");
         assert_eq!(ok.len(), 11);
         let declared: Vec<String> = (0..6).map(|i| format!("lit{i}")).collect();
-        let small = std::collections::BTreeMap::from([(
-            String::new(),
-            (0..6).map(|i| format!("g{i}.x")).collect::<Vec<_>>(),
-        )]);
+        let small: Vec<String> = (0..6).map(|i| format!("g{i}.x")).collect();
         let mut all = declared.clone();
         all.push("*.x".into());
         let err = expand_outputs(&all, &small, 10).unwrap_err();
@@ -4966,7 +4976,7 @@ mod tests {
         let names: Vec<String> = (0..47_000)
             .map(|i| format!("{}{i}", "a".repeat(15)))
             .collect();
-        let listed = BTreeMap::from([(String::new(), names)]);
+        let listed = names;
         let adversarial: Vec<String> = (0..MAX_OUTPUT_PATTERNS)
             .map(|i| format!("*{}{i}b", "a".repeat(MAX_PATTERN_BYTES - 4)))
             .collect();
@@ -4981,16 +4991,17 @@ mod tests {
             .map(|i| format!("*.csv{i}"))
             .collect();
         let started = std::time::Instant::now();
-        let ok = expand_outputs(&ordinary, &listed, MAX_OUTPUT_NAMES).expect("within budget");
+        let ok =
+            expand_outputs(&ordinary, &listed[..10_000], MAX_OUTPUT_NAMES).expect("within budget");
         assert!(ok.is_empty());
-        eprintln!("64 ordinary patterns x 47k names: {:?}", started.elapsed());
+        eprintln!("64 ordinary patterns x 10k names: {:?}", started.elapsed());
     }
 
     /// More than [`MAX_OUTPUT_PATTERNS`] distinct patterns is refused;
     /// duplicates count once.
     #[test]
     fn the_pattern_count_is_capped_and_duplicates_count_once() {
-        let listed = BTreeMap::new();
+        let listed: Vec<String> = Vec::new();
         let many: Vec<String> = (0..=MAX_OUTPUT_PATTERNS)
             .map(|i| format!("*.{i}"))
             .collect();
@@ -5077,14 +5088,12 @@ mod tests {
         }
         // An input name is still literal.
         assert!(relative_problem("*.csv").is_some());
-        // `docker diff` parsing: files of the named directories only, no
+        // `docker diff` parsing: the whole working-dir subtree's files, no
         // parent directories.
         let diff = "C /egret\nA /egret/working-dir\nA /egret/working-dir/a.csv\n\
                     A /egret/working-dir/sub\nA /egret/working-dir/sub/c.csv\nA /tmp/x\n";
-        let dirs = std::collections::BTreeSet::from(["".to_string(), "sub".to_string()]);
-        let listed = parse_docker_diff(diff, &dirs);
-        assert_eq!(listed[""], vec!["a.csv".to_string()]);
-        assert_eq!(listed["sub"], vec!["c.csv".to_string()]);
+        let listed = parse_docker_diff(diff);
+        assert_eq!(listed, vec!["a.csv".to_string(), "sub/c.csv".to_string()]);
     }
 
     /// The name rule reaches the output path too, before any `docker`

@@ -865,7 +865,21 @@ impl KubernetesRunner {
             };
             listed.insert(dir, names);
         }
-        let names = match expand_outputs(&cmds.output_files, &listed, MAX_OUTPUT_NAMES) {
+        // Interim (Task 4 lists recursively): flatten the per-directory
+        // listing into working-dir-relative paths.
+        let flat: Vec<String> = listed
+            .iter()
+            .flat_map(|(dir, names): (&String, &Vec<String>)| {
+                names.iter().map(move |n| {
+                    if dir.is_empty() {
+                        n.clone()
+                    } else {
+                        format!("{dir}/{n}")
+                    }
+                })
+            })
+            .collect();
+        let names = match expand_outputs(&cmds.output_files, &flat, MAX_OUTPUT_NAMES) {
             Ok(n) => n,
             Err(problem) => {
                 result.failure = Some(problem);

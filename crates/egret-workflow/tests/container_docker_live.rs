@@ -685,6 +685,44 @@ async fn output_files_follow_kestra_literal_missing_and_glob() {
     assert_eq!(o["vars"], serde_json::json!({"printed": 1}));
 }
 
+/// **`**` collects recursively** (#17c): `out/**/*.csv` reaches files at any
+/// depth below `out/`, keyed by their nested relative path.
+async fn a_recursive_glob_collects_nested_output_files() {
+    let h = shell();
+    let t = task(
+        container::TYPE_ID,
+        serde_json::json!({
+            "image": SHELL_IMAGE,
+            "commands": [
+                "mkdir -p out/deep",
+                "echo a > out/a.csv",
+                "echo b > out/deep/b.csv",
+                "echo n > out/note.txt",
+            ],
+            // Java `glob:` semantics: `out/**/*.csv` needs a `/` after the `**`,
+            // so it does NOT match `out/a.csv`; `out/*.csv` adds that one.
+            "outputFiles": ["out/**/*.csv", "out/*.csv"],
+        }),
+    );
+    let out = h.run(&t).await.expect("no worker failure");
+    assert_eq!(
+        out.state,
+        egret_workflow::executor::RunState::Success,
+        "{out:?}"
+    );
+    let files = outputs(&out)["outputFiles"].as_object().unwrap().clone();
+    let keys: Vec<&String> = files.keys().collect();
+    assert_eq!(keys, ["out/a.csv", "out/deep/b.csv"], "nested keys");
+    for uri in files.values() {
+        assert!(uri.as_str().unwrap().starts_with("kestra://"), "{uri}");
+    }
+    assert_eq!(read_back(&suite_files(), &out, "out/a.csv").await, b"a\n");
+    assert_eq!(
+        read_back(&suite_files(), &out, "out/deep/b.csv").await,
+        b"b\n"
+    );
+}
+
 /// **A DIRECTORY named as an output file fails the task, not the worker.**
 ///
 /// Fix round 1's Critical 1, driven where it was measured: `fs::read` on a
@@ -3084,6 +3122,7 @@ fn daemon_cases() -> Vec<(&'static str, Case)> {
         case!(a_symlinked_output_file_cannot_read_the_worker_hosts_files),
         case!(an_image_that_does_not_exist_fails_the_task_rather_than_the_worker),
         case!(output_files_follow_kestra_literal_missing_and_glob),
+        case!(a_recursive_glob_collects_nested_output_files),
         case!(an_output_file_over_the_cap_fails_the_task_rather_than_being_truncated),
         case!(an_output_marker_printed_by_the_container_becomes_task_outputs),
         case!(python_runs_the_authors_script_and_its_numbers_come_from_cpython),
