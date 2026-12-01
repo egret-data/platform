@@ -200,8 +200,9 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
 
 /// Refused on all four types. Four of these are base-`Task` properties
 /// (`assets`, `policyRefs`, `version`, `workerSelector`) that
-/// egret's `Task` model would otherwise drop without effect; the other two
-/// (`runner`, `targetOS`) are the script tasks' own. `outputDirectory` left
+/// egret's `Task` model would otherwise drop without effect; the other
+/// (`targetOS`) is the script tasks' own. `runner` left this list in package
+/// #17e (honoured as the deprecated alias of `taskRunner`). `outputDirectory` left
 /// this list in W9a Task 6: it is implemented over internal storage.
 /// *(2026-10-05, W9b Task 5: `namespaceFiles` left it too, staged from
 /// namespace files -- `storage::nsfiles::stage`.)* `logLevel` and `logToFile`
@@ -447,17 +448,17 @@ fn refusal(
     }
 }
 
-/// Parse a script task's leaf `spec` (see the module doc) into a
-/// [`ScriptTask`], or every reason it cannot be saved.
-///
-/// `type_id` is the task's `type:` as written (FQCN or alias). A type that is
-/// not a script type answers one [`CODE_UNKNOWN`] refusal at path `type`.
-/// The deprecated `runner` property (Kestra `RunnerType`).
+/// The deprecated `runner` RunnerType, captured during the loop and resolved after it.
 enum LegacyRunner {
     Docker,
     Process,
 }
 
+/// Parse a script task's leaf `spec` (see the module doc) into a
+/// [`ScriptTask`], or every reason it cannot be saved.
+///
+/// `type_id` is the task's `type:` as written (FQCN or alias). A type that is
+/// not a script type answers one [`CODE_UNKNOWN`] refusal at path `type`.
 pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusal>> {
     let Some(kind) = kind_of(type_id) else {
         return Err(vec![refusal(
@@ -1018,57 +1019,6 @@ pub(crate) fn script_tasks(flow: &Flow) -> Vec<(String, &Task, ScriptKind, &Valu
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn runner_docker_selects_the_docker_runner() {
-        let t = parse(
-            SHELL_COMMANDS,
-            &json!({"commands": ["x"], "runner": "DOCKER"}),
-        )
-        .expect("ok");
-        assert_eq!(
-            t.task_runner.as_ref().map(|r| r.kind),
-            Some(RunnerKind::Docker)
-        );
-    }
-
-    #[test]
-    fn runner_process_is_refused_for_security() {
-        let errs = parse(
-            SHELL_COMMANDS,
-            &json!({"commands": ["x"], "runner": "PROCESS"}),
-        )
-        .expect_err("refused");
-        assert_eq!(errs.len(), 1);
-        assert_eq!(errs[0].code, CODE_RUNNER_REFUSED);
-        assert!(
-            errs[0].message.contains("inside the egret server"),
-            "{}",
-            errs[0].message
-        );
-    }
-
-    #[test]
-    fn runner_is_ignored_when_task_runner_is_set() {
-        let t = parse(
-            SHELL_COMMANDS,
-            &json!({"commands": ["x"], "runner": "PROCESS", "taskRunner": {"type": KUBERNETES_RUNNER}}),
-        )
-        .expect("ok");
-        assert_eq!(
-            t.task_runner.as_ref().map(|r| r.kind),
-            Some(RunnerKind::Kubernetes)
-        );
-    }
-
-    #[test]
-    fn runner_unknown_value_is_refused() {
-        assert!(parse(
-            SHELL_COMMANDS,
-            &json!({"commands": ["x"], "runner": "BANANA"})
-        )
-        .is_err());
-    }
     use super::*;
     use serde_json::json;
 
@@ -1104,6 +1054,74 @@ mod tests {
     #[test]
     fn outputfiles_recursive_glob_parses_clean() {
         assert!(parse_outputfiles_errors(&["**/*.csv", "[ab].txt", "logs/*/o.log"]).is_empty());
+    }
+
+    #[test]
+    fn runner_docker_selects_the_docker_runner() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "DOCKER"}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Docker)
+        );
+    }
+
+    #[test]
+    fn runner_process_is_refused_for_security() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "PROCESS"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_RUNNER_REFUSED);
+        assert_eq!(errs[0].path, "runner");
+        assert!(
+            errs[0].message.contains("inside the egret server"),
+            "{}",
+            errs[0].message
+        );
+    }
+
+    #[test]
+    fn runner_is_ignored_when_task_runner_is_set() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "PROCESS", "taskRunner": {"type": KUBERNETES_RUNNER}}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Kubernetes)
+        );
+    }
+
+    #[test]
+    fn runner_docker_is_ignored_when_task_runner_is_set() {
+        let t = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "DOCKER", "taskRunner": {"type": KUBERNETES_RUNNER}}),
+        )
+        .expect("ok");
+        assert_eq!(
+            t.task_runner.as_ref().map(|r| r.kind),
+            Some(RunnerKind::Kubernetes)
+        );
+    }
+
+    #[test]
+    fn runner_unknown_value_is_refused() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "runner": "BANANA"}),
+        )
+        .expect_err("refused");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "runner");
     }
 
     /// Spec §5 / D4: a refusal names the roadmap package that lifts it, from
