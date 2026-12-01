@@ -777,17 +777,10 @@ impl TaskHandler for Script {
             .clone()
             .unwrap_or_else(|| RunnerSpec::defaults(self.rt.runner_kind));
         // **Spec §4.1, §8: no silent drop.** A child of a WorkingDirectory
-        // starts on its block's snapshot, and only the Docker runner copies
-        // one in and out (Kubernetes is deferred). Any other runner would run
-        // the child on an empty directory and say nothing, so it is refused
-        // here, by name, before the gate or any runner is called.
-        if task.working_dir.is_some() && spec.kind != RunnerKind::Docker {
-            return Ok(Outcome::failed_with(format!(
-                "{type_id}: a child of a WorkingDirectory runs on the Docker runner only, and \
-                 this task names the {} runner",
-                spec.kind.fqcn()
-            )));
-        }
+        // starts on its block's snapshot. BOTH runners copy it in and out
+        // (Docker: `docker cp`; Kubernetes: `tar` through `files-in` /
+        // `files-out`, #17b), keyed on `task.working_dir`, so no runner is
+        // refused here and none can run a child on an empty directory.
         let feature_enabled = self
             .rt
             .features
@@ -961,6 +954,43 @@ pub(crate) mod tests {
             "image": "alpine:3.20",
             "commands": ["echo one", "echo two"],
         })
+    }
+
+    /// **A `WorkingDirectory` child runs on the Kubernetes runner** (#17b): the
+    /// "Docker runner only" refusal is gone and the runner is called, once,
+    /// with the Kubernetes spec (the runner reads `task.working_dir`).
+    #[tokio::test]
+    async fn a_working_directory_child_on_the_kubernetes_runner_reaches_the_runner() {
+        let spy = Spy::ok(CommandsResult::default());
+        let h = Script::new(
+            ScriptKind::ShellCommands,
+            Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
+                runner_kind: RunnerKind::Kubernetes,
+                runner: spy.clone(),
+                plugin_configurations: allow(RunnerKind::Kubernetes, &["*", "*/*", "*/*/*"]),
+                features: Arc::new(FixedFeatureState(true)),
+                files: None,
+                pool: None,
+            }),
+        );
+        let mut t = input(
+            scripts::SHELL_COMMANDS,
+            serde_json::json!({
+                "commands": ["true"],
+                "taskRunner": {"type": scripts::KUBERNETES_RUNNER},
+            }),
+        );
+        t.working_dir = Some(crate::worker::WorkingDirCarry {
+            start_from: "s3://b/p/start.tar".into(),
+            carry_to: "s3://b/p/end.tar".into(),
+            cap: 1 << 20,
+            outputs: vec![],
+        });
+        let out = h.run(&t).await.expect("no worker error");
+        assert_ne!(out.state, RunState::Failed, "{:?}", out.message);
+        assert_eq!(spy.specs.lock().unwrap().len(), 1, "the runner was called");
+        assert_eq!(spy.specs.lock().unwrap()[0].kind, RunnerKind::Kubernetes);
     }
 
     // ---- the run-time gate --------------------------------------------------

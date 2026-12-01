@@ -264,6 +264,27 @@ pub const DOCKER_MEMORY_REFUSED: &[&str] = &[
 ];
 /// Kubernetes runner: the closed set W5a implements; anything else is refused.
 pub const KUBERNETES_IMPLEMENTED: &[&str] = &["delete", "pullPolicy", "resources", "type"];
+/// Kubernetes runner: the well-known identity, placement and security
+/// PodSpec keys an author coming from Kestra EE might reach for. egret sets
+/// every one from operator config (`workflow.kubernetes.*`, `PodConfig`),
+/// never from the task, so each is refused BY NAME with a §3.1 message
+/// instead of the generic "unknown" one. This is egret's deliberate security
+/// posture made legible, NOT an oracle-backed parity claim (the Kubernetes
+/// runner is Enterprise-only and has no OSS oracle, #17b spec §2.1): it
+/// makes none of these author-settable. Sorted.
+pub const KUBERNETES_REFUSED: &[&str] = &[
+    "affinity",
+    "hostNetwork",
+    "hostPath",
+    "namespace",
+    "nodeSelector",
+    "priorityClassName",
+    "privileged",
+    "securityContext",
+    "serviceAccountName",
+    "tolerations",
+    "volumes",
+];
 /// Kubernetes `resources`: exactly these paths.
 pub const KUBERNETES_RESOURCE_PATHS: &[&str] =
     &["limit.cpu", "limit.memory", "request.cpu", "request.memory"];
@@ -779,9 +800,14 @@ fn parse_runner(value: &Value, errs: &mut Vec<ScriptRefusal>) -> Option<RunnerSp
                     CODE_RUNNER_PROPERTY_UNKNOWN,
                     "is unknown: neither Kestra nor egret accepts it",
                 ),
-                RunnerKind::Kubernetes => (
+                RunnerKind::Kubernetes if KUBERNETES_REFUSED.contains(&key) => (
                     CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED,
-                    "is not implemented by egret (roadmap package #17); the Kubernetes runner accepts only \
+                    "is set by the egret operator (`workflow.kubernetes.*`), not by the task \
+                     (roadmap §3.1)",
+                ),
+                RunnerKind::Kubernetes => (
+                    CODE_RUNNER_PROPERTY_UNKNOWN,
+                    "is not a property egret's Kubernetes runner knows; it accepts only \
                      pullPolicy, resources and delete",
                 ),
             };
@@ -1400,9 +1426,8 @@ mod tests {
         assert_eq!(
             errs[0].message,
             format!(
-                "task runner property 'namespace' on {KUBERNETES_RUNNER} is not implemented by \
-                 egret (roadmap package #17); the Kubernetes runner accepts only pullPolicy, \
-                 resources and delete"
+                "task runner property 'namespace' on {KUBERNETES_RUNNER} is set by the egret \
+                 operator (`workflow.kubernetes.*`), not by the task (roadmap §3.1)"
             )
         );
         let errs = run(json!({"type": KUBERNETES_RUNNER, "resources": {"extra": {}}}));
@@ -1417,6 +1442,74 @@ mod tests {
             "'taskRunner.resources.limit.gpu' is not implemented by egret (roadmap package \
              #17); resources accepts exactly request.cpu, request.memory, limit.cpu and \
              limit.memory"
+        );
+    }
+
+    #[test]
+    fn every_kubernetes_refused_key_names_operator_config_and_section_3_1() {
+        for key in KUBERNETES_REFUSED {
+            let errs = parse(
+                SHELL_COMMANDS,
+                &json!({"commands": ["x"], "taskRunner": {"type": KUBERNETES_RUNNER, *key: "v"}}),
+            )
+            .expect_err(key);
+            assert_eq!(errs.len(), 1, "{key}: {errs:?}");
+            assert_eq!(errs[0].code, CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED, "{key}");
+            assert_eq!(errs[0].path, format!("taskRunner.{key}"));
+            assert_eq!(
+                errs[0].message,
+                format!(
+                    "task runner property '{key}' on {KUBERNETES_RUNNER} is set by the egret \
+                     operator (`workflow.kubernetes.*`), not by the task (roadmap §3.1)"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_kubernetes_key_keeps_the_generic_message_and_the_unknown_code() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "taskRunner": {"type": KUBERNETES_RUNNER, "notAThing": 1}}),
+        )
+        .expect_err("unknown");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].code, CODE_RUNNER_PROPERTY_UNKNOWN);
+        assert_eq!(
+            errs[0].message,
+            format!(
+                "task runner property 'notAThing' on {KUBERNETES_RUNNER} is not a property \
+                 egret's Kubernetes runner knows; it accepts only pullPolicy, resources and delete"
+            )
+        );
+        assert!(!errs[0].message.contains("§3.1"), "{}", errs[0].message);
+    }
+
+    #[test]
+    fn the_kubernetes_refused_list_is_sorted_unique_and_disjoint_from_implemented() {
+        let mut sorted = KUBERNETES_REFUSED.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, KUBERNETES_REFUSED, "sorted and duplicate-free");
+        assert_eq!(KUBERNETES_REFUSED.len(), 11);
+        for key in KUBERNETES_REFUSED {
+            assert!(!KUBERNETES_IMPLEMENTED.contains(key), "{key} is both");
+        }
+    }
+
+    #[test]
+    fn the_docker_refusal_message_is_unchanged() {
+        // The Docker arm is #17a's: this package must not touch its wording.
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "taskRunner": {"type": DOCKER_RUNNER, "volumes": []}}),
+        )
+        .expect_err("refused");
+        assert!(
+            errs[0].message.contains("(roadmap package #17)"),
+            "{}",
+            errs[0].message
         );
     }
 

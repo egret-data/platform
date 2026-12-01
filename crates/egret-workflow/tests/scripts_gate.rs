@@ -505,6 +505,33 @@ fn the_kubernetes_runner_is_a_closed_set() {
         assert_eq!(errs[0].code, scripts::CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED);
         assert_eq!(errs[0].path, path);
     }
+
+    // An unknown key is not the operator's: its own code and message.
+    let mut r = serde_json::Map::new();
+    r.insert("type".into(), json!(scripts::KUBERNETES_RUNNER));
+    r.insert("notAThing".into(), json!(1));
+    let errs = refusals(scripts::PYTHON_SCRIPT, &runner(k, Value::Object(r)));
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].code, scripts::CODE_RUNNER_PROPERTY_UNKNOWN);
+    assert_eq!(errs[0].path, "taskRunner.notAThing");
+    // Every operator-config key is refused by name with the §3.1 message.
+    for key in scripts::KUBERNETES_REFUSED {
+        let mut r = serde_json::Map::new();
+        r.insert("type".into(), json!(scripts::KUBERNETES_RUNNER));
+        r.insert((*key).into(), json!("v"));
+        let errs = refusals(scripts::PYTHON_SCRIPT, &runner(k, Value::Object(r)));
+        assert_eq!(errs.len(), 1, "{key}: {errs:?}");
+        assert_eq!(
+            errs[0].code,
+            scripts::CODE_RUNNER_PROPERTY_NOT_IMPLEMENTED,
+            "{key}"
+        );
+        assert!(
+            errs[0].message.contains("roadmap §3.1"),
+            "{key}: {}",
+            errs[0].message
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

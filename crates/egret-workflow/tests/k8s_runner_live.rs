@@ -61,7 +61,7 @@ use egret_workflow::worker::commands::{
 };
 use egret_workflow::worker::handlers::LogSink;
 use egret_workflow::worker::k8s::{pod_spec, sweep_orphans, KubernetesRunner, PodConfig};
-use egret_workflow::worker::TaskInput;
+use egret_workflow::worker::{TaskInput, WorkingDirCarry};
 use k8s_openapi::api::core::v1::{Namespace, Pod, ServiceAccount};
 use k8s_openapi::api::rbac::v1::{PolicyRule, Role, RoleBinding, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -2559,6 +2559,115 @@ async fn a_plugin_stores_and_reads_storage_in_a_pod() {
     );
 }
 
+/// A `WorkingDirectory` snapshot moves between two pods (spec §3.1): child A
+/// writes into the working dir and its copy-out stores the snapshot; child B
+/// starts from it (copy-in before `ready`), sees A's files, and its OWN input
+/// file overwrites one of the snapshot's (snapshot first, inputs second).
+async fn a_working_directory_snapshot_round_trips_through_two_pods() {
+    let c = client().await;
+    let r = runner().await;
+    let files = suite_files();
+    let (ws, ex) = (Uuid::new_v4(), Uuid::new_v4());
+    let uri = |leaf: &str| format!("s3://{}/{}wd/{ex}/{leaf}", files.bucket, files.prefix);
+    // The first child's start: an empty ustar archive (two zero blocks).
+    files
+        .store
+        .put(&uri("0.tar"), vec![0u8; 1024])
+        .await
+        .expect("seed");
+
+    let (mut a, _rec) = task_for(ws, ex, Uuid::new_v4());
+    a.working_dir = Some(WorkingDirCarry {
+        start_from: uri("0.tar"),
+        carry_to: uri("1.tar"),
+        cap: 1 << 20,
+        outputs: vec![],
+    });
+    let out = r
+        .run(
+            &a,
+            &shell(&["mkdir sub && echo from-a > sub/a.txt && echo old > b.txt"]),
+            &k8s_spec(),
+            &NoObserver,
+        )
+        .await
+        .expect("no worker failure");
+    assert_eq!((out.exit_code, &out.failure), (0, &None), "{out:?}");
+    r.release(&a, &k8s_spec()).await.expect("release");
+    assert!(wait_gone(&c, &name_of(&a), Duration::from_secs(20)).await);
+
+    let (mut b, _rec) = task_for(ws, ex, Uuid::new_v4());
+    b.working_dir = Some(WorkingDirCarry {
+        start_from: uri("1.tar"),
+        carry_to: uri("2.tar"),
+        cap: 1 << 20,
+        outputs: vec![],
+    });
+    let mut cmds = shell(&["cat sub/a.txt b.txt > seen.txt"]);
+    cmds.input_files = BTreeMap::from([("b.txt".to_string(), "new".to_string())]);
+    cmds.output_files = vec!["seen.txt".into()];
+    let cmds = collecting(&b, cmds);
+    let out = r
+        .run(&b, &cmds, &k8s_spec(), &NoObserver)
+        .await
+        .expect("no worker failure");
+    assert_eq!((out.exit_code, &out.failure), (0, &None), "{out:?}");
+    assert_eq!(
+        contents(&files, &b, &out).await,
+        BTreeMap::from([("seen.txt".to_string(), "from-a\nnew".to_string())]),
+        "B saw A's file from the snapshot, and its own input won over the snapshot's b.txt"
+    );
+    r.release(&b, &k8s_spec()).await.expect("release");
+    assert!(wait_gone(&c, &name_of(&b), Duration::from_secs(20)).await);
+    assert!(
+        files.store.get(&uri("2.tar")).await.is_ok(),
+        "B's copy-out was stored"
+    );
+}
+
+/// A symbolic link in the directory fails the child by name and stores
+/// nothing (the Docker suite's
+/// `a_symbolic_link_in_the_directory_fails_the_child_by_name`).
+async fn a_symbolic_link_in_a_working_directory_fails_the_child_and_stores_no_snapshot() {
+    let c = client().await;
+    let r = runner().await;
+    let files = suite_files();
+    let (ws, ex) = (Uuid::new_v4(), Uuid::new_v4());
+    let uri = |leaf: &str| format!("s3://{}/{}wd/{ex}/{leaf}", files.bucket, files.prefix);
+    files
+        .store
+        .put(&uri("0.tar"), vec![0u8; 1024])
+        .await
+        .expect("seed");
+    let (mut a, _rec) = task_for(ws, ex, Uuid::new_v4());
+    a.working_dir = Some(WorkingDirCarry {
+        start_from: uri("0.tar"),
+        carry_to: uri("1.tar"),
+        cap: 1 << 20,
+        outputs: vec![],
+    });
+    let out = r
+        .run(
+            &a,
+            &shell(&["ln -s /etc/passwd link"]),
+            &k8s_spec(),
+            &NoObserver,
+        )
+        .await
+        .expect("no worker failure");
+    let failure = out.failure.expect("the symbolic link fails the child");
+    assert!(
+        failure.contains("symbolic link") && failure.contains("link"),
+        "{failure}"
+    );
+    assert!(
+        files.store.get(&uri("1.tar")).await.is_err(),
+        "no snapshot object is left"
+    );
+    r.release(&a, &k8s_spec()).await.expect("release");
+    assert!(wait_gone(&c, &name_of(&a), Duration::from_secs(20)).await);
+}
+
 fn cases() -> Vec<(&'static str, Case)> {
     vec![
         case!(a_shell_command_runs_in_a_pod_and_the_pod_is_deleted),
@@ -2584,6 +2693,8 @@ fn cases() -> Vec<(&'static str, Case)> {
         case!(the_plugin_host_scratch_and_output_dirs_are_writable_as_run_as_user),
         case!(a_plugin_stores_and_reads_storage_in_a_pod),
         case!(namespace_files_are_staged_into_the_pod_as_the_artifact_does),
+        case!(a_working_directory_snapshot_round_trips_through_two_pods),
+        case!(a_symbolic_link_in_a_working_directory_fails_the_child_and_stores_no_snapshot),
     ]
 }
 

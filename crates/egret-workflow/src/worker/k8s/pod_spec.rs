@@ -305,6 +305,14 @@ pub fn wait_script(marker: &str) -> String {
     )
 }
 
+/// Whether the pod needs its `files-in` init container: the task has input
+/// files to stage, OR it is a `WorkingDirectory` child, which starts from its
+/// block's snapshot (spec §3.1) and so needs a place to restore it before
+/// `main` starts even when it has no files of its own.
+pub(crate) fn needs_files_in(task: &TaskInput, cmds: &TaskCommands) -> bool {
+    cmds.has_inputs() || task.working_dir.is_some()
+}
+
 /// Build the pod.
 ///
 /// `Err` is a message the **task** fails with: a `taskRunner.resources` value
@@ -319,7 +327,7 @@ pub fn build(
 ) -> Result<Pod, String> {
     cfg.validate()?;
     let resources = effective_resources(spec.resources.as_ref(), cfg)?;
-    let has_inputs = cmds.has_inputs();
+    let has_inputs = needs_files_in(task, cmds);
 
     let mut env = vec![EnvVar {
         name: ENV_WORKING_DIR.to_string(),
@@ -1146,6 +1154,38 @@ mod tests {
             .map(|r| r.name.clone())
             .collect();
         assert_eq!(secrets, vec!["regcred".to_string(), "other".to_string()]);
+    }
+
+    fn carry() -> crate::worker::WorkingDirCarry {
+        crate::worker::WorkingDirCarry {
+            start_from: "s3://b/p/start.tar".into(),
+            carry_to: "s3://b/p/end.tar".into(),
+            cap: 1 << 20,
+            outputs: vec![],
+        }
+    }
+
+    #[test]
+    fn a_working_directory_child_gets_files_in_even_with_no_input_files() {
+        let mut t = task();
+        t.working_dir = Some(carry());
+        assert!(
+            !cmds().has_inputs(),
+            "premise: this task has no input files"
+        );
+        assert!(needs_files_in(&t, &cmds()));
+        let p = build(&t, &cmds(), &k8s(), &cfg()).expect("builds");
+        let inits = pod_spec(&p)
+            .init_containers
+            .as_ref()
+            .expect("files-in is created");
+        assert!(inits.iter().any(|c| c.name == FILES_IN));
+    }
+
+    #[test]
+    fn a_task_with_neither_inputs_nor_a_working_directory_keeps_no_files_in() {
+        assert!(!needs_files_in(&task(), &cmds()));
+        assert!(pod_spec(&built(&cmds(), &k8s())).init_containers.is_none());
     }
 
     #[test]
