@@ -49,8 +49,8 @@
 ## Task 1: `runner` — honour the deprecated alias
 
 **Files:**
-- Modify: `crates/egret-workflow/src/scripts/mod.rs`, `crates/egret-workflow/src/spec/keys.rs`
-- Test: same files (`#[cfg(test)]`)
+- Modify: `crates/egret-workflow/src/scripts/mod.rs`, `crates/egret-workflow/src/spec/keys.rs`, `crates/egret-workflow/tests/scripts_gate.rs`
+- Test: `src/scripts/mod.rs` + `src/spec/keys.rs` (`#[cfg(test)]`) AND `tests/scripts_gate.rs` (W5a partition + refused-by-name count)
 
 **Interfaces:**
 - Produces: `runner` accepted on all four script types; `DOCKER`→Docker `RunnerSpec` (when `taskRunner` absent), `PROCESS`→refused, ignored when `taskRunner` set, unknown value refused.
@@ -132,6 +132,9 @@ if let Some(lr) = legacy_runner {
   - In `keys::lift_of` (:152) change `"runner" | "targetOS" => Some(Package(17))` to `"targetOS" => Some(Package(17))` (drop `runner`; `targetOS` leaves in Task 2).
   - Update `lift_of_script_and_plugin_rows` (keys.rs:1329): remove the `lift_of(Site::Task(sh), "runner") == Some(Package(17))` assertion (runner is honoured now).
   - Update `a_refused_script_property_names_the_package_that_lifts_it` (scripts/mod.rs:1024): drop the `(SHELL_COMMANDS, "runner", "roadmap package #17")` case.
+  - **`tests/scripts_gate.rs` (forced by the refused→implemented move; the fixture `oracle-exec/w5a-scripts.json` is NOT edited — moves are applied in test code, per the outputDirectory/namespaceFiles/logLevel precedent):**
+    - `the_three_property_sets_partition_what_kestra_accepts` (~:99): add `"runner"` to the `for moved in ["outputDirectory", "namespaceFiles"]` loop (moves it refused→implemented).
+    - `every_refused_property_is_refused_by_name` (~:140): add `"runner"` to the skip list (the `if prop == ... { continue; }` guards) and change `assert_eq!(checked, 38, ...)` to `34` (runner is in all four types' `refused_in_w5a`). Update the count comment.
 
 - [ ] **Step 4: Run — passes.** `cargo test -p egret-workflow --lib scripts:: keys::` → PASS (do NOT run `spec::schema` — census moves in Task 3).
 
@@ -141,7 +144,7 @@ if let Some(lr) = legacy_runner {
 DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps --test scripts_gate --test publish
 cargo fmt --all --check
 cargo clippy -p egret-workflow --all-targets -- -D warnings
-git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs
+git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs crates/egret-workflow/tests/scripts_gate.rs
 git commit -m "feat(workflow): honour deprecated runner (DOCKER alias; PROCESS refused; taskRunner wins)"
 ```
 
@@ -150,8 +153,8 @@ git commit -m "feat(workflow): honour deprecated runner (DOCKER alias; PROCESS r
 ## Task 2: `targetOS` — honour LINUX/AUTO, refuse WINDOWS (§3.2)
 
 **Files:**
-- Modify: `crates/egret-workflow/src/scripts/mod.rs`, `crates/egret-workflow/src/spec/keys.rs`
-- Test: same files
+- Modify: `crates/egret-workflow/src/scripts/mod.rs`, `crates/egret-workflow/src/spec/keys.rs`, `crates/egret-workflow/tests/scripts_gate.rs`
+- Test: same files + `tests/scripts_gate.rs` (partition, refused-by-name count, targetOS save-refusal case)
 
 **Interfaces:**
 - Produces: `targetOS` accepted on all four types; `LINUX`/`AUTO` no-op, `WINDOWS` refused (§3.2), unknown refused.
@@ -202,6 +205,10 @@ fn target_os_unknown_value_is_refused() {
 ```
   - `keys::lift_of` (:152): remove the `"targetOS" => Some(Package(17))` arm entirely (both runner and targetOS are now gone from it).
   - `lift_of_script_and_plugin_rows` (keys.rs:1330): remove the `targetOS` → `Package(17)` assertion.
+  - **`tests/scripts_gate.rs` (forced by the move + the LINUX no-op; fixture NOT edited):**
+    - `the_three_property_sets_partition_what_kestra_accepts` (~:99): add `"targetOS"` to the `for moved in [...]` refused→implemented loop (now `["outputDirectory", "namespaceFiles", "runner", "targetOS"]`).
+    - `every_refused_property_is_refused_by_name` (~:140): add `"targetOS"` to the skip list and change the count `34` → `30`. Update the count comment.
+    - `targetOS: LINUX` save-refusal case (~:938-947): this test used `targetOS: LINUX` as its "unimplemented property, by name" example — 17e makes LINUX a no-op (publishes OK), so **replace it with a still-refused property**, e.g. `version` (assert BAD_REQUEST + `body.contains("property 'version'")`), mirroring how `namespaceFiles` was replaced when it was implemented. Update the comment (drop the "`targetOS` still is" clause).
 
 - [ ] **Step 4: Run — passes.** `cargo test -p egret-workflow --lib scripts:: keys::` → PASS (not `spec::schema`).
 
@@ -211,7 +218,7 @@ fn target_os_unknown_value_is_refused() {
 DATABASE_URL=postgres://egret:egret@localhost:55434/egret cargo test -p egret-workflow --test worker --test routes --test execution_timestamps --test scripts_gate --test publish
 cargo fmt --all --check
 cargo clippy -p egret-workflow --all-targets -- -D warnings
-git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs
+git add crates/egret-workflow/src/scripts/mod.rs crates/egret-workflow/src/spec/keys.rs crates/egret-workflow/tests/scripts_gate.rs
 git commit -m "feat(workflow): honour targetOS LINUX/AUTO; refuse WINDOWS (no Windows runner, §3.2)"
 ```
 
