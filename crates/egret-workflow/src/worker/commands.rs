@@ -184,7 +184,7 @@ pub const MAX_OUTPUT_PATTERNS: usize = 64;
 pub const MAX_PATTERN_BYTES: usize = 255;
 
 /// The most matcher steps resolving one task's `outputFiles` globs may take
-/// (`scripts::gate::glob_match_within`). With the caps above the worst case
+/// (`scripts::gate::path_glob_match_within`). With the caps above the worst case
 /// is `MAX_OUTPUT_PATTERNS` x the listing (at most [`MAX_LISTING_BYTES`] of
 /// names) x `MAX_PATTERN_BYTES` -- about 1.7e10 steps, too many to run inside
 /// a handler -- so the work is ALSO bounded by this budget, independent of
