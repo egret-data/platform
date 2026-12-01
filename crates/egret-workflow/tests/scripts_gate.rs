@@ -97,7 +97,7 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
         // the moves are applied here.
         let mut implemented_now = set(&t["implemented_in_w5a"]);
         let mut refused_now = set(&t["refused_in_w5a"]);
-        for moved in ["outputDirectory", "namespaceFiles"] {
+        for moved in ["outputDirectory", "namespaceFiles", "runner"] {
             implemented_now.insert(moved.to_string());
             assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
         }
@@ -144,6 +144,9 @@ fn every_refused_property_is_refused_by_name() {
             if prop == "outputDirectory" || prop == "namespaceFiles" {
                 continue; // implemented since W9a Task 6 and W9b Task 5
             }
+            if prop == "runner" {
+                continue; // honoured since package #17e (deprecated alias of `taskRunner`)
+            }
             if prop == "logLevel" || prop == "logToFile" || prop == "taskCache" {
                 continue; // honoured since packages #13 / #13b (read by `models::Task`)
             }
@@ -157,9 +160,9 @@ fn every_refused_property_is_refused_by_name() {
             checked += 1;
         }
     }
-    // 7 + 7 + 14 + 14 (W5a's 11 + 11 + 18 + 18, less `outputDirectory`,
-    // `namespaceFiles`, `logLevel`, `logToFile` and `taskCache`).
-    assert_eq!(checked, 38, "the loop saw every refused property");
+    // W5a's 11 + 11 + 18 + 18, less `outputDirectory`, `namespaceFiles`,
+    // `logLevel`, `logToFile`, `taskCache` and `runner` (34 in all).
+    assert_eq!(checked, 34, "the loop saw every refused property");
 }
 
 /// The four base-task properties, named one by one: these are the ones that
