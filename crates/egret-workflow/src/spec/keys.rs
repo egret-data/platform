@@ -149,8 +149,7 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
             // Script-only keys (Task 8).
             if crate::scripts::kind_of(t).is_some() {
                 match key {
-                    "dependencies"
-                    | "dependencyCacheEnabled"
+                    "dependencyCacheEnabled"
                     | "packageManager"
                     | "pythonVersion"
                     | "uvAutoInstallEnabled"

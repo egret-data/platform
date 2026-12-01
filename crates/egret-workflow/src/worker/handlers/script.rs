@@ -211,6 +211,9 @@ pub struct ScriptRuntime {
     /// one connection per run, outside any render. `None`: a task that
     /// declares either fails naming `[storage]`.
     pub pool: Option<sqlx::PgPool>,
+    /// `workflow.python_index_url` (package #17d): the `--index-url` of the
+    /// `pip install` a `python.*` task's `dependencies:` become.
+    pub python_index_url: String,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -267,7 +270,18 @@ impl Script {
             Some(i) => render_all(type_id, "interpreter", i, &cx)?,
             None => Vec::new(),
         };
-        let before = render_all(type_id, "beforeCommands", &p.before_commands, &cx)?;
+        let mut before = render_all(type_id, "beforeCommands", &p.before_commands, &cx)?;
+        // Package #17d: `dependencies` become one pip install step ahead of the
+        // author's own beforeCommands. Rendered like every other string, then
+        // judged: a bad spec is this task's failure, before the gate and any
+        // runner. Python types only (`parse` refuses it elsewhere).
+        let dependencies = render_all(type_id, "dependencies", &p.dependencies, &cx)?;
+        let install =
+            crate::scripts::pydeps::install_step(&self.rt.python_index_url, &dependencies)
+                .map_err(|why| format!("{type_id}: {why}"))?;
+        if !install.is_empty() {
+            before.insert(0, install);
+        }
         let rendered_inputs = render_values(type_id, "inputFiles", &p.input_files, &cx)?;
         let (mut input_files, stored_inputs, ns_inputs) =
             self.stage_inputs(type_id, task, rendered_inputs)?;
@@ -322,7 +336,7 @@ impl Script {
             p.kind,
             ScriptKind::PythonCommands | ScriptKind::PythonScript
         );
-        let env: BTreeMap<String, String> = if python {
+        let mut env: BTreeMap<String, String> = if python {
             ENV_DEFAULTS
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -330,6 +344,12 @@ impl Script {
         } else {
             BTreeMap::new()
         };
+        if python && !dependencies.is_empty() {
+            env.insert(
+                "PYTHONPATH".to_string(),
+                crate::scripts::pydeps::pydeps_dir(),
+            );
+        }
 
         let cmds = TaskCommands {
             container_image: image,
@@ -710,7 +730,15 @@ impl TaskHandler for Script {
         // value is collected for masking.
         match resolve_env(task, &parsed.env, &cx).await {
             Ok((plain, secret_env, masks)) => {
+                // Package #17d: an author PYTHONPATH goes BEHIND the install
+                // target rather than replacing it.
+                let installed = cmds.env.get("PYTHONPATH").cloned();
+                let author_pythonpath = plain.get("PYTHONPATH").cloned();
                 cmds.env.extend(plain);
+                if let (Some(ours), Some(theirs)) = (installed, author_pythonpath) {
+                    cmds.env
+                        .insert("PYTHONPATH".to_string(), format!("{ours}:{theirs}"));
+                }
                 cmds.secret_env = secret_env;
                 // Disjoint, secret wins: a secret key shadowing a seeded
                 // python default must not stay inline (duplicate EnvVar).
@@ -917,6 +945,7 @@ pub(crate) mod tests {
         Script::new(
             kind,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy,
                 plugin_configurations: allow(RunnerKind::Docker, images),
@@ -1066,6 +1095,7 @@ pub(crate) mod tests {
         let h = Script::new(
             ScriptKind::ShellCommands,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy.clone(),
                 plugin_configurations: PluginConfigurations(vec![
@@ -1317,6 +1347,227 @@ pub(crate) mod tests {
         assert!(spy.seen.lock().unwrap().is_empty());
     }
 
+    const STEP: &str = "pip install --index-url 'https://pypi.org/simple' \
+                        --target \"$WORKING_DIR/.pydeps\" -- ";
+
+    /// `python.Script` + `dependencies`: ONE install line, first of the
+    /// author's before-commands, bracketed and under `set -e`; `PYTHONPATH`
+    /// names the target; the script still runs as `python main.py`.
+    #[tokio::test]
+    async fn python_script_dependencies_prepend_a_pip_install_step() {
+        let spy = Spy::ok(CommandsResult::default());
+        let h = script(scripts::PYTHON_SCRIPT, spy.clone(), true, &["python:*"]);
+        let out = h
+            .run(&input(
+                scripts::PYTHON_SCRIPT,
+                serde_json::json!({
+                    "script": "import requests",
+                    "dependencies": ["requests", "pandas==2.0.0"],
+                    "beforeCommands": ["echo mine"],
+                }),
+            ))
+            .await
+            .expect("no worker error");
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        let cmds = spy.only();
+        let install = format!("{STEP}'requests' 'pandas==2.0.0'");
+        let pos = |needle: &str| cmds.before_commands.iter().position(|l| l == needle);
+        assert!(pos(&install).is_some(), "{:?}", cmds.before_commands);
+        assert!(
+            pos(&install) < pos("echo mine"),
+            "the install runs before the author's own beforeCommands: {:?}",
+            cmds.before_commands
+        );
+        assert_eq!(cmds.commands, vec!["python main.py"]);
+        assert_eq!(
+            cmds.env.get("PYTHONPATH").map(String::as_str),
+            Some("/egret/working-dir/.pydeps")
+        );
+        assert!(
+            cmds.argv().last().unwrap().contains("set -e\n"),
+            "fail-fast covers the install"
+        );
+    }
+
+    /// `python.Commands` gets the same step; its commands are untouched.
+    #[tokio::test]
+    async fn python_commands_dependencies_prepend_the_same_step() {
+        let spy = Spy::ok(CommandsResult::default());
+        let h = script(scripts::PYTHON_COMMANDS, spy.clone(), true, &["python:*"]);
+        let out = h
+            .run(&input(
+                scripts::PYTHON_COMMANDS,
+                serde_json::json!({
+                    "commands": ["python a.py", "python b.py"],
+                    "dependencies": ["requests"],
+                }),
+            ))
+            .await
+            .expect("no worker error");
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        let cmds = spy.only();
+        assert_eq!(
+            cmds.before_commands
+                .iter()
+                .filter(|l| l.starts_with("pip install "))
+                .count(),
+            1
+        );
+        assert!(cmds.before_commands.contains(&format!("{STEP}'requests'")));
+        assert_eq!(cmds.commands, vec!["python a.py", "python b.py"]);
+    }
+
+    /// The configured index is what `--index-url` carries.
+    #[tokio::test]
+    async fn the_install_step_uses_the_configured_index() {
+        let spy = Spy::ok(CommandsResult::default());
+        let kind = scripts::kind_of(scripts::PYTHON_SCRIPT).unwrap();
+        let h = Script::new(
+            kind,
+            Arc::new(ScriptRuntime {
+                runner_kind: RunnerKind::Docker,
+                runner: spy.clone(),
+                plugin_configurations: allow(RunnerKind::Docker, &["python:*"]),
+                features: Arc::new(FixedFeatureState(true)),
+                files: None,
+                pool: None,
+                python_index_url: "https://nexus.internal/repository/pypi/simple".to_string(),
+            }),
+        );
+        h.run(&input(
+            scripts::PYTHON_SCRIPT,
+            serde_json::json!({"script": "x", "dependencies": ["requests"]}),
+        ))
+        .await
+        .expect("no worker error");
+        assert!(spy.only().before_commands.iter().any(|l| l.starts_with(
+            "pip install --index-url 'https://nexus.internal/repository/pypi/simple' "
+        )));
+    }
+
+    /// Absent, `null` and `[]` install nothing and leave the environment as
+    /// it was (no `PYTHONPATH`, no bracketed empty before-block).
+    #[tokio::test]
+    async fn no_dependencies_means_no_install_step_and_no_pythonpath() {
+        for deps in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!([])),
+        ] {
+            let spy = Spy::ok(CommandsResult::default());
+            let h = script(scripts::PYTHON_SCRIPT, spy.clone(), true, &["python:*"]);
+            let mut spec = serde_json::json!({"script": "print(1)"});
+            if let Some(d) = deps {
+                spec["dependencies"] = d;
+            }
+            h.run(&input(scripts::PYTHON_SCRIPT, spec))
+                .await
+                .expect("no worker error");
+            let cmds = spy.only();
+            assert!(
+                cmds.before_commands.iter().all(|l| !l.starts_with("pip ")),
+                "{:?}",
+                cmds.before_commands
+            );
+            assert!(!cmds.env.contains_key("PYTHONPATH"));
+            assert_eq!(cmds.argv(), vec!["/bin/sh", "-c", "set -e\npython main.py"]);
+        }
+    }
+
+    /// ARG-SAFETY: a spec that is an option, a URL, a path or carries a
+    /// newline fails the task before any runner is called, naming the entry;
+    /// a spec full of shell metacharacters stays inside its own quoted word.
+    #[tokio::test]
+    async fn dependencies_are_argument_safe() {
+        for bad in [
+            "--index-url=http://evil/simple",
+            "-r reqs.txt",
+            "pkg @ https://evil/x",
+            "./pkg",
+            "a\nrm -rf /",
+        ] {
+            let spy = Spy::ok(CommandsResult::default());
+            let h = script(scripts::PYTHON_SCRIPT, spy.clone(), true, &["python:*"]);
+            let out = h
+                .run(&input(
+                    scripts::PYTHON_SCRIPT,
+                    serde_json::json!({"script": "x", "dependencies": [bad]}),
+                ))
+                .await
+                .expect("no worker error");
+            assert_eq!(out.state, RunState::Failed, "{bad:?}");
+            assert!(
+                out.message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("dependencies[0]"),
+                "{bad:?}: {:?}",
+                out.message
+            );
+            assert!(
+                spy.seen.lock().unwrap().is_empty(),
+                "no runner call for {bad:?}"
+            );
+        }
+        let spy = Spy::ok(CommandsResult::default());
+        let h = script(scripts::PYTHON_SCRIPT, spy.clone(), true, &["python:*"]);
+        h.run(&input(
+            scripts::PYTHON_SCRIPT,
+            serde_json::json!({"script": "x", "dependencies": ["a; touch /tmp/pwned", "it's $(id)"]}),
+        ))
+        .await
+        .expect("no worker error");
+        let line = spy
+            .only()
+            .before_commands
+            .into_iter()
+            .find(|l| l.starts_with("pip install "))
+            .expect("install step");
+        assert!(
+            line.ends_with(" -- 'a; touch /tmp/pwned' 'it'\\''s $(id)'"),
+            "{line}"
+        );
+    }
+
+    /// An author `PYTHONPATH` is kept, behind the install target.
+    #[tokio::test]
+    async fn an_author_pythonpath_is_joined_not_replaced() {
+        let spy = Spy::ok(CommandsResult::default());
+        let h = script(scripts::PYTHON_SCRIPT, spy.clone(), true, &["python:*"]);
+        h.run(&input(
+            scripts::PYTHON_SCRIPT,
+            serde_json::json!({
+                "script": "x",
+                "dependencies": ["requests"],
+                "env": {"PYTHONPATH": "/opt/lib"},
+            }),
+        ))
+        .await
+        .expect("no worker error");
+        assert_eq!(
+            spy.only().env.get("PYTHONPATH").map(String::as_str),
+            Some("/egret/working-dir/.pydeps:/opt/lib")
+        );
+    }
+
+    /// The install step is a python-only thing: a shell task never gets one.
+    #[tokio::test]
+    async fn a_shell_task_never_gets_an_install_step() {
+        let spy = Spy::ok(CommandsResult::default());
+        let h = script(scripts::SHELL_COMMANDS, spy.clone(), true, &["ubuntu:*"]);
+        h.run(&input(
+            scripts::SHELL_COMMANDS,
+            serde_json::json!({"commands": ["true"]}),
+        ))
+        .await
+        .expect("no worker error");
+        assert!(spy
+            .only()
+            .before_commands
+            .iter()
+            .all(|l| !l.starts_with("pip ")));
+    }
+
     // ---- W9a Task 5: `inputFiles` values that are kestra:// URIs ----------
 
     const WS: uuid::Uuid = uuid::Uuid::from_u128(0x5eed);
@@ -1345,6 +1596,7 @@ pub(crate) mod tests {
         Script::new(
             ScriptKind::ShellCommands,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy,
                 plugin_configurations: allow(RunnerKind::Docker, &["*"]),
@@ -1798,6 +2050,7 @@ pub(crate) mod tests {
         let h = Script::new(
             ScriptKind::ShellCommands,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy.clone(),
                 plugin_configurations: allow(RunnerKind::Docker, &["*"]),
@@ -1868,6 +2121,7 @@ pub(crate) mod tests {
         register(
             &mut reg,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: Spy::ok(CommandsResult::default()),
                 plugin_configurations: PluginConfigurations::default(),
@@ -2262,6 +2516,7 @@ pub(crate) mod tests {
         Script::new(
             kind,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy,
                 plugin_configurations: allow(RunnerKind::Docker, &["*"]),
@@ -3036,6 +3291,7 @@ pub(crate) mod tests {
         let h = Script::new(
             ScriptKind::ShellCommands,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: spy.clone(),
                 plugin_configurations: allow(RunnerKind::Docker, &["*"]),

@@ -122,6 +122,7 @@ async fn run_flow(flow: &str) -> Option<(TaskCommands, Vec<String>)> {
     script::register(
         &mut reg,
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: runner.clone(),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {

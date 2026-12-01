@@ -2076,6 +2076,7 @@ async fn run_with_namespace_files(
     let h = Script::new(
         egret_workflow::scripts::ScriptKind::ShellCommands,
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Kubernetes,
             runner: Arc::new(runner().await.with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {

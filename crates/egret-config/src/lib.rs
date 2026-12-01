@@ -1299,6 +1299,17 @@ pub struct WorkflowConfig {
     /// `EGRET_WORKFLOW__HTTP__ALLOW_HOSTS='["erp.internal"]'`.
     #[serde(default)]
     pub http: WorkflowHttpConfig,
+    /// **The package index `pip install` uses for a `python.*` task's
+    /// `dependencies:`** (package #17d). Always passed as `--index-url`, so an
+    /// operator points it at an internal mirror to keep task egress
+    /// controllable. Plain `http(s)://host[:port]/path`; no credentials (they
+    /// would be echoed in the task log) and no whitespace. Not author-settable.
+    /// The task's network must reach this index (on Kubernetes the task
+    /// namespace's NetworkPolicy must allow it; egret neither opens nor
+    /// enforces that). Default `https://pypi.org/simple`.
+    /// `EGRET_WORKFLOW__PYTHON_INDEX_URL=https://nexus.internal/repository/pypi/simple`.
+    #[serde(default = "default_python_index_url")]
+    pub python_index_url: String,
 }
 
 /// `[workflow.http]`: what the in-process http tasks may reach and how much
@@ -1393,6 +1404,13 @@ impl WorkflowHttpConfig {
         }
         Ok(())
     }
+}
+
+/// The public PyPI simple index -- see [`WorkflowConfig::python_index_url`].
+pub const DEFAULT_PYTHON_INDEX_URL: &str = "https://pypi.org/simple";
+
+fn default_python_index_url() -> String {
+    DEFAULT_PYTHON_INDEX_URL.to_string()
 }
 
 /// 1 GiB -- see [`WorkflowHttpConfig::max_download_bytes`].
@@ -1840,6 +1858,29 @@ impl PluginConfigurations {
 pub const KESTRA_CONFIG_TYPE: &str = "kestra";
 
 impl WorkflowConfig {
+    /// **The boot check on [`WorkflowConfig::python_index_url`]**: an `http` or
+    /// `https` URL with a host, no userinfo (`user:pw@` would be echoed in the
+    /// task log), no whitespace or control character, no leading `-`. The value
+    /// is passed to `pip install --index-url` as one quoted word, so this is
+    /// about a clear boot error, not shell safety.
+    pub fn validate_python_index_url(&self) -> Result<(), String> {
+        let url = &self.python_index_url;
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"));
+        let host_part = rest.and_then(|r| r.split(['/', '?', '#']).next());
+        let ok = host_part.is_some_and(|h| !h.is_empty() && !h.contains('@'))
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+        if ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "workflow.python_index_url {url:?} must be an http:// or https:// URL with a host, \
+                 no credentials and no spaces (EGRET_WORKFLOW__PYTHON_INDEX_URL)"
+            ))
+        }
+    }
+
     /// **The boot check on [`WorkflowConfig::plugin_configurations`]** (W5b
     /// spec §5): `allowed-types` belongs only on the [`KESTRA_CONFIG_TYPE`]
     /// entry and `allowed-images` never does (the plugin host's image is
@@ -2079,6 +2120,7 @@ fn default_workflow() -> WorkflowConfig {
         kubernetes: WorkflowKubernetesConfig::default(),
         plugin_host: PluginHostConfig::default(),
         http: WorkflowHttpConfig::default(),
+        python_index_url: default_python_index_url(),
     }
 }
 
@@ -2394,6 +2436,7 @@ impl Config {
         }
         self.workflow.storage.validate()?;
         self.workflow.http.validate()?;
+        self.workflow.validate_python_index_url()?;
         // The listener exists only while OPA actually runs: `enabled` and the
         // Ranger surface it needs (`start_opa` is not started without it).
         let opa_on = self.opa_effective();
@@ -3309,6 +3352,41 @@ values = { allowed-images = [] }
             assert_eq!(cfg.workflow.storage_retention_days, 0);
             Ok(())
         });
+    }
+
+    #[test]
+    fn workflow_python_index_url_defaults_to_pypi() {
+        assert_eq!(
+            default_workflow().python_index_url,
+            "https://pypi.org/simple"
+        );
+        assert_eq!(DEFAULT_PYTHON_INDEX_URL, "https://pypi.org/simple");
+    }
+
+    #[test]
+    fn workflow_python_index_url_must_be_a_plain_http_or_https_url() {
+        for bad in [
+            "",
+            "pypi.org/simple",               // no scheme
+            "ftp://mirror/simple",           // wrong scheme
+            "https://user:pw@mirror/simple", // credentials would be logged
+            "https://mirror/simple with space",
+            "https://mirror/simple\n--extra",
+            "-https://mirror",
+        ] {
+            let mut w = default_workflow();
+            w.python_index_url = bad.to_string();
+            let err = w.validate_python_index_url().expect_err(bad);
+            assert!(err.contains("workflow.python_index_url"), "{bad}: {err}");
+        }
+        for ok in [
+            "https://pypi.org/simple",
+            "http://nexus.internal:8081/repository/pypi/simple",
+        ] {
+            let mut w = default_workflow();
+            w.python_index_url = ok.to_string();
+            assert_eq!(w.validate_python_index_url(), Ok(()), "{ok}");
+        }
     }
 
     /// Package #4 (spec D11): `[workflow.http]` has the documented defaults

@@ -969,6 +969,7 @@ async fn a_later_task_stages_an_earlier_tasks_output_uri_end_to_end() {
     script::register(
         &mut reg,
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: egret_workflow::scripts::RunnerKind::Docker,
             runner: Arc::new(ArchiveRunner(fs.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
@@ -1135,6 +1136,7 @@ fn collecting_registry(
     script::register(
         &mut reg,
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: egret_workflow::scripts::RunnerKind::Docker,
             runner,
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
