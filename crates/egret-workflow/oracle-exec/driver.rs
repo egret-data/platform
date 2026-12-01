@@ -159,6 +159,7 @@ pub fn registry(pool: &PgPool) -> Handlers {
             ),
             files: Some(files.clone()),
             pool: None,
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
         }),
     );
     r.add(std::sync::Arc::new(

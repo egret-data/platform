@@ -53,6 +53,7 @@ In the 2026-10-18 count of 84, C2 accounted for 12 entries. The other 72, by cau
   - `secret()` resolves only in `kestra.*` plugin tasks.
 - **Plugins:** `RunnableTask`s from 3 jars (9 JDBC classes) only.
 - **Runners:** `WorkingDirectory` runs on Docker only.
+- **Python `uv` binary download (#17d):** `uvAutoInstallEnabled`, `uvInstallerVersion` and `uvInstallerSha256` stay refused. They make a task download and run a package-manager installer binary, which is a supply-chain decision egret does not take inside a task. `dependencies:` is honoured with pip only (`pip install --index-url <workflow.python_index_url> --target $WORKING_DIR/.pydeps`), so egress is one operator-controlled index; direct references, URLs and paths in a spec are refused because they would bypass it.
 
 ## 2. Order
 
@@ -87,7 +88,7 @@ Each package goes through the usual flow: spec (or a spec section) → plan → 
 | 14 | **Missing core tasks** | `PurgeExecutions`, `PurgeFlows`, `PurgeStorage`, `TemplatedTask`. `PurgeLogs.purgeNonExecutionLogs` | 0 | S each |
 | 15 | **Metrics** | A metric store, `metric.Publish`, `Assert` metrics, the metrics API, and the plugin host's `metric()` writing real metrics | 0 | L |
 | 16 | **`sla: MAX_DURATION` and `checks:`** | Both, with the harness time model they need | 5 | M–L |
-| 17 | **Runners and script languages** | `WorkingDirectory` on Kubernetes. Python `dependencies:`/uv/`packageManager`/`pythonVersion`. node, R, Julia, Ruby, Go and the other Kestra script plugins. The Docker options and `targetOS` that are refused today | 0 | M + S–M each |
+| 17 | **Runners and script languages** | `WorkingDirectory` on Kubernetes. Python `dependencies:`/uv/`packageManager`/`pythonVersion` (#17d: `dependencies` honoured with pip, 2026-12-01; the uv/`packageManager`/`pythonVersion`/cache properties are kept refused, §3.1/§3.2). node, R, Julia, Ruby, Go and the other Kestra script plugins. The Docker options and `targetOS` that are refused today | 0 | M + S–M each |
 | 18 | **Plugin host in full** (plugin triggers reopened) | Polling and realtime plugin triggers. Flowable and dynamic-result plugin tasks. The `RunContext` gaps (exit code 4). Deferred and per-row rendering. More plugin jars | 0 | L |
 | 19 | **Flow API** | Import/export, bulk enable/disable/delete, search-in-source/replace, validate task/trigger, delete revisions | 0 | M |
 | 20 | **Remaining non-security divergences** | Appendix B §8 items 8 (soft-deleted namespace-file history), 9 (Flow-trigger windows cascade, expired window replaced) and 12 (kill on a terminal execution answers 409): align with Kestra unless the spec shows Kestra's behaviour is a bug. Every other §8 item is placed: 1, 2 and 4–7 in §3.1; 10, 11, 14 and 16 in §3.2; 3 in #10 (its KV half in §3.1); 13 in #14 and #15; 15 in #1 | 0 | S each |
@@ -213,6 +214,7 @@ These stay because matching Kestra would open a cross-workspace hole, an SSRF, o
 - **Log lines** live in Postgres with retention rather than object storage (§8 item 16). This is a storage choice, not a behaviour.
 - **A disabled `Dag` node** is dropped together with its edges, where Kestra hangs (§8 item 14). This is a Kestra bug that egret does not copy.
 - **Publish freezing references** (§8 item 10). Re-state at #12's spec what remains of it after debt §5.1, where a target absent at publish freezes nothing and run time resolves by name.
+- **Python `packageManager`, `pythonVersion`, `dependencyCacheEnabled` (#17d).** `packageManager` (PIP|UV) and `pythonVersion` select the `uv` toolchain egret does not run: dependencies are installed with pip only and Python is pinned by the task image (`containerImage`). `dependencyCacheEnabled` has nothing to key: egret runs one container or pod per attempt, so there is no persistent cache location. No Kestra behaviour is lost that pip + the image do not already give.
 
 ### 3.3 Not engine scope, or not OSS
 
@@ -453,7 +455,7 @@ Out of the count are: abstract classes and interfaces; the purge-behaviour subty
 
 **egret-only task rows that are registered but have no handler (6 of them).** They publish nowhere, because `task_type_not_served` refuses them: `egret.sql`, `egret.dataapi.call`, `egret.dataset.refresh`, `egret.report.send`, `core.http`, `core.slack`. Evidence: egret-bin/src/main.rs:1835-1864. In practice the egret-native platform tasks do not run in production. *(2026-10-28, #4: `egret.sql` is served on every deployment; `core.http`, `core.slack` and `egret.dataset.refresh` are removed; `egret.dataapi.call` and `egret.report.send` remain registered and unserved.)*
 
-**Script tasks (separate Kestra plugin repositories).** These are supported: `scripts.shell.{Commands,Script}` and `scripts.python.{Commands,Script}` (registry.rs:116-135). Python's `dependencies`, `packageManager`, `pythonVersion` and uv auto-install are refused, and so are `targetOS` and most Docker options (scripts/mod.rs:200-247). node, R, Julia, Ruby, Go and the rest are missing; W5a spec §10 says they are "addable later".
+**Script tasks (separate Kestra plugin repositories).** These are supported: `scripts.shell.{Commands,Script}` and `scripts.python.{Commands,Script}` (registry.rs:116-135). Python's `packageManager`, `pythonVersion`, `dependencyCacheEnabled` and uv auto-install are refused (#17d: `dependencies` honoured with pip, 2026-12-01; the uv/`packageManager`/`pythonVersion`/cache properties are kept refused, §3.1/§3.2), and so are `targetOS` and most Docker options (scripts/mod.rs:200-247). node, R, Julia, Ruby, Go and the rest are missing; W5a spec §10 says they are "addable later".
 
 ---
 
@@ -663,7 +665,7 @@ The engine side was measured in `oracle/name-surface.txt`: 63 filters, 37 functi
 | 8 | **Schedule `when:` conditions** (`isWeekend`, `isDayWeekInMonth`...) and **`stopAfter`** (silent today) | The Kestra 2.0 replacement for conditions; business-calendar schedules | S-M |
 | 9 | **WorkingDirectory on Kubernetes** | Production runs on k8s, so WorkingDirectory is effectively unusable in production | M |
 | 10 | **Webhook `wait`/`returnOutputs`** (synchronous webhooks) | API-style flows | M |
-| 11 | **Python `dependencies:`/uv**, and more script languages (node, R...) | Kestra 2.0 python idiom; the workaround is `beforeCommands` | S-M each |
+| 11 | **Python `dependencies:`/uv**, and more script languages (node, R...) | Kestra 2.0 python idiom; the workaround is `beforeCommands` (#17d: `dependencies` honoured with pip, 2026-12-01; the uv/`packageManager`/`pythonVersion`/cache properties are kept refused, §3.1/§3.2) | S-M each |
 | 12 | Subflow `labels`, `inheritLabels`, `revision`, `scheduleDate`; Pause `onResume` inputs and resume-with-inputs; Loop `errors:` | Approval and parameterised-subflow patterns | S-M each |
 | 13 | Execution delete, labels API, bulk ops, SSE follow, expression eval endpoint | Operability and UX; not engine correctness | M total |
 | 14 | `checks:`, `sla` MAX_DURATION, `metric.Publish` / metrics store, `ScheduleOnDates`, `http.Trigger`, `PurgeExecutions`/`PurgeFlows`/`PurgeStorage`, `TemplatedTask`, `retry.warningOnRetry` (silent) | Lower frequency. `warningOnRetry` and `stopAfter` should at least warn | S each (metrics store L) |

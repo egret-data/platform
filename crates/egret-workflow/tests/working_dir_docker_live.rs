@@ -60,6 +60,7 @@ fn registry(pool: &PgPool) -> Handlers {
     register(
         &mut reg,
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: egret_workflow::scripts::RunnerKind::Docker,
             runner: Arc::new(DockerRunner::new().with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {

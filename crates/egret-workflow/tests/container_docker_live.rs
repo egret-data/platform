@@ -105,6 +105,7 @@ fn handler_over(type_id: &str, files: Arc<FileStore>) -> Script {
     Script::new(
         egret_workflow::scripts::kind_of(type_id).expect("a script type"),
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: Arc::new(DockerRunner::new().with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
@@ -1514,6 +1515,7 @@ async fn a_stored_input_file_streams_into_the_container() {
     let h = Script::new(
         egret_workflow::scripts::kind_of(container::TYPE_ID).expect("a script type"),
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: Arc::new(DockerRunner::new().with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
@@ -1651,6 +1653,7 @@ async fn a_missing_stored_object_fails_the_task_and_the_container_never_starts()
     let h = Script::new(
         egret_workflow::scripts::kind_of(container::TYPE_ID).expect("a script type"),
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: Arc::new(DockerRunner::new().with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
@@ -2009,6 +2012,7 @@ async fn run_with_namespace_files(
     let h = Script::new(
         egret_workflow::scripts::kind_of(container::TYPE_ID).expect("a script type"),
         Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: Arc::new(DockerRunner::new().with_files(files.clone())),
             plugin_configurations: PluginConfigurations(vec![PluginConfiguration {
@@ -2233,6 +2237,7 @@ impl KillSpy {
         egret_workflow::worker::handlers::script::register(
             &mut inner,
             Arc::new(ScriptRuntime {
+                python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
                 runner_kind: RunnerKind::Docker,
                 runner: Arc::new(DockerRunner::new().with_files(files.clone())),
                 plugin_configurations: egret_config::PluginConfigurations(vec![

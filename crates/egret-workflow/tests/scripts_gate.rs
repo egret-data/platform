@@ -101,6 +101,15 @@ fn the_three_property_sets_partition_what_kestra_accepts() {
             implemented_now.insert(moved.to_string());
             assert!(refused_now.remove(moved), "{fqcn}: W5a refused {moved}");
         }
+        if matches!(kind, ScriptKind::PythonCommands | ScriptKind::PythonScript) {
+            // Package #17d moved `dependencies` from refused to implemented on
+            // the python types; the fixture records W5a's partition.
+            implemented_now.insert("dependencies".to_string());
+            assert!(
+                refused_now.remove("dependencies"),
+                "{fqcn}: W5a refused dependencies"
+            );
+        }
         // Package #13 moved `logLevel`/`logToFile` from refused to handled-by-
         // the-Task-model (egret's `Task` model reads them now); the fixture
         // records W5a's partition, so the moves are applied here.
@@ -147,6 +156,9 @@ fn every_refused_property_is_refused_by_name() {
             if prop == "runner" || prop == "targetOS" {
                 continue; // honoured since package #17e (`runner` alias; `targetOS` LINUX/AUTO)
             }
+            if prop == "dependencies" {
+                continue; // honoured since package #17d (python types)
+            }
             if prop == "logLevel" || prop == "logToFile" || prop == "taskCache" {
                 continue; // honoured since packages #13 / #13b (read by `models::Task`)
             }
@@ -161,8 +173,8 @@ fn every_refused_property_is_refused_by_name() {
         }
     }
     // W5a's 11 + 11 + 18 + 18, less `outputDirectory`, `namespaceFiles`,
-    // `logLevel`, `logToFile`, `taskCache`, `runner` and `targetOS` (30 in all).
-    assert_eq!(checked, 30, "the loop saw every refused property");
+    // `logLevel`, `logToFile`, `taskCache`, `runner`, `targetOS` and `dependencies` (28 in all).
+    assert_eq!(checked, 28, "the loop saw every refused property");
 }
 
 /// The four base-task properties, named one by one: these are the ones that
@@ -1220,6 +1232,7 @@ fn worker_registry(
     register(
         &mut reg,
         std::sync::Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: spy,
             plugin_configurations: configs(&[(scripts::DOCKER_RUNNER, images)]),
@@ -1536,6 +1549,7 @@ fn daemon_registry(
     register(
         &mut reg,
         std::sync::Arc::new(ScriptRuntime {
+            python_index_url: egret_config::DEFAULT_PYTHON_INDEX_URL.to_string(),
             runner_kind: RunnerKind::Docker,
             runner: daemon,
             plugin_configurations: configs(&[(scripts::DOCKER_RUNNER, &["ubuntu:*"])]),

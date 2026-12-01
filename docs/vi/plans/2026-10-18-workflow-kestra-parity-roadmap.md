@@ -55,6 +55,7 @@ Trong 84 trường hợp lệch đo ngày 2026-10-18, C2 chiếm 12. 72 trườn
   - `secret()` chỉ phân giải trong task plugin `kestra.*`.
 - **Plugin:** chỉ chạy các `RunnableTask` từ 3 jar (9 class JDBC).
 - **Runner:** `WorkingDirectory` chỉ chạy trên Docker.
+- **Tải binary `uv` của Python (#17d):** `uvAutoInstallEnabled`, `uvInstallerVersion` và `uvInstallerSha256` vẫn bị từ chối. Chúng khiến một task tải và chạy binary cài đặt trình quản lý gói, một quyết định chuỗi cung ứng mà egret không đặt vào trong task. `dependencies:` được thực thi chỉ bằng pip (`pip install --index-url <workflow.python_index_url> --target $WORKING_DIR/.pydeps`), nên egress chỉ qua một index do operator kiểm soát; tham chiếu trực tiếp, URL và đường dẫn trong spec bị từ chối vì chúng vượt qua index đó.
 
 ## 2. Thứ tự
 
@@ -89,7 +90,7 @@ Mỗi gói đi qua quy trình thường lệ: spec (hoặc một mục spec) →
 | 14 | **Core task còn thiếu** | `PurgeExecutions`, `PurgeFlows`, `PurgeStorage`, `TemplatedTask`. `PurgeLogs.purgeNonExecutionLogs` | 0 | S mỗi cái |
 | 15 | **Metric** | Kho metric, `metric.Publish`, metric của `Assert`, API metric, và `metric()` của plugin host ghi metric thật | 0 | L |
 | 16 | **`sla: MAX_DURATION` và `checks:`** | Cả hai, kèm mô hình thời gian của harness mà chúng cần | 5 | M–L |
-| 17 | **Runner và ngôn ngữ script** | `WorkingDirectory` trên Kubernetes. `dependencies:`/uv/`packageManager`/`pythonVersion` của Python. node, R, Julia, Ruby, Go và các plugin script khác của Kestra. Các tuỳ chọn Docker và `targetOS` đang bị từ chối | 0 | M + S–M mỗi cái |
+| 17 | **Runner và ngôn ngữ script** | `WorkingDirectory` trên Kubernetes. `dependencies:`/uv/`packageManager`/`pythonVersion` của Python (#17d: `dependencies` được thực thi bằng pip, 2026-12-01; các thuộc tính uv/`packageManager`/`pythonVersion`/cache giữ bị từ chối, §3.1/§3.2). node, R, Julia, Ruby, Go và các plugin script khác của Kestra. Các tuỳ chọn Docker và `targetOS` đang bị từ chối | 0 | M + S–M mỗi cái |
 | 18 | **Plugin host đầy đủ** (mở lại trigger dạng plugin) | Trigger plugin dạng polling và realtime. Task plugin dạng flowable và dynamic-result. Các chỗ thiếu của `RunContext` (exit code 4). Render trì hoãn và render theo từng dòng. Thêm jar plugin | 0 | L |
 | 19 | **Flow API** | Import/export, bật/tắt/xoá hàng loạt, tìm-trong-source/thay thế, validate task/trigger, xoá revision | 0 | M |
 | 20 | **Các khác biệt còn lại không vì bảo mật** | Các mục 8 (lịch sử namespace file đã xoá mềm), 9 (window của Flow trigger bị xoá theo listener, window hết hạn bị thay) và 12 (kill execution đã terminal trả 409) của Phụ lục B §8: làm giống Kestra, trừ khi spec chỉ ra hành vi của Kestra là lỗi. Mọi mục khác của §8 đều đã có chỗ: 1, 2 và 4–7 ở §3.1; 10, 11, 14 và 16 ở §3.2; 3 ở #10 (nửa về KV ở §3.1); 13 ở #14 và #15; 15 ở #1 | 0 | S mỗi cái |
@@ -211,6 +212,7 @@ Những điểm này được giữ vì làm giống Kestra sẽ mở lỗ hổn
 - **Dòng log** nằm trong Postgres có retention thay vì object storage (mục 16 của §8). Đây là lựa chọn lưu trữ, không phải hành vi.
 - **Node `Dag` bị disable** bị bỏ cùng các cạnh của nó, trong khi Kestra bị treo (mục 14 của §8). Đây là lỗi của Kestra mà egret không chép theo.
 - **Publish đóng băng tham chiếu** (mục 10 của §8). Spec của #12 phải nêu lại phần nào của nó còn lại sau §5.1 của spec nợ, khi một đích vắng mặt lúc publish không bị đóng băng gì và lúc chạy egret phân giải theo tên.
+- **`packageManager`, `pythonVersion`, `dependencyCacheEnabled` của Python (#17d).** `packageManager` (PIP|UV) và `pythonVersion` chọn bộ công cụ `uv` mà egret không chạy: dependency chỉ cài bằng pip và phiên bản Python được cố định bởi image của task (`containerImage`). `dependencyCacheEnabled` không có gì để làm khoá: egret chạy một container hoặc pod cho mỗi lần thử, nên không có chỗ cache bền vững. Không mất hành vi nào của Kestra mà pip cộng image chưa cho được.
 
 ### 3.3 Ngoài phạm vi engine, hoặc không thuộc OSS
 

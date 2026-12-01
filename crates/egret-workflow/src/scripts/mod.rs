@@ -57,6 +57,7 @@ use serde_json::Value;
 use crate::models::{Flow, Task, TaskKind};
 
 pub mod gate;
+pub(crate) mod pydeps;
 
 /// The feature key that gates script tasks (`egret_workspace::features`).
 /// Off by default: an absent `workspace_features` row means disabled.
@@ -146,6 +147,9 @@ impl ScriptKind {
     pub fn implemented_properties(self) -> Vec<&'static str> {
         let mut v = COMMON_IMPLEMENTED.to_vec();
         v.push(self.body_property());
+        if self.is_python() {
+            v.extend_from_slice(PYTHON_IMPLEMENTED);
+        }
         v.sort_unstable();
         v
     }
@@ -210,9 +214,11 @@ pub const HANDLED_BY_TASK_MODEL: &[&str] = &[
 /// left it in package #13: egret's `Task` model now reads them.
 const COMMON_REFUSED: &[&str] = &["assets", "policyRefs", "version", "workerSelector"];
 
-/// Refused on the two `python.*` types only.
+/// Implemented on the two `python.*` types only (package #17d).
+const PYTHON_IMPLEMENTED: &[&str] = &["dependencies"];
+
+/// Refused on the two `python.*` types only; `dependencies` left in #17d.
 const PYTHON_REFUSED: &[&str] = &[
-    "dependencies",
     "dependencyCacheEnabled",
     "packageManager",
     "pythonVersion",
@@ -355,6 +361,9 @@ pub struct ScriptTask {
     /// Inline contents only; a storage URI (a string) is refused.
     pub input_files: BTreeMap<String, String>,
     pub output_files: Vec<String>,
+    /// `dependencies` (python types; package #17d): pip requirement specs,
+    /// unrendered. Empty: no install step.
+    pub dependencies: Vec<String>,
     /// `outputDirectory`, default `false` (W9a Task 6): every file the
     /// command writes under `{{ outputDir }}` / `$OUTPUT_DIR` is collected.
     pub output_directory: bool,
@@ -485,6 +494,7 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
         env: BTreeMap::new(),
         input_files: BTreeMap::new(),
         output_files: Vec::new(),
+        dependencies: Vec::new(),
         output_directory: false,
         fail_fast: true,
         warning_on_std_err: true,
@@ -575,6 +585,7 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
                     out.input_files = string_map(value, key, &mut errs);
                 }
             }
+            "dependencies" => out.dependencies = string_list(value, key, &mut errs),
             "outputFiles" => {
                 out.output_files = string_list(value, key, &mut errs);
                 // A literal entry is judged now (W5a Task 5 fix round 1):
@@ -1035,6 +1046,65 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn dependencies_is_implemented_on_the_python_types_only() {
+        for k in [ScriptKind::PythonCommands, ScriptKind::PythonScript] {
+            assert!(k.implemented_properties().contains(&"dependencies"));
+            assert!(!k.refused_properties().contains(&"dependencies"));
+        }
+        for k in [ScriptKind::ShellCommands, ScriptKind::ShellScript] {
+            assert!(!k.implemented_properties().contains(&"dependencies"));
+        }
+    }
+
+    #[test]
+    fn dependencies_parses_to_a_list_on_both_python_types() {
+        let t = parse(
+            PYTHON_SCRIPT,
+            &json!({"script": "print(1)", "dependencies": ["requests", "pandas==2.0.0"]}),
+        )
+        .expect("ok");
+        assert_eq!(t.dependencies, vec!["requests", "pandas==2.0.0"]);
+        let t = parse(
+            PYTHON_COMMANDS,
+            &json!({"commands": ["python x.py"], "dependencies": ["requests"]}),
+        )
+        .expect("ok");
+        assert_eq!(t.dependencies, vec!["requests"]);
+    }
+
+    #[test]
+    fn dependencies_empty_list_and_null_mean_no_install() {
+        let t = parse(PYTHON_SCRIPT, &json!({"script": "x", "dependencies": []})).expect("ok");
+        assert!(t.dependencies.is_empty());
+        let t = parse(PYTHON_SCRIPT, &json!({"script": "x", "dependencies": null})).expect("ok");
+        assert!(t.dependencies.is_empty());
+        let t = parse(PYTHON_SCRIPT, &json!({"script": "x"})).expect("ok");
+        assert!(t.dependencies.is_empty());
+    }
+
+    #[test]
+    fn dependencies_must_be_a_list_of_strings() {
+        let errs = parse(
+            PYTHON_SCRIPT,
+            &json!({"script": "x", "dependencies": "requests"}),
+        )
+        .expect_err("a bare string is not a list");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, CODE_INVALID);
+        assert_eq!(errs[0].path, "dependencies");
+    }
+
+    #[test]
+    fn dependencies_on_a_shell_type_is_unknown() {
+        let errs = parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["x"], "dependencies": ["a"]}),
+        )
+        .expect_err("shell has no dependencies");
+        assert_eq!(errs[0].code, CODE_UNKNOWN);
+    }
+
+    #[test]
     fn a_minimal_commands_task_parses_with_the_measured_defaults() {
         let t = parse(SHELL_COMMANDS, &json!({"commands": ["echo hi"]})).unwrap();
         assert_eq!(t.image(), "ubuntu");
@@ -1165,6 +1235,88 @@ mod tests {
     }
 
     #[test]
+    fn the_uv_binary_properties_are_refused_as_a_supply_chain_decision() {
+        for ty in [PYTHON_COMMANDS, PYTHON_SCRIPT] {
+            let body = if ty == PYTHON_SCRIPT {
+                "script"
+            } else {
+                "commands"
+            };
+            let body_val = if ty == PYTHON_SCRIPT {
+                json!("x")
+            } else {
+                json!(["x"])
+            };
+            for key in [
+                "uvAutoInstallEnabled",
+                "uvInstallerVersion",
+                "uvInstallerSha256",
+            ] {
+                let errs = parse(ty, &json!({ body: body_val.clone(), key: "x" })).expect_err(key);
+                assert_eq!(errs.len(), 1, "{ty}.{key}");
+                assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+                assert_eq!(errs[0].path, key);
+                let m = &errs[0].message;
+                assert!(
+                    m.contains("does not download a package-manager binary"),
+                    "{m}"
+                );
+                assert!(m.contains("use `dependencies` (pip)"), "{m}");
+                assert!(m.contains("roadmap \u{a7}3.1"), "{m}");
+                assert!(!m.contains("roadmap package #17"), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_execution_model_properties_are_refused_as_kept_design() {
+        let cases = [
+            ("packageManager", "installs `dependencies` with pip only"),
+            ("pythonVersion", "pins Python via the task image"),
+            ("dependencyCacheEnabled", "one container per attempt"),
+        ];
+        for ty in [PYTHON_COMMANDS, PYTHON_SCRIPT] {
+            let body = if ty == PYTHON_SCRIPT {
+                "script"
+            } else {
+                "commands"
+            };
+            let body_val = if ty == PYTHON_SCRIPT {
+                json!("x")
+            } else {
+                json!(["x"])
+            };
+            for (key, needle) in cases {
+                let errs = parse(ty, &json!({ body: body_val.clone(), key: "x" })).expect_err(key);
+                assert_eq!(errs.len(), 1, "{ty}.{key}");
+                assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+                let m = &errs[0].message;
+                assert!(m.contains(needle), "{ty}.{key}: {m}");
+                assert!(m.contains("roadmap \u{a7}3.2"), "{m}");
+                assert!(!m.contains("roadmap package #17"), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn exactly_six_python_properties_are_still_refused() {
+        for k in [ScriptKind::PythonCommands, ScriptKind::PythonScript] {
+            let r = k.refused_properties();
+            for key in [
+                "dependencyCacheEnabled",
+                "packageManager",
+                "pythonVersion",
+                "uvAutoInstallEnabled",
+                "uvInstallerSha256",
+                "uvInstallerVersion",
+            ] {
+                assert!(r.contains(&key), "{key}");
+            }
+            assert!(!r.contains(&"dependencies"));
+        }
+    }
+
+    #[test]
     fn runner_unknown_value_is_refused() {
         let errs = parse(
             SHELL_COMMANDS,
@@ -1188,7 +1340,12 @@ mod tests {
                 "workerSelector",
                 "Kestra Enterprise only, ignored by Kestra OSS too, roadmap \u{a7}3.3",
             ),
-            (PYTHON_SCRIPT, "pythonVersion", "roadmap package #17"),
+            (
+                PYTHON_SCRIPT,
+                "pythonVersion",
+                "egret pins Python via the task image (`containerImage`); selecting a version \
+                 needs uv, which egret does not run (roadmap \u{a7}3.2)",
+            ),
             (PYTHON_COMMANDS, "assets", "roadmap package #13"),
         ];
         for (ty, key, lift) in cases {

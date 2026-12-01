@@ -64,8 +64,8 @@
 //! * `AbstractPythonExecScript`'s container image default is the literal
 //!   `"python:3.13-slim"`;
 //! * it sets `PYTHONUNBUFFERED=true`, `PIP_ROOT_USER_ACTION=ignore` and
-//!   `PIP_DISABLE_PIP_VERSION_CHECK=1` (and a `PYTHONPATH`, which depends on a
-//!   virtualenv this handler does not build).
+//!   `PIP_DISABLE_PIP_VERSION_CHECK=1` (and a `PYTHONPATH`, which egret sets only
+//!   when `dependencies` installs into `$WORKING_DIR/.pydeps`).
 //!
 //! [`ENV_DEFAULTS`] is the third of those, verbatim, and [`DEFAULT_IMAGE`] and
 //! [`SCRIPT_FILE`] the others.
@@ -80,13 +80,14 @@
 //!   as line 4 is a debugging cost paid on every run to rescue a template that
 //!   should have used `{{ … | lower }}`. The divergence is stated here rather
 //!   than discovered from a stack trace.
-//! * **The dependency resolver.** Plugin 1.9.8 carries a whole
-//!   `PythonEnvironmentManager` that installs `uv` (it holds a
-//!   `uvInstallerVersion` and a `uvInstallerSha256`) and builds a virtualenv
-//!   per run. egret runs the image's own `python`; an author who needs packages
-//!   names an image that has them, or installs them in `beforeCommands`. Porting
-//!   the resolver means downloading and checksumming a binary inside a task,
-//!   which is a supply-chain decision and not a handler's.
+//! * **Kestra's `uv` resolver.** Plugin 1.9.8's `PythonEnvironmentManager`
+//!   installs `uv` (it holds a `uvInstallerVersion` and a `uvInstallerSha256`)
+//!   and builds a virtualenv per run; egret does not download a binary into a
+//!   task (roadmap §3.1). Package #17d honours `dependencies:` with pip only:
+//!   one `pip install --index-url <workflow.python_index_url> --target
+//!   $WORKING_DIR/.pydeps -- <specs>` ahead of `beforeCommands`, with
+//!   `PYTHONPATH` naming the target (`scripts::pydeps`). `uv`, `pythonVersion`
+//!   and the dependency cache stay refused (§3.1/§3.2).
 
 use std::sync::Mutex;
 

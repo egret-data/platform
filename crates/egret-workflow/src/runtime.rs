@@ -968,6 +968,7 @@ fn register_runner_tasks(
     crate::worker::handlers::script::register(
         handlers,
         Arc::new(ScriptRuntime {
+            python_index_url: cfg.python_index_url.clone(),
             runner_kind: kind,
             runner: runner.clone(),
             plugin_configurations: cfg.plugin_configurations.clone(),
