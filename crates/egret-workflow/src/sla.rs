@@ -184,6 +184,8 @@
 
 use crate::executor::RunState;
 use crate::models::{Flow, Label, Property, Sla, SlaBehavior};
+use crate::trigger::duration::parse_duration;
+use chrono::TimeDelta;
 
 /// `io.kestra.core.models.flows.sla.Violation` — `(slaId, behavior, labels,
 /// reason)`.
@@ -271,6 +273,66 @@ pub fn first_execution_changed_violation(
             }
         }
     })
+}
+
+/// **The first `MAX_DURATION` this flow's `elapsed` has reached**, or none.
+///
+/// `MaxDurationSLA.evaluate`: `elapsed >= duration` is a violation, worded
+/// `execution duration of {elapsed} exceed the maximum duration of {duration}.`
+/// with both sides as `java.time.Duration.toString`. Pure: the caller reads the
+/// clock (the DB's, so the waker's predicate and this agree).
+///
+/// A `duration:` that [`parse_duration`] refuses (fractional, past `P366D`, or
+/// signed) is unevaluable and yields `None`, so the flow runs with that SLA
+/// left unenforced. Publish does NOT refuse it when it is still a valid
+/// `java.time.Duration` (parity with Kestra); only a duration that is not a
+/// valid `java.time.Duration` at all is refused (`sla_duration_invalid`). An
+/// absent `duration:` is `sla_duration_required`.
+pub fn max_duration_violation(slas: &[Sla], elapsed: TimeDelta) -> Option<Violation> {
+    slas.iter().find_map(|sla| match sla {
+        Sla::MaxDuration { common, duration } => {
+            let limit = parse_duration(duration.as_deref()?).ok()?;
+            (elapsed >= limit).then(|| Violation {
+                sla_id: common.id.clone(),
+                behavior: common.behavior,
+                labels: common.labels.clone(),
+                reason: format!(
+                    "execution duration of {} exceed the maximum duration of {}.",
+                    java_duration_string(elapsed),
+                    java_duration_string(limit)
+                ),
+            })
+        }
+        Sla::ExecutionAssertion { .. } => None,
+    })
+}
+
+/// `java.time.Duration.toString` of a non-negative duration, truncated to
+/// milliseconds: `PT1H30M`, `PT1.5S`, `PT0.001S`, `PT0S`. Days normalise to
+/// hours (`PT24H`); zero components are omitted.
+pub fn java_duration_string(d: TimeDelta) -> String {
+    let total_ms = d.num_milliseconds().max(0);
+    if total_ms == 0 {
+        return "PT0S".into();
+    }
+    let (h, m) = (total_ms / 3_600_000, (total_ms % 3_600_000) / 60_000);
+    let (s, ms) = ((total_ms % 60_000) / 1000, total_ms % 1000);
+    let mut out = String::from("PT");
+    if h != 0 {
+        out.push_str(&format!("{h}H"));
+    }
+    if m != 0 {
+        out.push_str(&format!("{m}M"));
+    }
+    if s != 0 || ms != 0 {
+        if ms == 0 {
+            out.push_str(&format!("{s}S"));
+        } else {
+            let frac = format!("{ms:03}");
+            out.push_str(&format!("{s}.{}S", frac.trim_end_matches('0')));
+        }
+    }
+    out
 }
 
 /// The artifact's prefix for a `Violation` built by the catch — bootstrap
@@ -665,5 +727,77 @@ mod tests {
             None
         );
         assert_eq!(calls, 1, "a zero above must be falsifiable");
+    }
+    fn max_dur(id: &str, duration: &str) -> Sla {
+        Sla::MaxDuration {
+            common: SlaCommon {
+                id: id.to_string(),
+                behavior: Some(SlaBehavior::Fail),
+                labels: Vec::new(),
+            },
+            duration: Some(duration.to_string()),
+        }
+    }
+
+    #[test]
+    fn java_duration_string_matches_java_time_duration_to_string() {
+        use chrono::TimeDelta;
+        for (d, want) in [
+            (TimeDelta::zero(), "PT0S"),
+            (TimeDelta::seconds(5400), "PT1H30M"),
+            (TimeDelta::milliseconds(1), "PT0.001S"),
+            (TimeDelta::milliseconds(1500), "PT1.5S"),
+            (TimeDelta::seconds(86400), "PT24H"),
+            (TimeDelta::seconds(3600), "PT1H"),
+            (TimeDelta::seconds(3605), "PT1H5S"),
+            (TimeDelta::seconds(90), "PT1M30S"),
+        ] {
+            assert_eq!(java_duration_string(d), want, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn max_duration_violation_fires_once_elapsed_reaches_the_duration() {
+        use chrono::TimeDelta;
+        let slas = vec![max_dur("slow", "PT1H")];
+        let v = max_duration_violation(&slas, TimeDelta::hours(2)).expect("violated");
+        assert_eq!(v.sla_id, "slow");
+        assert_eq!(v.behavior, Some(SlaBehavior::Fail));
+        assert!(v.labels.is_empty());
+        assert_eq!(
+            v.reason,
+            "execution duration of PT2H exceed the maximum duration of PT1H."
+        );
+        assert_eq!(max_duration_violation(&slas, TimeDelta::minutes(59)), None);
+    }
+
+    #[test]
+    fn max_duration_violation_takes_the_first_exceeded_sla() {
+        use chrono::TimeDelta;
+        let slas = vec![max_dur("short", "PT30M"), max_dur("long", "PT1H")];
+        let v = max_duration_violation(&slas, TimeDelta::minutes(45)).expect("violated");
+        assert_eq!(v.sla_id, "short");
+    }
+
+    #[test]
+    fn max_duration_violation_ignores_an_unparseable_or_assertion_sla() {
+        use chrono::TimeDelta;
+        let big = TimeDelta::days(10);
+        for d in ["PT1.5S", "P400D", "nonsense"] {
+            assert_eq!(max_duration_violation(&[max_dur("x", d)], big), None, "{d}");
+        }
+        assert_eq!(
+            max_duration_violation(&[assertion("a", Some(SlaBehavior::Fail), "false")], big),
+            None
+        );
+        let none = Sla::MaxDuration {
+            common: SlaCommon {
+                id: "n".into(),
+                behavior: Some(SlaBehavior::Fail),
+                labels: Vec::new(),
+            },
+            duration: None,
+        };
+        assert_eq!(max_duration_violation(&[none], big), None);
     }
 }

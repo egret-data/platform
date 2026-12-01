@@ -19,7 +19,7 @@
       "quotas": "warned",
       "retry": "honoured",
       "revision": "ignored",
-      "sla": "warned",
+      "sla": "honoured",
       "tasks": "honoured",
       "triggers": "honoured",
       "updated": "ignored",

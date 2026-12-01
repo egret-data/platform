@@ -1790,6 +1790,9 @@ mod tests {
             (FLOW_ROW, "namespace"),
             (FLOW_ROW, "outputs"),
             (FLOW_ROW, "retry"),
+            // Package #16: `MAX_DURATION` is enforced (evaluator + waker), so
+            // both SLA subtypes run.
+            (FLOW_ROW, "sla"),
             (FLOW_ROW, "tasks"),
             (FLOW_ROW, "triggers"),
             (FLOW_ROW, "variables"),
