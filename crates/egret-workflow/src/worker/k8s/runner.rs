@@ -77,11 +77,11 @@ use crate::logs::{LogLevel, LogRepo, RunIdentity};
 use crate::scripts::RunnerSpec;
 use crate::storage::transfer::{write_tar, TarError, TarSource};
 use crate::worker::commands::{
-    collection_target, expand_outputs, listing_too_big, output_problem, pattern_dirs, run_liveness,
-    staged_name_problem, staging_error, stream_replayed_line, sweep_decision, CommandsResult,
-    LineObserver, OrphanSweep, StreamState, TaskCommands, TaskRunner, CANCEL_WAIT_MARGIN,
-    MAX_LISTING_BYTES, MAX_OUTPUT_NAMES, MAX_VARS_BYTES, OUTPUT_DIR, OUTPUT_DIR_REL,
-    RUN_NAME_PREFIX, TASKRUN_LABEL, WORKING_DIR,
+    collection_target, expand_outputs, find_output_to_relative, is_pattern, listing_too_big,
+    output_problem, run_liveness, staged_name_problem, staging_error, stream_replayed_line,
+    sweep_decision, CommandsResult, LineObserver, OrphanSweep, StreamState, TaskCommands,
+    TaskRunner, CANCEL_WAIT_MARGIN, MAX_LISTING_BYTES, MAX_OUTPUT_NAMES, MAX_VARS_BYTES,
+    OUTPUT_DIR, OUTPUT_DIR_REL, RUN_NAME_PREFIX, TASKRUN_LABEL, WORKING_DIR,
 };
 use crate::worker::TaskInput;
 
@@ -828,22 +828,21 @@ impl KubernetesRunner {
                 return Ok(());
             }
         };
-        // Patterns (W5a Task 5 fix round 1): list each directory a pattern
-        // names in `files-out` -- `ls -A1p`, so a directory carries a `/` and
-        // is dropped (Kestra's glob visits files only) -- then read every
-        // match back like a literal name.
-        let mut listed = std::collections::BTreeMap::new();
-        for dir in pattern_dirs(&cmds.output_files) {
-            let path = if dir.is_empty() {
-                WORKING_DIR.to_string()
-            } else {
-                format!("{WORKING_DIR}/{dir}")
-            };
+        // Patterns: one recursive listing of the working directory in
+        // `files-out` (`find -type f`, BusyBox-safe), stripped to
+        // working-dir-relative paths, then every match is read back like a
+        // literal name. Literal-only declarations skip the listing.
+        let flat: Vec<String> = if cmds.output_files.iter().any(|rel| is_pattern(rel)) {
             let out = self
                 .exec(
                     name,
                     FILES_OUT,
-                    vec!["ls".into(), "-A1p".into(), "--".into(), path],
+                    vec![
+                        "find".into(),
+                        WORKING_DIR.into(),
+                        "-type".into(),
+                        "f".into(),
+                    ],
                     None,
                     MAX_LISTING_BYTES + 1,
                 )
@@ -852,33 +851,10 @@ impl KubernetesRunner {
                 result.failure = Some(listing_too_big(MAX_LISTING_BYTES));
                 return Ok(());
             }
-            // A directory that does not exist lists nothing: its pattern
-            // matches nothing, as Kestra's.
-            let names: Vec<String> = if out.success {
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty() && !l.ends_with('/'))
-                    .map(str::to_string)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            listed.insert(dir, names);
-        }
-        // Interim (Task 4 lists recursively): flatten the per-directory
-        // listing into working-dir-relative paths.
-        let flat: Vec<String> = listed
-            .iter()
-            .flat_map(|(dir, names): (&String, &Vec<String>)| {
-                names.iter().map(move |n| {
-                    if dir.is_empty() {
-                        n.clone()
-                    } else {
-                        format!("{dir}/{n}")
-                    }
-                })
-            })
-            .collect();
+            find_output_to_relative(&out.stdout, WORKING_DIR)
+        } else {
+            Vec::new()
+        };
         let names = match expand_outputs(&cmds.output_files, &flat, MAX_OUTPUT_NAMES) {
             Ok(n) => n,
             Err(problem) => {

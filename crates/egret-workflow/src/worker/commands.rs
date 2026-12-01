@@ -3455,12 +3455,16 @@ pub(crate) fn listing_too_big(cap: usize) -> String {
     )
 }
 
-/// The directories whose entries [`expand_outputs`] needs listed.
-pub(crate) fn pattern_dirs(declared: &[String]) -> std::collections::BTreeSet<String> {
-    declared
-        .iter()
-        .filter(|rel| is_pattern(rel))
-        .map(|rel| rel.rsplit_once('/').map_or("", |(d, _)| d).to_string())
+/// `find "<working dir>" -type f` output (absolute paths, one per line), as
+/// the working-directory-relative paths of the whole subtree's files. A line
+/// outside the working directory (or the directory itself) is dropped.
+pub(crate) fn find_output_to_relative(stdout: &[u8], working_dir: &str) -> Vec<String> {
+    let prefix = format!("{working_dir}/");
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()))
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -4850,6 +4854,21 @@ mod tests {
             ]
         );
         assert!(parse_docker_diff("C /tmp\nA /tmp/x\n").is_empty());
+    }
+
+    /// **`find -type f` -> the flat working-dir-relative file list** the
+    /// Kubernetes runner feeds `expand_outputs`.
+    #[test]
+    fn find_output_becomes_a_flat_relative_file_list() {
+        let out = format!(
+            "{WORKING_DIR}\n{WORKING_DIR}/a.csv\n{WORKING_DIR}/out/deep/b.csv\n\
+             {WORKING_DIR}ty/x\n/tmp/y.csv\n{WORKING_DIR}/\n"
+        );
+        assert_eq!(
+            find_output_to_relative(out.as_bytes(), WORKING_DIR),
+            vec!["a.csv".to_string(), "out/deep/b.csv".to_string()]
+        );
+        assert!(find_output_to_relative(b"", WORKING_DIR).is_empty());
     }
 
     /// Too many names -- one pattern's matches, or all names together -- fail
