@@ -94,8 +94,10 @@ Add `path_glob_match_within(pattern: &str, rel_path: &str, budget: &mut u64) -> 
 `crates/egret-workflow/src/scripts/glob.rs`, or alongside `glob_match` in `gate.rs`). It is
 **segment-aware** over a `/`-separated relative path:
 
-- `*` / `?` / `[...]` match **within one segment** (never consume `/`).
-- `**` matches zero or more whole segments (`**/x` ≡ `x` and `a/b/x`; `a/**/b` ≡ `a/b`, `a/x/b`, …).
+- `*` / `?` / `[...]` match **within one name component** (never consume `/`), per Java `glob:`.
+- `**` is **character-level**: it matches zero or more characters **including** `/` (crosses
+  directories) — `**/x` matches `x` and `a/b/x`; `a/**/b` matches `a/b`, `a/x/b`, …; a lone `**`
+  matches everything. (Not segment-level — `a/**b` is legal and `**` may sit adjacent to text.)
 - `[...]`: ranges and leading-`!` negation, `^` literal, matched against one char (not `/`).
 - Returns `None` when the shared `GLOB_STEP_BUDGET` is exhausted (caller fails the task by name,
   exactly as `glob_match_within` does today).
