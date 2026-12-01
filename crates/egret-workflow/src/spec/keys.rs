@@ -63,6 +63,8 @@ pub(crate) enum Lift {
     Enterprise,
     /// egret design kept (roadmap section 3.2); the text says what replaces the key.
     KeptDesign(&'static str),
+    /// A security divergence kept on purpose (roadmap section 3.1); the text says what replaces the key.
+    Security(&'static str),
     /// Accepted but inert on purpose, and no package will change that: Kestra
     /// itself consults the key only where egret has no counterpart.
     Inert(&'static str),
@@ -77,6 +79,7 @@ impl Lift {
                 "Kestra Enterprise only, ignored by Kestra OSS too, roadmap \u{a7}3.3".into()
             }
             Lift::KeptDesign(why) => format!("{why} (roadmap \u{a7}3.2)"),
+            Lift::Security(why) => format!("{why} (roadmap \u{a7}3.1)"),
             Lift::Inert(why) => (*why).to_string(),
         }
     }
@@ -90,6 +93,7 @@ impl Lift {
                     .into()
             }
             Lift::KeptDesign(why) => format!("{why} (roadmap \u{a7}3.2)"),
+            Lift::Security(why) => format!("{why} (roadmap \u{a7}3.1)"),
             Lift::Inert(why) => (*why).to_string(),
         }
     }
@@ -124,6 +128,19 @@ const ALLOW_CONCURRENT_REASON: &str = "egret holds a tick while its execution ru
 const DRAFT_REASON: &str =
     "egret's draft and publish split replaces it: a published version runs whatever `draft:` says";
 
+const UV_BINARY_REASON: &str = "egret does not download a package-manager binary into a task; use `dependencies` (pip) instead";
+const PIP_ONLY_REASON: &str = "egret installs `dependencies` with pip only; `uv` is not available";
+const PYTHON_VERSION_REASON: &str = "egret pins Python via the task image (`containerImage`); selecting a version needs uv, which egret does not run";
+const DEPENDENCY_CACHE_REASON: &str =
+    "egret runs one container per attempt; there is no persistent dependency cache to enable";
+
+fn is_python_kind(t: &str) -> bool {
+    matches!(
+        crate::scripts::kind_of(t),
+        Some(crate::scripts::ScriptKind::PythonCommands | crate::scripts::ScriptKind::PythonScript)
+    )
+}
+
 /// The package that lifts a key Kestra accepts at `site` and egret does not
 /// act on, or `None` (egret honours it, or Kestra does not have it).
 pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
@@ -149,21 +166,19 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
             // Script-only keys (Task 8).
             if crate::scripts::kind_of(t).is_some() {
                 match key {
-                    "dependencyCacheEnabled"
-                    | "packageManager"
-                    | "pythonVersion"
-                    | "uvAutoInstallEnabled"
-                    | "uvInstallerSha256"
-                    | "uvInstallerVersion"
-                        if matches!(
-                            crate::scripts::kind_of(t),
-                            Some(
-                                crate::scripts::ScriptKind::PythonCommands
-                                    | crate::scripts::ScriptKind::PythonScript
-                            )
-                        ) =>
+                    "uvAutoInstallEnabled" | "uvInstallerVersion" | "uvInstallerSha256"
+                        if is_python_kind(t) =>
                     {
-                        return Some(Package(17))
+                        return Some(Lift::Security(UV_BINARY_REASON));
+                    }
+                    "packageManager" if is_python_kind(t) => {
+                        return Some(Lift::KeptDesign(PIP_ONLY_REASON));
+                    }
+                    "pythonVersion" if is_python_kind(t) => {
+                        return Some(Lift::KeptDesign(PYTHON_VERSION_REASON));
+                    }
+                    "dependencyCacheEnabled" if is_python_kind(t) => {
+                        return Some(Lift::KeptDesign(DEPENDENCY_CACHE_REASON));
                     }
                     _ => {}
                 }
@@ -1324,7 +1339,27 @@ mod tests {
         use Lift::*;
         let py = crate::scripts::PYTHON_SCRIPT;
         let sh = crate::scripts::SHELL_COMMANDS;
-        assert_eq!(lift_of(Site::Task(py), "pythonVersion"), Some(Package(17)));
+        for k in [
+            "uvAutoInstallEnabled",
+            "uvInstallerVersion",
+            "uvInstallerSha256",
+        ] {
+            assert!(
+                matches!(lift_of(Site::Task(py), k), Some(Security(_))),
+                "{k}"
+            );
+        }
+        for k in ["packageManager", "pythonVersion", "dependencyCacheEnabled"] {
+            assert!(
+                matches!(lift_of(Site::Task(py), k), Some(KeptDesign(_))),
+                "{k}"
+            );
+        }
+        assert_eq!(lift_of(Site::Task(py), "dependencies"), None); // honoured since #17d
+        assert!(Lift::Security("x").short().ends_with("(roadmap \u{a7}3.1)"));
+        assert!(Lift::Security("x")
+            .sentence()
+            .ends_with("(roadmap \u{a7}3.1)"));
         assert_eq!(lift_of(Site::Task(sh), "pythonVersion"), None);
         assert_eq!(
             lift_of(Site::Task("kestra.io.x.Y"), "taskRunner"),

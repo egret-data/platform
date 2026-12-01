@@ -1235,6 +1235,88 @@ mod tests {
     }
 
     #[test]
+    fn the_uv_binary_properties_are_refused_as_a_supply_chain_decision() {
+        for ty in [PYTHON_COMMANDS, PYTHON_SCRIPT] {
+            let body = if ty == PYTHON_SCRIPT {
+                "script"
+            } else {
+                "commands"
+            };
+            let body_val = if ty == PYTHON_SCRIPT {
+                json!("x")
+            } else {
+                json!(["x"])
+            };
+            for key in [
+                "uvAutoInstallEnabled",
+                "uvInstallerVersion",
+                "uvInstallerSha256",
+            ] {
+                let errs = parse(ty, &json!({ body: body_val.clone(), key: "x" })).expect_err(key);
+                assert_eq!(errs.len(), 1, "{ty}.{key}");
+                assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+                assert_eq!(errs[0].path, key);
+                let m = &errs[0].message;
+                assert!(
+                    m.contains("does not download a package-manager binary"),
+                    "{m}"
+                );
+                assert!(m.contains("use `dependencies` (pip)"), "{m}");
+                assert!(m.contains("roadmap \u{a7}3.1"), "{m}");
+                assert!(!m.contains("roadmap package #17"), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_execution_model_properties_are_refused_as_kept_design() {
+        let cases = [
+            ("packageManager", "installs `dependencies` with pip only"),
+            ("pythonVersion", "pins Python via the task image"),
+            ("dependencyCacheEnabled", "one container per attempt"),
+        ];
+        for ty in [PYTHON_COMMANDS, PYTHON_SCRIPT] {
+            let body = if ty == PYTHON_SCRIPT {
+                "script"
+            } else {
+                "commands"
+            };
+            let body_val = if ty == PYTHON_SCRIPT {
+                json!("x")
+            } else {
+                json!(["x"])
+            };
+            for (key, needle) in cases {
+                let errs = parse(ty, &json!({ body: body_val.clone(), key: "x" })).expect_err(key);
+                assert_eq!(errs.len(), 1, "{ty}.{key}");
+                assert_eq!(errs[0].code, CODE_NOT_IMPLEMENTED);
+                let m = &errs[0].message;
+                assert!(m.contains(needle), "{ty}.{key}: {m}");
+                assert!(m.contains("roadmap \u{a7}3.2"), "{m}");
+                assert!(!m.contains("roadmap package #17"), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn exactly_six_python_properties_are_still_refused() {
+        for k in [ScriptKind::PythonCommands, ScriptKind::PythonScript] {
+            let r = k.refused_properties();
+            for key in [
+                "dependencyCacheEnabled",
+                "packageManager",
+                "pythonVersion",
+                "uvAutoInstallEnabled",
+                "uvInstallerSha256",
+                "uvInstallerVersion",
+            ] {
+                assert!(r.contains(&key), "{key}");
+            }
+            assert!(!r.contains(&"dependencies"));
+        }
+    }
+
+    #[test]
     fn runner_unknown_value_is_refused() {
         let errs = parse(
             SHELL_COMMANDS,
@@ -1258,7 +1340,12 @@ mod tests {
                 "workerSelector",
                 "Kestra Enterprise only, ignored by Kestra OSS too, roadmap \u{a7}3.3",
             ),
-            (PYTHON_SCRIPT, "pythonVersion", "roadmap package #17"),
+            (
+                PYTHON_SCRIPT,
+                "pythonVersion",
+                "egret pins Python via the task image (`containerImage`); selecting a version \
+                 needs uv, which egret does not run (roadmap \u{a7}3.2)",
+            ),
             (PYTHON_COMMANDS, "assets", "roadmap package #13"),
         ];
         for (ty, key, lift) in cases {
