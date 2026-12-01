@@ -59,12 +59,20 @@ const FILE_REQUIRED = SOURCE.replace("    required: false", "    required: true"
 
 let server: FakeWorkflowServer;
 beforeEach(() => {
+  // Freeze to a mid-month, mid-day instant. `first()` builds the 1st of "this month" and the suite
+  // relies on it being safely in the past (under the picker's `max` = now); that fails when the real
+  // date is itself the 1st (the 1st is then "today", and a later time exceeds `max`). `shouldAdvanceTime`
+  // keeps userEvent/waitFor timers running normally from the frozen base.
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse("2026-06-15T12:00:00.000Z") });
   for (const f of Object.values(toast)) f.mockReset();
   server = new FakeWorkflowServer();
   server.install();
   server.triggers = flowTriggers({ triggers: [scheduleEntry({ trigger_id: "daily" })] });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function renderDialog(source = SOURCE, onClose = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
