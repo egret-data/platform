@@ -306,6 +306,12 @@ fn output_problem_refuses_unterminated_class() {
 }
 
 #[test]
+fn output_problem_refuses_backslash_escape_naming_20() {
+    let p = output_problem("a\\*b").expect("refused");
+    assert!(p.contains("roadmap package #20"), "{p}");
+}
+
+#[test]
 fn output_problem_whole_pattern_length_cap() {
     let long = format!("{}/*.csv", "d".repeat(MAX_PATTERN_BYTES));
     assert!(output_problem(&long).is_some());
@@ -376,6 +382,14 @@ pub(crate) fn output_problem(rel: &str) -> Option<String> {
         return Some(format!(
             "{rel:?}: `{{...}}` brace alternation in `outputFiles` is not implemented by egret \
              (roadmap package #20); write one pattern per alternative"
+        ));
+    }
+    // Java `glob:` treats `\` as an escape (`\*` is a literal `*`); egret does not implement
+    // escaping, so refuse it by name rather than silently treat `\` as a literal (no silent drop).
+    if rel.contains('\\') {
+        return Some(format!(
+            "{rel:?}: a `\\` escape in `outputFiles` is not implemented by egret \
+             (roadmap package #20); egret has no backslash-escaping"
         ));
     }
     if unterminated_class(rel) {

@@ -117,6 +117,9 @@ Rewrite `output_problem`:
 - **Remove** the `[` / `**` refusal and the dir-segment-wildcard refusal.
 - **Add** a `{` or `}` refusal: `"`{...}` brace alternation in `outputFiles` is not implemented by
   egret (roadmap package #20); write one pattern per alternative"`.
+- **Add** a `\` refusal (verified: Java `glob:` treats `\` as an escape — `\*` is a literal `*`;
+  egret implements no escaping, so refuse `\` by name → #20 rather than silently treat it as a
+  literal).
 - **Add** a malformed-class refusal: an unterminated `[` (no closing `]`) is refused by name at save
   (Java throws `PatternSyntaxException`; egret refuses rather than silently never-match).
 - `MAX_PATTERN_BYTES` now applies to the **whole pattern** (dir wildcards span segments), not just
