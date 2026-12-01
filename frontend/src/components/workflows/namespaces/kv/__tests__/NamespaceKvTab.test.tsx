@@ -18,8 +18,13 @@ vi.mock("sonner", () => ({ toast }));
  * here to one with an offset.
  */
 const savedTz = process.env.TZ;
+// Pin the viewer's zone at MODULE LOAD, before `const NOW` (below) and the app's calendar read it:
+// the KV date picker computes "today" in this zone, so the test's expected month (PICKED_YMD, from
+// `NOW`) must be computed in the same zone. Setting it in `beforeAll` is too late — `NOW` is evaluated
+// at import, so on a UTC runner in the last hours of a month it read the previous month while the
+// picker (UTC+7) had already rolled over. `afterAll` restores it.
+process.env.TZ = "Asia/Ho_Chi_Minh";
 beforeAll(async () => {
-  process.env.TZ = "Asia/Ho_Chi_Minh";
   // The picker loads its month grid lazily; load it once so no test pays for it.
   await import("@/components/ui/calendar");
 }, 30_000);
