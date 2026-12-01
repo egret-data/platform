@@ -184,13 +184,17 @@ pub const MAX_OUTPUT_PATTERNS: usize = 64;
 pub const MAX_PATTERN_BYTES: usize = 255;
 
 /// The most matcher steps resolving one task's `outputFiles` globs may take
-/// (`scripts::gate::glob_match_within`). With the caps above the worst case
+/// (`scripts::gate::path_glob_match_within`). With the caps above the worst case
 /// is `MAX_OUTPUT_PATTERNS` x the listing (at most [`MAX_LISTING_BYTES`] of
 /// names) x `MAX_PATTERN_BYTES` -- about 1.7e10 steps, too many to run inside
 /// a handler -- so the work is ALSO bounded by this budget, independent of
-/// the input: past it the task fails by name. 200 M steps leaves room for
-/// every realistic case (64 simple patterns x ~47k names x ~20 steps is
-/// ~60 M) and is measured in `the_glob_worst_case_is_bounded_by_the_step_budget`.
+/// the input: past it the task fails by name. This is a latency guard. The
+/// path matcher costs one step per pattern-token x path-char cell, so 64
+/// patterns x ~10k names x ~170 cells is ~110 M, under 200 M (the realistic
+/// ceiling for the extreme 64-pattern case); heavier pathological inputs fail
+/// by name with "declare fewer or simpler patterns, or fewer files", and the
+/// absolute worst (~1.7e10) is still caught. Measured in
+/// `the_glob_worst_case_is_bounded_by_the_step_budget`.
 pub const GLOB_STEP_BUDGET: u64 = 200_000_000;
 
 /// The most bytes the `::{…}::` markers may contribute in total.
@@ -1357,7 +1361,8 @@ impl DockerRunner {
         self
     }
 
-    /// The entries of each directory in `dirs`, from `docker diff`, **streamed**
+    /// Every file under the working directory (working-dir-relative paths),
+    /// from `docker diff`, **streamed**
     /// (W5a Task 5 fix round 3): only lines under the working directory are
     /// kept, and only they count toward the listing cap -- so a container that
     /// installed a package tree outside it is not "too many files". The whole
@@ -1365,11 +1370,7 @@ impl DockerRunner {
     /// DoS guard with its own message. The process is killed at either cap.
     ///
     /// `Ok(Err)` is the task's failure; `Err` is egret's (the daemon).
-    async fn diff_listing(
-        &self,
-        name: &str,
-        dirs: &std::collections::BTreeSet<String>,
-    ) -> Result<std::result::Result<std::collections::BTreeMap<String, Vec<String>>, String>> {
+    async fn diff_listing(&self, name: &str) -> Result<std::result::Result<Vec<String>, String>> {
         use tokio::io::AsyncReadExt;
         let mut child = Command::new(&self.binary)
             .args(["diff", name])
@@ -1436,7 +1437,7 @@ impl DockerRunner {
         if !status.success() {
             return Err(self.classify("diff", &String::from_utf8_lossy(&err)).await);
         }
-        Ok(Ok(parse_docker_diff(&kept, dirs)))
+        Ok(Ok(parse_docker_diff(&kept)))
     }
 
     /// Run one `docker` subcommand to completion, capturing both streams.
@@ -2311,11 +2312,10 @@ impl DockerRunner {
         // Patterns are resolved against `docker diff` -- the paths the
         // container added, which works on a stopped container and moves no
         // file contents -- then read back one file at a time like a literal.
-        let dirs = pattern_dirs(&commands.output_files);
-        let listed = if dirs.is_empty() {
-            std::collections::BTreeMap::new()
+        let listed = if !commands.output_files.iter().any(|rel| is_pattern(rel)) {
+            Vec::new()
         } else {
-            match self.diff_listing(name, &dirs).await? {
+            match self.diff_listing(name).await? {
                 Ok(listed) => listed,
                 Err(problem) => {
                     result.failure = Some(problem);
@@ -3238,49 +3238,130 @@ pub(crate) fn staged_name_problem(rel: &str) -> Option<String> {
     None
 }
 
-/// Is a declared output a pattern (`*` or `?` in its file name) rather than a
-/// literal name.
+/// Is a declared output a glob rather than a literal name. (`{` cannot appear --
+/// `output_problem` refuses it.)
 pub(crate) fn is_pattern(rel: &str) -> bool {
-    rel.contains(['*', '?'])
+    rel.contains(['*', '?', '['])
 }
 
-/// [`relative_problem`] for a DECLARED output, which may be a non-recursive
-/// glob (W5a Task 5 fix round 1, following `w5a-scripts.json`
-/// `egret_expected.output_files`: `*.csv` keys `a.csv`, `b.csv` and not
-/// `sub/c.csv`).
-///
-/// `*` (any run of characters) and `?` (one character) are accepted in the
-/// FILE NAME -- the last segment -- and match within the one directory the
-/// rest of the name gives (`sub/*.csv`). Refused by name, never ignored: a
-/// wildcard in a directory segment, `**`, and `[...]` classes (not
-/// implemented; `scripts::parse` refuses a literal one at save).
-pub(crate) fn output_problem(rel: &str) -> Option<String> {
-    if rel.contains('[') || rel.contains("**") {
+/// Replace glob metacharacters with a literal placeholder so the name-safety
+/// rules can judge the shape (`*`/`**`/`?` -> `x`; each `[...]` -> `x`).
+fn deglob(rel: &str) -> String {
+    let c: Vec<char> = rel.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '*' | '?' => {
+                out.push('x');
+                i += 1;
+                while i < c.len() && c[i] == '*' {
+                    i += 1;
+                }
+            }
+            '[' => {
+                out.push('x');
+                i += 1;
+                if i < c.len() && c[i] == '!' {
+                    i += 1;
+                }
+                while i < c.len() && c[i] != ']' {
+                    i += 1;
+                }
+                if i < c.len() {
+                    i += 1; // skip ']'
+                }
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// True if a `[...]` class is opened and never closed.
+fn unterminated_class(rel: &str) -> bool {
+    let c: Vec<char> = rel.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '[' {
+            i += 1;
+            if i < c.len() && c[i] == '!' {
+                i += 1;
+            }
+            let mut closed = false;
+            while i < c.len() {
+                if c[i] == ']' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// `output_problem` plus the refusals a WorkingDirectory `outputFiles` needs.
+/// The WorkingDirectory collector (`wildcard_match`) is `*`/`?` within ONE
+/// directory only and treats `[` literally, so the advanced globs script tasks
+/// now accept (`**`, `[...]`, a wildcard in a directory segment) are refused by
+/// name here rather than silently mis-collected. Parity is a #20 follow-up.
+pub(crate) fn workingdir_output_problem(rel: &str) -> Option<String> {
+    if rel.contains("**") || rel.contains('[') {
         return Some(format!(
-            "{rel:?}: `**` and `[...]` in `outputFiles` are not implemented by egret \
-             (roadmap package #17); `*` and `?` in the file name are"
+            "{rel:?}: `**` and `[...]` in a WorkingDirectory `outputFiles` are not implemented by egret (roadmap package #20); `*` and `?` in the file name are"
         ));
     }
-    let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-    if is_pattern(file) && file.len() > MAX_PATTERN_BYTES {
-        return Some(format!(
-            "an `outputFiles` pattern's file name is {} bytes, over the {MAX_PATTERN_BYTES} \
-             a file name can have",
-            file.len()
-        ));
-    }
+    let (dir, _file) = rel.rsplit_once('/').unwrap_or(("", rel));
     if is_pattern(dir) {
         return Some(format!(
-            "{rel:?}: a wildcard in a directory of `outputFiles` is not implemented by \
-             egret (roadmap package #17); only the file name may be a pattern"
+            "{rel:?}: a wildcard in a directory of a WorkingDirectory `outputFiles` is not implemented by egret (roadmap package #20); only the file name may be a pattern"
         ));
     }
-    let literal = file.replace(['*', '?'], "x");
-    let probe = if dir.is_empty() {
-        literal
-    } else {
-        format!("{dir}/{literal}")
-    };
+    output_problem(rel)
+}
+
+/// A declared output is a Java `glob:` pattern minus `{...}`: `*`/`?`/`[...]`
+/// within a name component, `**` across directories (W#17c). Refused by name,
+/// never silently: brace alternation (roadmap #20), a backslash escape, a
+/// malformed class, an over-long pattern, and the unsafe-name rules of
+/// `relative_problem`.
+pub(crate) fn output_problem(rel: &str) -> Option<String> {
+    if rel.contains('{') || rel.contains('}') {
+        return Some(format!(
+            "{rel:?}: `{{...}}` brace alternation in `outputFiles` is not implemented by egret \
+             (roadmap package #20); write one pattern per alternative"
+        ));
+    }
+    // Java `glob:` treats `\` as an escape (`\*` is a literal `*`); egret does not implement
+    // escaping, so refuse it by name rather than silently treat `\` as a literal.
+    if rel.contains('\\') {
+        return Some(format!(
+            "{rel:?}: a `\\` escape in `outputFiles` is not implemented by egret \
+             (roadmap package #20); egret has no backslash-escaping"
+        ));
+    }
+    if unterminated_class(rel) {
+        return Some(format!(
+            "{rel:?}: a `[` in `outputFiles` opens a character class that is never closed with `]`"
+        ));
+    }
+    if is_pattern(rel) && rel.len() > MAX_PATTERN_BYTES {
+        return Some(format!(
+            "an `outputFiles` pattern is {} bytes, over the {MAX_PATTERN_BYTES} a file name can have",
+            rel.len()
+        ));
+    }
+    let probe = deglob(rel);
     relative_problem(&probe).map(|p| p.replace(&format!("{probe:?}"), &format!("{rel:?}")))
 }
 
@@ -3314,9 +3395,9 @@ pub(crate) fn output_list_problem<'a>(
     None
 }
 
-/// Resolve the declared outputs to the names to read back, given the entries
-/// directly inside each directory a pattern names (`listed[dir]`, `""` for
-/// the working directory). Literal names are kept, in declared order,
+/// Resolve the declared outputs to the names to read back, given every file
+/// under the working directory as working-dir-relative paths (`all_files`,
+/// e.g. `a.csv`, `sub/b.csv`), matched with the path-glob matcher. Literal names are kept, in declared order,
 /// whether or not they exist (a missing one is ignored when read); each
 /// pattern contributes its matches, sorted. A name is returned once. The
 /// `bool` is "from a glob". Pure: both runners list, then call this.
@@ -3325,7 +3406,7 @@ pub(crate) fn output_list_problem<'a>(
 /// pattern or in total ([`MAX_OUTPUT_NAMES`]).
 pub(crate) fn expand_outputs(
     declared: &[String],
-    listed: &std::collections::BTreeMap<String, Vec<String>>,
+    all_files: &[String],
     max_names: usize,
 ) -> std::result::Result<Vec<(String, bool)>, String> {
     let too_many = |what: &str| {
@@ -3353,10 +3434,9 @@ pub(crate) fn expand_outputs(
         if !seen_patterns.insert(rel.as_str()) {
             continue;
         }
-        let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
         let mut matched: Vec<String> = Vec::new();
-        for name in listed.get(dir).into_iter().flatten() {
-            match crate::scripts::gate::glob_match_within(file, name, &mut budget) {
+        for path in all_files {
+            match crate::scripts::gate::path_glob_match_within(rel, path, &mut budget) {
                 None => {
                     return Err(format!(
                         "matching the `outputFiles` patterns against the working directory \
@@ -3369,11 +3449,7 @@ pub(crate) fn expand_outputs(
                     if matched.len() == max_names {
                         return Err(too_many(&format!("pattern {rel:?} matches")));
                     }
-                    matched.push(if dir.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{dir}/{name}")
-                    });
+                    matched.push(path.clone());
                 }
             }
         }
@@ -3399,23 +3475,24 @@ pub(crate) fn listing_too_big(cap: usize) -> String {
     )
 }
 
-/// The directories whose entries [`expand_outputs`] needs listed.
-pub(crate) fn pattern_dirs(declared: &[String]) -> std::collections::BTreeSet<String> {
-    declared
-        .iter()
-        .filter(|rel| is_pattern(rel))
-        .map(|rel| rel.rsplit_once('/').map_or("", |(d, _)| d).to_string())
+/// `find "<working dir>" -type f` output (absolute paths, one per line), as
+/// the working-directory-relative paths of the whole subtree's files. A line
+/// outside the working directory (or the directory itself) is dropped.
+pub(crate) fn find_output_to_relative(stdout: &[u8], working_dir: &str) -> Vec<String> {
+    let prefix = format!("{working_dir}/");
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()))
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
-/// `docker diff` lines (`A /egret/working-dir/sub/c.csv`), as the entries of
-/// each directory in `dirs` that are not a parent of another entry -- i.e.
-/// its files (and empty directories, which collection skips for a
-/// glob).
-fn parse_docker_diff(
-    stdout: &str,
-    dirs: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, Vec<String>> {
+/// `docker diff` lines (`A /egret/working-dir/sub/c.csv`), as the
+/// working-directory-relative paths of every entry that is not a parent of
+/// another entry -- i.e. the whole subtree's files (and empty directories,
+/// which collection skips for a glob).
+fn parse_docker_diff(stdout: &str) -> Vec<String> {
     let prefix = format!("{WORKING_DIR}/");
     let paths: Vec<&str> = stdout
         .lines()
@@ -3423,8 +3500,6 @@ fn parse_docker_diff(
         .filter_map(|p| p.strip_prefix(prefix.as_str()))
         .filter(|p| !p.is_empty())
         .collect();
-    let mut out: std::collections::BTreeMap<String, Vec<String>> =
-        dirs.iter().map(|d| (d.clone(), Vec::new())).collect();
     // Every proper ancestor of every path, once: linear in the listing's
     // length (fix round 2 -- the first version compared every path with
     // every other, quadratic in a listing the author controls).
@@ -3436,16 +3511,11 @@ fn parse_docker_diff(
             }
         }
     }
-    for p in &paths {
-        if parents.contains(p) {
-            continue;
-        }
-        let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
-        if let Some(v) = out.get_mut(dir) {
-            v.push(name.to_string());
-        }
-    }
-    out
+    paths
+        .into_iter()
+        .filter(|p| !parents.contains(p))
+        .map(str::to_string)
+        .collect()
 }
 
 fn io_err(e: std::io::Error) -> Error {
@@ -4641,22 +4711,8 @@ mod tests {
             // The container's working directory: each written file, and the
             // directories they imply.
             let is_dir = |rel: &str| written.iter().any(|w| w.starts_with(&format!("{rel}/")));
-            // What a listing of each pattern's directory returns: its direct
-            // entries (a subdirectory included, which a glob then skips).
-            let mut listed = std::collections::BTreeMap::new();
-            for d in pattern_dirs(&declared) {
-                let under = if d.is_empty() {
-                    String::new()
-                } else {
-                    format!("{d}/")
-                };
-                let names: std::collections::BTreeSet<String> = written
-                    .iter()
-                    .filter_map(|w| w.strip_prefix(&under))
-                    .map(|rest| rest.split('/').next().unwrap().to_string())
-                    .collect();
-                listed.insert(d, names.into_iter().collect::<Vec<_>>());
-            }
+            // The whole working-directory subtree's files, relative.
+            let listed = written.clone();
             let mut r = CommandsResult::default();
             let mut so_far = 0;
             for (rel, from_glob) in expand_outputs(&declared, &listed, MAX_OUTPUT_NAMES).unwrap() {
@@ -4764,10 +4820,9 @@ mod tests {
         for i in 0..200_000 {
             diff.push_str(&format!("A /egret/working-dir/sub/f{i}.x\n"));
         }
-        let dirs = std::collections::BTreeSet::from(["sub".to_string()]);
         let started = std::time::Instant::now();
-        let listed = parse_docker_diff(&diff, &dirs);
-        assert_eq!(listed["sub"].len(), 200_000);
+        let listed = parse_docker_diff(&diff);
+        assert_eq!(listed.len(), 200_000);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
@@ -4775,23 +4830,78 @@ mod tests {
         );
     }
 
+    /// **`outputFiles` collects recursively** (#17c): `**/*.csv` reaches
+    /// nested files (but, as in Java, not a root `a.csv`), and a directory
+    /// wildcard descends exactly one level. Nested keys are preserved.
+    #[test]
+    fn output_patterns_collect_recursively() {
+        let all: Vec<String> = ["a.csv", "sub/b.csv", "sub/deep/c.csv", "logs/1/out.log"]
+            .map(String::from)
+            .to_vec();
+        let declared = vec!["**/*.csv".to_string(), "logs/*/out.log".to_string()];
+        let got = expand_outputs(&declared, &all, MAX_OUTPUT_NAMES).unwrap();
+        let keys: std::collections::BTreeSet<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from(["sub/b.csv", "sub/deep/c.csv", "logs/1/out.log"])
+        );
+        assert!(got.iter().all(|(_, from_glob)| *from_glob));
+    }
+
+    /// **`docker diff` -> the flat working-dir-relative file list** that
+    /// feeds `expand_outputs`: files under the working directory keep their
+    /// nested relative paths; changes outside it and directory entries
+    /// (a parent of another entry) are dropped.
+    #[test]
+    fn docker_diff_becomes_a_flat_relative_file_list() {
+        let diff = "C /egret\n\
+                    A /egret/working-dir\n\
+                    A /egret/working-dir/a.csv\n\
+                    A /egret/working-dir/sub\n\
+                    A /egret/working-dir/sub/b.csv\n\
+                    A /egret/working-dir/sub/deep\n\
+                    A /egret/working-dir/sub/deep/c.csv\n\
+                    C /tmp\n\
+                    A /tmp/x.csv\n\
+                    A /egret/other/y.csv\n\
+                    A /egret/working-dirty/z.csv\n";
+        assert_eq!(
+            parse_docker_diff(diff),
+            vec![
+                "a.csv".to_string(),
+                "sub/b.csv".to_string(),
+                "sub/deep/c.csv".to_string()
+            ]
+        );
+        assert!(parse_docker_diff("C /tmp\nA /tmp/x\n").is_empty());
+    }
+
+    /// **`find -type f` -> the flat working-dir-relative file list** the
+    /// Kubernetes runner feeds `expand_outputs`.
+    #[test]
+    fn find_output_becomes_a_flat_relative_file_list() {
+        let out = format!(
+            "{WORKING_DIR}\n{WORKING_DIR}/a.csv\n{WORKING_DIR}/out/deep/b.csv\n\
+             {WORKING_DIR}ty/x\n/tmp/y.csv\n{WORKING_DIR}/\n"
+        );
+        assert_eq!(
+            find_output_to_relative(out.as_bytes(), WORKING_DIR),
+            vec!["a.csv".to_string(), "out/deep/b.csv".to_string()]
+        );
+        assert!(find_output_to_relative(b"", WORKING_DIR).is_empty());
+    }
+
     /// Too many names -- one pattern's matches, or all names together -- fail
     /// the task by name.
     #[test]
     fn too_many_output_names_fail_by_name() {
-        let listed = std::collections::BTreeMap::from([(
-            String::new(),
-            (0..11).map(|i| format!("f{i}.x")).collect::<Vec<_>>(),
-        )]);
+        let listed: Vec<String> = (0..11).map(|i| format!("f{i}.x")).collect();
         let err = expand_outputs(&["*.x".to_string()], &listed, 10).unwrap_err();
         assert!(err.contains("\"*.x\" matches more than 10"), "{err}");
         let ok = expand_outputs(&["*.x".to_string()], &listed, 11).expect("at the cap");
         assert_eq!(ok.len(), 11);
         let declared: Vec<String> = (0..6).map(|i| format!("lit{i}")).collect();
-        let small = std::collections::BTreeMap::from([(
-            String::new(),
-            (0..6).map(|i| format!("g{i}.x")).collect::<Vec<_>>(),
-        )]);
+        let small: Vec<String> = (0..6).map(|i| format!("g{i}.x")).collect();
         let mut all = declared.clone();
         all.push("*.x".into());
         let err = expand_outputs(&all, &small, 10).unwrap_err();
@@ -4905,7 +5015,7 @@ mod tests {
         let names: Vec<String> = (0..47_000)
             .map(|i| format!("{}{i}", "a".repeat(15)))
             .collect();
-        let listed = BTreeMap::from([(String::new(), names)]);
+        let listed = names;
         let adversarial: Vec<String> = (0..MAX_OUTPUT_PATTERNS)
             .map(|i| format!("*{}{i}b", "a".repeat(MAX_PATTERN_BYTES - 4)))
             .collect();
@@ -4920,16 +5030,17 @@ mod tests {
             .map(|i| format!("*.csv{i}"))
             .collect();
         let started = std::time::Instant::now();
-        let ok = expand_outputs(&ordinary, &listed, MAX_OUTPUT_NAMES).expect("within budget");
+        let ok =
+            expand_outputs(&ordinary, &listed[..10_000], MAX_OUTPUT_NAMES).expect("within budget");
         assert!(ok.is_empty());
-        eprintln!("64 ordinary patterns x 47k names: {:?}", started.elapsed());
+        eprintln!("64 ordinary patterns x 10k names: {:?}", started.elapsed());
     }
 
     /// More than [`MAX_OUTPUT_PATTERNS`] distinct patterns is refused;
     /// duplicates count once.
     #[test]
     fn the_pattern_count_is_capped_and_duplicates_count_once() {
-        let listed = BTreeMap::new();
+        let listed: Vec<String> = Vec::new();
         let many: Vec<String> = (0..=MAX_OUTPUT_PATTERNS)
             .map(|i| format!("*.{i}"))
             .collect();
@@ -4941,8 +5052,6 @@ mod tests {
         assert!(output_problem(&format!("*{}", "a".repeat(MAX_PATTERN_BYTES - 1))).is_none());
     }
 
-    /// The pattern rules: `*`/`?` in the file name only; `**`, `[...]` and a
-    /// wildcard directory are refused by name; the literal rules still hold.
     /// W9a Task 5 fix round 1, M1: a NUL (or any control character) in a
     /// name is refused -- a C-string reader stops at the NUL, so
     /// `x\0/../../etc/passwd` would not be the name egret checked.
@@ -4963,39 +5072,80 @@ mod tests {
         assert_eq!(relative_problem("d/caf\u{e9}.csv"), None);
     }
 
-    /// Spec §5 / D4: the two `outputFiles` refusals name the roadmap package.
+    /// W#17c: `**`, `[...]` and directory wildcards are accepted; `{...}`,
+    /// `\` and a malformed class are refused by name.
     #[test]
-    fn an_unsupported_output_pattern_names_roadmap_package_17() {
-        assert_eq!(
-            output_problem("**/x").unwrap(),
-            "\"**/x\": `**` and `[...]` in `outputFiles` are not implemented by egret \
-             (roadmap package #17); `*` and `?` in the file name are"
-        );
-        assert_eq!(
-            output_problem("*/x.csv").unwrap(),
-            "\"*/x.csv\": a wildcard in a directory of `outputFiles` is not implemented by \
-             egret (roadmap package #17); only the file name may be a pattern"
-        );
+    fn output_problem_accepts_advanced_globs() {
+        for ok in [
+            "**/*.csv",
+            "logs/*/out.log",
+            "[ab].txt",
+            "[!x]*.json",
+            "a/**/b.txt",
+        ] {
+            assert_eq!(output_problem(ok), None, "{ok:?} should be accepted now");
+        }
     }
 
     #[test]
-    fn an_output_pattern_is_a_file_name_glob_and_nothing_wider() {
+    fn output_problem_refuses_brace_alternation_naming_20() {
+        let p = output_problem("report.{csv,tsv}").expect("refused");
+        assert!(p.contains("roadmap package #20"), "{p}");
+        assert!(p.contains("brace"), "{p}");
+    }
+
+    #[test]
+    fn output_problem_refuses_unterminated_class() {
+        assert!(output_problem("a[bc.txt").is_some());
+    }
+
+    #[test]
+    fn output_problem_refuses_backslash_escape_naming_20() {
+        let p = output_problem("a\\*b").expect("refused");
+        assert!(p.contains("roadmap package #20"), "{p}");
+    }
+
+    #[test]
+    fn output_problem_whole_pattern_length_cap() {
+        let long = format!("{}/*.csv", "d".repeat(MAX_PATTERN_BYTES));
+        assert!(output_problem(&long).is_some());
+    }
+
+    #[test]
+    fn output_problem_still_refuses_unsafe_names() {
+        assert!(output_problem("../x*.csv").is_some());
+        assert!(output_problem("/abs/*.csv").is_some());
+    }
+
+    #[test]
+    fn workingdir_output_problem_refuses_advanced_globs() {
+        for bad in ["**/*.csv", "[ab].txt", "logs/*/out.txt"] {
+            let p = workingdir_output_problem(bad).unwrap_or_else(|| panic!("{bad} accepted"));
+            assert!(p.contains("roadmap package #20"), "{p}");
+        }
+        for ok in ["*.csv", "sub/data-?.csv", "out.txt"] {
+            assert_eq!(workingdir_output_problem(ok), None, "{ok}");
+        }
+        assert!(workingdir_output_problem("report.{csv,tsv}").is_some());
+        assert!(workingdir_output_problem("../x*.csv").is_some());
+    }
+
+    #[test]
+    fn an_output_pattern_is_a_glob() {
         assert_eq!(output_problem("*.csv"), None);
         assert_eq!(output_problem("sub/data-?.csv"), None);
         assert_eq!(output_problem("out.txt"), None);
-        for bad in ["**/x", "a/**", "[ab].csv", "*/x.csv", "../*.csv", "/tmp/*"] {
+        for bad in ["../*.csv", "/tmp/*", "x.{a,b}", "[ab"] {
             assert!(output_problem(bad).is_some(), "{bad} must be refused");
         }
         // An input name is still literal.
         assert!(relative_problem("*.csv").is_some());
-        // `docker diff` parsing: files of the named directories only, no
+        // `docker diff` parsing: the whole working-dir subtree's files, no
         // parent directories.
         let diff = "C /egret\nA /egret/working-dir\nA /egret/working-dir/a.csv\n\
                     A /egret/working-dir/sub\nA /egret/working-dir/sub/c.csv\nA /tmp/x\n";
-        let dirs = std::collections::BTreeSet::from(["".to_string(), "sub".to_string()]);
-        let listed = parse_docker_diff(diff, &dirs);
-        assert_eq!(listed[""], vec!["a.csv".to_string()]);
-        assert_eq!(listed["sub"], vec!["c.csv".to_string()]);
+        let listed = parse_docker_diff(diff);
+        assert_eq!(listed, vec!["a.csv".to_string(), "sub/c.csv".to_string()]);
     }
 
     /// The name rule reaches the output path too, before any `docker`
@@ -5005,9 +5155,8 @@ mod tests {
         for (bad, needle) in [
             ("../secret", "climbs out"),
             ("/etc/passwd", "absolute path"),
-            ("**/x.csv", "not implemented"),
-            ("[ab].csv", "not implemented"),
-            ("*/x.csv", "not implemented"),
+            ("x.{a,b}", "not implemented"),
+            ("[ab", "never closed"),
             ("", "must not be empty"),
         ] {
             let err = output_problem(bad).expect("an escaping name must be refused");

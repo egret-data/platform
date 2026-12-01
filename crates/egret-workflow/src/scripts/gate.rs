@@ -339,6 +339,112 @@ fn segment_match(p: &[u8], t: &[u8], budget: &mut u64) -> Option<bool> {
     Some(pi == p.len())
 }
 
+/// A token of an `outputFiles` glob (Java `glob:` minus `{...}`, which
+/// `output_problem` refuses). `StarAny` is `**` (any chars, incl `/`);
+/// `StarSeg` is `*` (any chars except `/`); `One` is `?`; `Class` is `[...]`.
+enum Tok {
+    StarAny,
+    StarSeg,
+    One,
+    Class { neg: bool, items: Vec<(char, char)> },
+    Lit(char),
+}
+
+/// `**` before `*`; `[...]` with leading `!` negation and `a-z` ranges; an
+/// unterminated `[` is a literal (`output_problem` refuses it at save; this
+/// is defensive).
+fn tokenize(pattern: &str) -> Vec<Tok> {
+    let c: Vec<char> = pattern.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '*' if c.get(i + 1) == Some(&'*') => {
+                out.push(Tok::StarAny);
+                i += 2;
+            }
+            '*' => {
+                out.push(Tok::StarSeg);
+                i += 1;
+            }
+            '?' => {
+                out.push(Tok::One);
+                i += 1;
+            }
+            '[' => {
+                let mut j = i + 1;
+                let neg = c.get(j) == Some(&'!');
+                if neg {
+                    j += 1;
+                }
+                let mut items = Vec::new();
+                while j < c.len() && c[j] != ']' {
+                    if j + 2 < c.len() && c[j + 1] == '-' && c[j + 2] != ']' {
+                        items.push((c[j], c[j + 2]));
+                        j += 3;
+                    } else {
+                        items.push((c[j], c[j]));
+                        j += 1;
+                    }
+                }
+                if j < c.len() {
+                    out.push(Tok::Class { neg, items });
+                    i = j + 1;
+                } else {
+                    out.push(Tok::Lit('['));
+                    i += 1;
+                }
+            }
+            ch => {
+                out.push(Tok::Lit(ch));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn class_matches(neg: bool, items: &[(char, char)], ch: char) -> bool {
+    items.iter().any(|&(a, b)| a <= ch && ch <= b) != neg
+}
+
+/// `outputFiles` glob match, budget-bounded (`None` once spent; one unit per
+/// table cell). `*`/`?`/`[...]` never cross `/`; `**` does (a plain
+/// char-level wildcard, as in Java's `glob:` matcher: `**/x` does not match `x`). Separate from the
+/// image-gate `glob_match`.
+///
+/// A table DP rather than a greedy two-pointer: with both `**` and `*` in a
+/// pattern, remembering only the last star is not enough (a failed `*` cannot
+/// fall back to an earlier `**`).
+pub fn path_glob_match_within(pattern: &str, path: &str, budget: &mut u64) -> Option<bool> {
+    let p = tokenize(pattern);
+    let t: Vec<char> = path.chars().collect();
+    let w = t.len() + 1;
+    let mut memo = vec![false; (p.len() + 1) * w];
+    memo[p.len() * w + t.len()] = true;
+    for pi in (0..p.len()).rev() {
+        for ti in (0..=t.len()).rev() {
+            *budget = budget.checked_sub(1)?;
+            let seg = ti < t.len() && t[ti] != '/';
+            memo[pi * w + ti] = match &p[pi] {
+                Tok::StarAny => memo[(pi + 1) * w + ti] || (ti < t.len() && memo[pi * w + ti + 1]),
+                Tok::StarSeg => memo[(pi + 1) * w + ti] || (seg && memo[pi * w + ti + 1]),
+                Tok::One => seg && memo[(pi + 1) * w + ti + 1],
+                Tok::Class { neg, items } => {
+                    seg && class_matches(*neg, items, t[ti]) && memo[(pi + 1) * w + ti + 1]
+                }
+                Tok::Lit(c) => ti < t.len() && t[ti] == *c && memo[(pi + 1) * w + ti + 1],
+            };
+        }
+    }
+    Some(memo[0])
+}
+
+pub fn path_glob_match(pattern: &str, path: &str) -> bool {
+    let mut unbounded = u64::MAX;
+    path_glob_match_within(pattern, path, &mut unbounded).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +530,171 @@ mod tests {
         assert!(glob_match("a*b*c", "a-b-b-c"));
         assert!(!glob_match("", "x"));
         assert!(glob_match("", ""));
+    }
+
+    // Test-only reference: tokenize then DP. The production matcher must
+    // agree with it exhaustively.
+    #[derive(Clone)]
+    enum RTok {
+        StarAny,
+        StarSeg,
+        One,
+        Class { neg: bool, items: Vec<(char, char)> },
+        Lit(char),
+    }
+
+    fn rtokenize(p: &str) -> Vec<RTok> {
+        let c: Vec<char> = p.chars().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < c.len() {
+            match c[i] {
+                '*' if i + 1 < c.len() && c[i + 1] == '*' => {
+                    out.push(RTok::StarAny);
+                    i += 2;
+                }
+                '*' => {
+                    out.push(RTok::StarSeg);
+                    i += 1;
+                }
+                '?' => {
+                    out.push(RTok::One);
+                    i += 1;
+                }
+                '[' => {
+                    let mut j = i + 1;
+                    let neg = j < c.len() && c[j] == '!';
+                    if neg {
+                        j += 1;
+                    }
+                    let mut items = Vec::new();
+                    while j < c.len() && c[j] != ']' {
+                        if j + 2 < c.len() && c[j + 1] == '-' && c[j + 2] != ']' {
+                            items.push((c[j], c[j + 2]));
+                            j += 3;
+                        } else {
+                            items.push((c[j], c[j]));
+                            j += 1;
+                        }
+                    }
+                    if j < c.len() {
+                        out.push(RTok::Class { neg, items });
+                        i = j + 1;
+                    } else {
+                        out.push(RTok::Lit('['));
+                        i += 1;
+                    }
+                }
+                ch => {
+                    out.push(RTok::Lit(ch));
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    fn class_hit(neg: bool, items: &[(char, char)], ch: char) -> bool {
+        let hit = items.iter().any(|&(a, b)| a <= ch && ch <= b);
+        hit != neg
+    }
+
+    fn reference_path(pattern: &str, path: &str) -> bool {
+        let p = rtokenize(pattern);
+        let t: Vec<char> = path.chars().collect();
+        let mut memo = vec![vec![false; t.len() + 1]; p.len() + 1];
+        memo[p.len()][t.len()] = true;
+        for pi in (0..p.len()).rev() {
+            for ti in (0..=t.len()).rev() {
+                let here = &p[pi];
+                memo[pi][ti] = match here {
+                    RTok::StarAny => memo[pi + 1][ti] || (ti < t.len() && memo[pi][ti + 1]),
+                    RTok::StarSeg => {
+                        memo[pi + 1][ti] || (ti < t.len() && t[ti] != '/' && memo[pi][ti + 1])
+                    }
+                    RTok::One => ti < t.len() && t[ti] != '/' && memo[pi + 1][ti + 1],
+                    RTok::Class { neg, items } => {
+                        ti < t.len()
+                            && t[ti] != '/'
+                            && class_hit(*neg, items, t[ti])
+                            && memo[pi + 1][ti + 1]
+                    }
+                    RTok::Lit(c) => ti < t.len() && t[ti] == *c && memo[pi + 1][ti + 1],
+                };
+            }
+        }
+        memo[0][0]
+    }
+
+    #[test]
+    fn path_glob_matches_the_java_glob_cases() {
+        for (p, t, want) in [
+            ("**/*.csv", "a.csv", false),
+            ("**/*.csv", "sub/a.csv", true),
+            ("*.csv", "a.csv", true),
+            ("**", "a.csv", true),
+            ("**/*.csv", "sub/deep/a.csv", true),
+            ("**", "a/b/c", true),
+            ("*", "a/b", false),
+            ("a/*/b", "a/x/b", true),
+            ("a/*/b", "a/x/y/b", false),
+            ("logs/*/out.log", "logs/1/out.log", true),
+            ("[ab].txt", "a.txt", true),
+            ("[ab].txt", "c.txt", false),
+            ("[!ab].txt", "c.txt", true),
+            ("[a-c]x", "bx", true),
+            ("[a-c]x", "dx", false),
+            ("a/**/b", "a/b", false),
+            ("a/**/b", "a/x/b", true),
+            ("a/**/b", "a/x/y/b", true),
+            ("data?.json", "data1.json", true),
+            ("data?.json", "data/.json", false),
+        ] {
+            assert_eq!(path_glob_match(p, t), want, "{p:?} vs {t:?}");
+        }
+    }
+
+    /// `path_glob_match` agrees with the DP reference on every pattern/text
+    /// pair over a small alphabet of whole tokens -- exhaustive, not sampled.
+    #[test]
+    fn path_glob_agrees_with_the_reference_exhaustively() {
+        fn all(alphabet: &[&str], max: usize) -> Vec<String> {
+            let mut out = vec![String::new()];
+            let mut frontier = vec![String::new()];
+            for _ in 0..max {
+                let mut next = Vec::new();
+                for s in &frontier {
+                    for a in alphabet {
+                        next.push(format!("{s}{a}"));
+                    }
+                }
+                out.extend(next.iter().cloned());
+                frontier = next;
+            }
+            out
+        }
+        let pats = all(&["a", "b", "/", "*", "**", "?", "[ab]", "[!a]", "[a-b]"], 4);
+        let texts = all(&["a", "b", "/"], 4);
+        let mut checked = 0u64;
+        for p in &pats {
+            for t in &texts {
+                assert_eq!(
+                    path_glob_match(p, t),
+                    reference_path(p, t),
+                    "{p:?} vs {t:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 300_000, "{checked}");
+    }
+
+    #[test]
+    fn path_glob_budget_is_a_hard_bound() {
+        let mut b = 5u64;
+        assert_eq!(
+            path_glob_match_within("**x", &"a".repeat(1000), &mut b),
+            None
+        );
     }
 }

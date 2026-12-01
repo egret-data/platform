@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 
 use super::claim::Claimed;
 use super::commands::{
-    output_problem, relative_problem, CollectTo, Naming, StoredInput, WORKING_DIR,
+    relative_problem, workingdir_output_problem, CollectTo, Naming, StoredInput, WORKING_DIR,
 };
 use super::handlers::script::{STORAGE_SCHEME, WORKING_DIR_VAR};
 use super::WorkingDirCarry;
@@ -680,7 +680,7 @@ fn parent_block_of<'a>(flow: &'a Flow, child: &str) -> Option<&'a WorkingDirecto
 }
 
 /// The block's `outputFiles`, rendered and checked (spec §2.2): a list of names
-/// whose wildcards are the ones [`output_problem`] accepts. Empty when the
+/// whose wildcards are the ones [`workingdir_output_problem`] accepts. Empty when the
 /// block declares none.
 fn rendered_outputs(
     render: &RenderContext,
@@ -698,7 +698,7 @@ fn rendered_outputs(
             return Err("outputFiles: a name is not a string".to_string());
         };
         let name = render_with(render, "outputFiles", raw)?;
-        if let Some(problem) = output_problem(&name) {
+        if let Some(problem) = workingdir_output_problem(&name) {
             return Err(format!("outputFiles: {problem}"));
         }
         out.push(name);
@@ -1015,6 +1015,22 @@ mod tests {
         start_execution, tick_with, Handlers, Outcome, Registry, TaskInput, WorkerTiming,
     };
     use serde_json::json;
+
+    /// The WorkingDirectory collector is `*`/`?` in one directory only, so the
+    /// advanced globs a script task accepts are refused at run time too.
+    #[test]
+    fn rendered_outputs_refuses_advanced_globs() {
+        let block = |glob: &str| -> WorkingDirectory {
+            serde_json::from_value(json!({ "outputFiles": [glob] })).expect("block")
+        };
+        let cx = RenderContext::new();
+        let err = rendered_outputs(&cx, &block("**/*.csv")).expect_err("`**` refused");
+        assert!(err.contains("roadmap package #20"), "{err}");
+        assert_eq!(
+            rendered_outputs(&cx, &block("*.csv")),
+            Ok(vec!["*.csv".to_string()])
+        );
+    }
     use std::sync::Mutex;
     use tokio::io::AsyncReadExt;
 

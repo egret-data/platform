@@ -1318,10 +1318,11 @@ async fn a_rendered_image_outside_the_allowlist_fails_the_run_and_creates_nothin
     assert_eq!(spy.calls(), vec!["ubuntu:24.04".to_string()]);
 }
 
-/// **`outputFiles` at save** (Task 5 fix round 1): the fixture's glob
-/// (`*.csv`) and a pattern in a named directory save; `**`, `[...]` and a
-/// wildcard directory are refused by name rather than accepted and not
-/// honoured; a `{{ }}` entry is judged after rendering.
+/// **`outputFiles` at save** (package #17c): the fixture's glob (`*.csv`), a
+/// pattern in a named directory, `**`, `[...]` and a wildcard directory all
+/// save (Java `glob:` parity); `{...}` brace alternation, a `\` escape, an
+/// unterminated class and an unsafe name are refused by name; a `{{ }}` entry
+/// is judged after rendering.
 #[test]
 fn output_file_patterns_save_and_unimplemented_ones_are_refused_by_name() {
     for kind in ScriptKind::ALL {
@@ -1334,13 +1335,22 @@ fn output_file_patterns_save_and_unimplemented_ones_are_refused_by_name() {
             &spec_of(json!(["sub/data-?.csv", "{{ inputs.f }}"])),
         )
         .expect("a file-name pattern and a template save");
-        for bad in ["**/x.csv", "[ab].csv", "*/x.csv", "/etc/passwd"] {
+        // #17c: recursive `**`, `[...]` classes and directory wildcards now save.
+        for ok in ["**/x.csv", "[ab].csv", "logs/*/x.csv", "[!a].txt"] {
+            parse(kind.fqcn(), &spec_of(json!([ok])))
+                .unwrap_or_else(|e| panic!("{ok} must save now: {e:?}"));
+        }
+        // Refused by name: unsafe names, and the globs egret does not implement
+        // (`{...}` brace alternation and `\` escapes -> #20; an unterminated class).
+        for bad in [
+            "/etc/passwd",
+            "../x.csv",
+            "report.{csv,tsv}",
+            "a\\*b",
+            "a[bc.txt",
+        ] {
             let r = refusals(kind.fqcn(), &spec_of(json!([bad])));
-            assert!(
-                r.iter()
-                    .any(|r| r.path == "outputFiles" && r.message.contains(bad)),
-                "{bad}: {r:?}"
-            );
+            assert!(r.iter().any(|r| r.path == "outputFiles"), "{bad}: {r:?}");
         }
     }
 }

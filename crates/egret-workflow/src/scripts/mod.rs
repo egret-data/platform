@@ -575,9 +575,9 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<ScriptTask, Vec<ScriptRefusa
             "outputFiles" => {
                 out.output_files = string_list(value, key, &mut errs);
                 // A literal entry is judged now (W5a Task 5 fix round 1):
-                // `*`/`?` in the file name are implemented, `**`, `[...]`, a
-                // wildcard directory and an escaping path are refused by
-                // name. A `{{ }}` entry is judged after rendering, at run.
+                // `*`/`?`/`[...]`/`**` and directory wildcards are implemented;
+                // `{...}`, `\`, a malformed class and an escaping path are
+                // refused by name. A `{{ }}` entry is judged after rendering, at run.
                 // The list's own limits (fix round 3): entries and distinct
                 // literal patterns; a `{{ }}` entry is counted at run.
                 if let Some(problem) = crate::worker::commands::output_list_problem(
@@ -992,6 +992,31 @@ mod tests {
         assert!(t.fail_fast);
         assert_eq!(t.task_runner, None);
         assert_eq!(t.commands, vec!["echo hi"]);
+    }
+
+    fn parse_outputfiles_errors(names: &[&str]) -> Vec<ScriptRefusal> {
+        match parse(
+            SHELL_COMMANDS,
+            &json!({"commands": ["echo hi"], "outputFiles": names}),
+        ) {
+            Ok(_) => Vec::new(),
+            Err(errs) => errs,
+        }
+    }
+
+    #[test]
+    fn outputfiles_brace_alternation_is_refused_at_save_naming_20() {
+        let errs = parse_outputfiles_errors(&["report.{csv,tsv}"]);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("roadmap package #20")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn outputfiles_recursive_glob_parses_clean() {
+        assert!(parse_outputfiles_errors(&["**/*.csv", "[ab].txt", "logs/*/o.log"]).is_empty());
     }
 
     /// Spec §5 / D4: a refusal names the roadmap package that lifts it, from
