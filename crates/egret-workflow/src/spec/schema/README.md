@@ -356,6 +356,9 @@ Hand-written, for what the export cannot describe:
   Kubernetes (Enterprise-only in Kestra, implemented by egret), so it is
   replaced by the two runners and the properties egret implements on each
   (`scripts::DOCKER_IMPLEMENTED`, `scripts::KUBERNETES_IMPLEMENTED`).
+  (Docker's `memory` sub-properties and `shmSize` / `killGracePeriod` are in
+  the schema since package #17a; the census does not track nested runner
+  properties, so it did not move.)
 
 ## 4. Plugin classes
 
