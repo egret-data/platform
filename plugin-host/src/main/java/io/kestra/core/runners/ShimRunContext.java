@@ -134,6 +134,8 @@ public class ShimRunContext extends DefaultRunContext {
     private final List<EgretKVStore.Mutation> kvMutations = new ArrayList<>();
     private final VariableRenderer renderer;
     private Storage storage;
+    /** Set only by {@link #forTrigger}: a polling trigger's evaluation, which has no log file (#18d-1). */
+    private boolean triggerMode;
 
     public ShimRunContext(Path workingDirBase) {
         this(workingDirBase, StorageSpec.NONE);
@@ -170,6 +172,16 @@ public class ShimRunContext extends DefaultRunContext {
     ShimRunContext(Path scratchBase, Path workingDirBase, Task task, StorageSpec storageSpec) {
         this(scratchBase, workingDirBase, storageSpec);
         setTask(task);
+    }
+
+    /**
+     * Puts this context in trigger mode (#18d-1): {@code TriggerService.generateExecution} reads
+     * {@code getTriggerExecutionId()} (throws when unset) and {@code logFileURI()} on every fired poll.
+     * Only the evaluate-trigger path calls this; a task run is unchanged.
+     */
+    void forTrigger(String triggerExecutionId) {
+        this.triggerMode = true;
+        setTriggerExecutionId(triggerExecutionId);
     }
 
     // --- rendering: Kestra's own VariableRenderer over the variable snapshot ------------
@@ -403,6 +415,10 @@ public class ShimRunContext extends DefaultRunContext {
 
     @Override
     public URI logFileURI() {
+        if (triggerMode) {
+            // ExecutionTrigger.of(.., null) is legal; the trigger marker never carries a log file.
+            return null;
+        }
         throw new EgretUnsupported("logFileURI(): egret keeps a task's log lines in its log store, not as a file in "
             + "internal storage; read them from the execution's logs (plugin host §3.2)");
     }
