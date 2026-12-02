@@ -261,6 +261,37 @@ pub fn check_plugin_tasks(flow: &Flow, gate: &ScriptGate<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Step 3c, triggers (#18d-2b): every `kestra.<FQCN>` plugin trigger in `flow`
+/// through the same gate as a plugin task, `plugins::gate::check`
+/// (`workflow_kestra_plugins` + `workflow_containers` + a runner +
+/// `allowed-types`). The first refusal is `InvalidInput`, naming the trigger.
+///
+/// Runs after `validate`, so a served (polling) type is all that reaches it; a
+/// type that is not is still answered, not assumed.
+pub fn check_plugin_triggers(flow: &Flow, gate: &ScriptGate<'_>) -> Result<()> {
+    for (_, trigger) in plugins::plugin_triggers(flow) {
+        if let Some(r) = plugins::trigger_refusal_in(plugins::catalog(), &trigger.r#type) {
+            return Err(Error::InvalidInput(format!(
+                "trigger '{}': {}",
+                trigger.id, r.message
+            )));
+        }
+        let fqcn = trigger
+            .r#type
+            .strip_prefix(plugins::PREFIX)
+            .unwrap_or(&trigger.r#type);
+        plugins::gate::check(&plugins::gate::GateInput {
+            feature_enabled: gate.kestra_plugins_enabled,
+            containers_enabled: gate.feature_enabled,
+            plugin_configurations: gate.plugin_configurations,
+            runner: gate.default_runner,
+            fqcn,
+        })
+        .map_err(|why| Error::InvalidInput(format!("trigger '{}': {why}", trigger.id)))?;
+    }
+    Ok(())
+}
+
 /// Publish `flow`'s current draft: parse, validate, resolve every reference,
 /// freeze a new immutable version, and mark it live. See the module doc for
 /// the ordered steps and where each refusal happens.
@@ -325,6 +356,7 @@ pub async fn publish_gated(
     check_script_tasks(&parsed, gate)?;
     // Step 3c (W5b).
     check_plugin_tasks(&parsed, gate)?;
+    check_plugin_triggers(&parsed, gate)?;
 
     // Steps 4-6: walk every task in all four root lists (mirrors
     // `spec::validate`'s own walk over `tasks`/`errors`/`finally`/
@@ -611,4 +643,71 @@ async fn resolve_trigger_dependencies(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod plugin_trigger_gate_tests {
+    use super::*;
+    use crate::spec::parse;
+
+    const PG: &str = "kestra.io.kestra.plugin.jdbc.postgresql.Trigger";
+
+    fn flow() -> Flow {
+        parse(&format!(
+            "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: x\n\
+             triggers:\n  - id: poll\n    type: {PG}\n    url: jdbc:postgresql://h/db\n    sql: select 1\n"
+        ))
+        .unwrap()
+    }
+
+    fn open_gate(configs: &PluginConfigurations) -> ScriptGate<'_> {
+        ScriptGate {
+            feature_enabled: true,
+            plugin_configurations: configs,
+            default_runner: Some(RunnerKind::Docker),
+            kestra_plugins_enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_plugin_polling_trigger_with_the_feature_off_is_refused_with_the_feature_message() {
+        let configs = PluginConfigurations::default();
+        let gate = ScriptGate {
+            kestra_plugins_enabled: false,
+            ..open_gate(&configs)
+        };
+        let Err(Error::InvalidInput(m)) = check_plugin_triggers(&flow(), &gate) else {
+            panic!("expected a refusal");
+        };
+        assert!(m.contains("trigger 'poll'"), "{m}");
+        assert!(m.contains(plugins::FEATURE_KEY), "{m}");
+        // The fail-closed no-gate entry point refuses it too.
+        assert!(check_plugin_triggers(&flow(), &ScriptGate::closed()).is_err());
+    }
+
+    #[test]
+    fn a_plugin_polling_trigger_with_the_feature_on_and_the_type_allowed_passes() {
+        let configs = PluginConfigurations::default();
+        check_plugin_triggers(&flow(), &open_gate(&configs)).unwrap();
+
+        let allowing: PluginConfigurations = serde_json::from_value(serde_json::json!([
+            {"type": plugins::CONFIG_TYPE,
+             "values": {"allowed-types": ["io.kestra.plugin.jdbc.postgresql.*"]}}
+        ]))
+        .unwrap();
+        check_plugin_triggers(&flow(), &open_gate(&allowing)).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_polling_trigger_outside_allowed_types_is_refused() {
+        let denying: PluginConfigurations = serde_json::from_value(serde_json::json!([
+            {"type": plugins::CONFIG_TYPE, "values": {"allowed-types": ["io.kestra.plugin.jdbc.mysql.*"]}}
+        ]))
+        .unwrap();
+        let Err(Error::InvalidInput(m)) = check_plugin_triggers(&flow(), &open_gate(&denying))
+        else {
+            panic!("expected a refusal");
+        };
+        assert!(m.contains("allowed-types"), "{m}");
+    }
 }

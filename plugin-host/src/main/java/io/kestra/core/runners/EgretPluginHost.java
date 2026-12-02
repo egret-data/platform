@@ -44,6 +44,7 @@ import io.kestra.core.models.flows.State;
 import io.kestra.core.models.triggers.AbstractTrigger;
 import io.kestra.core.models.triggers.Backfill;
 import io.kestra.core.models.triggers.PollingTriggerInterface;
+import io.kestra.core.models.triggers.RealtimeTriggerInterface;
 import io.kestra.core.models.triggers.TriggerContext;
 import io.kestra.core.models.triggers.TriggerEvaluationResult;
 import io.kestra.core.plugins.DefaultPluginRegistry;
@@ -807,6 +808,12 @@ public final class EgretPluginHost {
      * {@code AbstractBranch} is abstract AND flowable, so flowable must win over abstract.
      */
     static String exclusionCategory(Class<?> cls) {
+        if (PollingTriggerInterface.class.isAssignableFrom(cls)) {
+            return "trigger-polling";
+        }
+        if (RealtimeTriggerInterface.class.isAssignableFrom(cls)) {
+            return "trigger-realtime";
+        }
         if (AbstractTrigger.class.isAssignableFrom(cls)) {
             return "trigger";
         }
@@ -827,7 +834,7 @@ public final class EgretPluginHost {
 
     private static String exclusion(Class<?> cls) {
         if (AbstractTrigger.class.isAssignableFrom(cls)) {
-            return "a trigger (plugin triggers are out of scope, spec §11)";
+            return "a trigger (polling plugin triggers are served by the scheduler; realtime triggers are not supported)";
         }
         if (!Task.class.isAssignableFrom(cls) || !RunnableTask.class.isAssignableFrom(cls)) {
             return "not a runnable task";

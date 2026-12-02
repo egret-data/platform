@@ -57,7 +57,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::models::{Flow, Task, TaskKind};
+use crate::models::{Flow, Task, TaskKind, Trigger};
 
 pub mod gate;
 
@@ -179,8 +179,16 @@ pub struct PluginRefusal {
 pub const CODE_TYPE_UNKNOWN: &str = "plugin_type_unknown";
 /// A `kestra.` flowable / dynamic task: egret runs these natively.
 pub(crate) const CODE_TYPE_PLUGIN_FLOWABLE: &str = "unsupported_plugin_flowable";
-/// A `kestra.` plugin trigger: not yet supported (roadmap #18d).
+/// A `kestra.` plugin trigger egret does not serve (a realtime one), or one
+/// written as a task.
 pub(crate) const CODE_TYPE_PLUGIN_TRIGGER: &str = "unsupported_plugin_trigger";
+/// `excluded` token: a polling plugin trigger (served by the scheduler, #18d-2b).
+pub(crate) const TOKEN_TRIGGER_POLLING: &str = "trigger-polling";
+/// `excluded` token: a realtime plugin trigger (never served).
+pub(crate) const TOKEN_TRIGGER_REALTIME: &str = "trigger-realtime";
+/// `excluded` token of a pre-#18d-2b catalog: it did not tell polling from
+/// realtime, so it is treated as realtime (refused).
+pub(crate) const TOKEN_TRIGGER_LEGACY: &str = "trigger";
 /// A catalog FQCN written without [`PREFIX`].
 pub const CODE_TYPE_UNPREFIXED: &str = "plugin_type_unprefixed";
 /// The catalog does not list the property for the class.
@@ -457,13 +465,25 @@ pub(crate) fn type_refusal_in(cat: &Catalog, type_id: &str) -> PluginRefusal {
                     ),
                 );
             }
-            "trigger" => {
+            TOKEN_TRIGGER_POLLING => {
                 return refusal(
                     CODE_TYPE_PLUGIN_TRIGGER,
                     "type",
                     format!(
-                        "'{type_id}' is a plugin trigger; plugin triggers are not yet supported \
-                         (roadmap #18d)"
+                        "'{type_id}' is a polling plugin trigger, not a task; declare it under \
+                         `triggers:`"
+                    ),
+                );
+            }
+            // The legacy pre-#18d-2b token `trigger` could not tell the two apart: refuse it as
+            // the realtime kind (tolerant parse of an old catalog), never serve it.
+            TOKEN_TRIGGER_REALTIME | TOKEN_TRIGGER_LEGACY => {
+                return refusal(
+                    CODE_TYPE_PLUGIN_TRIGGER,
+                    "type",
+                    format!(
+                        "'{type_id}' is a realtime plugin trigger; egret does not support \
+                         realtime plugin triggers"
                     ),
                 );
             }
@@ -510,6 +530,36 @@ pub(crate) fn type_refusal_in(cat: &Catalog, type_id: &str) -> PluginRefusal {
             )
         },
     )
+}
+
+/// The refusal for a `kestra.<FQCN>` type written under `triggers:`, or `None`
+/// when it names a served (polling) plugin trigger. The test seam is `cat`.
+pub(crate) fn trigger_refusal_in(cat: &Catalog, type_id: &str) -> Option<PluginRefusal> {
+    match lookup_excluded_in(cat, type_id) {
+        Some(TOKEN_TRIGGER_POLLING) => None,
+        Some(TOKEN_TRIGGER_REALTIME | TOKEN_TRIGGER_LEGACY) => Some(type_refusal_in(cat, type_id)),
+        _ if type_id
+            .strip_prefix(PREFIX)
+            .is_some_and(|f| cat.classes.contains_key(f)) =>
+        {
+            Some(refusal(
+                CODE_TYPE_UNKNOWN,
+                "type",
+                format!("'{type_id}' is a plugin task, not a trigger; declare it under `tasks:`"),
+            ))
+        }
+        _ => Some(type_refusal_in(cat, type_id)),
+    }
+}
+
+/// Every plugin trigger (`type:` starting with [`PREFIX`]) in `flow`, with its
+/// index in `triggers:`. What `spec::validate` and `publish` both use.
+pub fn plugin_triggers(flow: &Flow) -> Vec<(usize, &Trigger)> {
+    flow.triggers
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.r#type.starts_with(PREFIX))
+        .collect()
 }
 
 /// Every leaf task in `flow`, with its validation path, in all four root
@@ -574,10 +624,53 @@ mod tests {
     }
 
     #[test]
-    fn an_excluded_trigger_type_is_refused_naming_18d() {
+    fn a_polling_trigger_written_as_a_task_is_refused_pointing_at_triggers() {
         let r = type_refusal_in(catalog(), "kestra.io.kestra.plugin.jdbc.postgresql.Trigger");
         assert_eq!(r.code, CODE_TYPE_PLUGIN_TRIGGER);
-        assert!(r.message.contains("18d"), "{}", r.message);
+        assert!(r.message.contains("triggers:"), "{}", r.message);
+    }
+
+    #[test]
+    fn the_committed_catalog_marks_every_jdbc_trigger_polling() {
+        let cat = catalog();
+        let triggers: Vec<_> = cat
+            .excluded
+            .iter()
+            .filter(|(f, _)| f.ends_with(".Trigger"))
+            .collect();
+        assert_eq!(triggers.len(), 7);
+        for (fqcn, token) in triggers {
+            assert_eq!(token, TOKEN_TRIGGER_POLLING, "{fqcn}");
+            assert!(trigger_refusal_in(cat, &format!("{PREFIX}{fqcn}")).is_none());
+        }
+    }
+
+    #[test]
+    fn a_realtime_or_legacy_trigger_token_is_refused_as_realtime() {
+        let mut cat = catalog().clone();
+        cat.excluded.insert(
+            "io.example.Rt".to_string(),
+            TOKEN_TRIGGER_REALTIME.to_string(),
+        );
+        cat.excluded.insert(
+            "io.example.Old".to_string(),
+            TOKEN_TRIGGER_LEGACY.to_string(),
+        );
+        for t in ["kestra.io.example.Rt", "kestra.io.example.Old"] {
+            let r = trigger_refusal_in(&cat, t).expect(t);
+            assert_eq!(r.code, CODE_TYPE_PLUGIN_TRIGGER);
+            assert!(r.message.contains("realtime"), "{}", r.message);
+            assert_eq!(type_refusal_in(&cat, t).code, CODE_TYPE_PLUGIN_TRIGGER);
+        }
+    }
+
+    #[test]
+    fn a_task_or_unknown_type_under_triggers_is_refused() {
+        let cat = catalog();
+        let r = trigger_refusal_in(cat, "kestra.io.kestra.plugin.jdbc.postgresql.Query").unwrap();
+        assert!(r.message.contains("not a trigger"), "{}", r.message);
+        let r = trigger_refusal_in(cat, "kestra.io.example.Nope").unwrap();
+        assert_eq!(r.code, CODE_TYPE_UNKNOWN);
     }
 
     #[test]
