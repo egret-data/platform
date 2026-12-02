@@ -55,8 +55,8 @@ import jakarta.validation.ConstraintViolationException;
  * stdout    = "&lt;LEVEL&gt; &lt;message&gt;" lines; one "::{"outputs": {…}}::" on success;
  *             one "::{"egretFailure": {"code": n, "message": "…"}}::" before a non-zero exit
  * exit      = 0 ok | 2 refused/invalid | 3 plugin threw | 4 needs what egret does not provide
- *             (a plugin's namespaceKv(): the KV store is the core.kv tasks' and kv()'s since
- *             2026-10-07, W9c; Kestra's secret key or services; namespace files are provided since
+ *             (a plugin's localPath() or sdk(); namespaceKv() is bridged since #18a;
+ *             Kestra's secret key or services; namespace files are provided since
  *             W9b, 2026-10-06, read-only)
  * SIGTERM   = the shutdown hook calls task.kill(), waits for run() up to EGRET_KILL_WAIT_MS, exits
  *
@@ -233,6 +233,9 @@ public final class EgretPluginHost {
         Map<String, Object> result = output == null ? Map.of() : JacksonMapper.toMap(output);
         try {
             outputs.println(outputsLine(result));
+            if (!runContext.kvMutations().isEmpty()) {
+                outputs.println(kvLine(runContext.kvMutations()));
+            }
             outputs.flush();
         } catch (IOException e) {
             return fail(out, EXIT_PLUGIN_THREW, "the outputs could not be serialized: " + e.getMessage(), e);
@@ -249,6 +252,31 @@ public final class EgretPluginHost {
      */
     static String outputsLine(Map<String, Object> outputs) throws IOException {
         return "::" + MAPPER.writeValueAsString(Map.of("outputs", outputs)) + "::";
+    }
+
+    /**
+     * The KV marker (#18a): the writes the plugin made through {@code namespaceKv()}, in order, printed
+     * only after a clean run. egret applies them on exit 0 and drops them otherwise. Unmasked, like outputs.
+     */
+    static String kvLine(List<EgretKVStore.Mutation> mutations) throws IOException {
+        List<Map<String, Object>> ops = new ArrayList<>();
+        for (EgretKVStore.Mutation m : mutations) {
+            Map<String, Object> op = new LinkedHashMap<>();
+            op.put("op", m.op());
+            op.put("namespace", m.namespace());
+            op.put("key", m.key());
+            if ("put".equals(m.op())) {
+                op.put("value", m.value());
+                if (m.description() != null) {
+                    op.put("description", m.description());
+                }
+                if (m.expiration() != null) {
+                    op.put("expiration", m.expiration().toString());
+                }
+            }
+            ops.add(op);
+        }
+        return "::" + MAPPER.writeValueAsString(Map.of("kv", ops)) + "::";
     }
 
     /**
@@ -376,7 +404,42 @@ public final class EgretPluginHost {
                 context.put(k, v);
             }
         }
-        return new ShimRunContext.StorageSpec(staged, baseUri, maxTaskBytes, context, namespaceFiles(doc));
+        return new ShimRunContext.StorageSpec(staged, baseUri, maxTaskBytes, context, namespaceFiles(doc),
+            stagedKv(doc));
+    }
+
+    /** {@code task.json}'s {@code kv} (#18a): entries egret staged for the flow's namespace and children. */
+    static List<EgretKVStore.Staged> stagedKv(Map<String, Object> doc) throws Refused {
+        Object v = doc.get("kv");
+        if (v == null) {
+            return List.of();
+        }
+        if (!(v instanceof List<?> list)) {
+            throw new Refused("task.json \"kv\" is not a list");
+        }
+        List<EgretKVStore.Staged> out = new ArrayList<>();
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> m)
+                || !(m.get("namespace") instanceof String namespace)
+                || !(m.get("key") instanceof String key)
+                || !(m.get("description") == null || m.get("description") instanceof String)
+                || !(m.get("expiration") == null || m.get("expiration") instanceof String)) {
+                throw new Refused("task.json \"kv\" holds an entry that is not {\"namespace\", \"key\": "
+                    + "strings, \"value\", \"description\": string or null, \"expiration\": ISO-8601 string or null}");
+            }
+            java.time.Instant expiration = null;
+            if (m.get("expiration") instanceof String e) {
+                try {
+                    expiration = java.time.Instant.parse(e);
+                } catch (java.time.format.DateTimeParseException ex) {
+                    throw new Refused("task.json \"kv\" entry \"" + key + "\" has a bad expiration: "
+                        + ex.getMessage());
+                }
+            }
+            out.add(new EgretKVStore.Staged(namespace, key, m.get("value"), (String) m.get("description"),
+                expiration));
+        }
+        return List.copyOf(out);
     }
 
     /** {@code task.json}'s {@code namespaceFiles} (W9b spec §10); absent means none. */

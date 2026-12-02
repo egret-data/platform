@@ -249,7 +249,7 @@ test-ranger-gates:
     {{ no_db_skip }} EGRET_TEST_RANGER_E2E=1 cargo test -p egret-ranger-eval --test differential --no-fail-fast -- --nocapture --exact probes_the_gate_prunes_decide_identically_on_the_real_engine
 
 # The Kestra plugin host's Java tests (`plugin-host/`, W5b), including the pins of its refusal
-# messages (`EgretPluginHostTest`: `namespaceKv()`'s since W9c Task 7).
+# messages (`EgretPluginHostTest`: the unsupported-RunContext messages, and the `namespaceKv()` bridge since #18a).
 #
 # The plugin jars are NOT Maven dependencies: `fetch-plugins.sh` downloads them into
 # `plugin-host/target/plugins`, checked against `plugins.lock` (a jar already there is

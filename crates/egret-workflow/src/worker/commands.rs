@@ -538,6 +538,12 @@ pub struct CommandsResult {
     /// outcome is the budget's whatever the host printed, `cancel.rs` fact 2).
     /// When the host prints more than one, the last one stands.
     pub host_failure: Option<HostFailure>,
+    /// The mutations of the plugin host's `::{"kv": [{op, namespace, key, …}]}::`
+    /// line, in order, **harvested only under [`TaskCommands::host_protocol`]**
+    /// (#18a). The runner records them and applies nothing: the plugin
+    /// handler applies them at handler time, on exit 0 only. Capped by the
+    /// same `max_vars_bytes` as `vars`.
+    pub kv: Vec<serde_json::Value>,
 }
 
 /// What the plugin host said about its own failure.
@@ -717,6 +723,8 @@ impl LineObserver for NoObserver {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct StreamState {
     pub vars_bytes: usize,
+    /// Bytes of `::{"kv": …}::` mutations harvested so far (#18a).
+    pub kv_bytes: usize,
     pub debug: bool,
     /// Under [`TaskCommands::host_protocol`]: the level of the last stdout
     /// line that carried a prefix, which a line with none (a stack trace's
@@ -955,6 +963,23 @@ pub(crate) fn ingest_line<'a>(
             if host_protocol {
                 if let Some(failure) = host_failure_of(&obj) {
                     result.host_failure = Some(failure);
+                }
+            }
+            // The host's KV writes, likewise only under the protocol (#18a).
+            if host_protocol {
+                if let Some(serde_json::Value::Array(ops)) = obj.get("kv") {
+                    for op in ops {
+                        state.kv_bytes += op.to_string().len();
+                        if state.kv_bytes > max_vars_bytes {
+                            result.kv.clear();
+                            result.failure = Some(format!(
+                                "the plugin wrote more than {max_vars_bytes} bytes of KV \
+                                 mutations through `namespaceKv()`"
+                            ));
+                            break;
+                        }
+                        result.kv.push(op.clone());
+                    }
                 }
             }
             if let Some(serde_json::Value::Object(outputs)) = obj.get("outputs") {
@@ -4590,6 +4615,31 @@ mod tests {
                 message: "second".into()
             })
         );
+    }
+
+    /// #18a: the host's `::{"kv": […]}::` line is harvested, in order, only
+    /// under the host protocol, and is capped like the `outputs` vars.
+    #[test]
+    fn the_kv_marker_is_harvested_only_under_host_protocol_and_capped() {
+        let line = r#"::{"kv": [{"op":"put","namespace":"a","key":"k","value":1},{"op":"delete","namespace":"a","key":"old"}]}::"#;
+        for host in [false, true] {
+            let mut r = CommandsResult::default();
+            assert_eq!(stored(&mut r, host, &[line]), vec![], "host={host}");
+            let want = if host {
+                vec![
+                    serde_json::json!({"op":"put","namespace":"a","key":"k","value":1}),
+                    serde_json::json!({"op":"delete","namespace":"a","key":"old"}),
+                ]
+            } else {
+                vec![]
+            };
+            assert_eq!(r.kv, want, "host={host}");
+        }
+        let mut r = CommandsResult::default();
+        let mut st = StreamState::default();
+        ingest_line(&mut r, &mut st, 20, line, false, true);
+        assert!(r.kv.is_empty(), "{r:?}");
+        assert!(r.failure.as_deref().unwrap().contains("KV"), "{r:?}");
     }
 
     /// **The message is capped at 4 KiB, cut at a char boundary** -- it
