@@ -983,22 +983,25 @@ fn register_runner_tasks(
             pool: Some(pool.clone()),
         }),
     );
-    crate::worker::handlers::kestra::register(
-        handlers,
-        Arc::new(crate::worker::handlers::kestra::KestraRuntime {
-            runner,
-            runner_kind: kind,
-            features,
-            plugin_configurations: cfg.plugin_configurations.clone(),
-            host: cfg.plugin_host.clone(),
-            secrets,
-            // W9a Task 9: the plugin storage bridge stages from, and collects
-            // into, the installed store.
-            files: crate::storage::current(),
-            // W9b Task 10: namespace-file values are resolved on this pool.
-            pool: Some(pool),
-        }),
-    );
+    let kestra_runtime = Arc::new(crate::worker::handlers::kestra::KestraRuntime {
+        runner,
+        runner_kind: kind,
+        features,
+        plugin_configurations: cfg.plugin_configurations.clone(),
+        host: cfg.plugin_host.clone(),
+        secrets,
+        // W9a Task 9: the plugin storage bridge stages from, and collects
+        // into, the installed store.
+        files: crate::storage::current(),
+        // W9b Task 10: namespace-file values are resolved on this pool.
+        pool: Some(pool),
+    });
+    // #18d-2a: the scheduler (not a handler context) reads this same `Arc`
+    // via `runtime_current()`. First install wins; a repeat call (tests that
+    // build handlers twice) keeps the first, so the `Err` is deliberately
+    // dropped.
+    let _ = crate::worker::handlers::kestra::install_runtime(kestra_runtime.clone());
+    crate::worker::handlers::kestra::register(handlers, kestra_runtime);
 }
 
 /// `workflow.kubernetes.*` in the runner's own vocabulary.
