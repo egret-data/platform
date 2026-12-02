@@ -544,6 +544,12 @@ pub struct CommandsResult {
     /// handler applies them at handler time, on exit 0 only. Capped by the
     /// same `max_vars_bytes` as `vars`.
     pub kv: Vec<serde_json::Value>,
+    /// The `trigger` object of the plugin host's `evaluate-trigger` marker
+    /// (`::{"trigger":{"fired":…,"outputs":…,"labels":…}}::`, #18d-1),
+    /// **harvested only under [`TaskCommands::host_protocol`]**. Recorded
+    /// verbatim; [`handlers::kestra::evaluate_trigger`](super::handlers::kestra)
+    /// reads it. Capped by `max_vars_bytes` like `vars`.
+    pub trigger: Option<serde_json::Value>,
 }
 
 /// What the plugin host said about its own failure.
@@ -979,6 +985,18 @@ pub(crate) fn ingest_line<'a>(
                             break;
                         }
                         result.kv.push(op.clone());
+                    }
+                }
+            }
+            // The host's trigger-evaluation marker (#18d-1), likewise only under the protocol.
+            if host_protocol {
+                if let Some(trigger @ serde_json::Value::Object(_)) = obj.get("trigger") {
+                    if trigger.to_string().len() > max_vars_bytes {
+                        result.failure = Some(format!(
+                            "the trigger marker is larger than {max_vars_bytes} bytes"
+                        ));
+                    } else {
+                        result.trigger = Some(trigger.clone());
                     }
                 }
             }

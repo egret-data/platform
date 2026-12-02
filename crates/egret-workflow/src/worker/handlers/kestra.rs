@@ -324,6 +324,198 @@ impl KestraRuntime {
     }
 }
 
+/// Where a locally built plugin host lives, for [`evaluate_trigger`] (#18d-1).
+///
+/// **Test-only seam, no scheduler caller** (18d-2 owns that, over a runner). It
+/// spawns `java` directly instead of going through a [`TaskRunner`], because the
+/// polling-trigger mode needs no container: the classpath is `<dir>/classes`,
+/// `<dir>/lib/*` (Kestra core) and `<dir>/plugins/*` -- `plugin-host/target`
+/// after `mvn package` and `fetch-plugins.sh`.
+#[derive(Clone, Debug)]
+pub struct LocalHost {
+    /// The directory holding `classes/`, `lib/` and `plugins/`.
+    pub dir: std::path::PathBuf,
+    /// The `java` binary (the host is built for JDK 25).
+    pub java: std::path::PathBuf,
+    /// The JVM's `-Xmx`.
+    pub max_heap: String,
+}
+
+/// `task.json`'s `triggerContext`: what Kestra's `TriggerContext` is built from.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerCtx {
+    pub trigger_id: String,
+    pub namespace: String,
+    pub flow_id: String,
+    /// ISO-8601 with an offset; the host defaults it to now.
+    pub date: Option<String>,
+    pub next_execution_date: Option<String>,
+    pub backfill: Option<Value>,
+    pub stop_after: Option<Value>,
+}
+
+/// One polling evaluation's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TriggerFired {
+    pub fired: bool,
+    /// What becomes `trigger.*` (`{rows, size}` for a JDBC trigger); `Null` when not fired.
+    pub outputs: Value,
+    /// The labels the trigger put on the execution, as `key=value`.
+    pub labels: Vec<String>,
+}
+
+/// How long one evaluation may take before the JVM is killed.
+const EVALUATE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Evaluate a Kestra polling plugin trigger once, in a one-shot JVM
+/// (`EgretPluginHost evaluate-trigger <task.json>`).
+///
+/// The properties are rendered here with `secret()` resolved, exactly like a
+/// task's; the host gets them pre-rendered with the `variables` snapshot.
+///
+/// **`connectionPooling` is forced to `false`** in the rendered properties: the
+/// JVM lives for one poll, so a pool gains nothing (what `loadAll` does for
+/// tasks, which `loadTrigger` does not).
+///
+/// A non-zero exit is an error naming it: 2 "trigger refused" (including a
+/// realtime trigger), 3 "trigger threw", 4 "needs unsupported".
+pub async fn evaluate_trigger(
+    host: &LocalHost,
+    trigger_type: &str,
+    props: &Map<String, Value>,
+    render: &crate::runners::RenderContext,
+    workspace_id: uuid::Uuid,
+    secrets: &dyn SecretSource,
+    trigger_ctx: &TriggerCtx,
+) -> Result<TriggerFired> {
+    let (mut rendered, resolved) = render_with_secrets(props, render, workspace_id, secrets)
+        .await
+        .map_err(|m| Error::InvalidInput(format!("{trigger_type}: {m}")))?;
+    rendered.insert("connectionPooling".into(), Value::Bool(false));
+    let task_json = serde_json::json!({
+        "type": trigger_type,
+        "properties": Value::Object(rendered),
+        "mask": resolved.values,
+        "storage": {},
+        "namespaceFiles": [],
+        "kv": [],
+        "variables": render.variables_snapshot(),
+        "triggerContext": trigger_ctx,
+        "flow": {"namespace": trigger_ctx.namespace, "id": trigger_ctx.flow_id},
+    });
+
+    let path = std::env::temp_dir().join(format!("egret-trigger-{}.json", uuid::Uuid::new_v4()));
+    tokio::fs::write(&path, task_json.to_string())
+        .await
+        .map_err(|e| Error::Internal(anyhow::anyhow!("write {}: {e}", path.display())))?;
+    let ran = run_trigger_host(host, &path).await;
+    let _ = tokio::fs::remove_file(&path).await;
+    let (code, result) = ran?;
+
+    if code != 0 {
+        let said = result
+            .host_failure
+            .as_ref()
+            .map_or("(the host printed no reason)", |f| f.message.as_str());
+        let what = match code {
+            2 => "trigger refused",
+            3 => "trigger threw",
+            4 => "trigger needs a service egret does not provide (needs unsupported)",
+            _ => "trigger host failed",
+        };
+        return Err(Error::InvalidInput(
+            mask(
+                &format!("{trigger_type}: {what} (exit {code}): {said}"),
+                &resolved.values,
+            )
+            .into_owned(),
+        ));
+    }
+    if let Some(why) = &result.failure {
+        return Err(Error::InvalidInput(format!("{trigger_type}: {why}")));
+    }
+    let marker = result.trigger.ok_or_else(|| {
+        Error::Internal(anyhow::anyhow!(
+            "{trigger_type}: the host exited 0 without a trigger marker"
+        ))
+    })?;
+    let fired = marker
+        .get("fired")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("trigger marker has no boolean `fired`")))?;
+    let labels = marker
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|ls| {
+            ls.iter()
+                .filter_map(|l| {
+                    Some(format!(
+                        "{}={}",
+                        l.get("key")?.as_str()?,
+                        l.get("value")?.as_str()?
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(TriggerFired {
+        fired,
+        outputs: marker.get("outputs").cloned().unwrap_or(Value::Null),
+        labels,
+    })
+}
+
+/// Spawn the host and harvest its stdout through the runner's own
+/// `ingest_line`; returns the exit code.
+async fn run_trigger_host(
+    host: &LocalHost,
+    task_json: &std::path::Path,
+) -> Result<(i32, CommandsResult)> {
+    use super::super::commands::{ingest_line, StreamState};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let classpath = ["classes", "lib/*", "plugins/*"]
+        .iter()
+        .map(|p| host.dir.join(p).display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    let mut child = tokio::process::Command::new(&host.java)
+        .arg(format!("-Xmx{}", host.max_heap))
+        .arg("-cp")
+        .arg(classpath)
+        .arg(HOST_MAIN)
+        .arg("evaluate-trigger")
+        .arg(task_json)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| Error::Internal(anyhow::anyhow!("spawn {}: {e}", host.java.display())))?;
+    let stdout = child.stdout.take().expect("piped");
+    let drive = async {
+        let mut result = CommandsResult::default();
+        let mut state = StreamState::default();
+        let mut lines = BufReader::new(stdout).lines();
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .map_err(|e| Error::Internal(anyhow::anyhow!("read host stdout: {e}")))?
+        {
+            let _ = ingest_line(&mut result, &mut state, MAX_VARS_BYTES, &line, false, true);
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| Error::Internal(anyhow::anyhow!("wait for the host: {e}")))?;
+        Ok::<_, Error>((status.code().unwrap_or(-1), result))
+    };
+    tokio::time::timeout(EVALUATE_TIMEOUT, drive)
+        .await
+        .map_err(|_| Error::Internal(anyhow::anyhow!("the trigger host timed out")))?
+}
+
 /// Register one handler per catalog class, under `kestra.<FQCN>`
 /// ([`plugins::prefixed_types`]). With `Handlers::register`, not
 /// `add_publishable`: these types have no `TASK_TYPES` row, publish accepts
@@ -3243,5 +3435,165 @@ mod tests {
             out.message
         );
         assert!(spy.seen.lock().unwrap().is_empty());
+    }
+
+    // --- evaluate_trigger (#18d-1): real host + real Postgres, DB-gated ---------------
+
+    const PG_TRIGGER: &str = "io.kestra.plugin.jdbc.postgresql.Trigger";
+    const PG_REALTIME: &str = "io.kestra.plugin.jdbc.postgresql.RealtimeTrigger";
+
+    /// The locally built host (`plugin-host/target`, `mvn package` + `fetch-plugins.sh`),
+    /// run with `$JAVA_HOME/bin/java` (the host needs JDK 25). **Panics when it is
+    /// missing**: a skipped e2e would be vacuous.
+    fn local_host() -> LocalHost {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-host/target");
+        for need in ["classes", "lib", "plugins"] {
+            assert!(
+                dir.join(need).is_dir(),
+                "{}/{need} missing: build the plugin host (mvn package + fetch-plugins.sh)",
+                dir.display()
+            );
+        }
+        let java = std::env::var_os("JAVA_HOME")
+            .map(|h| std::path::PathBuf::from(h).join("bin/java"))
+            .expect("JAVA_HOME must point at JDK 25 for the plugin host");
+        LocalHost {
+            dir,
+            java,
+            max_heap: "256m".into(),
+        }
+    }
+
+    fn ctx() -> TriggerCtx {
+        TriggerCtx {
+            trigger_id: "poll".into(),
+            namespace: "ns".into(),
+            flow_id: "f".into(),
+            ..TriggerCtx::default()
+        }
+    }
+
+    /// A Postgres trigger's properties against the test database `url`.
+    fn pg_props(url: &str, sql: &str) -> Map<String, Value> {
+        let u = url::Url::parse(url).expect("database url");
+        let Value::Object(m) = serde_json::json!({
+            "url": format!(
+                "jdbc:postgresql://{}:{}{}",
+                u.host_str().unwrap(),
+                u.port().unwrap_or(5432),
+                u.path()
+            ),
+            "username": u.username(),
+            "password": u.password().unwrap_or_default(),
+            "sql": sql,
+            "fetchType": "FETCH",
+            "interval": "PT30S",
+        }) else {
+            unreachable!()
+        };
+        m
+    }
+
+    #[tokio::test]
+    async fn a_postgresql_polling_trigger_fires_when_rows_return_and_not_when_empty() {
+        let Some(url) = egret_test_db::url().await else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+        sqlx::query("DROP TABLE IF EXISTS trigger_eval_e2e")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE trigger_eval_e2e (id int, name text)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO trigger_eval_e2e VALUES (1, 'a'), (2, 'b')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let host = local_host();
+        let props = pg_props(&url, "SELECT id, name FROM trigger_eval_e2e ORDER BY id");
+        let render = crate::runners::RenderContext::new();
+        let secrets = OneSecret::default();
+        let ws = uuid::Uuid::new_v4();
+
+        let fired = evaluate_trigger(&host, PG_TRIGGER, &props, &render, ws, &secrets, &ctx())
+            .await
+            .expect("evaluate");
+        assert!(fired.fired, "{fired:?}");
+        assert_eq!(
+            fired.outputs,
+            serde_json::json!({
+                "rows": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
+                "size": 2
+            })
+        );
+
+        sqlx::query("TRUNCATE trigger_eval_e2e")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let quiet = evaluate_trigger(&host, PG_TRIGGER, &props, &render, ws, &secrets, &ctx())
+            .await
+            .expect("evaluate");
+        assert!(!quiet.fired, "{quiet:?}");
+        assert!(quiet.outputs.is_null());
+
+        sqlx::query("DROP TABLE trigger_eval_e2e")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_realtime_trigger_is_refused_with_exit_2() {
+        let Some(url) = egret_test_db::url().await else {
+            return;
+        };
+        let props = pg_props(&url, "SELECT 1");
+        let err = evaluate_trigger(
+            &local_host(),
+            PG_REALTIME,
+            &props,
+            &crate::runners::RenderContext::new(),
+            uuid::Uuid::new_v4(),
+            &OneSecret::default(),
+            &ctx(),
+        )
+        .await
+        .expect_err("a realtime trigger must be refused");
+        let message = err.to_string();
+        assert!(message.contains("trigger refused (exit 2)"), "{message}");
+    }
+
+    #[test]
+    fn the_trigger_marker_is_harvested_only_under_the_host_protocol() {
+        use crate::worker::commands::{ingest_line, StreamState};
+        let line = r#"::{"trigger":{"fired":true,"outputs":{"size":1}}}::"#;
+        let mut on = CommandsResult::default();
+        ingest_line(
+            &mut on,
+            &mut StreamState::default(),
+            MAX_VARS_BYTES,
+            line,
+            false,
+            true,
+        );
+        assert_eq!(
+            on.trigger,
+            Some(serde_json::json!({"fired": true, "outputs": {"size": 1}}))
+        );
+        let mut off = CommandsResult::default();
+        ingest_line(
+            &mut off,
+            &mut StreamState::default(),
+            MAX_VARS_BYTES,
+            line,
+            false,
+            false,
+        );
+        assert_eq!(off.trigger, None);
     }
 }
