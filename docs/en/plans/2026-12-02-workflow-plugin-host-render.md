@@ -20,7 +20,7 @@
 - The nine kept-refused `RunContext` methods from #18a stay refused (§3.1/§3.2); #18b does not touch them.
 - Conventional Commits; English. **No `Closes #N`** in the PR body. Commit trailer `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`. Stage by explicit path; never `git add -A`.
 - **Controller does all git.** Implementers leave changes uncommitted.
-- Rust gates before any push: `cargo fmt --all --check` AND `cargo clippy --workspace --all-targets -- -D warnings` clean; scoped tests include the binary Task 0 finds the plugin-task tests in (the in-crate `worker::handlers::kestra` and `worker::commands`), plus any suite Task 0's grep sweep flags; `cargo check -p egret-workflow` (no `--tests`). Java gate: `just test-plugin-host` = `plugin-host/fetch-plugins.sh plugin-host/target/plugins` then `mvn -f plugin-host/pom.xml verify`. Read the real `test result:` / Maven `BUILD SUCCESS` line, never a `| tail`'d exit code. No `timeout` (not on macOS).
+- Rust gates before any push: `cargo fmt --all --check` AND `cargo clippy --workspace --all-targets -- -D warnings` clean; scoped tests include the binary Task 0 finds the plugin-task tests in (the in-crate `worker::handlers::kestra` and `worker::commands`), plus any suite Task 0's grep sweep flags; `cargo check -p egret-workflow` (no `--tests`). Java gate: `just test-plugin-host` = `plugin-host/fetch-plugins.sh plugin-host/target/plugins` then `mvn -f plugin-host/pom.xml verify`, with **`JAVA_HOME=/Users/1pro-l4r8/Library/Java/JavaVirtualMachines/amazon-corretto-25.jdk/Contents/Home`** (Task 0 Finding 5: the PATH `java` is Temurin 21; Kestra 2.x needs JDK 25). Read the real `test result:` / Maven `BUILD SUCCESS` line, never a `| tail`'d exit code. No `timeout` (not on macOS).
 - Docs: user-visible changes ride the owed combined #18 docs follow-up in `egret-data/docs` (out of scope here; Task 3 updates only the in-repo roadmap + plan-adjacent notes).
 
 ---
@@ -87,6 +87,21 @@ fn variables_snapshot_is_json_and_masks_redactions() {
     assert!(!text.contains("s3cr3t-value"), "snapshot leaked a SECRET input value");
     assert!(text.contains("******"), "the secret value should be masked");
 }
+
+#[test]
+fn variables_snapshot_masks_secrets_with_json_special_chars() {
+    // Task 0 Finding 3: masking the serialised text would miss a secret with " or \
+    // (JSON-escaped in the text). variables_snapshot must mask the leaves, so it does not.
+    let mut cx = RenderContext::new();
+    let secret = r#"a"b\c"#;
+    cx.insert("inputs", serde_json::json!({"token": secret}));
+    cx.redact(&[secret.to_string()]);
+
+    let snap = cx.variables_snapshot();
+    let text = serde_json::to_string(&snap).unwrap();
+    assert!(!text.contains("a\\\"b"), "escaped secret leaked through text masking");
+    assert_eq!(snap["inputs"]["token"], serde_json::json!("******"));
+}
 ```
 
 - [ ] **Step 2: run it, verify it fails** (`variables_snapshot` does not exist).
@@ -94,12 +109,14 @@ fn variables_snapshot_is_json_and_masks_redactions() {
 Run: `cargo test -p egret-workflow --lib runners::env::`
 Expected: FAIL (method not found).
 
-- [ ] **Step 3 (env.rs): implement `variables_snapshot`.** Map each binding to JSON, build the object, mask the serialised form with `redactions`, re-parse:
+- [ ] **Step 3 (env.rs): implement `variables_snapshot`.** Map each binding to JSON (`serde_json::to_value(&MjValue)` works — Task 0 F-serialize, confirmed against minijinja 2.24.0 source; Task 1 Step 1's test is also the round-trip proof), build the object, then **mask the JSON TREE at its string leaves and map keys — NOT the serialised text** (Task 0 Finding 3: `crate::logs::mask` is a plain string replace, so a secret containing `"`, `\` or a control char would be JSON-escaped in the serialised form and slip past the mask; masking the leaves closes that leak):
 
 ```rust
-/// The render context as a JSON object, masked with [`Self::redactions`] so no
-/// SECRET-input clear value survives (KI-112). What the plugin host renders over
-/// (#18b). A binding whose minijinja value cannot serialise to JSON is dropped.
+/// The render context as a JSON object, masked with [`Self::redactions`] at every
+/// string leaf and map key so no SECRET value survives (KI-112). What the plugin
+/// host renders over (#18b). A binding whose minijinja value cannot serialise is
+/// dropped (Task 0: file-function objects are not in `bindings()`, only in
+/// `to_minijinja()`, so nothing lossy reaches here).
 pub fn variables_snapshot(&self) -> JsonValue {
     let mut object = serde_json::Map::new();
     for (name, value) in &self.bindings {
@@ -107,15 +124,34 @@ pub fn variables_snapshot(&self) -> JsonValue {
             object.insert(name.clone(), json);
         }
     }
-    let masked = crate::logs::mask(
-        &JsonValue::Object(object).to_string(),
-        &self.redactions,
-    );
-    serde_json::from_str(&masked).unwrap_or(JsonValue::Object(serde_json::Map::new()))
+    let mut snapshot = JsonValue::Object(object);
+    mask_json(&mut snapshot, &self.redactions);
+    snapshot
+}
+
+/// Masks every string leaf AND every object key of `value` with `redactions`,
+/// in place (the secret-free guarantee, applied to the structure not its text).
+fn mask_json(value: &mut JsonValue, redactions: &[String]) {
+    match value {
+        JsonValue::String(s) => { *s = crate::logs::mask(s, redactions).into_owned(); }
+        JsonValue::Array(items) => items.iter_mut().for_each(|v| mask_json(v, redactions)),
+        JsonValue::Object(map) => {
+            // mask keys too: a SECRET value used as a map key must not survive.
+            let remapped: serde_json::Map<String, JsonValue> = std::mem::take(map)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    mask_json(&mut v, redactions);
+                    (crate::logs::mask(&k, redactions).into_owned(), v)
+                })
+                .collect();
+            *map = remapped;
+        }
+        _ => {}
+    }
 }
 ```
 
-(If Task 0 found `serde_json::to_value(&MjValue)` does not work, use the recorded inverse of `json_to_minijinja` instead; the masking step is unchanged.)
+(`mask_json` is a free function in `env.rs`, not a method — it needs no `self`.)
 
 - [ ] **Step 4: run it, verify it passes.** `cargo test -p egret-workflow --lib runners::env::`
 
@@ -135,7 +171,7 @@ Fill it where `self.bridge(task, &rendered)` builds the `Bridge` (near `:978`), 
 
 - [ ] **Step 8: run it, verify it passes.** `cargo test -p egret-workflow --lib worker::handlers::kestra`
 
-- [ ] **Step 9: update any Task-0-flagged identity-render test** that now sees a `variables` key. Run the scoped bar (`worker::handlers::kestra`, `worker::commands`).
+- [ ] **Step 9: update the three Rust `task.json` key-set assertions** that break when `variables` is added (Task 0 Finding 7): `kestra.rs:1429` (keys `kv,mask,namespaceFiles,properties,storage,type`), `:1931` and `:1975` (the sets that include `baseUri,context,…`), and the module doc comment at `kestra.rs:39-40` listing the keys. Add `variables` to each expected set / doc line. Run the scoped bar (`worker::handlers::kestra`, `worker::commands`).
 
 - [ ] **Step 10: leave uncommitted for review** (controller commits). Report the Rust test names run and their `test result:` lines.
 
@@ -160,6 +196,9 @@ void renders_over_the_snapshot_and_merges_extra_vars() {
         Map.of("inputs", Map.of("name", "alice"), "vars", Map.of("n", 3)),
         EgretVariableRenderer.build());
 
+    // smoke: the real VariableRenderer actually evaluates (Task 0 F7 — the oracle never
+    // called the real render(), so prove the wiring renders an expression, not just a var).
+    assertThat(ctx.render("{{ 1 + 1 }}")).isEqualTo("2");
     assertThat(ctx.render("hi {{ inputs.name }}")).isEqualTo("hi alice");
     assertThat(ctx.render("n={{ vars.n }}")).isEqualTo("n=3");
     // per-row: extra variables win and are visible
@@ -186,24 +225,74 @@ void an_undefined_variable_throws() {
 
 - [ ] **Step 3: implement `EgretVariableRenderer` + wire `ShimRunContext`.**
 
-`EgretVariableRenderer.java` — mirror `Oracle.wireRenderFunctions` (Task 0):
+`EgretVariableRenderer.java` — port `Oracle.wireRenderFunctions` **in full** (Task 0 Finding 7: `new VariableRenderer(factory, cfg)` calls `factory.create()` eagerly, which needs an `ApplicationContext`; `VariableConfiguration`'s fields are package-private, so `cacheEnabled=false` needs reflection; and the Oracle never calls the real `render()`, so this must be smoke-tested). Mirror the Oracle's recorded steps (`oracle/src/main/java/host/Oracle.java:121-201`), then set the Pebble engine by hand as the Oracle's `generate` path does:
 
 ```java
 package io.kestra.core.runners;
-// imports per Task 0: VariableRenderer, configuration.VariableConfiguration, pebble engine/extension
+// imports (Task 0, Oracle :22-34): io.kestra.core.runners.VariableRenderer,
+// io.kestra.core.runners.configuration.VariableConfiguration,
+// io.kestra.core.runners.pebble.{Extension, PebbleEngineFactory},
+// io.kestra.core.runners.pebble.functions.{RenderFunction, RenderOnceFunction},
+// io.pebbletemplates.pebble.PebbleEngine, io.micronaut.context.ApplicationContext,
+// java.lang.reflect.{Field, Proxy}, java.util.List
 
 public final class EgretVariableRenderer {
     private EgretVariableRenderer() {}
 
-    /** A standalone Kestra VariableRenderer, no Micronaut (built like the Pebble oracle). */
+    /** A standalone Kestra VariableRenderer, no Micronaut — built like the Pebble oracle
+     *  (Oracle.wireRenderFunctions + buildEngine). Smoke-tested in ShimRunContextRenderTest. */
     public static VariableRenderer build() {
-        VariableConfiguration configuration = new VariableConfiguration();
-        // setField(configuration, VariableConfiguration.class, "cacheEnabled", false); // per Task 0
-        // ... construct the Pebble engine/extension exactly as Oracle.wireRenderFunctions does ...
-        return new VariableRenderer(/* factory */ null /* per Task 0 */, configuration);
+        try {
+            var extension = new Extension();
+            var configuration = new VariableConfiguration();
+            setField(configuration, VariableConfiguration.class, "cacheEnabled", false);
+
+            VariableRenderer[] holder = new VariableRenderer[1];
+            ApplicationContext context = (ApplicationContext) Proxy.newProxyInstance(
+                EgretVariableRenderer.class.getClassLoader(),
+                new Class<?>[]{ApplicationContext.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getBean" -> holder[0];
+                    case "getBeansOfType" -> List.of(extension);
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    case "toString" -> "egret plugin-host ApplicationContext";
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+
+            var render = new RenderFunction();
+            var renderOnce = new RenderOnceFunction();
+            setField(render, RenderFunction.class, "applicationContext", context);
+            setField(render, RenderFunction.class, "variableConfiguration", configuration);
+            setField(renderOnce, RenderOnceFunction.class, "applicationContext", context);
+            setField(renderOnce, RenderOnceFunction.class, "variableConfiguration", configuration);
+            setField(extension, Extension.class, "renderFunction", render);
+            setField(extension, Extension.class, "renderOnceFunction", renderOnce);
+
+            var factory = (PebbleEngineFactory) PebbleEngineFactory.class
+                .getConstructors()[0].newInstance(context, configuration, null); // 3rd arg MeterRegistry=null
+            holder[0] = new VariableRenderer(factory, configuration);
+
+            PebbleEngine engine = new PebbleEngine.Builder()
+                .extension(extension).strictVariables(true).cacheActive(false)
+                .newLineTrimming(false).autoEscaping(false).allowOverrideCoreOperators(true).build();
+            holder[0].setPebbleEngine(engine);
+            return holder[0];
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("could not build the plugin-host VariableRenderer", e);
+        }
+    }
+
+    private static void setField(Object target, Class<?> owner, String name, Object value)
+            throws ReflectiveOperationException {
+        Field f = owner.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
     }
 }
 ```
+
+(Adjust the exact field names / constructor arity only if Task 0's recorded signatures differ in this Kestra pin; the shape is the Oracle's, verified at `Oracle.java:121-201`.)
 
 In `ShimRunContext`: hold a `VariableRenderer renderer`; add it to the constructor chain (default to `EgretVariableRenderer.build()` so existing constructors still compile) and set the variables via `setVariables(snapshot)` instead of `Collections.emptyMap()` when a snapshot is provided. Replace each identity method:
 
@@ -236,7 +325,7 @@ Add `static ShimRunContext forTest(Map<String,Object> variables, VariableRendere
 
 - [ ] **Step 7: Kestra-parity fixture.** Add one assertion that the host renderer matches Kestra on a non-trivial case (a filter or raw-region row borrowed from `oracle/corpus.json`, e.g. a `{{ 'a' | upper }}` or a `{% raw %}` case), proving the renderer is Kestra's, not a reimplementation.
 
-- [ ] **Step 8: update any Task-0-flagged identity-render test** (a test that expected `render("{{ x }}") == "{{ x }}"`), rewriting it to the real-render expectation.
+- [ ] **Step 8: rewrite the old identity test** at `EgretPluginHostTest.java:213-217` (`render_is_identity`, the only Java test asserting identity — Task 0 Finding 7). It asserts `render("{{ not rendered }}") == "{{ not rendered }}"` and `render("{{ x }}", Map.of("x","y")) == "{{ x }}"`. Rewrite to the real-render expectation: with a snapshot/renderer, `render("{{ x }}", Map.of("x","y"))` is `"y"`, and `render("{{ missing }}")` under strict variables throws `IllegalVariableEvaluationException` (rename the test accordingly, e.g. `render_evaluates_templates`).
 
 - [ ] **Step 9: leave uncommitted.** Report every Java test run with its `BUILD SUCCESS` / result line.
 
