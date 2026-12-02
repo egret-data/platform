@@ -44,7 +44,8 @@ import jakarta.validation.Validator;
  *
  * <ul>
  *   <li>Every {@code render*} is Kestra's own {@link VariableRenderer} over the variable snapshot
- *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables.</li>
+ *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables (#18b). The snapshot is masked, so {@code secret()} is unsupported inside
+ *       a host render (the host has no secret source) and throws {@link EgretUnsupported}.</li>
  *   <li>{@link #logger()} writes {@code LEVEL message} lines to stdout (logback.xml).</li>
  *   <li>{@link #metric} logs one DEBUG line.</li>
  *   <li>{@link #workingDir()} is Kestra's own {@link LocalWorkingDir} under the JVM's temp directory
