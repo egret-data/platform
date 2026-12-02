@@ -239,6 +239,22 @@ pub struct KestraRuntime {
     pub pool: Option<sqlx::PgPool>,
 }
 
+static RUNTIME: std::sync::OnceLock<Arc<KestraRuntime>> = std::sync::OnceLock::new();
+
+/// Install the process-wide [`KestraRuntime`] (set once at startup by
+/// `runtime::handlers_for`, with the same `Arc` the worker uses). A second
+/// call returns the rejected runtime; the first wins.
+pub fn install_runtime(rt: Arc<KestraRuntime>) -> std::result::Result<(), Arc<KestraRuntime>> {
+    RUNTIME.set(rt)
+}
+
+/// The installed runtime, for callers outside a handler context (the trigger
+/// scheduler). `None` when nothing was installed -- the caller decides what
+/// that means.
+pub fn runtime_current() -> Option<Arc<KestraRuntime>> {
+    RUNTIME.get().cloned()
+}
+
 impl std::fmt::Debug for KestraRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KestraRuntime")
@@ -1514,6 +1530,28 @@ mod tests {
             files: None,
             pool: None,
         })
+    }
+
+    /// The handle is a process-global `OnceLock`, so this is the only test
+    /// that installs; it asserts first-wins rather than re-installing.
+    #[test]
+    fn the_runtime_handle_round_trips_and_is_none_before_install() {
+        let first = runtime(
+            Spy::ok(ok(serde_json::json!({}))),
+            true,
+            PluginConfigurations::default(),
+        );
+        let second = runtime(
+            Spy::ok(ok(serde_json::json!({}))),
+            true,
+            PluginConfigurations::default(),
+        );
+        assert!(runtime_current().is_none());
+        assert!(install_runtime(first.clone()).is_ok());
+        assert!(Arc::ptr_eq(&runtime_current().expect("installed"), &first));
+        let rejected = install_runtime(second.clone()).expect_err("already set");
+        assert!(Arc::ptr_eq(&rejected, &second));
+        assert!(Arc::ptr_eq(&runtime_current().unwrap(), &first));
     }
 
     /// The handler for [`QUERY`], everything allowed.
