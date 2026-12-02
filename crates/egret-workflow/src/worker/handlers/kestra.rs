@@ -76,10 +76,9 @@
 //! `0` success, the `::{"outputs": …}::` marker's map as the outputs, as it
 //! is; `2` the host refused the task (unknown type, invalid properties);
 //! `3` the plugin threw; `4` the plugin asked for something egret does not
-//! provide -- `localPath`/`decrypt`/`sdk`/`services`, and a plugin's
-//! `namespaceKv()` (2026-10-07, W9c: the KV store is the `core.kv` tasks'
-//! and `kv()`'s; a plugin's `namespaceKv()` still throws, pointing at
-//! them). Internal storage is provided (W9a): a refused storage call (a write outside the prefix, a file not
+//! provide -- `localPath`/`decrypt`/`sdk`/`services`. A plugin's
+//! `namespaceKv()` is bridged since #18a (the handler stages the KV and applies
+//! the plugin's writes on exit 0). Internal storage is provided (W9a): a refused storage call (a write outside the prefix, a file not
 //! staged) is the plugin's own failure, exit 3. So are namespace files
 //! (W9b, 2026-10-06): a namespace file not staged, or any namespace-file
 //! write, is the plugin's own failure, exit 3. Any other code (137: the JVM was OOM-killed) is

@@ -1,9 +1,9 @@
 package io.kestra.core.runners;
 
 /**
- * Thrown by every {@link ShimRunContext} collaborator egret does not provide: a plugin's KV store
- * (2026-10-07, W9c: the KV store is the {@code core.kv} tasks' and {@code kv()}'s, not the
- * RunContext's), Kestra's secret key, its application context. (Namespace files are provided since W9b, 2026-10-06:
+ * Thrown by every {@link ShimRunContext} collaborator egret does not provide: Kestra's secret key, its
+ * application context, and the other RunContext services egret keeps out by design. (A plugin's
+ * {@code namespaceKv()} is bridged since #18a and no longer throws this.) (Namespace files are provided since W9b, 2026-10-06:
  * {@code storage().namespace(ns)} is {@link EgretNamespace}, whose writes throw
  * {@link UnsupportedOperationException}, a plugin failure, not this.)
  *

@@ -622,7 +622,7 @@ The engine side was measured in `oracle/name-surface.txt`: 63 filters, 37 functi
 | Spelling | `type: kestra.<FQCN>`; the catalog is baked from `plugins.lock` | plugins/catalog.json |
 | Jars | **3 jars, 9 classes**: jdbc-postgres (Query, Queries, Batch, CopyIn, CopyOut), jdbc-mysql (Query, Queries, Batch), jdbc-trino (Query), all 2.0.0 | plugin-host/plugins.lock |
 | Governance | per-workspace feature `workflow_kestra_plugins` (off by default) plus `allowed-types` globs and the `workflow:use_secrets` permission; adding a jar is a reviewed PR | programme spec §11 Q3 |
-| RunContext gaps (exit code 4) | `namespaceKv()`, `logFileURI()`, `inputAndOutput()`, `localPath()`, `encrypt`/`decrypt`, `acl()`, `sdk()`, `cloneForPlugin()` (nested task runners), `services()`, `getTaskProperty()`; namespace-file writes | ShimRunContext.java:296-395 |
+| RunContext gaps (exit code 4) | `namespaceKv()` is bridged since #18a: reads see the flow's own namespace and its children, writes go to its own namespace only, applied by the handler on exit 0 through the `core.kv` write path (not a fenced transaction), egret's KV caps apply; capability-tested, no admitted jar uses it yet. The other nine are kept by design: `localPath()`, `encrypt`/`decrypt` and `acl()` (§3.1); `sdk()`, `services()`, `getTaskProperty()`, `cloneForPlugin()` (nested task runners), `inputAndOutput()` and `logFileURI()` (§3.2). Namespace-file writes also stay refused | ShimRunContext.java:296-395 |
 | Rendering | `render*` is the identity: properties are rendered once before dispatch, so per-row or deferred rendering is wrong | ShimRunContext.java:43; programme spec §3.2 |
 | Metrics | `metric()` writes a DEBUG log line only | ShimRunContext.java:45 |
 | Storage | internal storage (STORE/FETCH) and read-only namespace files are bridged | W9a §9.1, W9b §10 |
@@ -637,7 +637,7 @@ The engine side was measured in `oracle/name-surface.txt`: 63 filters, 37 functi
 3. `secret()` is only allowed in plugin tasks. `secret()` inside a KV `Set`/`Put` value is refused at publish (functions.rs:242; W9c §15).
 4. `http()` is refused, to stop SSRF (starrocks-timeout-and-http spec §2).
 5. A FILE input's `allowedFileExtensions` is enforced; Kestra does not enforce it (W9a §2).
-6. KV, namespace-file writes, `PurgeKV`, `PurgeFiles` and `PurgeLogs` are confined to the flow's own namespace and its children. Kestra OSS has no check (W9b, W9c, core-tasks spec).
+6. KV, namespace-file writes, `PurgeKV`, `PurgeFiles` and `PurgeLogs` are confined to the flow's own namespace and its children. Kestra OSS has no check (W9b, W9c, core-tasks spec). Plugin KV is reachable through `namespaceKv()` since #18a (before, only through `core.kv` tasks): a plugin reads its own namespace and its children but writes only its own namespace, and this path is capability-tested only, as no admitted jar uses it yet.
 7. KV value size and density caps, and caps on numbers' digits (W9c §15).
 8. A soft-deleted namespace file's history stays visible (W9b R1).
 9. Flow-trigger windows cascade on listener delete, and an expired window is replaced rather than dropping the event (W13 spec:240,258).
