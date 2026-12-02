@@ -35,7 +35,7 @@
 - `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java` *(modify)* — end-to-end: a staged `kv`, a run that reads + writes it, the emitted `::{"kv":…}::` line; the foreign-namespace write refusal; the §3.1/§3.2 messages.
 - `crates/egret-workflow/src/worker/handlers/kestra.rs` *(modify)* — a `kv` field on the `task.json` builder struct; stage the flow namespace's KV (own + children) via the KV read primitives; parse the `::{"kv":…}::` marker; apply `put`/`delete` on exit 0.
 - `crates/egret-workflow/src/worker/handlers/kv.rs` or the KV store module *(read; possibly a small `pub(crate)` helper)* — reuse `put_merge`/`delete`/`list_live`/`read_value`/`ancestors`; Task 0 records exact signatures and whether a thin helper is needed for the batch apply.
-- `crates/egret-workflow/tests/kestra_plugin_host.rs` (name per Task 0) *(modify)* — Rust-side staging, marker parsing, fenced-txn apply, failure-discards-writes, scope/caps.
+- `crates/egret-workflow/tests/kestra_plugin_host.rs` (name per Task 0 — in practice the in-crate `kestra` tests) *(modify)* — Rust-side staging, marker parsing, handler-time apply (exit-0 only), failure-discards-writes, scope/caps.
 - `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` *(modify, Task 4)* — §7 (RunContext gaps row) + §8 (plugin-KV divergence) updated.
 
 ---
@@ -176,7 +176,7 @@ struct StagedKv { namespace: String, key: String, value: serde_json::Value,
 
 ---
 
-## Task 2: KV write path — record, emit, apply in the fenced txn
+## Task 2: KV write path — record, emit, apply at handler time (exit-0, idempotent)
 
 **Files:**
 - Modify: `plugin-host/.../EgretKVStore.java`, `ShimRunContext.java`, `EgretPluginHost.java`, `EgretKVStoreTest.java`, `EgretPluginHostTest.java`
@@ -298,7 +298,7 @@ void model_methods_are_refused_as_3_2() {
 **Interfaces:**
 - Consumes: Task 0's census verdict.
 
-- [ ] **Step 1: roadmap §7.** Update the "RunContext gaps (exit code 4)" row to record that `namespaceKv()` is now bridged (read + write, task.json + marker, fenced-txn apply, own-namespace writes / own+children reads) and the other nine are classified §3.1/§3.2 kept-by-design.
+- [ ] **Step 1: roadmap §7.** Update the "RunContext gaps (exit code 4)" row to record that `namespaceKv()` is now bridged (read + write, task.json + marker, handler-time apply on exit 0, own-namespace writes / own+children reads) and the other nine are classified §3.1/§3.2 kept-by-design.
 - [ ] **Step 2: roadmap §8.** Update the plugin-KV deliberate-divergence entry: plugin KV is reachable through `namespaceKv()` since #18a (previously routed only through `core.kv` tasks); note the read-scope limitation (own namespace + children) and that it is capability-tested (no admitted jar uses it yet).
 - [ ] **Step 3: census.** If Task 0 found no tracked cell (expected), add a one-line note in `README.md` that the plugin-host RunContext surface is not tracked by `property-treatment.json`, so #18a moves no census cell. If a cell does move, regenerate the JSON + recount per the measure.rs bless path and run the census goldens.
 - [ ] **Step 4: run the full gates** (controller). Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the scoped bar + any Task-0-flagged suite, `cargo check -p egret-workflow` (no `--tests`). Java: `just test-plugin-host`. Record every real result line.
