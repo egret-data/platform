@@ -614,7 +614,8 @@ impl Kestra {
             bytes += value.to_string().len() as u64;
             if bytes > files.caps.max_task_bytes {
                 return Ok(Err(format!(
-                    "the KV of namespace '{own}' and its children is more than the {} bytes one                      task may stage (workflow.storage.max_task_bytes)",
+                    "the KV of namespace '{own}' and its children is more than the {} bytes one \
+                     task may stage (workflow.storage.max_task_bytes)",
                     files.caps.max_task_bytes
                 )));
             }
@@ -2325,9 +2326,7 @@ mod tests {
             async move {
                 let g = authorize(
                     ws,
-                    Actor::Flow {
-                        namespace: namespace,
-                    },
+                    Actor::Flow { namespace },
                     namespace,
                     Resource::Kv,
                     Access::Write,
@@ -2363,10 +2362,12 @@ mod tests {
         .await;
         put("w9b.other", "secret", serde_json::json!("no"), None).await;
         put("w9b.stagex", "sibling", serde_json::json!("no"), None).await;
+        put(OWN, "stale", serde_json::json!("old"), Some(1)).await;
         let g = put(OWN, "gone", serde_json::json!("x"), None).await;
         delete(&pool, &g, &KvKey::parse("gone").unwrap(), by)
             .await
             .expect("delete");
+        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
         let spy = Spy::ok(ok(serde_json::json!({"size": 1})));
         let t = ns_plugin_task(
             &files,

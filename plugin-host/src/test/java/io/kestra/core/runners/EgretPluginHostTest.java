@@ -158,7 +158,7 @@ class EgretPluginHostTest {
     }
 
     @Test
-    void render_is_identity()throws Exception {
+    void render_is_identity() throws Exception {
         assertEquals("{{ not rendered }}", new ShimRunContext(tmp).render("{{ not rendered }}"));
         assertEquals("{{ x }}", new ShimRunContext(tmp).render("{{ x }}", Map.of("x", "y")));
     }
