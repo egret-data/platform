@@ -79,8 +79,14 @@ public class ShimRunContext extends DefaultRunContext {
      *     egret staged because a property named it whole, of any namespace
      */
     record StorageSpec(Map<String, String> staged, URI baseUri, long maxTaskBytes, Map<String, String> context,
-                       List<EgretNamespace.Staged> namespaceFiles) {
+                       List<EgretNamespace.Staged> namespaceFiles, List<EgretKVStore.Staged> kv) {
         static final StorageSpec NONE = new StorageSpec(Map.of(), null, 0, null);
+
+        /** No KV staged. */
+        StorageSpec(Map<String, String> staged, URI baseUri, long maxTaskBytes, Map<String, String> context,
+                    List<EgretNamespace.Staged> namespaceFiles) {
+            this(staged, baseUri, maxTaskBytes, context, namespaceFiles, List.of());
+        }
 
         /** W9a's shape: no namespace file staged. */
         StorageSpec(Map<String, String> staged, URI baseUri, long maxTaskBytes, Map<String, String> context) {
@@ -117,6 +123,7 @@ public class ShimRunContext extends DefaultRunContext {
     private final WorkingDir workingDir;
     private final StorageSpec storageSpec;
     private final List<AbstractMetricEntry<?>> metrics = new ArrayList<>();
+    private final List<EgretKVStore.Mutation> kvMutations = new ArrayList<>();
     private Storage storage;
 
     public ShimRunContext(Path workingDirBase) {
@@ -338,11 +345,13 @@ public class ShimRunContext extends DefaultRunContext {
 
     @Override
     public KVStore namespaceKv(String namespace) {
-        // 2026-10-07, W9c: the KV store is the core.kv tasks' and kv()'s; a plugin's namespaceKv() still
-        // throws, pointing at them. Nothing is staged for KV (task.json has no KV key).
-        throw new EgretUnsupported("namespaceKv(): egret gives flows the KV store through the "
-            + "`io.kestra.plugin.core.kv` tasks and the `kv()` function, not through a plugin's RunContext; "
-            + "use a `core.kv` task before or after this one.");
+        // #18a: reads are served from the KV egret staged into task.json's "kv" (own namespace and children).
+        return new EgretKVStore(namespace, storageSpec.kv(), kvMutations);
+    }
+
+    /** Mutations the plugin recorded through {@link #namespaceKv}; read by the host after run(). */
+    List<EgretKVStore.Mutation> kvMutations() {
+        return kvMutations;
     }
 
     /**

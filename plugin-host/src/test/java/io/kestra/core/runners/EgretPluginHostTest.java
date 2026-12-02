@@ -122,10 +122,6 @@ class EgretPluginHostTest {
     @Test
     void every_unprovided_collaborator_throws_egret_unsupported() {
         var shim = new ShimRunContext(tmp);
-        var kv = assertThrows(EgretUnsupported.class, () -> shim.namespaceKv("ns"));
-        assertEquals("namespaceKv(): egret gives flows the KV store through the `io.kestra.plugin.core.kv` tasks and the `kv()` function, not through a plugin's RunContext; use a `core.kv` task before or after this one.", kv.getMessage());
-        assertFalse(kv.getMessage().contains("W9c"), kv.getMessage());
-        assertFalse(kv.getMessage().contains("does not provide yet"), kv.getMessage());
         assertThrows(EgretUnsupported.class, shim::logFileURI);
         assertThrows(EgretUnsupported.class, () -> shim.decrypt("x"));
         assertThrows(EgretUnsupported.class, () -> shim.encrypt("x"));
@@ -134,7 +130,35 @@ class EgretPluginHostTest {
     }
 
     @Test
-    void render_is_identity() throws Exception {
+    @SuppressWarnings("unchecked")
+    void namespace_kv_serves_the_kv_staged_in_task_json() throws Exception {
+        Map<String, Object> doc = MAPPER.readValue("{\"kv\":["
+            + "{\"namespace\":\"a.b\",\"key\":\"k\",\"value\":{\"n\":1},\"description\":\"d\","
+            + "\"expiration\":\"2030-01-01T00:00:00Z\"},"
+            + "{\"namespace\":\"a.b.child\",\"key\":\"c\",\"value\":\"v\",\"description\":null,\"expiration\":null}]}",
+            Map.class);
+        var spec = new ShimRunContext.StorageSpec(Map.of(), null, 0, null, List.of(),
+            EgretPluginHost.stagedKv(doc));
+        var shim = new ShimRunContext(tmp, tmp, spec);
+
+        var store = shim.namespaceKv("a.b");
+        assertEquals(Map.of("n", 1), store.getValue("k").orElseThrow().value());
+        assertEquals("d", store.get("k").orElseThrow().description());
+        assertEquals(java.time.Instant.parse("2030-01-01T00:00:00Z"), store.get("k").orElseThrow().expirationDate());
+        assertTrue(store.getValue("c").isEmpty());
+        assertEquals("v", shim.namespaceKv("a.b.child").getValue("c").orElseThrow().value());
+        assertTrue(new ShimRunContext(tmp).namespaceKv("a.b").list().isEmpty());
+    }
+
+    @Test
+    void a_malformed_kv_section_is_refused() {
+        assertThrows(EgretPluginHost.Refused.class, () -> EgretPluginHost.stagedKv(Map.of("kv", "x")));
+        assertThrows(EgretPluginHost.Refused.class,
+            () -> EgretPluginHost.stagedKv(Map.of("kv", List.of(Map.of("namespace", "a")))));
+    }
+
+    @Test
+    void render_is_identity()throws Exception {
         assertEquals("{{ not rendered }}", new ShimRunContext(tmp).render("{{ not rendered }}"));
         assertEquals("{{ x }}", new ShimRunContext(tmp).render("{{ x }}", Map.of("x", "y")));
     }

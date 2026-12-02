@@ -376,7 +376,42 @@ public final class EgretPluginHost {
                 context.put(k, v);
             }
         }
-        return new ShimRunContext.StorageSpec(staged, baseUri, maxTaskBytes, context, namespaceFiles(doc));
+        return new ShimRunContext.StorageSpec(staged, baseUri, maxTaskBytes, context, namespaceFiles(doc),
+            stagedKv(doc));
+    }
+
+    /** {@code task.json}'s {@code kv} (#18a): entries egret staged for the flow's namespace and children. */
+    static List<EgretKVStore.Staged> stagedKv(Map<String, Object> doc) throws Refused {
+        Object v = doc.get("kv");
+        if (v == null) {
+            return List.of();
+        }
+        if (!(v instanceof List<?> list)) {
+            throw new Refused("task.json \"kv\" is not a list");
+        }
+        List<EgretKVStore.Staged> out = new ArrayList<>();
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> m)
+                || !(m.get("namespace") instanceof String namespace)
+                || !(m.get("key") instanceof String key)
+                || !(m.get("description") == null || m.get("description") instanceof String)
+                || !(m.get("expiration") == null || m.get("expiration") instanceof String)) {
+                throw new Refused("task.json \"kv\" holds an entry that is not {\"namespace\", \"key\": "
+                    + "strings, \"value\", \"description\": string or null, \"expiration\": ISO-8601 string or null}");
+            }
+            java.time.Instant expiration = null;
+            if (m.get("expiration") instanceof String e) {
+                try {
+                    expiration = java.time.Instant.parse(e);
+                } catch (java.time.format.DateTimeParseException ex) {
+                    throw new Refused("task.json \"kv\" entry \"" + key + "\" has a bad expiration: "
+                        + ex.getMessage());
+                }
+            }
+            out.add(new EgretKVStore.Staged(namespace, key, m.get("value"), (String) m.get("description"),
+                expiration));
+        }
+        return List.copyOf(out);
     }
 
     /** {@code task.json}'s {@code namespaceFiles} (W9b spec §10); absent means none. */
