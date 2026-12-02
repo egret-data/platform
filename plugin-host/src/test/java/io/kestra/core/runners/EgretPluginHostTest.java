@@ -151,6 +151,31 @@ class EgretPluginHostTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void kv_writes_are_emitted_as_a_marker_and_foreign_writes_are_refused() throws Exception {
+        var spec = new ShimRunContext.StorageSpec(Map.of(), null, 0,
+            Map.of("namespace", "a.b", "flowId", "f", "executionId", "e", "taskId", "t", "taskRunId", "r"));
+        var shim = new ShimRunContext(tmp, tmp, spec);
+        var kv = shim.namespaceKv("a.b");
+        kv.put("k", new io.kestra.core.storages.kv.KVValueAndMetadata(
+            new io.kestra.core.storages.kv.KVMetadata("note", java.time.Instant.parse("2030-01-01T00:00:00Z")),
+            Map.of("n", 1)), true);
+        kv.delete("old");
+        var line = EgretPluginHost.kvLine(shim.kvMutations());
+        assertTrue(line.startsWith("::{") && line.endsWith("}::"), line);
+        Map<String, Object> m = MAPPER.readValue(line.substring(2, line.length() - 2), Map.class);
+        assertEquals(List.of(
+            Map.of("op", "put", "namespace", "a.b", "key", "k", "value", Map.of("n", 1),
+                "description", "note", "expiration", "2030-01-01T00:00:00Z"),
+            Map.of("op", "delete", "namespace", "a.b", "key", "old")), m.get("kv"));
+
+        var foreign = shim.namespaceKv("other");
+        var e = assertThrows(jakarta.validation.ConstraintViolationException.class,
+            () -> foreign.put("k", new io.kestra.core.storages.kv.KVValueAndMetadata(null, "v"), true));
+        assertEquals(2, EgretPluginHost.exitCodeFor(e));
+    }
+
+    @Test
     void a_malformed_kv_section_is_refused() {
         assertThrows(EgretPluginHost.Refused.class, () -> EgretPluginHost.stagedKv(Map.of("kv", "x")));
         assertThrows(EgretPluginHost.Refused.class,

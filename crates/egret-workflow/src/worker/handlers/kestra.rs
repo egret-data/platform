@@ -116,15 +116,19 @@ use super::super::{Handlers, Outcome, TaskHandler, TaskInput};
 use super::container::mapped;
 use super::namespace::{flow_namespace, split};
 use super::script::FeatureState;
+use crate::executor::RunState;
 use crate::logs::mask;
 use crate::plugins::{self, gate};
 use crate::runners::files::{is_namespace_file_uri, NSFILE_SCHEME};
 use crate::runners::render_str;
 use crate::runners::secrets::{render_with_secrets, SecretSource};
 use crate::scripts::{RunnerKind, RunnerSpec};
-use crate::storage::kv::store::{list_live, namespaces_with_kv, read_value};
+use crate::storage::kv::key::KvKey;
+use crate::storage::kv::store::{delete, list_live, namespaces_with_kv, read_value, set, NewValue};
+use crate::storage::kv::value::{KvType, KvValue};
 use crate::storage::nsfiles::access::{authorize, Access, Actor, Resource};
 use crate::storage::nsfiles::stage::{check_task_bytes, resolve_ns_file};
+use crate::storage::nsfiles::CreatedBy;
 use crate::storage::uri::SCHEME_PREFIX;
 use crate::worker::commands::NoObserver;
 
@@ -405,6 +409,46 @@ pub fn outcome_of(
     }
 }
 
+/// One write the plugin host printed in its `::{"kv": […]}::` line.
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum KvMutation {
+    Put {
+        namespace: String,
+        key: String,
+        value: Value,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        expiration: Option<String>,
+    },
+    Delete {
+        namespace: String,
+        key: String,
+    },
+}
+
+impl KvMutation {
+    fn namespace(&self) -> &str {
+        match self {
+            Self::Put { namespace, .. } | Self::Delete { namespace, .. } => namespace,
+        }
+    }
+    fn key(&self) -> &str {
+        match self {
+            Self::Put { key, .. } | Self::Delete { key, .. } => key,
+        }
+    }
+}
+
+/// An absolute expiration (RFC 3339) as the TTL `set` takes: the time left,
+/// zero when it has already passed (expired at once).
+fn parse_expiration(raw: &str) -> std::result::Result<chrono::TimeDelta, String> {
+    let at = chrono::DateTime::parse_from_rfc3339(raw)
+        .map_err(|e| format!("expiration '{raw}' is not an RFC 3339 timestamp: {e}"))?;
+    Ok((at.with_timezone(&chrono::Utc) - chrono::Utc::now()).max(chrono::TimeDelta::zero()))
+}
+
 impl Kestra {
     /// Step 4 of the module doc (W9a spec §5, §9.1; W9b spec §10). `Ok(Err)`
     /// is the task's failure, decided before the gate's runner call and
@@ -628,6 +672,104 @@ impl Kestra {
                     .expires_at
                     .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             });
+        }
+        Ok(Ok(()))
+    }
+
+    /// #18a: apply the `namespaceKv()` writes the host printed, at handler
+    /// time (spec Finding A: the KV primitives take a pool and write the
+    /// object store, so they cannot join the outcome's retried transaction),
+    /// exactly as the `core.kv` handlers write. Each is attributed to this
+    /// task run, so a re-claim re-applies idempotently. Only the last
+    /// mutation per key is applied (a second write by the same task run
+    /// would read as the re-claim of the first). `Ok(Err)` is the task's
+    /// failure (a foreign-namespace write, a cap); `Err` is an outage.
+    async fn apply_kv(
+        &self,
+        task: &TaskInput,
+        ops: &[Value],
+    ) -> Result<std::result::Result<(), String>> {
+        let type_id = self.type_id;
+        let (Some(pool), Some(files)) = (&self.rt.pool, &self.rt.files) else {
+            return Ok(Err(
+                "the plugin wrote KV, but this deployment has no KV store".to_string(),
+            ));
+        };
+        let Some(own) = flow_namespace(task) else {
+            return Ok(Err(
+                "the plugin wrote KV, but this is not a task run of a flow".to_string(),
+            ));
+        };
+        let mut parsed = Vec::with_capacity(ops.len());
+        for op in ops {
+            match serde_json::from_value::<KvMutation>(op.clone()) {
+                Ok(m) => parsed.push(m),
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "the plugin host printed a bad KV mutation: {e}"
+                    )))
+                }
+            }
+        }
+        let mut last: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for (i, m) in parsed.iter().enumerate() {
+            last.insert((m.namespace().to_string(), m.key().to_string()), i);
+        }
+        let by = CreatedBy::TaskRun {
+            execution: task.execution_id,
+            task_run: task.run_id,
+        };
+        for (i, m) in parsed.into_iter().enumerate() {
+            if last.get(&(m.namespace().to_string(), m.key().to_string())) != Some(&i) {
+                continue;
+            }
+            let (namespace, key) = (m.namespace().to_string(), m.key().to_string());
+            let key = match KvKey::parse(&key) {
+                Ok(k) => k,
+                Err(why) => return Ok(Err(format!("key '{key}': {why}"))),
+            };
+            // THE write rule: a flow writes only its own namespace.
+            let grant = match authorize(
+                task.workspace_id,
+                Actor::Flow { namespace: &own },
+                &namespace,
+                Resource::Kv,
+                Access::Write,
+            ) {
+                Ok(g) => g,
+                Err(why) => return Ok(Err(why)),
+            };
+            match m {
+                KvMutation::Put {
+                    value,
+                    description,
+                    expiration,
+                    ..
+                } => {
+                    let ttl = match expiration.as_deref().map(parse_expiration).transpose() {
+                        Ok(t) => t,
+                        Err(why) => return Ok(Err(why)),
+                    };
+                    let value = match KvValue::from_json(KvType::of(&value), &value) {
+                        Ok(v) => v,
+                        Err(u) => return Ok(Err(format!("key '{key}': {}", u.message()))),
+                    };
+                    let new = NewValue {
+                        value,
+                        description,
+                        ttl,
+                        overwrite: true,
+                    };
+                    if let Err(e) = set(pool, files, &grant, &key, new, by).await {
+                        return Ok(Err(split(type_id, e)?));
+                    }
+                }
+                KvMutation::Delete { .. } => {
+                    if let Err(e) = delete(pool, &grant, &key, by).await {
+                        return Ok(Err(split(type_id, e)?));
+                    }
+                }
+            }
         }
         Ok(Ok(()))
     }
@@ -880,12 +1022,20 @@ impl TaskHandler for Kestra {
 
         // 8. map.
         match ran {
-            Ok(result) => Ok(outcome_of(
-                type_id,
-                &result,
-                &secrets,
-                task_prefix.as_deref(),
-            )),
+            Ok(result) => {
+                let outcome = outcome_of(type_id, &result, &secrets, task_prefix.as_deref());
+                // #18a: the plugin's `namespaceKv()` writes are applied here,
+                // on exit 0 only -- a failed run's pending writes are dropped.
+                if outcome.state == RunState::Success && !result.kv.is_empty() {
+                    if let Err(why) = self.apply_kv(task, &result.kv).await? {
+                        return Ok(Outcome::failed_with(format!(
+                            "{type_id}: {}",
+                            mask(&why, &secrets)
+                        )));
+                    }
+                }
+                Ok(outcome)
+            }
             Err(e) => match mapped(type_id, e) {
                 Ok(o) => Ok(Outcome {
                     message: o.message.map(|m| mask(&m, &secrets).into_owned()),
@@ -2412,6 +2562,135 @@ mod tests {
             cfg["expiration"].as_str().is_some_and(|e| e.ends_with('Z')),
             "{cfg}"
         );
+    }
+
+    /// The live keys of `namespace` as `(key, value)`, read back through the
+    /// store's own read path.
+    async fn live_kv(
+        pool: &sqlx::PgPool,
+        files: &Arc<crate::storage::FileStore>,
+        ws: uuid::Uuid,
+        namespace: &str,
+    ) -> Vec<(String, Value)> {
+        let g = authorize(
+            ws,
+            Actor::Flow { namespace: OWN },
+            namespace,
+            Resource::Kv,
+            Access::Read,
+        )
+        .expect("grant");
+        let mut conn = pool.acquire().await.expect("conn");
+        let entries = list_live(&mut conn, &g, None, 100).await.expect("list");
+        drop(conn);
+        let mut out = Vec::new();
+        for e in entries {
+            let v = read_value(pool, files, &g, &e).await.expect("read");
+            out.push((e.key.to_string(), v.to_json()));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Run a plugin task whose host "printed" `kv` and exited `exit_code`.
+    async fn run_with_kv(
+        pool: &sqlx::PgPool,
+        files: &Arc<crate::storage::FileStore>,
+        ws: uuid::Uuid,
+        exit_code: i32,
+        kv: Vec<Value>,
+    ) -> Outcome {
+        let spy = Spy::ok(CommandsResult {
+            exit_code,
+            kv,
+            host_failure: (exit_code != 0).then(|| HostFailure {
+                code: exit_code,
+                message: "boom".into(),
+            }),
+            ..CommandsResult::default()
+        });
+        let t = ns_plugin_task(
+            files,
+            pool,
+            ws,
+            OWN,
+            QUERY,
+            query_with(serde_json::json!({})),
+        );
+        with_ns(QUERY, spy, files.clone(), Some(pool.clone()))
+            .run(&t)
+            .await
+            .expect("no worker error")
+    }
+
+    /// **#18a write path (a): an exit-0 run's `put`/`delete` to the flow's own
+    /// namespace are applied at handler time and read back**; a later write to
+    /// the same key wins.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kv_writes_to_the_own_namespace_are_applied_on_exit_0() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            0,
+            vec![
+                serde_json::json!({"op":"put","namespace":OWN,"key":"a","value":"first"}),
+                serde_json::json!({"op":"put","namespace":OWN,"key":"a","value":"second","description":"d"}),
+                serde_json::json!({"op":"put","namespace":OWN,"key":"cfg","value":{"n":1},
+                    "expiration":"2999-01-01T00:00:00Z"}),
+                serde_json::json!({"op":"put","namespace":OWN,"key":"gone","value":1}),
+                serde_json::json!({"op":"delete","namespace":OWN,"key":"gone"}),
+            ],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        assert_eq!(
+            live_kv(&pool, &files, ws, OWN).await,
+            vec![
+                ("a".to_string(), serde_json::json!("second")),
+                ("cfg".to_string(), serde_json::json!({"n": 1})),
+            ]
+        );
+    }
+
+    /// **(b): a write to a foreign namespace fails the run and nothing is
+    /// written.**
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kv_writes_to_a_foreign_namespace_fail_the_run() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        for op in [
+            serde_json::json!({"op":"put","namespace":"w9b.other","key":"x","value":1}),
+            serde_json::json!({"op":"delete","namespace":"w9b.other","key":"x"}),
+        ] {
+            let out = run_with_kv(&pool, &files, ws, 0, vec![op]).await;
+            assert_eq!(out.state, RunState::Failed, "{:?}", out.message);
+            assert!(message(&out).contains("may not write"), "{:?}", out.message);
+            assert!(live_kv(&pool, &files, ws, "w9b.other").await.is_empty());
+        }
+        assert!(live_kv(&pool, &files, ws, OWN).await.is_empty());
+    }
+
+    /// **(c): a non-zero exit writes nothing**, whatever the host printed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kv_writes_of_a_failed_run_are_dropped() {
+        let Some(pool) = ns::pool().await else { return };
+        let files = ns::mem_files(crate::storage::Caps::default());
+        let ws = ns::workspace(&pool).await;
+        let out = run_with_kv(
+            &pool,
+            &files,
+            ws,
+            3,
+            vec![serde_json::json!({"op":"put","namespace":OWN,"key":"a","value":1})],
+        )
+        .await;
+        assert_eq!(out.state, RunState::Failed, "{:?}", out.message);
+        assert!(live_kv(&pool, &files, ws, OWN).await.is_empty());
     }
 
     fn query_with(parameters: Value) -> Value {

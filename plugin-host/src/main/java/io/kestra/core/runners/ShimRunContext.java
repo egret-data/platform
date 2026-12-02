@@ -346,7 +346,8 @@ public class ShimRunContext extends DefaultRunContext {
     @Override
     public KVStore namespaceKv(String namespace) {
         // #18a: reads are served from the KV egret staged into task.json's "kv" (own namespace and children).
-        return new EgretKVStore(namespace, storageSpec.kv(), kvMutations);
+        Map<String, String> c = storageSpec.context();
+        return new EgretKVStore(namespace, c == null ? null : c.get("namespace"), storageSpec.kv(), kvMutations);
     }
 
     /** Mutations the plugin recorded through {@link #namespaceKv}; read by the host after run(). */

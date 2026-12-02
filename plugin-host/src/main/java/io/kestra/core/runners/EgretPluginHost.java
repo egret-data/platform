@@ -233,6 +233,9 @@ public final class EgretPluginHost {
         Map<String, Object> result = output == null ? Map.of() : JacksonMapper.toMap(output);
         try {
             outputs.println(outputsLine(result));
+            if (!runContext.kvMutations().isEmpty()) {
+                outputs.println(kvLine(runContext.kvMutations()));
+            }
             outputs.flush();
         } catch (IOException e) {
             return fail(out, EXIT_PLUGIN_THREW, "the outputs could not be serialized: " + e.getMessage(), e);
@@ -249,6 +252,31 @@ public final class EgretPluginHost {
      */
     static String outputsLine(Map<String, Object> outputs) throws IOException {
         return "::" + MAPPER.writeValueAsString(Map.of("outputs", outputs)) + "::";
+    }
+
+    /**
+     * The KV marker (#18a): the writes the plugin made through {@code namespaceKv()}, in order, printed
+     * only after a clean run. egret applies them on exit 0 and drops them otherwise. Unmasked, like outputs.
+     */
+    static String kvLine(List<EgretKVStore.Mutation> mutations) throws IOException {
+        List<Map<String, Object>> ops = new ArrayList<>();
+        for (EgretKVStore.Mutation m : mutations) {
+            Map<String, Object> op = new LinkedHashMap<>();
+            op.put("op", m.op());
+            op.put("namespace", m.namespace());
+            op.put("key", m.key());
+            if ("put".equals(m.op())) {
+                op.put("value", m.value());
+                if (m.description() != null) {
+                    op.put("description", m.description());
+                }
+                if (m.expiration() != null) {
+                    op.put("expiration", m.expiration().toString());
+                }
+            }
+            ops.add(op);
+        }
+        return "::" + MAPPER.writeValueAsString(Map.of("kv", ops)) + "::";
     }
 
     /**
