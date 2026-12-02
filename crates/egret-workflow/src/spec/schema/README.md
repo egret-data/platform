@@ -16,9 +16,9 @@ where each comes from and how to reproduce it.
 |---|---|
 | Kestra version | `2.0.0-rc13` (`GET /api/v1/configs` → `version`; OSS, commit `fde6740`, 2026-09-01) — the programme's pinned artifact |
 | Image | `kestra/kestra`, untagged, ID `sha256:28f59bf175e1158158022db31c5addebe4801747faf41e8bad83065c787fc4bd` (created 2026-09-01) |
-| Exported | 2026-10-28 (first 2026-10-10; re-exported from the same image on 2026-10-17 when kill-and-exit Task 3 added `io.kestra.plugin.core.execution.Exit` to `KESTRA_TYPES`, on 2026-10-18 when group C1 Task 1 added the six group-C types, on 2026-10-28 when package #4 Task C3 added `io.kestra.plugin.core.http.Request`, and re-trimmed offline from that same raw export on 2026-10-28 when Task C4 added `Download` and `SseRequest`, and re-exported from the same image (`sha256:28f59bf1...`, same 16,533,865 bytes, another hash) on 2026-11-27 when package 11e added `ScheduleOnDates` and `http.Trigger`) |
+| Exported | 2026-10-28 (first 2026-10-10; re-exported from the same image on 2026-10-17 when kill-and-exit Task 3 added `io.kestra.plugin.core.execution.Exit` to `KESTRA_TYPES`, on 2026-10-18 when group C1 Task 1 added the six group-C types, on 2026-10-28 when package #4 Task C3 added `io.kestra.plugin.core.http.Request`, and re-trimmed offline from that same raw export on 2026-10-28 when Task C4 added `Download` and `SseRequest`, and re-exported from the same image (`sha256:28f59bf1...`, same 16,533,865 bytes, another hash) on 2026-11-27 when package 11e added `ScheduleOnDates` and `http.Trigger`, and again from the same image on 2026-12-02 when package #18e added the nine mariadb, redshift, vertica and druid `Query`/`Queries`/`Batch` classes: raw 1,850 definitions, sha256 `b22e100cc5582b0ab53872d232cfae1ca90057e27c6c3206dac46b6caf55eee9`; 126 to 142 kept definitions) |
 | Raw export | 16,533,865 bytes, 1,850 definitions, draft-07, sha256 `7c458a25e0191105f74776fcf4e012753ad2e9a27cc62bbe190aa9d1d5c78e26` |
-| Committed after `trim.py` | about 820 KB, 126 definitions |
+| Committed after `trim.py` | about 980 KB, 142 definitions |
 
 **The raw export is not byte-stable across runs of the same image.** The
 2026-10-10 export had the same size and definition count and the sha256
@@ -87,7 +87,7 @@ not there.
 ## 2. The property-treatment measurement (W7a Task 1 Step 2, fix round 1)
 
 Every object the served schema can offer is a *row*: each Kestra class egret
-accepts (53), the flow document (`Flow`), and every nested Kestra definition
+accepts (62), the flow document (`Flow`), and every nested Kestra definition
 those reach that egret parses -- the 20 input definitions, `DependsOn`, the
 three retry definitions, `Concurrency`, `Check`, `Quota`, both SLA
 definitions, `Output`, `Label`, the Flow trigger's `Flow-Dependency` and
@@ -364,7 +364,7 @@ Hand-written, for what the export cannot describe:
 
 Note: the catalog's `excluded` map records interface admissibility (not a flow or task property), so it is not a `property-treatment.json` cell, and #18c moves no census cell.
 
-The nine `plugins/catalog.json` classes are served as `kestra.<FQCN>`. The
+The eighteen `plugins/catalog.json` classes are served as `kestra.<FQCN>`. The
 catalog decides which properties exist and which are required; Kestra's
 definition gives their titles and descriptions; for any property whose `type`
 or `enum` differs between the two, the catalog's schema is served
