@@ -154,9 +154,16 @@ the plugin's choice, and egret stores the same bytes).
 ### 3.4 egret applies the mutations (Rust)
 
 After the plugin returns **successfully** (exit 0), the worker parses the `kv` line and applies each
-mutation through the existing KV write path (`put_merge` for `put`, `delete` for `delete`), in the
-**same fenced transaction as the task's outputs and metrics** (the #15 pattern). A non-zero exit ⇒
-the mutations are discarded (no KV write), atomic with the failed task outcome.
+mutation at **handler time** through the existing KV write path (`set`/`put_merge` for `put`, `delete`
+for `delete`), exactly as the `core.kv` task handlers write — made re-claim-safe by
+`CreatedBy::TaskRun` idempotence (`reclaimed()` → `KvWritten::Already`/`Deleted::Already`). A non-zero
+exit ⇒ the mutations are discarded (no KV write).
+
+**Not the #15 fenced-transaction pattern** (corrected 2026-12-02, Task 0 Finding A): the KV write
+primitives take `&PgPool`, spawn detached work, and write to the **object store**, which cannot join
+the Postgres outcome transaction (and that transaction is retried). So KV is applied like `core.kv`'s
+own writes — on exit 0, idempotent on re-claim — not atomically with the outcome. The guarantee
+"non-zero exit ⇒ no writes" holds; "atomic with outputs" does not, exactly as `core.kv` is not.
 
 **Caps & scope on write-back:** the write path applies egret's value-size / density / digit caps and
 the own-namespace rule; a violation **fails the task run** with the KV error (so a plugin cannot
@@ -187,7 +194,7 @@ Each message names the class and, where one exists, what to use instead. The exi
 | Read of an un-staged namespace | Empty list / `Optional.empty()` — never exit 4. |
 | Invalid key (`validateKey`) | Exception in-host → exit 2 (refused). |
 | `put`/`delete` on a foreign namespace | Exception in-host → exit 2, naming the own-namespace rule. |
-| Cap violation on write-back | Task run fails with the KV error; no partial write (fenced txn). |
+| Cap violation on write-back | Task run fails with the KV error (the `core.kv` write path refuses it). |
 | Plugin throws / non-zero exit | KV mutations discarded; nothing written. |
 | Malformed `kv` marker line | Treated as an egret bug (exit path), fails the task with a clear message. |
 
@@ -197,7 +204,7 @@ Each message names the class and, where one exists, what to use instead. The exi
   entries; `put`/`delete` recording with `overwrite`; `validateKey` rejection; the kv-out marker
   line shape; the foreign-namespace write refusal; the §3.1/§3.2 messages for the nine methods.
 - **Rust:** staging KV into `task.json` scoped to the flow's namespace + children; parsing the kv-out
-  line; applying `put`/`delete` through `put_merge`/`delete` in the fenced txn; failure ⇒ no writes;
+  line; applying `set`/`put_merge`/`delete` at handler time with `CreatedBy::TaskRun`; failure ⇒ no writes;
   cap violation fails the run; foreign-namespace write refused on write-back.
 - **Integration (capability test):** a host run that reads a staged key and writes one, round-tripped
   so a subsequent `core.kv Get` sees the write. No admitted jar exercises KV today, so this is
@@ -233,6 +240,7 @@ Each message names the class and, where one exists, what to use instead. The exi
 - **T1 — KV in + reads.** `task.json` `kv` section (Rust staging via KV read primitives) +
   `EgretKVStore` read methods (`get`/`getValue`/`list`/`namespace`) + `ShimRunContext.namespaceKv`.
 - **T2 — KV out + apply.** `EgretKVStore` `put`/`delete` recording + the kv-out marker line (Java);
-  Rust parse + apply through `put_merge`/`delete` in the fenced txn; scope + caps on write-back.
+  Rust harvest the marker (new `CommandsResult`/`Outcome` field) + apply `set`/`put_merge`/`delete` at
+  handler time with `CreatedBy::TaskRun`; scope + caps on write-back.
 - **T3 — Taxonomy.** Reword the nine kept-refused methods into §3.1/§3.2 messages.
 - **T4 — Tests & docs.** The tests of §5; update roadmap §7/§8 and the plugin-host docs.

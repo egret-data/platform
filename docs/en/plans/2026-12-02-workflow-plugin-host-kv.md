@@ -4,7 +4,7 @@
 
 **Goal:** Let a Kestra plugin task running in egret's plugin host read and write the KV store through `RunContext.namespaceKv()`, and turn the other nine unprovided `RunContext` methods into a classified kept-by-design (§3.1/§3.2) refusal taxonomy.
 
-**Architecture:** The host is a one-shot JVM subprocess (`task.json` in, `::{"outputs":…}::` marker out; `EgretPluginHost`/`ShimRunContext`). KV flows exactly as the already-bridged internal storage and namespace files do: the Rust handler (`worker/handlers/kestra.rs`) **stages** the flow-namespace's KV (own namespace + children) into a new `task.json` `kv` array; a new Java `EgretKVStore` serves reads from it and **records** `put`/`delete` mutations; the host prints them on a new `::{"kv":…}::` marker; the Rust handler **applies** them through egret's existing KV write path (`put_merge`/`delete`) in the same fenced transaction as the task's outputs, discarding them on a non-zero exit. The nine remaining exit-4 methods keep throwing `EgretUnsupported` (exit code 4 unchanged) but with new §3.1/§3.2 messages.
+**Architecture:** The host is a one-shot JVM subprocess (`task.json` in, `::{"outputs":…}::` marker out; `EgretPluginHost`/`ShimRunContext`). KV flows exactly as the already-bridged internal storage and namespace files do: the Rust handler (`worker/handlers/kestra.rs`) **stages** the flow-namespace's KV (own namespace + children) into a new `task.json` `kv` array; a new Java `EgretKVStore` serves reads from it and **records** `put`/`delete` mutations; the host prints them on a new `::{"kv":…}::` marker; the Rust handler **harvests** that marker (a new `CommandsResult`/`Outcome` field) and, **on a clean exit (0), applies the mutations through egret's existing KV write path (`set`/`put_merge`/`delete`) at handler time — the same way the `core.kv` task handlers write — made re-claim-safe by `CreatedBy::TaskRun` idempotence** (`reclaimed()`). A non-zero exit applies nothing. (This is *not* the #15 fenced-transaction pattern: KV writes touch the object store, which cannot join the Postgres outcome transaction — controller ruling 2026-12-02, matching `core.kv`.) The nine remaining exit-4 methods keep throwing `EgretUnsupported` (exit code 4 unchanged) but with new §3.1/§3.2 messages.
 
 **Tech Stack:** Java 25 (plugin host, Maven: `mvn -f plugin-host/pom.xml verify`) + Rust (`crates/egret-workflow`). Measured against Kestra `96893b589` (`io.kestra.core.storages.kv.KVStore`).
 
@@ -14,7 +14,7 @@
 - **Migration-free** — no new table (KV already has its store). Task 0 confirms.
 - **Read scope = the flow's own namespace and its children**, never the whole workspace (the one-shot host has no live DB connection; spec §3.1). A `namespaceKv(ns).get(key)` for anything outside that set returns empty, never exit 4.
 - **Write scope = the flow's own namespace only** (egret's existing `Set`/`Put`/`Delete` rule, `worker/handlers/kv.rs`). A `put`/`delete` on any other namespace is refused in-host (exit 2) and re-checked on write-back.
-- **KV writes apply only on a clean plugin exit (0)**, through `put_merge`/`delete`, in the **same fenced transaction as the task outputs** (the #15 metrics pattern). A non-zero exit writes nothing.
+- **KV writes apply only on a clean plugin exit (0)**, at **handler time** through egret's existing `set`/`put_merge`/`delete` (the `core.kv` handler path), made re-claim-safe by `CreatedBy::TaskRun` idempotence (`reclaimed()` → `KvWritten::Already`/`Deleted::Already`). A non-zero exit applies nothing. **Not** the #15 fenced-transaction pattern — KV touches the object store, which cannot join the Postgres outcome txn, and that txn is retried (controller ruling 2026-12-02). The "non-zero exit ⇒ no writes" guarantee holds; atomic-with-outputs does not, exactly as `core.kv` itself is not.
 - egret's existing KV value-size / density / digit caps apply on write-back (W9c §15); a violation **fails the task run** with the KV error.
 - The `::{"kv":…}::` marker line is **unmasked**, like the outputs line (W5b §6).
 - The exit protocol is unchanged: `0` ok, `2` refused/invalid, `3` plugin threw, `4` needs-what-egret-does-not-provide (`EgretUnsupported`). The taxonomy changes the exit-4 *messages*, not the codes.
@@ -183,8 +183,8 @@ struct StagedKv { namespace: String, key: String, value: serde_json::Value,
 - Modify: `crates/egret-workflow/src/worker/handlers/kestra.rs`, `tests/kestra_plugin_host.rs`
 
 **Interfaces:**
-- Consumes: Task 1's `EgretKVStore` + shared `Mutation` sink + `ShimRunContext.kvMutations()`; Task 0's `put_merge`/`delete` signatures, the caps enforcement site, and the fenced-txn apply site (the #15 metrics pattern).
-- Produces: `put`/`delete` record a `Mutation`; the host prints `::{"kv":[…]}::` after a clean run; the Rust handler applies the mutations through `put_merge`/`delete` on exit 0 in the outcome's transaction, discarding them otherwise; a foreign-namespace write is refused (exit 2 in-host, re-checked on write-back); a cap violation fails the run.
+- Consumes: Task 1's `EgretKVStore` + shared `Mutation` sink + `ShimRunContext.kvMutations()`; Task 0's `set`/`put_merge`/`delete` signatures (all `&PgPool`, `CreatedBy::TaskRun`), the caps enforcement site (`check_readable`/`readable`), the marker-ingest site `commands.rs:954-976` (`ingest_line`, which today reads only `outputs`/`egretFailure`), `CommandsResult` (`commands.rs:501`, derives `Default/Eq`), and the `Outcome` struct (`mod.rs:453`) + the handler-time write pattern of the `core.kv` handlers (`worker/handlers/kv.rs:536`, the `by(task)=TaskRun` write + `split(...)` error map).
+- Produces: `put`/`delete` record a `Mutation`; the host prints `::{"kv":[…]}::` after a clean run; the Rust handler **harvests** the marker into a new `CommandsResult.kv` + `Outcome.kv` field (byte-capped like `max_vars_bytes`), and on exit 0 **applies** each mutation at handler time via `set`/`put_merge`/`delete` with `CreatedBy::TaskRun` (idempotent on re-claim), discarding them on any non-zero exit; a foreign-namespace write is refused (exit 2 in-host, and the own-namespace rule in `access.rs:206` fails the run on write-back); a cap violation fails the run.
 
 - [ ] **Step 1 (Java): failing test for record + marker.** In `EgretKVStoreTest.java`:
 
@@ -222,7 +222,7 @@ void put_validates_the_key() {
 
 - [ ] **Step 8: run it, verify it fails.**
 
-- [ ] **Step 9 (Rust): parse the `kv` marker.** Beside the outputs-marker parse, parse an optional `::{"kv":…}::` line into `Vec<KvMutation>`:
+- [ ] **Step 9 (Rust): harvest the `kv` marker.** In `commands.rs` `ingest_line` (`:954-976`, under `host_protocol`), add a `kv` branch beside `outputs`/`egretFailure`: capture the array into a new `CommandsResult.kv: serde_json::Value` field (`:501`; it derives `Default/Eq`, so `Value` is fine), byte-capped like `max_vars_bytes`. Thread it to a new `Outcome.kv` field (`mod.rs:453`), updating the `Outcome` literals Task 0 listed (`container.rs:107/121`, `tests/worker.rs:774/10304/10312/15449`) with `..Default::default()` / `..Outcome::...` where possible. Parse the array into `Vec<KvMutation>` at apply time:
 
 ```rust
 #[derive(serde::Deserialize)]
@@ -240,7 +240,7 @@ enum KvMutation {
 
 - [ ] **Step 12: run it, verify it fails.**
 
-- [ ] **Step 13 (Rust): apply the mutations.** On exit 0, apply each `KvMutation` through `put_merge` / `delete`, **inside the same transaction** that commits the task outcome (the #15 apply site from Task 0). Before applying: reject any mutation whose namespace is not the flow's own namespace (reuse the `core.kv` own-namespace check), failing the run with that message. Let the caps enforced by `put_merge` surface as a run failure. A non-zero exit skips apply entirely.
+- [ ] **Step 13 (Rust): apply the mutations at handler time.** In `kestra.rs`'s `TaskHandler::run`, after `outcome_of` returns a succeeded outcome (exit 0) and before the outcome is handed back for committing, apply each `KvMutation` with the `core.kv` write path — `set`/`put_merge` for `Put` (build `NewValue`/`KvData` from the JSON + metadata) and `delete` for `Delete` — each with `by = CreatedBy::TaskRun { execution: task.execution_id, task_run: task.run_id }` so a re-claim re-applies idempotently (`reclaimed()` → `Already`). Build the `Grant`/`KvKey` as the `core.kv` handlers do (`worker/handlers/kv.rs`), which already enforces the own-namespace write rule (`access.rs:206`) and the caps (`check_readable`); map a write error with the same `split(...)` helper so a scope/cap violation **fails the run**. A non-terminal/non-zero exit never reaches this apply. Do NOT place these `&PgPool` calls inside `apply_outcome_on`/`transaction!` (Task 0 Finding A).
 
 - [ ] **Step 14: run it, verify it passes** (all three cases).
 
@@ -308,7 +308,7 @@ void model_methods_are_refused_as_3_2() {
 
 ## Self-review notes (for the executor)
 
-- **Spec coverage:** KV bridge in (Task 1) / out+apply (Task 2); scope own+children read / own-only write (Tasks 1–2); fenced-txn atomicity (Task 2); caps on write-back (Task 2); taxonomy of the nine (Task 3); roadmap + caveats (Task 4). `logFileURI` stays refused (Task 3, §3.2). ✓
+- **Spec coverage:** KV bridge in (Task 1) / out+apply (Task 2); scope own+children read / own-only write (Tasks 1–2); handler-time apply, exit-0-only, re-claim idempotent via `CreatedBy::TaskRun` (Task 2 — NOT fenced-txn; controller ruling 2026-12-02 per Task 0 Finding A); caps on write-back (Task 2); taxonomy of the nine (Task 3); roadmap + caveats (Task 4). `logFileURI` stays refused (Task 3, §3.2). ✓
 - **Capability-tested, not corpus-tested:** no admitted jar calls `namespaceKv`, so the e2e read/write proof is a host run constructed for the test (spec §6). Do not expect a Kestra-corpus golden to exercise it.
 - **Exit codes unchanged** — Task 3 edits messages only; do not touch `exitCodeFor` or `EXIT_NEEDS_W9`.
 - **The #17c lesson:** the plugin-task Rust tests and the Java host tests pin the OLD `namespaceKv` refusal and exit-4 messages; Task 0's grep sweep must list them so Tasks 1–3 update them (the diff-based review cannot see a pre-existing test the change invalidates).
