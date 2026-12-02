@@ -1374,10 +1374,14 @@ async fn fire_http_execution(
                 Some(serde_json::json!({"key": l.key, "value": value}))
             })
             .chain(plugin_labels.iter().filter_map(|l| {
+                // Plugin-RETURNED labels only: drop egret-internal `system.*`
+                // keys (`system.correlationId`, and never add `system.from`).
+                // The trigger's own declared labels above are left untouched, so
+                // http.Trigger keeps whatever the author wrote (no behaviour
+                // change) and a plugin author cannot forge a `system.*` label.
                 let (k, v) = l.split_once('=')?;
-                Some(serde_json::json!({"key": k, "value": v}))
+                (!k.starts_with("system.")).then(|| serde_json::json!({"key": k, "value": v}))
             }))
-            .filter(|l| !l["key"].as_str().is_some_and(|k| k.starts_with("system.")))
             .collect();
         (!rendered.is_empty()).then_some(serde_json::Value::Array(rendered))
     };
