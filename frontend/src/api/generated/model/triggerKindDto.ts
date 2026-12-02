@@ -19,5 +19,6 @@ export const TriggerKindDto = {
   flow: 'flow',
   schedule_on_dates: 'schedule_on_dates',
   http_trigger: 'http_trigger',
+  plugin_trigger: 'plugin_trigger',
   other: 'other',
 } as const;

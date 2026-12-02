@@ -319,6 +319,9 @@ async fn fire_one(at: &mut Txn, c: &Claimed, poll_out: &mut Option<HttpPollJob>)
     if let TriggerKind::HttpTrigger(h) = &trigger.kind {
         return fire_http_tick(at, c, trigger, h, poll_out).await;
     }
+    if let TriggerKind::PluginTrigger { spec, .. } = &trigger.kind {
+        return advance_plugin_tick(at, c, spec).await;
+    }
     // A backfill belongs to a `Schedule` only (W7f §3.9); `schedule` is `None`
     // for a `ScheduleOnDates`, which has none to resume.
     let (schedule, trigger_inputs, trigger_type) = match &trigger.kind {
@@ -873,6 +876,34 @@ async fn fire_http_tick(
     });
     // Ignored by `claim_and_fire` because `poll_out` is now `Some`: the real
     // fate is the poll's, decided outside the lock.
+    Ok(Fate::Skipped)
+}
+
+/// #18d-2b Task 2 STUB, replaced by Task 3's drive: a due plugin poller is
+/// recognised (not `Frozen`) and its tick is consumed -- `next_evaluation_date`
+/// advances by the spec's `interval` -- but nothing is polled and nothing is
+/// started yet. Task 3 turns this into the `allowConcurrent` hold + the
+/// out-of-lock host poll, as [`fire_http_tick`] does for `http.Trigger`.
+async fn advance_plugin_tick(at: &mut Txn, c: &Claimed, spec: &serde_json::Value) -> Result<Fate> {
+    let interval = match crate::trigger::plugin_trigger::interval(spec) {
+        Ok(i) => i,
+        Err(why) => {
+            take_off_queue(at.conn(), c, &why).await?;
+            return Ok(Fate::Errored);
+        }
+    };
+    sqlx::query(
+        "UPDATE workflow.triggers SET next_evaluation_date = $3, evaluated_at = $4, \
+                last_error = NULL, updated_at = now() \
+          WHERE flow_id = $1 AND trigger_id = $2",
+    )
+    .bind(c.flow_id)
+    .bind(&c.trigger_id)
+    .bind(c.db_now + interval)
+    .bind(c.db_now)
+    .execute(at.conn())
+    .await
+    .map_err(db_err)?;
     Ok(Fate::Skipped)
 }
 

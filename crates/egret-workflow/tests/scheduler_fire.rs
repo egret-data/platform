@@ -1899,6 +1899,45 @@ async fn http_trigger_is_queued_at_now_plus_interval_and_advances_without_firing
     assert_eq!(fx.pass().await, PassReport::default());
 }
 
+/// #18d-2b Task 2: a served polling plugin trigger is a recognised poller --
+/// queued at `now + interval` (60s default), advanced when due, never frozen.
+/// The host poll is Task 3, so nothing fires here.
+#[tokio::test]
+async fn plugin_trigger_is_queued_as_a_poller_and_never_frozen() {
+    let Some(fx) = fx().await else { return };
+    let src = "id: plug-tick\nnamespace: w12\ntriggers:\n  - id: s\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n    interval: PT30S\n    sql: select 1\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
+    let flow = fx.flow(src).await;
+    let first = due_date(&fx.db, flow).await;
+    let now = db_now(&fx.db).await;
+    assert!(
+        first > now && first <= now + Duration::seconds(31),
+        "now + interval: {first} vs {now}"
+    );
+    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
+    let r = fx.pass().await;
+    assert_eq!((r.fired, r.errored, r.frozen), (0, 0, 0), "{r:?}");
+    let next = due_date(&fx.db, flow).await;
+    let now = db_now(&fx.db).await;
+    assert!(
+        next > now + Duration::seconds(25) && next <= now + Duration::seconds(31),
+        "advanced by the spec interval: {next} vs {now}"
+    );
+    assert_eq!(executions_of(&fx.db, flow).await, 0);
+
+    let flow = fx
+        .flow(
+            &src.replace("    interval: PT30S\n", "")
+                .replace("plug-tick", "plug-def"),
+        )
+        .await;
+    let next = due_date(&fx.db, flow).await;
+    let now = db_now(&fx.db).await;
+    assert!(
+        next > now + Duration::seconds(55) && next <= now + Duration::seconds(61),
+        "default 60s: {next} vs {now}"
+    );
+}
+
 #[tokio::test]
 async fn http_trigger_interval_defaults_to_sixty_seconds() {
     let Some(fx) = fx().await else { return };

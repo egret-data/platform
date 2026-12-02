@@ -184,6 +184,16 @@ fn downstream(flow: &Flow) -> Option<String> {
                     return Some(format!("trigger::http_trigger::refusals: {first}"));
                 }
             }
+            // #18d-2b: a polling plugin trigger whose `interval` the scheduler
+            // would refuse.
+            TriggerKind::PluginTrigger { spec, .. } => {
+                if let Some(first) = crate::trigger::plugin_trigger::refusals(spec)
+                    .into_iter()
+                    .next()
+                {
+                    return Some(format!("trigger::plugin_trigger::refusals: {first}"));
+                }
+            }
             _ => {}
         }
     }

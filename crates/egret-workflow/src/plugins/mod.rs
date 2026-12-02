@@ -532,6 +532,17 @@ pub(crate) fn type_refusal_in(cat: &Catalog, type_id: &str) -> PluginRefusal {
     )
 }
 
+/// Whether `type_id` (with its `kestra.` prefix) names a polling plugin trigger
+/// in the committed catalog.
+pub fn is_polling_trigger(type_id: &str) -> bool {
+    is_polling_trigger_in(catalog(), type_id)
+}
+
+/// [`is_polling_trigger`] against an explicit catalog (the test seam).
+pub(crate) fn is_polling_trigger_in(cat: &Catalog, type_id: &str) -> bool {
+    lookup_excluded_in(cat, type_id) == Some(TOKEN_TRIGGER_POLLING)
+}
+
 /// The refusal for a `kestra.<FQCN>` type written under `triggers:`, or `None`
 /// when it names a served (polling) plugin trigger. The test seam is `cat`.
 pub(crate) fn trigger_refusal_in(cat: &Catalog, type_id: &str) -> Option<PluginRefusal> {

@@ -78,6 +78,7 @@ fn entry(
         TriggerKind::Flow(_) => TriggerKindDto::Flow,
         TriggerKind::ScheduleOnDates(_) => TriggerKindDto::ScheduleOnDates,
         TriggerKind::HttpTrigger(_) => TriggerKindDto::HttpTrigger,
+        TriggerKind::PluginTrigger { .. } => TriggerKindDto::PluginTrigger,
         TriggerKind::Leaf { .. } => TriggerKindDto::Other,
     };
     let yaml_disabled = parsed.disabled || t.disabled;
@@ -136,6 +137,15 @@ fn entry(
             schedule_row,
             "UTC".to_string(),
             h.interval.clone(),
+        )),
+        // #18d-2b: a polling plugin trigger rides the same queue; its
+        // `interval` is the authored spec key.
+        TriggerKind::PluginTrigger { spec, .. } => Some(queue_info(
+            schedule_row,
+            "UTC".to_string(),
+            spec.get("interval")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         )),
         TriggerKind::Schedule(s) => {
             let row = schedule_row;

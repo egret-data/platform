@@ -200,6 +200,13 @@ pub(crate) fn lift_of(site: Site<'_>, key: &str) -> Option<Lift> {
                 (_, "stopAfter")
                 | (SCHEDULE | SCHEDULE_ON_DATES | HTTP_TRIGGER, "allowConcurrent")
                 | (HTTP_TRIGGER, "failOnTriggerError") => return None,
+                // #18d-2b: a polling plugin trigger is held and error-routed
+                // like an http.Trigger (the drive lands in Task 3).
+                (t, "allowConcurrent" | "failOnTriggerError")
+                    if t.starts_with(crate::plugins::PREFIX) =>
+                {
+                    return None
+                }
                 (_, "allowConcurrent") => return Some(Lift::Inert(ALLOW_CONCURRENT_REASON)),
                 (_, "failOnTriggerError") => {
                     return Some(Lift::Inert(FAIL_ON_TRIGGER_ERROR_REASON))

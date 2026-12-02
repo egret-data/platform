@@ -29,6 +29,7 @@ const KIND_LABELS: Record<TriggerKindDto, string> = {
   flow: "Flow",
   schedule_on_dates: "Schedule on dates",
   http_trigger: "HTTP poll",
+  plugin_trigger: "Plugin poll",
   other: "Other",
 };
 
