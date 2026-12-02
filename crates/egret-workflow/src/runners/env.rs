@@ -424,7 +424,8 @@ impl RenderContext {
     /// string leaf and map key so no SECRET value survives (KI-112). What the plugin
     /// host renders over (#18b). A binding whose minijinja value cannot serialise is
     /// dropped (file-function objects are not in `bindings()`, only in
-    /// `to_minijinja()`, so nothing lossy reaches here).
+    /// `to_minijinja()`, so nothing lossy reaches here). Only string leaves (and
+    /// keys) are masked: SECRET inputs are strings, a numeric leaf is not masked.
     pub fn variables_snapshot(&self) -> JsonValue {
         let mut object = serde_json::Map::new();
         for (name, value) in &self.bindings {
@@ -717,12 +718,6 @@ impl Object for OrderedMap {
     }
 }
 
-/// `serde_json::Value` -> `minijinja::Value`, mapping objects onto
-/// [`OrderedMap`] so everything downstream sees one map representation.
-///
-/// The order is whatever the `serde_json::Value` has, which for an object is
-/// sorted — see [`RenderContext::from_json_object`]. This exists so the
-/// convenience constructors keep working, not because it is the good path.
 /// Masks every string leaf AND every object key of `value` with `redactions`,
 /// in place (the secret-free guarantee, applied to the structure not its text).
 fn mask_json(value: &mut JsonValue, redactions: &[String]) {
@@ -733,6 +728,8 @@ fn mask_json(value: &mut JsonValue, redactions: &[String]) {
         JsonValue::Array(items) => items.iter_mut().for_each(|v| mask_json(v, redactions)),
         JsonValue::Object(map) => {
             // mask keys too: a SECRET value used as a map key must not survive.
+            // If two keys mask to the same value `collect()` keeps one: acceptable
+            // for secret-free output.
             let remapped: serde_json::Map<String, JsonValue> = std::mem::take(map)
                 .into_iter()
                 .map(|(k, mut v)| {
@@ -746,6 +743,12 @@ fn mask_json(value: &mut JsonValue, redactions: &[String]) {
     }
 }
 
+/// `serde_json::Value` -> `minijinja::Value`, mapping objects onto
+/// [`OrderedMap`] so everything downstream sees one map representation.
+///
+/// The order is whatever the `serde_json::Value` has, which for an object is
+/// sorted — see [`RenderContext::from_json_object`]. This exists so the
+/// convenience constructors keep working, not because it is the good path.
 fn json_to_minijinja(value: &JsonValue) -> MjValue {
     match value {
         JsonValue::Null => MjValue::from(()),

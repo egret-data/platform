@@ -498,7 +498,7 @@ impl Kestra {
         let variables_bytes = bridge.variables.to_string().len();
         if variables_bytes > MAX_VARS_BYTES {
             return Ok(Err(format!(
-                "plugin_variables_too_large: the render context is {variables_bytes} bytes,                  over the {MAX_VARS_BYTES}-byte cap"
+                "plugin_variables_too_large: the render context is {variables_bytes} bytes, over the {MAX_VARS_BYTES}-byte cap"
             )));
         }
         // The namespace files' one connection: taken at the first such value,
