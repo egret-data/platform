@@ -13,7 +13,10 @@
 - Branch `feat-workflow-18d2a-plugin-trigger-prod-invocation`, **stacked on #18d-1** (head `c9c2f8d1d` — it consumes 18d-1's `evaluate_trigger`/`LocalHost`/host `evaluate-trigger` mode). When #18d-1 (PR #941) merges, **rebase onto fresh `main`** before opening the PR. Task 0 records the real BASE. **Do not start Task 1 until #18d-1 is on main** (so Task 0 measures the merged interfaces).
 - **Reuse the `TaskRunner`/`TaskCommands` seam** — the same one a plugin task run uses; do NOT invent a trigger-specific runner. Unit-test with the `Spy` runner, as the task-run tests do.
 - **`LocalHost` stays** as a `TaskRunner` impl for the gated e2e; it is NOT removed and NOT used in production.
-- **Process-wide runner install-handle** (mirror `secrets::install` / `http::install_egress` exactly — same `OnceLock`/`install`/read/"not installed" shape), set at startup from the worker's `TaskRunner`. Do NOT thread the runner through the scheduler's construction.
+- **Process-wide install-handle for the whole `Arc<KestraRuntime>`** (Task 0: the runner alone is not enough — `evaluate_trigger` also needs the host image/classpath/config that live on `KestraRuntime`). `install_runtime(Arc<KestraRuntime>) -> Result<(), Arc<KestraRuntime>>` + `runtime_current() -> Option<Arc<KestraRuntime>>`, a `static OnceLock` beside `KestraRuntime` in `kestra.rs`, mirroring `runners/secrets.rs:574` / `http/request.rs:115` **exactly** — there is **no "not installed" error type; the caller handles `None`** (18d-2b logs+skips). Set it once at startup inside `runtime::handlers_for` / `register_runner_tasks` (the site that builds the worker's runner, main.rs:2786), with the SAME `Arc<KestraRuntime>` the worker uses. Do NOT thread it through the scheduler's construction.
+- **`evaluate-trigger` has NO host-side kill switch** (Task 0: the shutdown hook + `EGRET_KILL_WAIT_MS` are `run`-mode only). So the bound is **Rust-side**: wrap `runner.run(...)` in a `tokio::time::timeout` of a `const EVALUATE_TIMEOUT = 120s` (no new config key); on timeout, call the runner's `cancel(.., Duration::ZERO, ..)` + `release` and return `Error::InvalidInput` (a trigger error), not `Internal`. A runner outage stays `Internal`.
+- **`release` on EVERY path, or each poll leaks a pod/container** (Task 0: `run` never deletes its container/pod and the orphan sweep ignores unknown run-ids). Success, trigger-error exit, timeout, and runner-outage must all reach `release`.
+- **Build a synthetic `&TaskInput`** for the trigger (a trigger has none): a fresh v4 `run_id`, attempt 1, `RunLog::discard()`. Put the trigger `task.json` in the Commands' `input_files` (Task 0: not the temp file 18d-1's LocalHost path writes); the `task.json` build (Bridge/`variables_snapshot` + triggerContext/flow + `connectionPooling:false`) is factored into one helper both LocalHost and the Commands path call.
 - **Bounded timeout** on the evaluate-trigger Commands: a slow/hung poll is capped and the host killed via the existing kill-switch, so it cannot wedge the scheduler pass (Concern 2 accepted inline for v1).
 - **No scheduler, no #18c flip, no execution start (→ #18d-2b).** 18d-2a makes the invocation production-ready and reachable via the handle; `evaluate_trigger` has **no production caller** in this package. Realtime triggers stay refused (18d-1).
 - **No change to the plugin-task run path** — the trigger Commands sits beside it and shares the harvest/exit-mapping; the task path's behaviour is unchanged (a test confirms).
@@ -36,16 +39,9 @@
 
 ---
 
-## Task 0: Load-bearing measurement (after #18d-1 merges)
+## Task 0: Load-bearing measurement — DONE
 
-**Files:** none (read-only). Record every finding with file:line in the report.
-
-- [ ] **BASE.** `git rev-parse HEAD`. Confirm #18d-1 is on main (its `evaluate_trigger` + host `evaluate-trigger` mode exist); if not, STOP and report BLOCKED. Confirm no migration is involved.
-- [ ] **(§2.1) The `TaskRunner`/`TaskCommands` task-run seam.** In `worker/commands.rs` + `worker/handlers/kestra.rs`: the `TaskRunner` trait's run-method signature (inputs + the result that carries stdout / the harvested markers), the `TaskCommands` fields a plugin-task run sets (`container_image`, `argv` = `exec java … EgretPluginHost run task.json`, `host_protocol`, `env`, `input_files`), how the task path **harvests** `::outputs::`/`::kv::`/`trigger` via `ingest_line`, and the exit-code→outcome mapping. Record the exact build the trigger Commands mirrors (argv `… evaluate-trigger task.json`, same host image + classpath, `host_protocol`, the task.json as the one input file).
-- [ ] **(§2.2) 18d-1's `evaluate_trigger` + `LocalHost`.** Record the current `evaluate_trigger` signature, the `task.json` build (the #18b `Bridge` reuse + `triggerContext`/`flow` + `connectionPooling:false`), the `TriggerFired` parse, and `LocalHost`'s role + the `EGRET_TEST_PLUGIN_HOST` gate — so Task 1 factors the task.json build out and routes through `&dyn TaskRunner`, with `LocalHost` demoted to one impl.
-- [ ] **(§2.3) The install-handle precedent.** Read `secrets::install` and `http::install_egress`: the exact `OnceLock`/`OnceCell` + `install(...)` + reader + "not installed" error shape, where each is set at egret startup, and how non-handler code reads it. Record the module each lives in and **where the worker's `TaskRunner` is constructed/wired at startup** so the same instance is installed for the scheduler. Name the exact home for the runner handle.
-- [ ] **(§2.4) Timeout + kill.** Record the `workflow.plugin_host` config (`image`, `jvm_max_heap`, `kill_grace_s`) and how a task run bounds/kills the host (`ENV_KILL_WAIT_MS` / the kill-switch from 18a/18b). Decide the evaluate-trigger timeout (reuse the host kill-wait vs a dedicated cap; prefer no new config). Record how a timeout surfaces as a distinct error.
-- [ ] **Test seams.** Confirm the `Spy` `TaskRunner` the task tests use (how to feed it a canned stdout/exit for the trigger marker), the Rust test binary holding the kestra-handler tests, and that the throwaway PG + `EGRET_TEST_PLUGIN_HOST` gate keep the LocalHost e2e non-vacuous.
+Completed; findings folded into Global Constraints + Task 1/Task 2. Report: `.superpowers/sdd/2026-12-02-workflow-plugin-trigger-prod-invocation/task-0-report.md`. BASE `0d9466dec` (#18d-1 stacked in base; no migration). Headline: (1) `TaskRunner::run(&self, &TaskInput, &TaskCommands, &RunnerSpec, &dyn LineObserver) -> Result<CommandsResult>` (`commands.rs:620`); the trigger Commands mirror `KestraRuntime::commands` (`kestra.rs:281`) with the mode word → `evaluate-trigger`, task.json in `input_files`; the runner harvests the marker, so the caller reads `CommandsResult.trigger` + `exit_code`/`host_failure` (mapping `kestra.rs:416-466` stays). (2) Install the whole `Arc<KestraRuntime>` (`install_runtime`/`runtime_current`, a `static OnceLock` in `kestra.rs`, mirroring `runners/secrets.rs:574` / `http/request.rs:115`; **no error type, caller handles `None`**) at `runtime::handlers_for`/`register_runner_tasks` (from `main.rs:2786`). (3) `evaluate-trigger` has **no kill switch** → bound Rust-side with a 120s `tokio::time::timeout` + `cancel(Duration::ZERO)`/`release`; timeout → `Error::InvalidInput`. (4) `release` on every path or each poll leaks a pod; build a synthetic `&TaskInput` (v4 run_id, attempt 1, `RunLog::discard()`); task.json via `input_files`. (5) `Spy::ok(CommandsResult{trigger: Some(..), ..})` feeds the marker; a hanging runner tests the timeout. No action for the implementer — start at Task 1.
 
 ---
 
@@ -55,7 +51,7 @@
 
 **Interfaces:**
 - Consumes: Task 0's `TaskRunner`/`TaskCommands` seam + harvest/exit-map; 18d-1's `task.json` build + `TriggerFired`; the `Spy` runner.
-- Produces: `pub(crate) async fn evaluate_trigger(runner: &dyn TaskRunner, trigger_type, rendered_props, snapshot, trigger_ctx, timeout) -> Result<TriggerFired>` building a `TaskCommands` (argv `… evaluate-trigger task.json`, host image, `host_protocol`, one input file) and running it via the runner; `LocalHost` demoted to one `TaskRunner` impl; exit 2/3/4 + timeout mapped to typed errors.
+- Produces: `pub(crate) async fn evaluate_trigger(runner: &dyn TaskRunner, trigger_type, rendered_props, snapshot, trigger_ctx) -> Result<TriggerFired>` — builds a synthetic `&TaskInput` (v4 run_id, attempt 1, `RunLog::discard()`), a `TaskCommands` (argv `… evaluate-trigger task.json`, host image, `host_protocol`, task.json in `input_files`), wraps `runner.run(...)` in a 120s `tokio::time::timeout`, reads `CommandsResult.trigger`, and calls `release` on **every** path; exit 2/3/4 → refused/threw/needs-unsupported, timeout → `Error::InvalidInput`. `LocalHost` demoted to one `TaskRunner` impl.
 
 - [ ] **Step 1: Write the failing Spy-runner test.** In the kestra-handler tests, add a test that `evaluate_trigger(&spy, …)` builds a `TaskCommands` whose `argv` ends with `EgretPluginHost evaluate-trigger` + the task.json path, `container_image` is the host image, `host_protocol` is true, and `input_files` is the one task.json; feed the `Spy` a canned `::{"trigger":{"fired":true,"outputs":{…},"labels":[…]}}::` stdout + exit 0 and assert the returned `TriggerFired` matches. Model it on the task-run Spy test Task 0 recorded.
 
@@ -75,38 +71,38 @@ async fn evaluate_trigger_runs_the_evaluate_trigger_mode_via_the_runner() {
 
 - [ ] **Step 2: Run it to verify it fails.** `cargo test -p egret-workflow <test path>`. Expected: FAIL — `evaluate_trigger` still takes no runner / builds no `TaskCommands`.
 - [ ] **Step 3: Factor the task.json build out.** Extract the trigger `task.json` construction (18d-1: `Bridge` + `triggerContext`/`flow` + `connectionPooling:false`) into a helper both `LocalHost` and the new Commands path call, so there is one source of the trigger task.json.
-- [ ] **Step 4: Route through `&dyn TaskRunner`.** Change `evaluate_trigger` to `evaluate_trigger(runner: &dyn TaskRunner, …, timeout)`: build the `TaskCommands` (argv `exec java … EgretPluginHost evaluate-trigger task.json`, host image + classpath, `host_protocol`, the task.json input file, the timeout/kill env from Task 0), run via `runner`, harvest the `trigger` marker (the `ingest_line` branch), and map exit 2/3/4 + timeout to the typed errors. Keep `LocalHost` as one `TaskRunner` impl (the gated e2e passes it).
-- [ ] **Step 5: Add exit/timeout + task-path-unchanged tests.** Spy tests for exit 2/3/4 → refused/threw/needs-unsupported and a Spy-fed timeout → the timed-out error; assert the plugin-task run path's Commands build is unchanged (its existing test still passes).
+- [ ] **Step 4: Route through `&dyn TaskRunner`.** Change `evaluate_trigger` to take `runner: &dyn TaskRunner` (no `timeout` param — use the `const EVALUATE_TIMEOUT = Duration::from_secs(120)`): build a **synthetic `&TaskInput`** (fresh v4 `run_id`, attempt 1, `RunLog::discard()`), a `TaskCommands` mirroring `KestraRuntime::commands` (`kestra.rs:281`) with the mode word `evaluate-trigger` and the task.json in `input_files` (NOT a temp file); call `runner.run(&task, &cmds, &spec, &observer)` inside a `tokio::time::timeout(EVALUATE_TIMEOUT, …)`; read `CommandsResult.trigger` + `exit_code`/`host_failure` (reuse the `kestra.rs:416-466` mapping). **Call `release` on EVERY path** — success, a trigger-error exit, the 120s timeout (also `cancel(.., Duration::ZERO, ..)` first), and a runner outage — or each poll leaks a pod. Map exit 2/3/4 → refused/threw/needs-unsupported; timeout → `Error::InvalidInput`; runner outage → `Internal`. Keep `LocalHost` as one `TaskRunner` impl (the gated e2e passes it).
+- [ ] **Step 5: Add exit/timeout/release + task-path-unchanged tests.** Spy tests: exit 2/3/4 → refused/threw/needs-unsupported; a **hanging** Spy runner → the 120s path returns `Error::InvalidInput` (use a short test override of the timeout if the const is not injectable — Task 0 notes feeding a hanging runner); assert `release` is called on the success, error, and timeout paths (a Spy that records `release`); assert the plugin-task run path's Commands build is unchanged (its existing test still passes).
 - [ ] **Step 6: Keep the e2e green.** Re-run the DB-gated LocalHost e2e under `JAVA_HOME=…corretto-25 EGRET_TEST_PLUGIN_HOST=1 DATABASE_URL=…55435` — a real `postgresql.Trigger` still fires then not. Confirm it skips cleanly without the opt-in.
 - [ ] **Step 7: Gates.** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo check -p egret-workflow`; the kestra-handler suite.
 - [ ] **Step 8 (controller commits).** Stage `kestra.rs` (+ `commands.rs` if touched) by explicit path. Commit: `feat(workflow): run evaluate_trigger through the TaskRunner seam (#18d-2a)`.
 
 ---
 
-## Task 2: The process-wide runner install-handle
+## Task 2: The process-wide `Arc<KestraRuntime>` install-handle
 
-**Files:** the module Task 0 names (mirroring `secrets`/`http` install homes); startup wiring; in-crate tests.
+**Files:** `crates/egret-workflow/src/worker/handlers/kestra.rs` (the handle, beside `KestraRuntime`); the startup-wiring file (`runtime.rs` `handlers_for`/`register_runner_tasks`, from `egret-bin/src/main.rs:2786` — Task 0's site); in-crate tests.
 
 **Interfaces:**
-- Consumes: Task 0's `secrets::install`/`http::install_egress` precedent + the startup site where the worker's `TaskRunner` is built.
-- Produces: `install(runner)` + a reader returning the installed `TaskRunner` (or a clear "not installed" error), set at startup from the worker's runner — the handle #18d-2b's `fire_due` reads.
+- Consumes: Task 0's precedent (`runners/secrets.rs:574` / `http/request.rs:115`: `static OnceLock` + `install(x) -> Result<(), x>` + `current() -> Option<x>`, **no error type**) + the startup site where the worker's `Arc<KestraRuntime>` is built.
+- Produces: `pub fn install_runtime(rt: Arc<KestraRuntime>) -> Result<(), Arc<KestraRuntime>>` + `pub fn runtime_current() -> Option<Arc<KestraRuntime>>`, set once at startup with the SAME `Arc<KestraRuntime>` the worker uses — the handle #18d-2b's `fire_due` reads (and handles `None` by log+skip). NOT a bare `TaskRunner` (the runtime carries the host image/config `evaluate_trigger` needs).
 
-- [ ] **Step 1: Write the failing test.** A round-trip test: before `install`, the reader returns the "not installed" error; after `install(runner)`, it returns the runner; mirror the `secrets`/`http` handle's own tests (Task 0 names them).
+- [ ] **Step 1: Write the failing test.** A round-trip test mirroring the `secrets`/`http` handle tests Task 0 named: before `install_runtime`, `runtime_current()` is `None`; after, it is `Some`; a second `install_runtime` returns `Err` (OnceLock already set).
 
 ```rust
 #[test]
-fn the_runner_handle_round_trips_and_errors_before_install() {
-    assert!(runner().is_err());          // not installed
-    install(test_runner());
-    assert!(runner().is_ok());
+fn the_runtime_handle_round_trips_and_is_none_before_install() {
+    assert!(runtime_current().is_none());
+    assert!(install_runtime(test_runtime()).is_ok());
+    assert!(runtime_current().is_some());
 }
 ```
 
-- [ ] **Step 2: Run it to verify it fails.** `cargo test -p egret-workflow <test>`. Expected: FAIL (`install`/`runner` undefined).
-- [ ] **Step 3: Implement the handle.** Mirror `secrets::install`/`http::install_egress` exactly (same `OnceLock`/`install`/reader/"not installed" error), in the module Task 0 named. It stores a `TaskRunner` the scheduler can borrow.
-- [ ] **Step 4: Wire it at startup.** At the startup site Task 0 found (where the worker's `TaskRunner` is constructed), call `install(runner)` with the same instance the worker uses — so the scheduler and the worker share one runner.
+- [ ] **Step 2: Run it to verify it fails.** `cargo test -p egret-workflow <test>`. Expected: FAIL (`install_runtime`/`runtime_current` undefined).
+- [ ] **Step 3: Implement the handle.** In `kestra.rs` beside `KestraRuntime`, mirror `runners/secrets.rs:574`/`http/request.rs:115` **exactly**: a `static RUNTIME: OnceLock<Arc<KestraRuntime>>`, `install_runtime` → `RUNTIME.set(rt)` (returns `Result<(), Arc<KestraRuntime>>`), `runtime_current` → `RUNTIME.get().cloned()`. **No "not installed" error type** — the caller handles `None`.
+- [ ] **Step 4: Wire it at startup.** In `runtime::handlers_for`/`register_runner_tasks` (Task 0's site, reached from `main.rs:2786`), after the worker's `Arc<KestraRuntime>` is built, call `install_runtime(rt.clone())` with that same `Arc` — so the scheduler (18d-2b) and the worker share one runtime. (A test build may skip install; `runtime_current()` → `None` is the documented not-installed state.)
 - [ ] **Step 5: Run the test + gates.** The round-trip test passes; `cargo fmt`/`clippy -D`/`check` clean; the kestra-handler suite still green.
-- [ ] **Step 6 (controller commits).** Stage the handle module + the startup-wiring file by explicit path. Commit: `feat(workflow): process-wide plugin-host runner handle for the scheduler (#18d-2a)`.
+- [ ] **Step 6 (controller commits).** Stage `kestra.rs` + the startup-wiring file by explicit path. Commit: `feat(workflow): process-wide KestraRuntime handle for the scheduler (#18d-2a)`.
 
 ---
 
