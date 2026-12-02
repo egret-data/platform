@@ -258,11 +258,7 @@ impl KestraRuntime {
     /// shell `-c` for the `$WORKING_DIR` expansion, and on Kubernetes because
     /// a non-shell interpreter merges stderr into stdout (W5b Task 5).
     pub fn command(&self) -> String {
-        format!(
-            "exec java -Xmx{heap} -cp '{HOST_CLASSPATH}' {HOST_MAIN} run \"${env}/{TASK_JSON}\"",
-            heap = self.host.jvm_max_heap,
-            env = super::super::commands::ENV_WORKING_DIR,
-        )
+        host_command(&self.host, "run")
     }
 
     /// The host's kill wait: the grace less 2 s, so `run()` returning after
@@ -324,13 +320,23 @@ impl KestraRuntime {
     }
 }
 
-/// Where a locally built plugin host lives, for [`evaluate_trigger`] (#18d-1).
+/// Where a trigger evaluation runs: the runner, the plugin host's config (the
+/// image and heap the command is built from) and the runner's kind.
 ///
-/// **Test-only seam, no scheduler caller** (18d-2 owns that, over a runner). It
-/// spawns `java` directly instead of going through a [`TaskRunner`], because the
-/// polling-trigger mode needs no container: the classpath is `<dir>/classes`,
-/// `<dir>/lib/*` (Kestra core) and `<dir>/plugins/*` -- `plugin-host/target`
-/// after `mvn package` and `fetch-plugins.sh`.
+/// In production these are the worker's own [`KestraRuntime`] fields; a test
+/// passes a `Spy`, or [`LocalHost`] for the real JVM.
+pub struct TriggerSite<'a> {
+    pub runner: &'a dyn TaskRunner,
+    pub host: &'a PluginHostConfig,
+    pub kind: RunnerKind,
+}
+
+/// A locally built plugin host, run as a [`TaskRunner`] for the gated e2e of
+/// [`evaluate_trigger`] (#18d-1). **Test seam**: it spawns `java` directly
+/// instead of a container, so the polling-trigger mode needs no daemon. The
+/// classpath is `<dir>/classes`, `<dir>/lib/*` (Kestra core) and
+/// `<dir>/plugins/*` -- `plugin-host/target` after `mvn package` and
+/// `fetch-plugins.sh`. It runs only `evaluate-trigger`.
 #[derive(Clone, Debug)]
 pub struct LocalHost {
     /// The directory holding `classes/`, `lib/` and `plugins/`.
@@ -365,30 +371,38 @@ pub struct TriggerFired {
     pub labels: Vec<String>,
 }
 
-/// How long one evaluation may take before the JVM is killed.
+/// How long one evaluation may take before its container is killed. The host's
+/// `evaluate-trigger` mode has no kill switch of its own, so this is the bound.
 const EVALUATE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Evaluate a Kestra polling plugin trigger once, in a one-shot JVM
-/// (`EgretPluginHost evaluate-trigger <task.json>`).
-///
-/// The properties are rendered here with `secret()` resolved, exactly like a
-/// task's; the host gets them pre-rendered with the `variables` snapshot.
+/// The host's mode word for one polling evaluation.
+const MODE_EVALUATE_TRIGGER: &str = "evaluate-trigger";
+
+/// The shell command for `mode` (`run` | `evaluate-trigger`): `exec java …`.
+/// See [`KestraRuntime::command`] for why `exec` is load-bearing.
+fn host_command(host: &PluginHostConfig, mode: &str) -> String {
+    format!(
+        "exec java -Xmx{heap} -cp '{HOST_CLASSPATH}' {HOST_MAIN} {mode} \"${env}/{TASK_JSON}\"",
+        heap = host.jvm_max_heap,
+        env = super::super::commands::ENV_WORKING_DIR,
+    )
+}
+
+/// The trigger's `task.json` and the secret values its render handed out (the
+/// host masks them on its own output). One source for the container path and
+/// [`LocalHost`].
 ///
 /// **`connectionPooling` is forced to `false`** in the rendered properties: the
 /// JVM lives for one poll, so a pool gains nothing (what `loadAll` does for
 /// tasks, which `loadTrigger` does not).
-///
-/// A non-zero exit is an error naming it: 2 "trigger refused" (including a
-/// realtime trigger), 3 "trigger threw", 4 "needs unsupported".
-pub async fn evaluate_trigger(
-    host: &LocalHost,
+async fn trigger_task_json(
     trigger_type: &str,
     props: &Map<String, Value>,
     render: &crate::runners::RenderContext,
     workspace_id: uuid::Uuid,
     secrets: &dyn SecretSource,
     trigger_ctx: &TriggerCtx,
-) -> Result<TriggerFired> {
+) -> Result<(String, Vec<String>)> {
     let (mut rendered, resolved) = render_with_secrets(props, render, workspace_id, secrets)
         .await
         .map_err(|m| Error::InvalidInput(format!("{trigger_type}: {m}")))?;
@@ -404,21 +418,135 @@ pub async fn evaluate_trigger(
         "triggerContext": trigger_ctx,
         "flow": {"namespace": trigger_ctx.namespace, "id": trigger_ctx.flow_id},
     });
+    Ok((task_json.to_string(), resolved.values))
+}
 
-    let path = std::env::temp_dir().join(format!("egret-trigger-{}.json", uuid::Uuid::new_v4()));
-    tokio::fs::write(&path, task_json.to_string())
-        .await
-        .map_err(|e| Error::Internal(anyhow::anyhow!("write {}: {e}", path.display())))?;
-    let ran = run_trigger_host(host, &path).await;
-    let _ = tokio::fs::remove_file(&path).await;
-    let (code, result) = ran?;
+/// The commands for one evaluation: [`KestraRuntime::commands`]'s shape (same
+/// image, classpath, interpreter, `host_protocol`) in `evaluate-trigger` mode,
+/// with `task.json` as the only input file (streamed, never on the worker's disk).
+fn trigger_commands(host: &PluginHostConfig, task_json: String) -> TaskCommands {
+    TaskCommands {
+        container_image: host.image.clone().unwrap_or_default(),
+        interpreter: DEFAULT_INTERPRETER.iter().map(|s| s.to_string()).collect(),
+        before_commands: Vec::new(),
+        commands: vec![host_command(host, MODE_EVALUATE_TRIGGER)],
+        env: BTreeMap::new(),
+        input_files: BTreeMap::from([(TASK_JSON.to_string(), task_json)]),
+        stored_inputs: BTreeMap::new(),
+        output_files: Vec::new(),
+        output_directory: false,
+        collect_to: None,
+        host_protocol: true,
+        secret_env: BTreeMap::new(),
+        secret_masks: Vec::new(),
+    }
+}
 
-    if code != 0 {
+/// Evaluate a Kestra polling plugin trigger once, through the runner, in a
+/// one-shot JVM (`EgretPluginHost evaluate-trigger task.json`).
+///
+/// The properties are rendered here with `secret()` resolved, exactly like a
+/// task's; the host gets them pre-rendered with the `variables` snapshot.
+///
+/// A non-zero exit is an error naming it: 2 "trigger refused" (including a
+/// realtime trigger), 3 "trigger threw", 4 "needs unsupported"; a run past
+/// [`EVALUATE_TIMEOUT`] is `InvalidInput` too; a runner outage is `Internal`.
+///
+/// **The container is released on every path** (success, error exit, timeout,
+/// outage): `run` never deletes it and the orphan sweep ignores run ids it does
+/// not know, so a missed release would leak one pod per poll.
+pub async fn evaluate_trigger(
+    site: &TriggerSite<'_>,
+    trigger_type: &str,
+    props: &Map<String, Value>,
+    render: &crate::runners::RenderContext,
+    workspace_id: uuid::Uuid,
+    secrets: &dyn SecretSource,
+    trigger_ctx: &TriggerCtx,
+) -> Result<TriggerFired> {
+    evaluate_trigger_within(
+        EVALUATE_TIMEOUT,
+        site,
+        trigger_type,
+        props,
+        render,
+        workspace_id,
+        secrets,
+        trigger_ctx,
+    )
+    .await
+}
+
+/// [`evaluate_trigger`] with the bound as a parameter (so a test need not wait
+/// 120 s). Production passes [`EVALUATE_TIMEOUT`] only.
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_trigger_within(
+    bound: Duration,
+    site: &TriggerSite<'_>,
+    trigger_type: &str,
+    props: &Map<String, Value>,
+    render: &crate::runners::RenderContext,
+    workspace_id: uuid::Uuid,
+    secrets: &dyn SecretSource,
+    trigger_ctx: &TriggerCtx,
+) -> Result<TriggerFired> {
+    let (task_json, masks) = trigger_task_json(
+        trigger_type,
+        props,
+        render,
+        workspace_id,
+        secrets,
+        trigger_ctx,
+    )
+    .await?;
+    let cmds = trigger_commands(site.host, task_json);
+    // `run` needs a task; a trigger has none. A fresh v4 run id names a
+    // container nothing else can collide with.
+    let task = TaskInput {
+        workspace_id,
+        execution_id: uuid::Uuid::nil(),
+        run_id: uuid::Uuid::new_v4(),
+        task_id: trigger_ctx.trigger_id.clone(),
+        type_id: trigger_type.to_string(),
+        value: None,
+        attempt: 1,
+        spec: Value::Null,
+        render: crate::runners::RenderContext::new(),
+        timeout: None,
+        working_dir: None,
+        principal: None,
+        claimed_at: chrono::Utc::now(),
+        log: crate::logs::RunLog::discard(),
+    };
+    let spec = RunnerSpec::defaults(site.kind);
+
+    let ran = tokio::time::timeout(bound, site.runner.run(&task, &cmds, &spec, &NoObserver)).await;
+    if ran.is_err() {
+        // No host-side kill switch: stop it now, then free it below.
+        if let Err(e) = site.runner.cancel(&task, Duration::ZERO, &spec).await {
+            tracing::warn!(error = %e, trigger = trigger_type, "cancelling a timed-out trigger evaluation failed");
+        }
+    }
+    // Every path frees the container; a failure here must not hide the answer.
+    if let Err(e) = site.runner.release(&task, &spec).await {
+        tracing::warn!(error = %e, trigger = trigger_type, "releasing a trigger evaluation failed");
+    }
+    let result = match ran {
+        Err(_) => {
+            return Err(Error::InvalidInput(format!(
+                "{trigger_type}: the trigger host timed out after {}s",
+                bound.as_secs()
+            )))
+        }
+        Ok(r) => r?,
+    };
+
+    if result.exit_code != 0 {
         let said = result
             .host_failure
             .as_ref()
             .map_or("(the host printed no reason)", |f| f.message.as_str());
-        let what = match code {
+        let what = match result.exit_code {
             2 => "trigger refused",
             3 => "trigger threw",
             4 => "trigger needs a service egret does not provide (needs unsupported)",
@@ -426,8 +554,8 @@ pub async fn evaluate_trigger(
         };
         return Err(Error::InvalidInput(
             mask(
-                &format!("{trigger_type}: {what} (exit {code}): {said}"),
-                &resolved.values,
+                &format!("{trigger_type}: {what} (exit {}): {said}", result.exit_code),
+                &masks,
             )
             .into_owned(),
         ));
@@ -466,35 +594,81 @@ pub async fn evaluate_trigger(
     })
 }
 
-/// Spawn the host and harvest its stdout through the runner's own
-/// `ingest_line`; returns the exit code.
-async fn run_trigger_host(
-    host: &LocalHost,
-    task_json: &std::path::Path,
-) -> Result<(i32, CommandsResult)> {
-    use super::super::commands::{ingest_line, StreamState};
-    use tokio::io::{AsyncBufReadExt, BufReader};
+#[async_trait::async_trait]
+impl TaskRunner for LocalHost {
+    /// Spawn the host on `commands`' `task.json` (written to a temp file: test
+    /// only) and harvest its stdout through the runner's own `ingest_line`.
+    /// The caller bounds the run; `kill_on_drop` ends the JVM with the future.
+    async fn run(
+        &self,
+        _task: &TaskInput,
+        commands: &TaskCommands,
+        _spec: &RunnerSpec,
+        _observer: &dyn super::super::commands::LineObserver,
+    ) -> Result<CommandsResult> {
+        let task_json = commands.input_files.get(TASK_JSON).ok_or_else(|| {
+            Error::Internal(anyhow::anyhow!("LocalHost: no {TASK_JSON} in input_files"))
+        })?;
+        let path =
+            std::env::temp_dir().join(format!("egret-trigger-{}.json", uuid::Uuid::new_v4()));
+        tokio::fs::write(&path, task_json)
+            .await
+            .map_err(|e| Error::Internal(anyhow::anyhow!("write {}: {e}", path.display())))?;
+        let ran = self.spawn_and_harvest(&path).await;
+        let _ = tokio::fs::remove_file(&path).await;
+        let (code, mut result) = ran?;
+        result.exit_code = code;
+        Ok(result)
+    }
 
-    let classpath = ["classes", "lib/*", "plugins/*"]
-        .iter()
-        .map(|p| host.dir.join(p).display().to_string())
-        .collect::<Vec<_>>()
-        .join(":");
-    let mut child = tokio::process::Command::new(&host.java)
-        .arg(format!("-Xmx{}", host.max_heap))
-        .arg("-cp")
-        .arg(classpath)
-        .arg(HOST_MAIN)
-        .arg("evaluate-trigger")
-        .arg(task_json)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| Error::Internal(anyhow::anyhow!("spawn {}: {e}", host.java.display())))?;
-    let stdout = child.stdout.take().expect("piped");
-    let drive = async {
+    async fn adopt(
+        &self,
+        _task: &TaskInput,
+        _commands: &TaskCommands,
+        _spec: &RunnerSpec,
+        _observer: &dyn super::super::commands::LineObserver,
+    ) -> Result<Option<CommandsResult>> {
+        Ok(None)
+    }
+
+    async fn cancel(&self, _task: &TaskInput, _grace: Duration, _spec: &RunnerSpec) -> Result<()> {
+        Ok(())
+    }
+
+    async fn release(&self, _task: &TaskInput, _spec: &RunnerSpec) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl LocalHost {
+    /// Spawn `evaluate-trigger` on `task_json`; returns the exit code and the
+    /// harvested markers.
+    async fn spawn_and_harvest(
+        &self,
+        task_json: &std::path::Path,
+    ) -> Result<(i32, CommandsResult)> {
+        use super::super::commands::{ingest_line, StreamState};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let classpath = ["classes", "lib/*", "plugins/*"]
+            .iter()
+            .map(|p| self.dir.join(p).display().to_string())
+            .collect::<Vec<_>>()
+            .join(":");
+        let mut child = tokio::process::Command::new(&self.java)
+            .arg(format!("-Xmx{}", self.max_heap))
+            .arg("-cp")
+            .arg(classpath)
+            .arg(HOST_MAIN)
+            .arg(MODE_EVALUATE_TRIGGER)
+            .arg(task_json)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| Error::Internal(anyhow::anyhow!("spawn {}: {e}", self.java.display())))?;
+        let stdout = child.stdout.take().expect("piped");
         let mut result = CommandsResult::default();
         let mut state = StreamState::default();
         let mut lines = BufReader::new(stdout).lines();
@@ -509,11 +683,8 @@ async fn run_trigger_host(
             .wait()
             .await
             .map_err(|e| Error::Internal(anyhow::anyhow!("wait for the host: {e}")))?;
-        Ok::<_, Error>((status.code().unwrap_or(-1), result))
-    };
-    tokio::time::timeout(EVALUATE_TIMEOUT, drive)
-        .await
-        .map_err(|_| Error::Internal(anyhow::anyhow!("the trigger host timed out")))?
+        Ok((status.code().unwrap_or(-1), result))
+    }
 }
 
 /// Register one handler per catalog class, under `kestra.<FQCN>`
@@ -3514,11 +3685,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_postgresql_polling_trigger_fires_when_rows_return_and_not_when_empty() {
-        let Some(host) = local_host() else {
+        let Some(local) = local_host() else {
             return;
         };
         let Some(url) = egret_test_db::url().await else {
             return;
+        };
+        let cfg = PluginHostConfig::default();
+        let host = TriggerSite {
+            runner: &local,
+            host: &cfg,
+            kind: RunnerKind::Docker,
         };
         let pool = sqlx::PgPool::connect(&url).await.expect("connect");
         sqlx::query("DROP TABLE IF EXISTS trigger_eval_e2e")
@@ -3569,11 +3746,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_realtime_trigger_is_refused_with_exit_2() {
-        let Some(host) = local_host() else {
+        let Some(local) = local_host() else {
             return;
         };
         let Some(url) = egret_test_db::url().await else {
             return;
+        };
+        let cfg = PluginHostConfig::default();
+        let host = TriggerSite {
+            runner: &local,
+            host: &cfg,
+            kind: RunnerKind::Docker,
         };
         let props = pg_props(&url, "SELECT 1");
         let err = evaluate_trigger(
@@ -3589,6 +3772,207 @@ mod tests {
         .expect_err("a realtime trigger must be refused");
         let message = err.to_string();
         assert!(message.contains("trigger refused (exit 2)"), "{message}");
+    }
+
+    // --- evaluate_trigger through the runner seam (#18d-2a Task 1) --------------------
+
+    /// A runner whose `run` never returns, recording `cancel` and `release`.
+    #[derive(Debug, Default)]
+    struct Hang {
+        cancelled: Mutex<Vec<Duration>>,
+        released: Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl TaskRunner for Hang {
+        async fn run(
+            &self,
+            _task: &TaskInput,
+            _commands: &TaskCommands,
+            _spec: &RunnerSpec,
+            _observer: &dyn crate::worker::commands::LineObserver,
+        ) -> Result<CommandsResult> {
+            std::future::pending().await
+        }
+        async fn adopt(
+            &self,
+            _task: &TaskInput,
+            _commands: &TaskCommands,
+            _spec: &RunnerSpec,
+            _observer: &dyn crate::worker::commands::LineObserver,
+        ) -> Result<Option<CommandsResult>> {
+            Ok(None)
+        }
+        async fn cancel(
+            &self,
+            _task: &TaskInput,
+            grace: Duration,
+            _spec: &RunnerSpec,
+        ) -> Result<()> {
+            self.cancelled.lock().unwrap().push(grace);
+            Ok(())
+        }
+        async fn release(&self, _task: &TaskInput, _spec: &RunnerSpec) -> Result<()> {
+            *self.released.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    fn host_cfg() -> PluginHostConfig {
+        PluginHostConfig {
+            image: Some(IMAGE.into()),
+            ..PluginHostConfig::default()
+        }
+    }
+
+    async fn eval_with(runner: &dyn TaskRunner, bound: Option<Duration>) -> Result<TriggerFired> {
+        let cfg = host_cfg();
+        let site = TriggerSite {
+            runner,
+            host: &cfg,
+            kind: RunnerKind::Docker,
+        };
+        let props = serde_json::json!({"sql": "SELECT 1", "password": "{{ secret('db', subkey='password') }}"});
+        let Value::Object(props) = props else {
+            unreachable!()
+        };
+        let render = crate::runners::RenderContext::new();
+        let secrets = OneSecret::default();
+        let ws = uuid::Uuid::new_v4();
+        match bound {
+            None => {
+                evaluate_trigger(&site, PG_TRIGGER, &props, &render, ws, &secrets, &ctx()).await
+            }
+            Some(b) => {
+                evaluate_trigger_within(b, &site, PG_TRIGGER, &props, &render, ws, &secrets, &ctx())
+                    .await
+            }
+        }
+    }
+
+    fn exit_with(code: i32) -> CommandsResult {
+        CommandsResult {
+            exit_code: code,
+            host_failure: Some(HostFailure {
+                code,
+                message: format!("said {PASSWORD}"),
+            }),
+            ..CommandsResult::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn evaluate_trigger_runs_the_evaluate_trigger_mode_via_the_runner() {
+        let spy = Spy::ok(CommandsResult {
+            trigger: Some(serde_json::json!({
+                "fired": true,
+                "outputs": {"rows": [], "size": 0},
+                "labels": [{"key": "k", "value": "v"}]
+            })),
+            ..CommandsResult::default()
+        });
+        let fired = eval_with(&*spy, None).await.expect("evaluate");
+        assert_eq!(
+            fired,
+            TriggerFired {
+                fired: true,
+                outputs: serde_json::json!({"rows": [], "size": 0}),
+                labels: vec!["k=v".into()],
+            }
+        );
+        let cmds = spy.only();
+        let argv = cmds.argv().join(" ");
+        assert!(
+            argv.ends_with("EgretPluginHost evaluate-trigger \"$WORKING_DIR/task.json\""),
+            "{argv}"
+        );
+        assert_eq!(cmds.container_image, IMAGE);
+        assert!(cmds.host_protocol);
+        assert_eq!(
+            cmds.input_files.keys().collect::<Vec<_>>(),
+            vec![TASK_JSON],
+            "task.json is the one input file"
+        );
+        let tj: Value = serde_json::from_str(&cmds.input_files[TASK_JSON]).unwrap();
+        assert_eq!(tj["type"], PG_TRIGGER);
+        assert_eq!(tj["properties"]["connectionPooling"], false);
+        assert_eq!(tj["properties"]["password"], PASSWORD);
+        assert_eq!(tj["triggerContext"]["triggerId"], "poll");
+        assert!(
+            !argv.contains(PASSWORD) && cmds.env.is_empty(),
+            "the secret is only in task.json"
+        );
+        // One container, released once, never cancelled.
+        assert_eq!(spy.released.lock().unwrap().len(), 1);
+        assert!(spy.cancelled.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_not_fired_marker_is_a_quiet_poll() {
+        let spy = Spy::ok(CommandsResult {
+            trigger: Some(serde_json::json!({"fired": false})),
+            ..CommandsResult::default()
+        });
+        let quiet = eval_with(&*spy, None).await.unwrap();
+        assert!(!quiet.fired && quiet.outputs.is_null() && quiet.labels.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_nonzero_exit_maps_to_refused_threw_or_unsupported_and_still_releases() {
+        for (code, what) in [
+            (2, "trigger refused (exit 2)"),
+            (3, "trigger threw (exit 3)"),
+            (4, "(needs unsupported) (exit 4)"),
+        ] {
+            let spy = Spy::ok(exit_with(code));
+            let err = eval_with(&*spy, None).await.expect_err("must fail");
+            assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+            let m = err.to_string();
+            assert!(m.contains(what), "{m}");
+            assert!(!m.contains(PASSWORD), "the secret must be masked: {m}");
+            assert_eq!(spy.released.lock().unwrap().len(), 1, "exit {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runner_outage_is_internal_and_still_releases() {
+        let spy = Spy::new(Err(Error::Internal(anyhow::anyhow!("daemon down"))));
+        let err = eval_with(&*spy, None).await.expect_err("outage");
+        assert!(matches!(err, Error::Internal(_)), "{err:?}");
+        assert_eq!(spy.released.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_exit_0_without_a_marker_is_internal_and_releases() {
+        let spy = Spy::ok(CommandsResult::default());
+        let err = eval_with(&*spy, None).await.expect_err("no marker");
+        assert!(matches!(err, Error::Internal(_)), "{err:?}");
+        assert_eq!(spy.released.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_hanging_runner_times_out_cancels_with_zero_grace_and_releases() {
+        let hang = Hang::default();
+        let err = eval_with(&hang, Some(Duration::from_millis(50)))
+            .await
+            .expect_err("must time out");
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert_eq!(*hang.cancelled.lock().unwrap(), vec![Duration::ZERO]);
+        assert_eq!(*hang.released.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn the_production_bound_is_120_seconds() {
+        assert_eq!(EVALUATE_TIMEOUT, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn the_task_path_command_is_unchanged_by_the_mode_factoring() {
+        let rt = runtime(Spy::ok(CommandsResult::default()), true, Default::default());
+        assert!(rt
+            .command()
+            .ends_with("io.kestra.core.runners.EgretPluginHost run \"$WORKING_DIR/task.json\""));
     }
 
     #[test]
