@@ -69,6 +69,14 @@
       <version>8.0.2.Final</version>
     </dependency>
 
+    <!-- #18b: EgretVariableRenderer builds a PebbleEngine by hand. io.kestra:core resolves this exact
+         version at runtime scope; compile scope here only because the host names the class. No new jar. -->
+    <dependency>
+      <groupId>io.pebbletemplates</groupId>
+      <artifactId>pebble</artifactId>
+      <version>4.1.2</version>
+    </dependency>
+
     <!-- W5b fix round 1 (I1): MaskingLayout extends logback's PatternLayout. io.kestra:core already
          resolves this exact version (runtime scope); compile scope here only because the host names
          the class. No new jar. -->

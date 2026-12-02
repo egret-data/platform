@@ -211,9 +211,34 @@ class EgretPluginHostTest {
     }
 
     @Test
-    void render_is_identity() throws Exception {
-        assertEquals("{{ not rendered }}", new ShimRunContext(tmp).render("{{ not rendered }}"));
-        assertEquals("{{ x }}", new ShimRunContext(tmp).render("{{ x }}", Map.of("x", "y")));
+    void render_evaluates_templates() throws Exception {
+        assertEquals("y", new ShimRunContext(tmp).render("{{ x }}", Map.of("x", "y")));
+        assertEquals("no braces", new ShimRunContext(tmp).render("no braces"));
+        assertThrows(io.kestra.core.exceptions.IllegalVariableEvaluationException.class,
+            () -> new ShimRunContext(tmp).render("{{ missing }}"));
+    }
+
+    @Test
+    void a_plugin_renders_its_property_over_the_task_json_variables() throws Exception {
+        var r = run("{\"type\":\"io.kestra.plugin.jdbc.postgresql.Query\",\"properties\":"
+            + "{\"url\":\"jdbc:postgresql://{{ vars.host }}:" + closedPort() + "/x\",\"sql\":\"SELECT 1\"},"
+            + "\"variables\":{\"vars\":{\"host\":\"127.0.0.1\"}}}");
+        assertEquals(3, r.exit(), r.stdout());
+        assertTrue(r.failureMessage().contains("Connection to 127.0.0.1"), r.stdout());
+    }
+
+    @Test
+    void a_render_failure_inside_a_plugin_exits_3() throws Exception {
+        var r = run("{\"type\":\"io.kestra.plugin.jdbc.postgresql.Query\",\"properties\":"
+            + "{\"url\":\"jdbc:postgresql://{{ missing }}:5432/x\",\"sql\":\"SELECT 1\"}}");
+        assertEquals(3, r.exit(), r.stdout());
+        assertTrue(r.failureMessage().contains("IllegalVariableEvaluationException"), r.stdout());
+    }
+
+    @Test
+    void a_malformed_variables_section_is_refused() throws Exception {
+        assertThrows(EgretPluginHost.Refused.class, () -> EgretPluginHost.variables(Map.of("variables", "x")));
+        assertEquals(Map.of(), EgretPluginHost.variables(Map.of()));
     }
 
     @Test

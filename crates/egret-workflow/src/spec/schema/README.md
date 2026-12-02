@@ -388,7 +388,7 @@ still appears once `type` has a value. The measurement drove `monaco-yaml`
 5.5.1's own worker (`yaml.worker.js`) in Node against the served document;
 the W7a Task 4 report has the script and both runs.
 
-The plugin-host `RunContext` surface (for example `namespaceKv()`, #18a) is not tracked by `property-treatment.json`, which counts flow, task and trigger properties, so #18a moves no census cell.
+The plugin-host `RunContext` surface (for example `namespaceKv()`, #18a) is not tracked by `property-treatment.json`, which counts flow, task and trigger properties, so #18a moves no census cell. Likewise the plugin-host render surface (`ShimRunContext.render*`, #18b) is not tracked there either (`RunContext|ShimRunContext|plugin.host` has no hit in `property-treatment.json`), so #18b moves no census cell.
 
 Everything else in the served document already works with that language
 service: draft 2020-12, `$defs`, and `allOf` wrappers (it has no `$ref` with

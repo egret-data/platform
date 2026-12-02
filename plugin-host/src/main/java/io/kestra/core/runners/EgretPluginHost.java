@@ -202,6 +202,7 @@ public final class EgretPluginHost {
             : Path.of(base);
         Path scratch = scratchUnder(workingDirBase);
         ShimRunContext runContext = new ShimRunContext(scratch, workingDirBase, task, loaded.storage());
+        runContext.withVariables(loaded.variables());
 
         try {
             runContext.validate(task);
@@ -305,7 +306,7 @@ public final class EgretPluginHost {
     }
 
     /** A task and what {@code task.json} says about its storage. */
-    record Loaded(Task task, ShimRunContext.StorageSpec storage) {
+    record Loaded(Task task, ShimRunContext.StorageSpec storage, Map<String, Object> variables) {
     }
 
     static Task load(Path taskJson) throws Refused {
@@ -369,7 +370,7 @@ public final class EgretPluginHost {
         if (!(task instanceof RunnableTask<?>)) {
             throw new Refused("type " + type + " is not a runnable task");
         }
-        return new Loaded(task, storageSpec(doc));
+        return new Loaded(task, storageSpec(doc), variables(doc));
     }
 
     /** {@code task.json}'s storage keys (W9a spec §5); each one absent means "none". */
@@ -406,6 +407,19 @@ public final class EgretPluginHost {
         }
         return new ShimRunContext.StorageSpec(staged, baseUri, maxTaskBytes, context, namespaceFiles(doc),
             stagedKv(doc));
+    }
+
+    /** {@code task.json}'s optional {@code variables}: the snapshot Kestra's renderer evaluates over. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> variables(Map<String, Object> doc) throws Refused {
+        Object v = doc.get("variables");
+        if (v == null) {
+            return Map.of();
+        }
+        if (!(v instanceof Map<?, ?>)) {
+            throw new Refused("task.json \"variables\" is not an object");
+        }
+        return (Map<String, Object>) v;
     }
 
     /** {@code task.json}'s {@code kv} (#18a): entries egret staged for the flow's namespace and children. */

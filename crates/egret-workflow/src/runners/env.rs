@@ -420,6 +420,24 @@ impl RenderContext {
         &self.redactions
     }
 
+    /// The render context as a JSON object, masked with [`Self::redactions`] at every
+    /// string leaf and map key so no SECRET value survives (KI-112). What the plugin
+    /// host renders over (#18b). A binding whose minijinja value cannot serialise is
+    /// dropped (file-function objects are not in `bindings()`, only in
+    /// `to_minijinja()`, so nothing lossy reaches here). Only string leaves (and
+    /// keys) are masked: SECRET inputs are strings, a numeric leaf is not masked.
+    pub fn variables_snapshot(&self) -> JsonValue {
+        let mut object = serde_json::Map::new();
+        for (name, value) in &self.bindings {
+            if let Ok(json) = serde_json::to_value(value) {
+                object.insert(name.clone(), json);
+            }
+        }
+        let mut snapshot = JsonValue::Object(object);
+        mask_json(&mut snapshot, &self.redactions);
+        snapshot
+    }
+
     /// A render against this context has ended: the file scope releases what
     /// it held for it ([`super::files::RenderFiles::end_render`]).
     pub(crate) fn end_render(&self) {
@@ -697,6 +715,31 @@ impl Object for OrderedMap {
 
     fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
         Some(self.entries.len())
+    }
+}
+
+/// Masks every string leaf AND every object key of `value` with `redactions`,
+/// in place (the secret-free guarantee, applied to the structure not its text).
+fn mask_json(value: &mut JsonValue, redactions: &[String]) {
+    match value {
+        JsonValue::String(s) => {
+            *s = crate::logs::mask(s, redactions).into_owned();
+        }
+        JsonValue::Array(items) => items.iter_mut().for_each(|v| mask_json(v, redactions)),
+        JsonValue::Object(map) => {
+            // mask keys too: a SECRET value used as a map key must not survive.
+            // If two keys mask to the same value `collect()` keeps one: acceptable
+            // for secret-free output.
+            let remapped: serde_json::Map<String, JsonValue> = std::mem::take(map)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    mask_json(&mut v, redactions);
+                    (crate::logs::mask(&k, redactions).into_owned(), v)
+                })
+                .collect();
+            *map = remapped;
+        }
+        _ => {}
     }
 }
 
@@ -3080,6 +3123,43 @@ pub(super) fn strip_raw_markers(rendered: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn variables_snapshot_is_json_and_masks_redactions() {
+        let mut cx = RenderContext::new();
+        cx.insert("inputs", json!({"user": "alice", "pw": "s3cr3t-value"}));
+        cx.insert("vars", json!({"n": 3}));
+        cx.redact(&["s3cr3t-value".to_string()]); // KI-112: a SECRET input's clear value
+
+        let snap = cx.variables_snapshot();
+        assert_eq!(snap["inputs"]["user"], json!("alice"));
+        assert_eq!(snap["vars"]["n"], json!(3));
+        // the secret never survives into the snapshot
+        let text = serde_json::to_string(&snap).unwrap();
+        assert!(
+            !text.contains("s3cr3t-value"),
+            "snapshot leaked a SECRET input value"
+        );
+        assert!(text.contains("******"), "the secret value should be masked");
+    }
+
+    #[test]
+    fn variables_snapshot_masks_secrets_with_json_special_chars() {
+        // Masking the serialised text would miss a secret with a quote or a backslash
+        // (JSON-escaped in the text). variables_snapshot masks the leaves instead.
+        let mut cx = RenderContext::new();
+        let secret = r#"a"b\c"#;
+        cx.insert("inputs", json!({"token": secret}));
+        cx.redact(&[secret.to_string()]);
+
+        let snap = cx.variables_snapshot();
+        let text = serde_json::to_string(&snap).unwrap();
+        assert!(
+            !text.contains("a\\\"b"),
+            "escaped secret leaked through text masking"
+        );
+        assert_eq!(snap["inputs"]["token"], json!("******"));
+    }
 
     fn cx(value: JsonValue) -> RenderContext {
         RenderContext::from_json_object(&value).expect("test context must be a JSON object")

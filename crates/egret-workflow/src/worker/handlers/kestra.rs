@@ -37,7 +37,8 @@
 //!    `task.json` (`{"type": FQCN, "properties": {…rendered…}, "mask":
 //!    [values], "storage": {uri: path}, "baseUri", "maxTaskBytes",
 //!    "context", "namespaceFiles": [{uri, namespace, path, revision, size,
-//!    staged}], "kv": [{namespace, key, value, description, expiration}]}`), the staged files, `host_protocol: true`;
+//!    staged}], "kv": [{namespace, key, value, description, expiration}],
+//!    "variables": {masked render context}}`), the staged files, `host_protocol: true`;
 //! 6. **mask**, twice (fix round 1, I1): the host masks every line of its
 //!    own stdout and stderr (but the outputs marker) with `task.json`'s
 //!    `mask` before it leaves the JVM -- which is what `kubectl logs`, a
@@ -110,6 +111,7 @@ use serde_json::{Map, Value};
 
 use super::super::commands::{
     CollectTo, CommandsResult, Naming, StoredInput, TaskCommands, TaskRunner, DEFAULT_INTERPRETER,
+    MAX_VARS_BYTES,
 };
 use super::super::{Handlers, Outcome, TaskHandler, TaskInput};
 use super::container::mapped;
@@ -178,6 +180,9 @@ pub struct Bridge {
     /// `task.json`'s `kv` (#18a): the live KV entries of the flow's own
     /// namespace and its children, which a plugin's `namespaceKv()` reads.
     pub kv: Vec<StagedKv>,
+    /// `task.json`'s `variables` (#18b): the execution render context, masked with
+    /// `task.render.redactions()`, that the host's VariableRenderer renders over.
+    pub variables: serde_json::Value,
 }
 
 /// One entry of `task.json`'s `kv` (#18a).
@@ -287,6 +292,7 @@ impl KestraRuntime {
             "storage": bridge.storage,
             "namespaceFiles": bridge.namespace_files,
             "kv": bridge.kv,
+            "variables": bridge.variables,
         });
         if let Some(to) = &bridge.collect_to {
             task_json["baseUri"] = Value::String(to.task_prefix.clone());
@@ -484,7 +490,17 @@ impl Kestra {
         for (key, value) in rendered {
             whole_uri_leaves(key.clone(), value, &mut leaves);
         }
-        let mut bridge = Bridge::default();
+        let mut bridge = Bridge {
+            // #18b: the masked render context the host renders over.
+            variables: task.render.variables_snapshot(),
+            ..Bridge::default()
+        };
+        let variables_bytes = bridge.variables.to_string().len();
+        if variables_bytes > MAX_VARS_BYTES {
+            return Ok(Err(format!(
+                "plugin_variables_too_large: the render context is {variables_bytes} bytes, over the {MAX_VARS_BYTES}-byte cap"
+            )));
+        }
         // The namespace files' one connection: taken at the first such value,
         // dropped at the end of this function, before any runner.
         let mut conn = None;
@@ -1433,7 +1449,8 @@ mod tests {
                 "namespaceFiles",
                 "properties",
                 "storage",
-                "type"
+                "type",
+                "variables"
             ]
         );
         assert_eq!(doc["kv"], serde_json::json!([]));
@@ -1882,6 +1899,42 @@ mod tests {
         );
     }
 
+    /// **`task.json` carries the masked render context (#18b):** a SECRET
+    /// redaction never survives into `variables`.
+    #[tokio::test]
+    async fn task_json_carries_the_masked_variables() {
+        let spy = Spy::ok(ok(serde_json::json!({})));
+        let mut t = task();
+        t.render
+            .insert("vars", serde_json::json!({"k": "v", "pw": "hunter2-clear"}));
+        t.render.redact(&["hunter2-clear".to_string()]);
+        let out = handler(spy.clone()).run(&t).await.expect("no worker error");
+        assert_eq!(out.state, RunState::Success, "{:?}", out.message);
+        let doc = task_json(&spy.only());
+        assert_eq!(doc["variables"]["inputs"]["n"], serde_json::json!(1));
+        assert_eq!(doc["variables"]["vars"]["k"], serde_json::json!("v"));
+        assert_eq!(doc["variables"]["vars"]["pw"], serde_json::json!("******"));
+    }
+
+    /// **An over-cap `variables` fails before any dispatch (#18b).**
+    #[tokio::test]
+    async fn an_oversize_variables_snapshot_fails_before_dispatch() {
+        let spy = Spy::ok(ok(serde_json::json!({})));
+        let mut t = task();
+        t.render.insert(
+            "vars",
+            serde_json::json!({"big": "x".repeat(MAX_VARS_BYTES + 1)}),
+        );
+        let out = handler(spy.clone()).run(&t).await.expect("task failure");
+        assert_eq!(out.state, RunState::Failed);
+        assert!(
+            message(&out).contains("plugin_variables_too_large"),
+            "{:?}",
+            out.message
+        );
+        assert!(spy.seen.lock().unwrap().is_empty(), "nothing dispatched");
+    }
+
     /// **No KV is staged without a pool (#18a):** `task.json`'s `kv` is an
     /// empty list in the runtime without internal storage.
     #[tokio::test]
@@ -1894,7 +1947,7 @@ mod tests {
         let doc = task_json(&spy.only());
         let keys: Vec<String> = doc.as_object().expect("a map").keys().cloned().collect();
         assert_eq!(doc["kv"], serde_json::json!([]), "{doc}");
-        assert_eq!(keys.len(), 6, "{keys:?}");
+        assert_eq!(keys.len(), 7, "{keys:?}");
     }
 
     /// **With internal storage but no pool, `kv` is still an empty list
@@ -1934,7 +1987,8 @@ mod tests {
                 "namespaceFiles",
                 "properties",
                 "storage",
-                "type"
+                "type",
+                "variables"
             ]
         );
         assert_eq!(doc["kv"], serde_json::json!([]), "{doc}");
@@ -1978,7 +2032,8 @@ mod tests {
                 "namespaceFiles",
                 "properties",
                 "storage",
-                "type"
+                "type",
+                "variables"
             ]
         );
         assert_eq!(doc["baseUri"], prefix());
