@@ -5,6 +5,8 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +17,7 @@ import org.hibernate.validator.messageinterpolation.ParameterMessageInterpolator
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.Plugin;
 import io.kestra.core.models.executions.AbstractMetricEntry;
 import io.kestra.core.models.property.PropertyValueExtractor;
@@ -40,7 +43,8 @@ import jakarta.validation.Validator;
  * Kestra's own package because that constructor and {@code setTask} are package-private (trap 3).
  *
  * <ul>
- *   <li>Every {@code render*} returns its input: egret rendered the properties before dispatch.</li>
+ *   <li>Every {@code render*} is Kestra's own {@link VariableRenderer} over the variable snapshot
+ *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables.</li>
  *   <li>{@link #logger()} writes {@code LEVEL message} lines to stdout (logback.xml).</li>
  *   <li>{@link #metric} logs one DEBUG line.</li>
  *   <li>{@link #workingDir()} is Kestra's own {@link LocalWorkingDir} under the JVM's temp directory
@@ -124,6 +128,7 @@ public class ShimRunContext extends DefaultRunContext {
     private final StorageSpec storageSpec;
     private final List<AbstractMetricEntry<?>> metrics = new ArrayList<>();
     private final List<EgretKVStore.Mutation> kvMutations = new ArrayList<>();
+    private final VariableRenderer renderer;
     private Storage storage;
 
     public ShimRunContext(Path workingDirBase) {
@@ -141,6 +146,11 @@ public class ShimRunContext extends DefaultRunContext {
      *     collects {@code .egret/out/}
      */
     ShimRunContext(Path scratchBase, Path workingDirBase, StorageSpec storageSpec) {
+        this(scratchBase, workingDirBase, storageSpec, EgretVariableRenderer.shared());
+    }
+
+    ShimRunContext(Path scratchBase, Path workingDirBase, StorageSpec storageSpec, VariableRenderer renderer) {
+        this.renderer = renderer;
         this.workingDirBase = workingDirBase;
         this.workingDir = new LocalWorkingDir(scratchBase);
         this.storageSpec = storageSpec;
@@ -158,61 +168,111 @@ public class ShimRunContext extends DefaultRunContext {
         setTask(task);
     }
 
-    // --- rendering: identity ------------------------------------------------------------
+    // --- rendering: Kestra's own VariableRenderer over the variable snapshot ------------
 
     @Override
-    public String render(String inline) {
-        return inline;
+    public String render(String inline) throws IllegalVariableEvaluationException {
+        return renderer.render(inline, getVariables());
     }
 
     @Override
-    public Object renderTyped(String inline) {
-        return inline;
+    public Object renderTyped(String inline) throws IllegalVariableEvaluationException {
+        return renderer.renderTyped(inline, getVariables());
     }
 
     @Override
-    public String render(String inline, Map<String, Object> variables) {
-        return inline;
+    public String render(String inline, Map<String, Object> variables) throws IllegalVariableEvaluationException {
+        return renderer.render(inline, merged(variables));
     }
 
     @Override
-    public List<String> render(List<String> inline) {
-        return inline;
+    public List<String> render(List<String> inline) throws IllegalVariableEvaluationException {
+        return render(inline, Map.of());
     }
 
     @Override
-    public List<String> render(List<String> inline, Map<String, Object> variables) {
-        return inline;
+    public List<String> render(List<String> inline, Map<String, Object> variables)
+        throws IllegalVariableEvaluationException {
+        if (inline == null) {
+            return null;
+        }
+        Map<String, Object> vars = merged(variables);
+        List<String> out = new ArrayList<>(inline.size());
+        for (String s : inline) {
+            out.add(renderer.render(s, vars));
+        }
+        return out;
     }
 
     @Override
-    public Set<String> render(Set<String> inline) {
-        return inline;
+    public Set<String> render(Set<String> inline) throws IllegalVariableEvaluationException {
+        return render(inline, Map.of());
     }
 
     @Override
-    public Set<String> render(Set<String> inline, Map<String, Object> variables) {
-        return inline;
+    public Set<String> render(Set<String> inline, Map<String, Object> variables)
+        throws IllegalVariableEvaluationException {
+        if (inline == null) {
+            return null;
+        }
+        Map<String, Object> vars = merged(variables);
+        Set<String> out = new LinkedHashSet<>();
+        for (String s : inline) {
+            out.add(renderer.render(s, vars));
+        }
+        return out;
     }
 
     @Override
-    public Map<String, Object> render(Map<String, Object> inline) {
-        return inline;
+    public Map<String, Object> render(Map<String, Object> inline) throws IllegalVariableEvaluationException {
+        return renderer.render(inline, getVariables());
     }
 
     @Override
-    public Map<String, Object> render(Map<String, Object> inline, Map<String, Object> variables) {
-        return inline;
+    public Map<String, Object> render(Map<String, Object> inline, Map<String, Object> variables)
+        throws IllegalVariableEvaluationException {
+        return renderer.render(inline, merged(variables));
     }
 
     @Override
-    public Map<String, String> renderMap(Map<String, String> inline) {
-        return inline;
+    public Map<String, String> renderMap(Map<String, String> inline) throws IllegalVariableEvaluationException {
+        return renderMap(inline, Map.of());
     }
 
     @Override
-    public Map<String, String> renderMap(Map<String, String> inline, Map<String, Object> variables) {
-        return inline;
+    public Map<String, String> renderMap(Map<String, String> inline, Map<String, Object> variables)
+        throws IllegalVariableEvaluationException {
+        if (inline == null) {
+            return null;
+        }
+        Map<String, Object> vars = merged(variables);
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : inline.entrySet()) {
+            out.put(renderer.render(e.getKey(), vars), renderer.render(e.getValue(), vars));
+        }
+        return out;
+    }
+
+    /** The snapshot plus per-call extra variables; the extras win on a collision. */
+    private Map<String, Object> merged(Map<String, Object> extra) {
+        Map<String, Object> m = new HashMap<>(getVariables());
+        if (extra != null) {
+            m.putAll(extra);
+        }
+        return m;
+    }
+
+    /** A context over {@code variables} and {@code renderer}, with no storage; for tests. */
+    static ShimRunContext forTest(Map<String, Object> variables, VariableRenderer renderer) {
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
+        ShimRunContext ctx = new ShimRunContext(tmp, tmp, StorageSpec.NONE, renderer);
+        ctx.setVariables(variables);
+        return ctx;
+    }
+
+    /** Sets the variable snapshot {@code task.json} shipped. */
+    void withVariables(Map<String, Object> variables) {
+        setVariables(variables);
     }
 
     // --- what the shim provides ---------------------------------------------------------
