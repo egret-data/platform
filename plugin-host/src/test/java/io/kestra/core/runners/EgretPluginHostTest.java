@@ -2,6 +2,7 @@ package io.kestra.core.runners;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -495,10 +496,31 @@ class EgretPluginHostTest {
             ),
             List.copyOf(classes.keySet())
         );
+        assertEquals(
+            Map.of(
+                "io.kestra.plugin.jdbc.mysql.Trigger", "trigger",
+                "io.kestra.plugin.jdbc.postgresql.Trigger", "trigger",
+                "io.kestra.plugin.jdbc.trino.Trigger", "trigger"
+            ),
+            catalog.get("excluded")
+        );
         var query = classes.get("io.kestra.plugin.jdbc.postgresql.Query");
         var props = (Map<String, Map<String, Object>>) query.get("properties");
         assertEquals(true, props.get("sql").get("required"));
         assertEquals(false, props.get("fetchType").get("required"));
         assertEquals(List.of("row", "rows", "size", "uri"), query.get("outputs"));
+    }
+
+    @Test
+    void exclusion_category_tokens_each_kind() throws Exception {
+        // FlowableTask implementations and the ExecutableTask (Subflow) are "flowable-or-dynamic".
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.If.class));
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Switch.class));
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Dag.class));
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Pause.class));
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.AllowFailure.class));
+        assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Subflow.class));
+        assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.postgresql.Trigger")));
+        assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mysql.Query")));
     }
 }

@@ -31,6 +31,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 
 import io.kestra.core.docs.JsonSchemaGenerator;
+import io.kestra.core.models.tasks.ExecutableTask;
+import io.kestra.core.models.tasks.FlowableTask;
 import io.kestra.core.models.tasks.Output;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.Task;
@@ -573,6 +575,7 @@ public final class EgretPluginHost {
 
         Map<String, Object> classes = new TreeMap<>();
         Map<String, String> excluded = new TreeMap<>();
+        Map<String, String> reasons = new TreeMap<>();
         for (String line : new String(lock, StandardCharsets.UTF_8).split("\n")) {
             line = line.strip();
             if (line.isEmpty() || line.startsWith("#")) {
@@ -594,19 +597,44 @@ public final class EgretPluginHost {
 
                 String reason = exclusion(cls);
                 if (reason != null) {
-                    excluded.put(fqcn, reason);
+                    excluded.put(fqcn, exclusionCategory(cls));
+                    reasons.put(fqcn, reason);
                     continue;
                 }
                 classes.put(fqcn, describeClass(generator, cls));
             }
         }
-        excluded.forEach((fqcn, why) -> System.err.println("describe: excluded " + fqcn + ": " + why));
+        reasons.forEach((fqcn, why) -> System.err.println("describe: excluded " + fqcn + ": " + why));
 
         Map<String, Object> catalog = new LinkedHashMap<>();
         catalog.put("lockSha256", sha256Hex(lock));
         catalog.put("kestra", KESTRA_VERSION);
         catalog.put("classes", classes);
+        catalog.put("excluded", excluded);
         return catalog;
+    }
+
+    /**
+     * Stable token for why {@code cls} is not admitted (null when it is). Order is load-bearing:
+     * {@code AbstractBranch} is abstract AND flowable, so flowable must win over abstract.
+     */
+    static String exclusionCategory(Class<?> cls) {
+        if (AbstractTrigger.class.isAssignableFrom(cls)) {
+            return "trigger";
+        }
+        if (FlowableTask.class.isAssignableFrom(cls) || ExecutableTask.class.isAssignableFrom(cls)) {
+            return "flowable-or-dynamic";
+        }
+        if (!Task.class.isAssignableFrom(cls) || !RunnableTask.class.isAssignableFrom(cls)) {
+            return "not-runnable";
+        }
+        if (java.lang.reflect.Modifier.isAbstract(cls.getModifiers())) {
+            return "abstract";
+        }
+        if (NATIVE_TYPES.contains(cls.getName())) {
+            return "native";
+        }
+        return NEEDS_STORAGE.containsKey(cls.getName()) ? "needs-storage" : null;
     }
 
     private static String exclusion(Class<?> cls) {

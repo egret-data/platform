@@ -3507,6 +3507,11 @@
       }
     }
   },
+  "excluded" : {
+    "io.kestra.plugin.jdbc.mysql.Trigger" : "trigger",
+    "io.kestra.plugin.jdbc.postgresql.Trigger" : "trigger",
+    "io.kestra.plugin.jdbc.trino.Trigger" : "trigger"
+  },
   "kestra" : "2.0.0-rc13",
   "lockSha256" : "e318ddd36414e194b758e7e62b541ef5bf9b7685884a5a870646ef0db3fa690a"
 }

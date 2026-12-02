@@ -362,6 +362,8 @@ Hand-written, for what the export cannot describe:
 
 ## 4. Plugin classes
 
+Note: the catalog's `excluded` map records interface admissibility (not a flow or task property), so it is not a `property-treatment.json` cell, and #18c moves no census cell.
+
 The nine `plugins/catalog.json` classes are served as `kestra.<FQCN>`. The
 catalog decides which properties exist and which are required; Kestra's
 definition gives their titles and descriptions; for any property whose `type`

@@ -90,7 +90,7 @@ Each package goes through the usual flow: spec (or a spec section) → plan → 
 | 15 | **Metrics** | A metric store, `metric.Publish`, `Assert` metrics, the metrics API, and the plugin host's `metric()` writing real metrics | 0 | L |
 | 16 | **`sla: MAX_DURATION` and `checks:`** | Both, with the harness time model they need | 5 | M–L |
 | 17 | **Runners and script languages** | `WorkingDirectory` on Kubernetes. Python `dependencies:`/uv/`packageManager`/`pythonVersion` (#17d: `dependencies` honoured with pip, 2026-12-01; the uv/`packageManager`/`pythonVersion`/cache properties are kept refused, §3.1/§3.2). node, R, Julia, Ruby, Go and the other Kestra script plugins. Docker options: done in #17a (resource knobs honoured, the rest kept by design, §3.1/§3.2). `targetOS` (refused today) | 0 | M + S–M each |
-| 18 | **Plugin host in full** (plugin triggers reopened) | Polling and realtime plugin triggers. Flowable and dynamic-result plugin tasks. The `RunContext` gaps (exit code 4). Deferred and per-row rendering (in part by #18b, see §7; the rest in 18e). More plugin jars | 0 | L |
+| 18 | **Plugin host in full** (plugin triggers reopened) | Polling and realtime plugin triggers (18d still owes these; the 3 admitted JDBC triggers are refused naming #18d). Flowable and dynamic-result plugin tasks (18c done: they are refused by name at save through the catalog `excluded` map; 18e still owes the jars that make flowable live). The `RunContext` gaps (exit code 4). Deferred and per-row rendering (in part by #18b, see §7; the rest in 18e). More plugin jars | 0 | L |
 | 19 | **Flow API** | Import/export, bulk enable/disable/delete, search-in-source/replace, validate task/trigger, delete revisions | 0 | M |
 | 20 | **Remaining non-security divergences** | Appendix B §8 items 8 (soft-deleted namespace-file history), 9 (Flow-trigger windows cascade, expired window replaced) and 12 (kill on a terminal execution answers 409): align with Kestra unless the spec shows Kestra's behaviour is a bug. Every other §8 item is placed: 1, 2 and 4–7 in §3.1; 10, 11, 14 and 16 in §3.2; 3 in #10 (its KV half in §3.1); 13 in #14 and #15; 15 in #1 | 0 | S each |
 
@@ -618,7 +618,7 @@ The engine side was measured in `oracle/name-surface.txt`: 63 filters, 37 functi
 
 | Kestra item | egret status | evidence |
 |---|---|---|
-| Interfaces run | `RunnableTask` only. Triggers (`AbstractTrigger`), flowables and dynamic-result tasks are refused | plugin-host/src/main/java/io/kestra/core/runners/EgretPluginHost.java:536-541 |
+| Interfaces run | `RunnableTask` only. Triggers (`AbstractTrigger`), flowables and dynamic-result tasks are refused by name at save since #18c: flowable and dynamic types via the catalog `excluded` map (synthetic and capability-ahead until 18e admits a jar that carries one; egret runs flowables natively, and a possible 18f would run them in the host), and the 3 admitted JDBC triggers, which are refused naming #18d | plugin-host/src/main/java/io/kestra/core/runners/EgretPluginHost.java:536-541 |
 | Spelling | `type: kestra.<FQCN>`; the catalog is baked from `plugins.lock` | plugins/catalog.json |
 | Jars | **3 jars, 9 classes**: jdbc-postgres (Query, Queries, Batch, CopyIn, CopyOut), jdbc-mysql (Query, Queries, Batch), jdbc-trino (Query), all 2.0.0 | plugin-host/plugins.lock |
 | Governance | per-workspace feature `workflow_kestra_plugins` (off by default) plus `allowed-types` globs and the `workflow:use_secrets` permission; adding a jar is a reviewed PR | programme spec §11 Q3 |
