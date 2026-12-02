@@ -44,8 +44,10 @@ import jakarta.validation.Validator;
  *
  * <ul>
  *   <li>Every {@code render*} is Kestra's own {@link VariableRenderer} over the variable snapshot
- *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables (#18b). The snapshot is masked, so {@code secret()} is unsupported inside
- *       a host render (the host has no secret source) and throws {@link EgretUnsupported}.</li>
+ *       {@code task.json} ships ({@link #getVariables()}), plus per-call extra variables (#18b). The
+ *       snapshot is masked and the host has no secret source, so the {@code secret()} Pebble function is
+ *       unsupported in a host render: it fails as a render error
+ *       ({@code IllegalVariableEvaluationException}, exit 3), never leaking a value.</li>
  *   <li>{@link #logger()} writes {@code LEVEL message} lines to stdout (logback.xml).</li>
  *   <li>{@link #metric} logs one DEBUG line.</li>
  *   <li>{@link #workingDir()} is Kestra's own {@link LocalWorkingDir} under the JVM's temp directory
@@ -54,7 +56,8 @@ import jakarta.validation.Validator;
  *       egret staged and the ones this task writes (W9a spec §9.1); its {@code namespace(ns)} is an
  *       {@link EgretNamespace}, read-only, over the namespace files egret staged (W9b spec §10,
  *       2026-10-06).</li>
- *   <li>KV, secrets, encryption, ACLs and the application context throw {@link EgretUnsupported}.</li>
+ *   <li>KV, encryption, ACLs and the application context throw {@link EgretUnsupported} (the refused
+ *       {@code RunContext} methods, exit 4; not to be confused with {@code secret()} inside a render, above).</li>
  * </ul>
  */
 public class ShimRunContext extends DefaultRunContext {
