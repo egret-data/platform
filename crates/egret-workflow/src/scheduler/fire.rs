@@ -117,7 +117,8 @@ enum Fate {
 /// load-bearing flag): the claim advances `next_evaluation_date += interval`
 /// and COMMITS, then [`Step::Poll`] carries everything the poll needs so
 /// [`fire_due`] can run it **outside** any transaction and start the execution
-/// it fires in a fresh one. A poll error never rolls the interval advance back:
+/// it fires in a fresh one. Plugin polling triggers (#18d-2b) share this shape
+/// ([`PollJob::Plugin`]). A poll error never rolls the interval advance back:
 /// the tick is consumed either way, as Kestra's next-interval scheduling does.
 enum Step {
     Settled(Fate),
@@ -998,8 +999,9 @@ pub mod plugin_runtime {
 ///   error, routed through `failOnTriggerError` ([`on_trigger_error`]): a
 ///   born-failed execution, or `last_error` on the row.
 /// * `fired: false`: nothing starts.
-/// * `fired: true`: Task 4 starts the execution; until then it is logged and
-///   nothing starts.
+/// * `fired: true`: `when:` gates it, then one execution starts
+///   ([`fire_http_execution`], the http.Trigger shape): `trigger.*` = the
+///   outputs, the plugin's labels minus every `system.*` key.
 async fn run_plugin_poll(
     pool: &PgPool,
     job: PluginPollJob,
@@ -1051,15 +1053,51 @@ async fn run_plugin_poll(
     match fired {
         Err(e) => on_trigger_error(pool, &job.site, &e.to_string()).await,
         Ok(f) if !f.fired => Ok(Fate::Skipped),
-        Ok(_) => {
-            // TODO(#18d-2b Task 4): start the execution (`trigger.*`, labels).
-            tracing::info!(
-                flow_id = %job.site.flow_id,
-                trigger_id = %job.site.trigger_id,
-                "plugin trigger fired; the execution start lands in Task 4"
-            );
-            Ok(Fate::Skipped)
+        Ok(f) => {
+            // `when:` (the trigger's base condition), the way Schedule and
+            // http.Trigger honour it: rendered against the poll context plus
+            // the `trigger.*` the execution would see, then `is_truthy`. Falsy
+            // or unrenderable fires nothing; the interval already advanced.
+            if !plugin_when_holds(&job.site, &f.outputs, rt.secrets.as_ref()).await {
+                return Ok(Fate::Skipped);
+            }
+            fire_http_execution(pool, &job.site, f.outputs, &f.labels, false).await
         }
+    }
+}
+
+/// The trigger's `when:` against `trigger.*` = the plugin's outputs. `true`
+/// (the default) short-circuits.
+async fn plugin_when_holds(
+    site: &PollSite,
+    outputs: &serde_json::Value,
+    secrets: &dyn SecretSource,
+) -> bool {
+    let Some(when) = site
+        .trigger
+        .when
+        .as_ref()
+        .map(|w| w.source().to_string())
+        .filter(|s| s != "true")
+    else {
+        return true;
+    };
+    let mut props = serde_json::Map::new();
+    props.insert(WHEN_KEY.into(), when.into());
+    let mut cx = poll_context(site);
+    let mut trigger = serde_json::json!({"id": site.trigger.id, "type": site.trigger.r#type});
+    if let (Some(dst), Some(src)) = (trigger.as_object_mut(), outputs.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    cx.insert("trigger", trigger);
+    match render_with_secrets(&props, &cx, site.workspace_id, secrets).await {
+        Ok((rendered, _)) => rendered
+            .get(WHEN_KEY)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::executor::is_truthy),
+        Err(_) => false,
     }
 }
 
@@ -1252,7 +1290,7 @@ async fn run_http_poll(pool: &PgPool, job: HttpPollJob) -> Result<Fate> {
     //    `trigger.code`, `trigger.headers`, `trigger.body`. No `scheduled_date`
     //    (not a date tick): the `workflow_executions_scheduled_date_iff_schedule`
     //    CHECK is satisfied by NULL for a non-Schedule type.
-    fire_http_execution(pool, &job.site, variables, false).await
+    fire_http_execution(pool, &job.site, variables, &[], false).await
 }
 
 /// Kestra's default `responseCondition`.
@@ -1262,7 +1300,8 @@ const RESPONSE_CONDITION_KEY: &str = "responseCondition";
 /// The one-key map the trigger's base `when` is rendered through (package 11e).
 const WHEN_KEY: &str = "when";
 
-/// Package 11e: a transport/render/eval failure is a "trigger error". With
+/// Package 11e (shared by plugin pollers, #18d-2b): a transport/render/eval
+/// failure is a "trigger error". With
 /// `failOnTriggerError: true` it starts a born-failed execution (11d's
 /// `NewExecution.born_failed`); otherwise it is logged to the trigger row's
 /// `last_error`. Either way the interval has already advanced.
@@ -1270,13 +1309,13 @@ async fn on_trigger_error(pool: &PgPool, job: &PollSite, why: &str) -> Result<Fa
     if job.trigger.fail_on_trigger_error {
         // The record identifies the trigger (its `id` keeps the allowConcurrent
         // test correct); a born-failed execution carries no response.
-        fire_http_execution(pool, job, serde_json::json!({}), true).await
+        fire_http_execution(pool, job, serde_json::json!({}), &[], true).await
     } else {
         set_last_error(pool, job, why).await?;
         tracing::debug!(
             flow_id = %job.flow_id,
             trigger_id = %job.trigger_id,
-            "http.Trigger poll error recorded to last_error"
+            "trigger poll error recorded to last_error"
         );
         Ok(Fate::Errored)
     }
@@ -1286,10 +1325,16 @@ async fn on_trigger_error(pool: &PgPool, job: &PollSite, why: &str) -> Result<Fa
 /// interval advance is already committed). `born_failed` marks a trigger-error
 /// execution. The trigger record is `{id, type, variables}` -- `variables` is
 /// the `Request.Output` on a real fire, empty on a born-failed one.
+///
+/// Plugin pollers (#18d-2b) share this shape: `variables` is the plugin's
+/// outputs and `plugin_labels` its emitted `key=value` labels, appended after
+/// the trigger's declared ones. Any `system.*` key is dropped (egret sets no
+/// `system.*` label on a trigger-started execution).
 async fn fire_http_execution(
     pool: &PgPool,
     job: &PollSite,
     variables: serde_json::Value,
+    plugin_labels: &[String],
     born_failed: bool,
 ) -> Result<Fate> {
     let record = serde_json::json!({
@@ -1328,6 +1373,11 @@ async fn fire_http_execution(
                 let value = crate::render_str(&l.value, &label_cx).ok()?;
                 Some(serde_json::json!({"key": l.key, "value": value}))
             })
+            .chain(plugin_labels.iter().filter_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                Some(serde_json::json!({"key": k, "value": v}))
+            }))
+            .filter(|l| !l["key"].as_str().is_some_and(|k| k.starts_with("system.")))
             .collect();
         (!rendered.is_empty()).then_some(serde_json::Value::Array(rendered))
     };

@@ -19,6 +19,7 @@ mod common;
 
 const SCHEDULE: &str = "io.kestra.plugin.core.trigger.Schedule";
 const HTTP_TRIGGER: &str = "io.kestra.plugin.core.http.Trigger";
+const PLUGIN_TRIGGER: &str = "kestra.io.kestra.plugin.jdbc.postgresql.Trigger";
 
 fn flow_src(stop_after: &str) -> String {
     format!(
@@ -84,10 +85,21 @@ async fn start(pool: &sqlx::PgPool, ws: Uuid, flow: Uuid, src: &str, trigger: bo
     id
 }
 
+/// #18d-2b: a flow with one plugin polling trigger `s`.
+fn plugin_flow_src(stop_after: &str) -> String {
+    format!(
+        "id: sa\nnamespace: t\ntriggers:\n  - id: s\n    type: {PLUGIN_TRIGGER}\n    interval: PT30S\n    sql: select 1\n    allowConcurrent: true\n{stop_after}tasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
+    )
+}
+
 /// Start the execution an `http.Trigger` poll fires: its `execution_trigger`
 /// carries the http.Trigger type and NO `scheduled_date` (a poll is not a date
 /// tick), as [`fire_http_execution`](egret_workflow) builds it.
 async fn start_http(pool: &sqlx::PgPool, ws: Uuid, flow: Uuid, src: &str) -> Uuid {
+    start_poll(pool, ws, flow, src, HTTP_TRIGGER).await
+}
+
+async fn start_poll(pool: &sqlx::PgPool, ws: Uuid, flow: Uuid, src: &str, ty: &str) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
     let id = egret_workflow::worker::start_execution_in(
         &mut tx,
@@ -96,7 +108,7 @@ async fn start_http(pool: &sqlx::PgPool, ws: Uuid, flow: Uuid, src: &str) -> Uui
             flow_id: Some(flow),
             source: src,
             inputs: json!({}),
-            trigger: Some(json!({"id": "s", "type": HTTP_TRIGGER, "variables": {}})),
+            trigger: Some(json!({"id": "s", "type": ty, "variables": {}})),
             // A poll is not a date tick: NULL satisfies the Schedule-only CHECK.
             scheduled_date: None,
             trigger_execution_id: None,
@@ -290,6 +302,31 @@ async fn an_http_trigger_terminal_outside_stop_after_leaves_it_enabled(pool: sql
     let src = http_flow_src("    stopAfter: [FAILED]\n");
     let (_db, ws, flow) = setup(&pool, &src).await;
     let id = start_http(&pool, ws, flow, &src).await;
+
+    tick(&pool, true).await;
+
+    assert_eq!(state(&pool, id).await, "SUCCESS");
+    assert_eq!(trigger(&pool, flow).await, (false, true, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_plugin_trigger_terminal_in_stop_after_disables_it(pool: sqlx::PgPool) {
+    // #18d-2b: a plugin polling trigger's `stopAfter` disables it as http's does.
+    let src = plugin_flow_src("    stopAfter: [SUCCESS]\n");
+    let (_db, ws, flow) = setup(&pool, &src).await;
+    let id = start_poll(&pool, ws, flow, &src, PLUGIN_TRIGGER).await;
+
+    tick(&pool, true).await;
+
+    assert_eq!(state(&pool, id).await, "SUCCESS");
+    assert_eq!(trigger(&pool, flow).await, (true, false, 1));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_plugin_trigger_terminal_outside_stop_after_leaves_it_enabled(pool: sqlx::PgPool) {
+    let src = plugin_flow_src("    stopAfter: [FAILED]\n");
+    let (_db, ws, flow) = setup(&pool, &src).await;
+    let id = start_poll(&pool, ws, flow, &src, PLUGIN_TRIGGER).await;
 
     tick(&pool, true).await;
 

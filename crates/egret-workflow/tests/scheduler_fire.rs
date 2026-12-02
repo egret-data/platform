@@ -2132,19 +2132,82 @@ async fn a_due_plugin_poller_that_does_not_fire_advances_and_starts_nothing() {
     assert_eq!(row(&fx.db, flow).await.unwrap().last_error, None);
 }
 
-/// Task 4 wires the start; until then a `fired: true` is logged and nothing starts.
+fn marker_with(outputs: serde_json::Value, labels: &[&str]) -> CommandsResult {
+    CommandsResult {
+        trigger: Some(
+            serde_json::json!({"fired": true, "outputs": outputs, "labels": labels.iter().map(|l| { let (k, v) = l.split_once('=').unwrap(); serde_json::json!({"key": k, "value": v}) }).collect::<Vec<_>>()}),
+        ),
+        ..CommandsResult::default()
+    }
+}
+
+async fn trigger_of(db: &Db, flow: Uuid) -> Option<serde_json::Value> {
+    sqlx::query_scalar("SELECT execution_trigger FROM workflow.executions WHERE flow_id = $1")
+        .bind(flow)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+}
+
+/// #18d-2b Task 4: a fired marker starts one execution whose `trigger.*` is the
+/// outputs; the plugin's labels land minus every `system.*` key.
 #[tokio::test]
-async fn a_fired_plugin_poller_starts_nothing_until_task_4() {
+async fn a_fired_plugin_poller_starts_an_execution_with_outputs_and_filtered_labels() {
     let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(marker(true));
+    let stub = Stub::ok(marker_with(
+        serde_json::json!({"rows": [{"id": 1}], "size": 1}),
+        &["team=data", "system.correlationId=abc", "system.from=x"],
+    ));
     let _pin = Pinned::runner(&stub);
     let flow = fx.flow(&plugin_yaml("plug-fired", true, "")).await;
     set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
     let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored), (0, 0), "{r:?}");
+    assert_eq!((r.fired, r.errored), (1, 0), "{r:?}");
     assert_eq!(stub.polled(), (1, 1));
     assert_advanced(&fx, flow).await;
-    assert_eq!(executions_of(&fx.db, flow).await, 0);
+    assert_eq!(executions_of(&fx.db, flow).await, 1);
+    let t = trigger_of(&fx.db, flow).await.expect("a trigger record");
+    assert_eq!(t["id"], "s");
+    assert_eq!(t["type"], "kestra.io.kestra.plugin.jdbc.postgresql.Trigger");
+    assert_eq!(
+        t["variables"],
+        serde_json::json!({"rows": [{"id": 1}], "size": 1})
+    );
+    assert_eq!(
+        labels_of(&fx.db, flow).await,
+        Some(serde_json::json!([{"key": "team", "value": "data"}]))
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_when_gates_the_start_on_trigger_outputs_and_still_advances() {
+    let Some(fx) = fx().await else { return };
+    let stub = Stub::ok(marker_with(serde_json::json!({"size": 1}), &[]));
+    let _pin = Pinned::runner(&stub);
+    let falsy = fx
+        .flow(&plugin_yaml(
+            "plug-when-no",
+            true,
+            "    when: \"{{ trigger.size > 5 }}\"\n",
+        ))
+        .await;
+    set_next(&fx.db, falsy, "2026-01-01T00:00:00Z").await;
+    let r = fx.pass().await;
+    assert_eq!((r.fired, r.skipped), (0, 1), "{r:?}");
+    assert_advanced(&fx, falsy).await;
+    assert_eq!(executions_of(&fx.db, falsy).await, 0);
+
+    let truthy = fx
+        .flow(&plugin_yaml(
+            "plug-when-yes",
+            true,
+            "    when: \"{{ trigger.size == 1 }}\"\n",
+        ))
+        .await;
+    set_next(&fx.db, truthy, "2026-01-01T00:00:00Z").await;
+    let r = fx.pass().await;
+    assert_eq!(r.fired, 1, "{r:?}");
+    assert_eq!(executions_of(&fx.db, truthy).await, 1);
 }
 
 #[tokio::test]
@@ -2318,4 +2381,101 @@ async fn http_trigger_unmodelled_keys_are_taken_off_the_queue_with_their_reason(
             .is_some_and(|e| e.contains("options")),
         "{r:?}"
     );
+}
+
+/// #18d-2b Task 4 e2e: the REAL plugin host (a local JVM) through `fire_due`.
+///
+/// Opt-in: `EGRET_TEST_PLUGIN_HOST=1` (+ `JAVA_HOME` at JDK 25, the host built
+/// under `plugin-host/target`). Without the opt-in it skips, so CI (no JDK, no
+/// host) stays green; with it a missing piece panics rather than pass vacuously.
+#[tokio::test]
+async fn e2e_a_postgresql_polling_trigger_starts_an_execution_through_fire_due() {
+    use egret_workflow::worker::handlers::kestra::LocalHost;
+    if std::env::var_os("EGRET_TEST_PLUGIN_HOST").is_none() {
+        eprintln!("skipped: set EGRET_TEST_PLUGIN_HOST=1 (+ JAVA_HOME at JDK 25) to run");
+        return;
+    }
+    let Some(fx) = fx().await else { return };
+    let url = egret_test_db::url().await.expect("DATABASE_URL");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-host/target");
+    for need in ["classes", "lib", "plugins"] {
+        assert!(dir.join(need).is_dir(), "{}/{need} missing", dir.display());
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME"));
+    let local = Arc::new(LocalHost {
+        dir,
+        java: home.join("bin/java"),
+        max_heap: "256m".into(),
+    });
+    test_plugin_runtime::pin(Some(Arc::new(KestraRuntime {
+        runner: local,
+        runner_kind: RunnerKind::Docker,
+        features: Arc::new(FixedFeatureState(true)),
+        plugin_configurations: Default::default(),
+        host: egret_config::PluginHostConfig::default(),
+        secrets: Arc::new(NoSecrets),
+        files: None,
+        pool: None,
+    })));
+    let _unpin = Pinned;
+
+    sqlx::query("DROP TABLE IF EXISTS plugin_trigger_e2e")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE plugin_trigger_e2e (id int, name text)")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO plugin_trigger_e2e VALUES (1, 'a'), (2, 'b')")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    let u = url::Url::parse(&url).unwrap();
+    let extra = format!(
+        "    url: jdbc:postgresql://{}:{}{}\n    username: {}\n    password: {}\n    fetchType: FETCH\n",
+        u.host_str().unwrap(),
+        u.port().unwrap_or(5432),
+        u.path(),
+        u.username(),
+        u.password().unwrap_or_default(),
+    );
+    let src = plugin_yaml("plug-e2e", true, &extra).replace(
+        "sql: select 1",
+        "sql: SELECT id, name FROM plugin_trigger_e2e ORDER BY id",
+    );
+    let flow = fx.flow(&src).await;
+
+    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
+    let r = fx.pass().await;
+    assert_eq!((r.fired, r.errored), (1, 0), "{r:?}");
+    assert_eq!(executions_of(&fx.db, flow).await, 1);
+    let t = trigger_of(&fx.db, flow).await.expect("trigger record");
+    assert_eq!(
+        t["variables"],
+        serde_json::json!({
+            "rows": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
+            "size": 2
+        })
+    );
+    let labels = labels_of(&fx.db, flow)
+        .await
+        .map(|l| l.to_string())
+        .unwrap_or_default();
+    assert!(!labels.contains("system."), "no system.* label: {labels}");
+
+    sqlx::query("TRUNCATE plugin_trigger_e2e")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
+    let r = fx.pass().await;
+    assert_eq!((r.fired, r.errored), (0, 0), "{r:?}");
+    assert_eq!(executions_of(&fx.db, flow).await, 1, "empty: no new run");
+
+    sqlx::query("DROP TABLE plugin_trigger_e2e")
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
 }
