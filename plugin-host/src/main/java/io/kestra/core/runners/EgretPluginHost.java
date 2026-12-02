@@ -13,11 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
@@ -36,9 +38,17 @@ import io.kestra.core.models.tasks.FlowableTask;
 import io.kestra.core.models.tasks.Output;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.Task;
+import io.kestra.core.models.conditions.ConditionContext;
+import io.kestra.core.models.flows.Flow;
+import io.kestra.core.models.flows.State;
 import io.kestra.core.models.triggers.AbstractTrigger;
+import io.kestra.core.models.triggers.Backfill;
+import io.kestra.core.models.triggers.PollingTriggerInterface;
+import io.kestra.core.models.triggers.TriggerContext;
+import io.kestra.core.models.triggers.TriggerEvaluationResult;
 import io.kestra.core.plugins.DefaultPluginRegistry;
 import io.kestra.core.serializers.JacksonMapper;
+import io.kestra.core.utils.IdUtils;
 import jakarta.validation.ConstraintViolationException;
 
 /**
@@ -144,8 +154,18 @@ public final class EgretPluginHost {
                 e.printStackTrace(System.err);
                 System.exit(1);
             }
+        } else if (args.length == 2 && args[0].equals("evaluate-trigger")) {
+            MaskingOutputStream stdout = new MaskingOutputStream(new FileOutputStream(FileDescriptor.out));
+            MaskingOutputStream stderr = new MaskingOutputStream(new FileOutputStream(FileDescriptor.err));
+            System.setOut(maskingPrintStream(stdout));
+            System.setErr(maskingPrintStream(stderr));
+            PrintStream outputs = maskingPrintStream(stdout.unmasked());
+            int code = evaluateTrigger(Path.of(args[1]), System.out, outputs);
+            finish(stdout);
+            finish(stderr);
+            System.exit(code);
         } else {
-            System.err.println("usage: EgretPluginHost run <task.json> | describe <plugins-dir>");
+            System.err.println("usage: EgretPluginHost run <task.json> | evaluate-trigger <task.json> | describe <plugins-dir>");
             System.exit(EXIT_REFUSED);
         }
     }
@@ -244,6 +264,174 @@ public final class EgretPluginHost {
             return fail(out, EXIT_PLUGIN_THREW, "the outputs could not be serialized: " + e.getMessage(), e);
         }
         return EXIT_OK;
+    }
+
+    // --- evaluate-trigger (#18d-1) -------------------------------------------------------
+
+    /**
+     * Evaluates a Kestra <b>polling</b> plugin trigger once. {@code task.json} carries {@code type},
+     * pre-rendered {@code properties}, the {@code variables} snapshot, {@code triggerContext}
+     * ({triggerId, namespace, flowId, date, nextExecutionDate, backfill, stopAfter}) and {@code flow}
+     * ({namespace, id}). Prints {@code ::{"trigger":{"fired":false}}::} or
+     * {@code ::{"trigger":{"fired":true,"outputs":{..},"labels":[..]}}::} on {@code outputs}, unmasked
+     * like the outputs line (masking corrupts the marker).
+     */
+    static int evaluateTrigger(Path taskJson, PrintStream out, PrintStream outputs) {
+        Map<String, Object> doc;
+        AbstractTrigger trigger;
+        try {
+            doc = MAPPER.readValue(Files.readAllBytes(taskJson), MAP);
+        } catch (IOException e) {
+            return fail(out, EXIT_REFUSED, "cannot read " + taskJson + ": " + e.getMessage(), null);
+        }
+        try {
+            trigger = loadTrigger(doc);
+        } catch (Refused e) {
+            return fail(out, EXIT_REFUSED, e.getMessage(), null);
+        }
+        return evaluateTrigger(trigger, doc, out, outputs);
+    }
+
+    /**
+     * Loads the trigger past the catalog gate: {@link #loadAll} admits only a {@link RunnableTask}, and a
+     * {@code *.Trigger} sits in the catalog's {@code excluded}. The plugin registry resolves the class.
+     */
+    static AbstractTrigger loadTrigger(Map<String, Object> doc) throws Refused {
+        if (doc.get("mask") instanceof List<?> mask) {
+            Masker.set(mask.stream().filter(String.class::isInstance).map(String.class::cast).toList());
+        }
+        if (!(doc.get("type") instanceof String type) || type.isBlank()) {
+            throw new Refused("task.json has no \"type\"");
+        }
+        if (!(doc.getOrDefault("properties", Map.of()) instanceof Map<?, ?> properties)) {
+            throw new Refused("task.json \"properties\" is not an object");
+        }
+        Map<String, Object> spec = new LinkedHashMap<>();
+        properties.forEach((k, v) -> spec.put(String.valueOf(k), v));
+        spec.put("id", doc.get("triggerContext") instanceof Map<?, ?> tc && tc.get("triggerId") instanceof String s
+            ? s : "egret");
+        spec.put("type", type);
+        AbstractTrigger trigger;
+        try {
+            trigger = MAPPER.convertValue(spec, AbstractTrigger.class);
+        } catch (IllegalArgumentException e) {
+            throw new Refused("invalid " + type + ": " + e.getMessage());
+        }
+        if (trigger == null || !trigger.getClass().getName().equals(type)) {
+            throw new Refused("type " + type + " deserialized to "
+                + (trigger == null ? "null" : trigger.getClass().getName()));
+        }
+        return trigger;
+    }
+
+    /** Test seam: the evaluation itself, over an already-loaded trigger. */
+    static int evaluateTrigger(AbstractTrigger trigger, Map<String, Object> doc, PrintStream out,
+                               PrintStream outputs) {
+        if (!(trigger instanceof PollingTriggerInterface polling)) {
+            return fail(out, EXIT_REFUSED,
+                "realtime plugin triggers are not supported; polling only (" + trigger.getClass().getName() + ")", null);
+        }
+        ShimRunContext.StorageSpec storage;
+        Map<String, Object> variables;
+        TriggerContext triggerContext;
+        Flow flow;
+        try {
+            storage = storageSpec(doc);
+            variables = variables(doc);
+            triggerContext = triggerContext(doc);
+            flow = flow(doc, triggerContext);
+        } catch (Refused e) {
+            return fail(out, EXIT_REFUSED, e.getMessage(), null);
+        }
+
+        String base = System.getenv("WORKING_DIR");
+        Path workingDirBase = base == null || base.isBlank()
+            ? Path.of(System.getProperty("java.io.tmpdir"))
+            : Path.of(base);
+        ShimRunContext runContext = new ShimRunContext(scratchUnder(workingDirBase), workingDirBase, storage);
+        runContext.withVariables(variables);
+        runContext.forTrigger(IdUtils.create());
+
+        Optional<TriggerEvaluationResult> result;
+        try {
+            ConditionContext conditionContext = ConditionContext.builder()
+                .flow(flow)
+                .execution(null)
+                .runContext(runContext)
+                .variables(variables)
+                .build();
+            // eval(), not the deprecated evaluate(): its interface default throws "Implement eval() instead".
+            result = polling.eval(conditionContext, triggerContext);
+        } catch (Throwable t) {
+            return fail(out, exitCodeFor(t), failureMessage(t), t);
+        } finally {
+            runContext.cleanup();
+        }
+
+        try {
+            outputs.println(triggerLine(result.orElse(null)));
+            outputs.flush();
+        } catch (IOException e) {
+            return fail(out, EXIT_PLUGIN_THREW, "the trigger marker could not be serialized: " + e.getMessage(), e);
+        }
+        return EXIT_OK;
+    }
+
+    /** The trigger marker: unmasked, like {@link #outputsLine}. {@code null} means the poll did not fire. */
+    static String triggerLine(TriggerEvaluationResult fired) throws IOException {
+        Map<String, Object> trigger = new LinkedHashMap<>();
+        if (fired == null) {
+            trigger.put("fired", false);
+        } else {
+            trigger.put("fired", true);
+            Map<String, Object> variables = fired.trigger() == null ? null : fired.trigger().getVariables();
+            trigger.put("outputs", variables == null ? Map.of() : variables);
+            List<Map<String, String>> labels = new ArrayList<>();
+            if (fired.labels() != null) {
+                for (io.kestra.core.models.Label l : fired.labels()) {
+                    labels.add(Map.of("key", l.key(), "value", l.value()));
+                }
+            }
+            trigger.put("labels", labels);
+        }
+        return "::" + MAPPER.writeValueAsString(Map.of("trigger", trigger)) + "::";
+    }
+
+    private static TriggerContext triggerContext(Map<String, Object> doc) throws Refused {
+        if (!(doc.get("triggerContext") instanceof Map<?, ?> tc)) {
+            throw new Refused("task.json has no \"triggerContext\" object");
+        }
+        try {
+            return TriggerContext.builder()
+                .triggerId((String) tc.get("triggerId"))
+                .namespace((String) tc.get("namespace"))
+                .flowId((String) tc.get("flowId"))
+                .date(zoned(tc.get("date"), ZonedDateTime.now()))
+                .nextExecutionDate(zoned(tc.get("nextExecutionDate"), null))
+                .backfill(tc.get("backfill") == null ? null : MAPPER.convertValue(tc.get("backfill"), Backfill.class))
+                .stopAfter(tc.get("stopAfter") == null ? null
+                    : MAPPER.convertValue(tc.get("stopAfter"), new TypeReference<List<State.Type>>() {}))
+                .build();
+        } catch (ClassCastException | IllegalArgumentException | java.time.format.DateTimeParseException e) {
+            throw new Refused("task.json \"triggerContext\" is invalid: " + e.getMessage());
+        }
+    }
+
+    private static ZonedDateTime zoned(Object v, ZonedDateTime fallback) {
+        return v instanceof String s && !s.isBlank() ? ZonedDateTime.parse(s) : fallback;
+    }
+
+    private static Flow flow(Map<String, Object> doc, TriggerContext tc) throws Refused {
+        String namespace = tc.getNamespace();
+        String id = tc.getFlowId();
+        if (doc.get("flow") instanceof Map<?, ?> f) {
+            namespace = f.get("namespace") instanceof String s ? s : namespace;
+            id = f.get("id") instanceof String s ? s : id;
+        }
+        if (namespace == null || id == null) {
+            throw new Refused("task.json has no flow namespace/id");
+        }
+        return Flow.builder().id(id).namespace(namespace).build();
     }
 
     /**
