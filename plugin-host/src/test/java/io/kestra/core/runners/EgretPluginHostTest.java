@@ -129,6 +129,34 @@ class EgretPluginHostTest {
         assertThrows(EgretUnsupported.class, shim::acl);
     }
 
+    private static void assertClass(String marker, org.junit.jupiter.api.function.Executable call) {
+        var e = assertThrows(EgretUnsupported.class, call);
+        assertTrue(e.getMessage().contains(marker), e.getMessage());
+        assertEquals(4, EgretPluginHost.exitCodeFor(e));
+    }
+
+    @Test
+    void security_methods_are_refused_as_3_1() {
+        var shim = new ShimRunContext(tmp);
+        String m = "(plugin host \u00a73.1)";
+        assertClass(m, shim::localPath);
+        assertClass(m, () -> shim.encrypt("x"));
+        assertClass(m, () -> shim.decrypt("x"));
+        assertClass(m, shim::acl);
+    }
+
+    @Test
+    void execution_model_methods_are_refused_as_3_2() {
+        var shim = new ShimRunContext(tmp);
+        String m = "(plugin host \u00a73.2)";
+        assertClass(m, shim::sdk);
+        assertClass(m, shim::services);
+        assertClass(m, () -> shim.getTaskProperty("x", String.class));
+        assertClass(m, () -> shim.cloneForPlugin(null));
+        assertClass(m, shim::inputAndOutput);
+        assertClass(m, shim::logFileURI);
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void namespace_kv_serves_the_kv_staged_in_task_json() throws Exception {

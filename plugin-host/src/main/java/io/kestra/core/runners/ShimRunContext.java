@@ -339,8 +339,8 @@ public class ShimRunContext extends DefaultRunContext {
 
     @Override
     public URI logFileURI() {
-        throw new EgretUnsupported("logFileURI(): egret keeps a task's log lines in its own log store, "
-            + "not as a file in internal storage");
+        throw new EgretUnsupported("logFileURI(): egret keeps a task's log lines in its log store, not as a file in "
+            + "internal storage; read them from the execution's logs (plugin host §3.2)");
     }
 
     @Override
@@ -361,47 +361,47 @@ public class ShimRunContext extends DefaultRunContext {
      */
     @Override
     public InputAndOutput inputAndOutput() {
-        throw new EgretUnsupported("inputAndOutput() is not provided by egret's plugin host: no plugin "
-            + "egret's catalog holds calls it");
+        throw new EgretUnsupported("inputAndOutput(): no plugin egret's catalog admits calls it; use the task's own "
+            + "inputs and outputs (plugin host §3.2)");
     }
 
     @Override
     public LocalPath localPath() {
-        throw new EgretUnsupported("localPath() reads files outside the working directory, which egret's host does not allow");
+        throw new EgretUnsupported("localPath() reads files outside the working directory; use the task's working directory or storage() (plugin host §3.1)");
     }
 
     @Override
     public String decrypt(String encrypted) {
-        throw new EgretUnsupported("decrypt() needs Kestra's secret key, which egret's host does not have");
+        throw new EgretUnsupported("decrypt(): egret's host holds no author secret key; use egret secrets (plugin host §3.1)");
     }
 
     @Override
     public String encrypt(String plaintext) {
-        throw new EgretUnsupported("encrypt() needs Kestra's secret key, which egret's host does not have");
+        throw new EgretUnsupported("encrypt(): egret's host holds no author secret key; use egret secrets (plugin host §3.1)");
     }
 
     @Override
     public AclChecker acl() {
-        throw new EgretUnsupported("acl() needs Kestra's namespace ACLs, which egret does not have");
+        throw new EgretUnsupported("acl(): egret has no Kestra namespace ACLs; access is governed by egret's own permissions (plugin host §3.1)");
     }
 
     @Override
     public SDK sdk() {
-        throw new EgretUnsupported("sdk() needs a Kestra server, which egret's host does not have");
+        throw new EgretUnsupported("sdk(): needs a Kestra server, which egret's host does not run (plugin host §3.2)");
     }
 
     @Override
     public RunContext cloneForPlugin(Plugin plugin) {
-        throw new EgretUnsupported("cloneForPlugin() (a nested plugin such as a task runner) is not supported by egret's host");
+        throw new EgretUnsupported("cloneForPlugin(): nested task runners are egret's native flowables; use a flow task instead (plugin host §3.2)");
     }
 
     @Override
     public Services services() {
-        throw new EgretUnsupported("services() needs Kestra's application context, which egret's host does not have");
+        throw new EgretUnsupported("services(): needs a Kestra application context, which egret's host does not run (plugin host §3.2)");
     }
 
     @Override
     public <T> java.util.Optional<T> getTaskProperty(String name, Class<T> clazz) {
-        throw new EgretUnsupported("getTaskProperty() needs Kestra's application context, which egret's host does not have");
+        throw new EgretUnsupported("getTaskProperty(): needs a Kestra application context, which egret's host does not run (plugin host §3.2)");
     }
 }
