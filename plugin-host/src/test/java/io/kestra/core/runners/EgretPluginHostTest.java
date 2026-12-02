@@ -236,17 +236,9 @@ class EgretPluginHostTest {
     }
 
     @Test
-    void a_malformed_variables_section_is_refused() {
+    void a_malformed_variables_section_is_refused() throws Exception {
         assertThrows(EgretPluginHost.Refused.class, () -> EgretPluginHost.variables(Map.of("variables", "x")));
-        assertEquals(Map.of(), assertDoesNotThrowVariables());
-    }
-
-    private static Map<String, Object> assertDoesNotThrowVariables() {
-        try {
-            return EgretPluginHost.variables(Map.of());
-        } catch (EgretPluginHost.Refused e) {
-            throw new AssertionError(e);
-        }
+        assertEquals(Map.of(), EgretPluginHost.variables(Map.of()));
     }
 
     @Test

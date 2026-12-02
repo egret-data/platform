@@ -409,7 +409,6 @@ public final class EgretPluginHost {
             stagedKv(doc));
     }
 
-    /** {@code task.json}'s {@code kv} (#18a): entries egret staged for the flow's namespace and children. */
     /** {@code task.json}'s optional {@code variables}: the snapshot Kestra's renderer evaluates over. */
     @SuppressWarnings("unchecked")
     static Map<String, Object> variables(Map<String, Object> doc) throws Refused {
@@ -423,6 +422,7 @@ public final class EgretPluginHost {
         return (Map<String, Object>) v;
     }
 
+    /** {@code task.json}'s {@code kv} (#18a): entries egret staged for the flow's namespace and children. */
     static List<EgretKVStore.Staged> stagedKv(Map<String, Object> doc) throws Refused {
         Object v = doc.get("kv");
         if (v == null) {

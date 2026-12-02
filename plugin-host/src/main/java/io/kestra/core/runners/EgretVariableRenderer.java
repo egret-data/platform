@@ -60,6 +60,8 @@ public final class EgretVariableRenderer {
             setField(extension, Extension.class, "renderFunction", render);
             setField(extension, Extension.class, "renderOnceFunction", renderOnce);
 
+            // Assumes the factory's single public constructor (context, configuration, meterRegistry);
+            // the smoke test in ShimRunContextRenderTest catches a break at the next Kestra bump.
             var factory = (PebbleEngineFactory) PebbleEngineFactory.class
                 .getConstructors()[0].newInstance(context, configuration, null);
             holder[0] = new VariableRenderer(factory, configuration);

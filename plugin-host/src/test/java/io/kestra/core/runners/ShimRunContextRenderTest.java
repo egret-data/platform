@@ -26,6 +26,14 @@ class ShimRunContextRenderTest {
     }
 
     @Test
+    void render_typed_and_null_inputs() throws Exception {
+        var ctx = ctx();
+        assertEquals(2L, ctx.renderTyped("{{ 1 + 1 }}"));
+        assertEquals(null, ctx.render((String) null));
+        assertEquals(null, ctx.renderTyped(null));
+    }
+
+    @Test
     void renders_over_the_snapshot_and_merges_extra_vars() throws Exception {
         var ctx = ctx();
         assertEquals("hi alice", ctx.render("hi {{ inputs.name }}"));

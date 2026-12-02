@@ -6,8 +6,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -172,17 +172,17 @@ public class ShimRunContext extends DefaultRunContext {
 
     @Override
     public String render(String inline) throws IllegalVariableEvaluationException {
-        return renderer.render(inline, getVariables());
+        return inline == null ? null : renderer.render(inline, getVariables());
     }
 
     @Override
     public Object renderTyped(String inline) throws IllegalVariableEvaluationException {
-        return renderer.renderTyped(inline, getVariables());
+        return inline == null ? null : renderer.renderTyped(inline, getVariables());
     }
 
     @Override
     public String render(String inline, Map<String, Object> variables) throws IllegalVariableEvaluationException {
-        return renderer.render(inline, merged(variables));
+        return inline == null ? null : renderer.render(inline, merged(variables));
     }
 
     @Override
