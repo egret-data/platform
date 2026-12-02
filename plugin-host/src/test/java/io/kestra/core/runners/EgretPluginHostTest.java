@@ -537,4 +537,10 @@ class EgretPluginHostTest {
         assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.postgresql.Trigger")));
         assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mysql.Query")));
     }
+
+    @Test
+    void the_host_loads_the_mariadb_dialect() throws Exception {
+        assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Query")));
+        assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Trigger")));
+    }
 }
