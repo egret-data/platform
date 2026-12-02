@@ -1,3 +1,7 @@
 io.kestra.plugin:plugin-jdbc-postgres:2.0.0 8551faf9b64f670e2c0db47d9a7bf21b6babadb7a0f19632ac695d4551e4f0cf
 io.kestra.plugin:plugin-jdbc-trino:2.0.0 9d25176373ce59b2113acaf85ff9d219af9c2e77502478346d5d0320cd2de374
 io.kestra.plugin:plugin-jdbc-mysql:2.0.0 33add6162f60d289911a3c866a067d0f327c0a0ab5c86de397d3afcf27a1b1cb
+io.kestra.plugin:plugin-jdbc-mariadb:2.0.0 3fc347e57f3722b1b91b8398ec36728c06b2b7e64ff68ee74e7f3a12ec10b673
+io.kestra.plugin:plugin-jdbc-redshift:2.0.0 74ef9f7ee26836dd8c78eed9606d59faed68e2846503dc9a46ae538ab6c8a421
+io.kestra.plugin:plugin-jdbc-vertica:2.0.0 958fed4fb15cdfcb4a1aadaedc795183493ceb0493ae05ce8199ef915f207d03
+io.kestra.plugin:plugin-jdbc-druid:2.0.0 c9d8def75c655886d2a5762c4c384e027e2944f811503ba20cb40bffe8f9f5c6

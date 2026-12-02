@@ -2791,8 +2791,9 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
         plugins,
         egret_workflow::plugins::prefixed_types().collect::<Vec<_>>()
     );
-    // W9a Task 9: nine, with Batch ×2, CopyIn and CopyOut re-admitted.
-    assert_eq!(plugins.len(), 9);
+    // W9a Task 9: nine, with Batch ×2, CopyIn and CopyOut re-admitted;
+    // #18e added the mariadb/redshift/vertica/druid dialects (18).
+    assert_eq!(plugins.len(), 18);
     assert_eq!(
         added,
         vec![
@@ -2835,14 +2836,14 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "io.kestra.plugin.scripts.shell.Script",
         ]
     );
-    // The `+ 1` before the plugins' 9 is `egret.sql` (package #4 Task C5).
+    // The `+ 1` before the plugins' 18 is `egret.sql` (package #4 Task C5).
     // The second `+ 1` after the 5 is `PurgeExecutions` (package #14a Task 1).
     // The third `+ 1` is `PurgeStorage` (package #14a Task 2).
     // The fourth `+ 1` is `PurgeFlows` (package #14a Task 3).
     // The fifth `+ 1` is `TemplatedTask` (package #14b Task 1).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 9
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 18
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(

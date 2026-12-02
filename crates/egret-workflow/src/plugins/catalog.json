@@ -1,5 +1,1353 @@
 {
   "classes" : {
+    "io.kestra.plugin.jdbc.druid.Queries" : {
+      "outputs" : [ "outputs" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "transaction" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.druid.Queries"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.druid.Query" : {
+      "outputs" : [ "row", "rows", "size", "uri" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.druid.Query"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.mariadb.Queries" : {
+      "outputs" : [ "outputs" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "inputFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "source",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "transaction" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.mariadb.Queries"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.mariadb.Query" : {
+      "outputs" : [ "row", "rows", "size", "uri" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "inputFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "source",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.mariadb.Query"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
     "io.kestra.plugin.jdbc.mysql.Batch" : {
       "outputs" : [ "rowCount", "updatedCount" ],
       "properties" : {
@@ -3182,6 +4530,672 @@
         }
       }
     },
+    "io.kestra.plugin.jdbc.redshift.Queries" : {
+      "outputs" : [ "outputs" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "transaction" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.redshift.Queries"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.redshift.Query" : {
+      "outputs" : [ "row", "rows", "size", "uri" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.redshift.Query"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
     "io.kestra.plugin.jdbc.trino.Query" : {
       "outputs" : [ "row", "rows", "size", "uri" ],
       "properties" : {
@@ -3505,13 +5519,1063 @@
           }
         }
       }
+    },
+    "io.kestra.plugin.jdbc.vertica.Batch" : {
+      "outputs" : [ "rowCount", "updatedCount" ],
+      "properties" : {
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "chunk" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "main",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "main",
+              "default" : "1000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "main",
+              "default" : "1000",
+              "type" : "string"
+            } ],
+            "default" : "1000"
+          }
+        },
+        "columns" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "processing",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "processing",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "from" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$internalStorageURI" : true,
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "inputHandling" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "default" : "AUTO",
+            "enum" : [ "AUTO", "STREAM", "LOCAL" ],
+            "type" : "string"
+          }
+        },
+        "localBufferMaxBytes" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "104857600",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "104857600",
+              "type" : "string"
+            } ],
+            "default" : "104857600"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "maxRetries" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "3",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "3",
+              "type" : "string"
+            } ],
+            "default" : "3"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "resumeOnRetry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "retryBackoff" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "PT1S",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "PT1S",
+              "type" : "string"
+            } ],
+            "default" : "PT1S"
+          }
+        },
+        "retryScope" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "default" : "INPUT",
+            "enum" : [ "NONE", "INPUT", "ALL" ],
+            "type" : "string"
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "processing",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "table" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.vertica.Batch"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.vertica.Queries" : {
+      "outputs" : [ "outputs" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "transaction" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.vertica.Queries"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
+    },
+    "io.kestra.plugin.jdbc.vertica.Query" : {
+      "outputs" : [ "row", "rows", "size", "uri" ],
+      "properties" : {
+        "afterSQL" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "allowFailure" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "allowWarning" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "reliability",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "assets" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+          }
+        },
+        "connectionPoolSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "10",
+              "type" : "string"
+            } ],
+            "default" : "10"
+          }
+        },
+        "connectionPooling" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "advanced",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "boolean"
+            }, {
+              "$dynamic" : true,
+              "$group" : "advanced",
+              "default" : "true",
+              "type" : "string"
+            } ],
+            "default" : "true"
+          }
+        },
+        "description" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "disabled" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetch" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchOne" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "fetchSize" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "integer"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "default" : "10000",
+              "type" : "string"
+            } ],
+            "default" : "10000"
+          }
+        },
+        "fetchType" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "default" : "NONE",
+            "enum" : [ "STORE", "FETCH", "FETCH_ONE", "NONE" ],
+            "type" : "string"
+          }
+        },
+        "id" : {
+          "required" : true,
+          "schema" : {
+            "maxLength" : 256,
+            "minLength" : 1,
+            "pattern" : "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+            "type" : "string"
+          }
+        },
+        "logLevel" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "enum" : [ "ERROR", "WARN", "INFO", "DEBUG", "TRACE" ],
+            "type" : "string"
+          }
+        },
+        "logToFile" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "logging",
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "outputFiles" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "destination",
+            "items" : {
+              "$dynamic" : true,
+              "$group" : "destination",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "parameters" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "object"
+          }
+        },
+        "password" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "policyRefs" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "items" : {
+              "$dynamic" : false,
+              "$group" : "advanced",
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "retry" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "reliability",
+            "anyOf" : [ {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Constant"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Exponential"
+            }, {
+              "$dynamic" : false,
+              "$group" : "reliability",
+              "$ref" : "#/$defs/io.kestra.core.models.tasks.retrys.Random"
+            } ]
+          }
+        },
+        "runIf" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "reliability",
+            "default" : "true",
+            "type" : "string"
+          }
+        },
+        "sql" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "main",
+            "$language" : "sql",
+            "type" : "string"
+          }
+        },
+        "store" : {
+          "required" : false,
+          "schema" : {
+            "$deprecated" : true,
+            "$dynamic" : false,
+            "default" : false,
+            "type" : "boolean"
+          }
+        },
+        "taskCache" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.Cache"
+          }
+        },
+        "timeZoneId" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "timeout" : {
+          "required" : false,
+          "schema" : {
+            "$group" : "execution",
+            "anyOf" : [ {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "format" : "duration",
+              "type" : "string"
+            }, {
+              "$dynamic" : true,
+              "$group" : "execution",
+              "type" : "string"
+            } ]
+          }
+        },
+        "type" : {
+          "required" : true,
+          "schema" : {
+            "const" : "io.kestra.plugin.jdbc.vertica.Query"
+          }
+        },
+        "url" : {
+          "required" : true,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "username" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : true,
+            "$group" : "connection",
+            "type" : "string"
+          }
+        },
+        "version" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "advanced",
+            "type" : "string"
+          }
+        },
+        "workerSelector" : {
+          "required" : false,
+          "schema" : {
+            "$dynamic" : false,
+            "$group" : "execution",
+            "$ref" : "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+          }
+        }
+      }
     }
   },
   "excluded" : {
+    "io.kestra.plugin.jdbc.druid.Trigger" : "trigger",
+    "io.kestra.plugin.jdbc.mariadb.Trigger" : "trigger",
     "io.kestra.plugin.jdbc.mysql.Trigger" : "trigger",
     "io.kestra.plugin.jdbc.postgresql.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.trino.Trigger" : "trigger"
+    "io.kestra.plugin.jdbc.redshift.Trigger" : "trigger",
+    "io.kestra.plugin.jdbc.trino.Trigger" : "trigger",
+    "io.kestra.plugin.jdbc.vertica.Trigger" : "trigger"
   },
   "kestra" : "2.0.0-rc13",
-  "lockSha256" : "e318ddd36414e194b758e7e62b541ef5bf9b7685884a5a870646ef0db3fa690a"
+  "lockSha256" : "ee45921bcb06e07d4e1958ee91186557ce56c36ddf83970c5fe2d1717a78b20b"
 }

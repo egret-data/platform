@@ -482,8 +482,13 @@ class EgretPluginHostTest {
         assertEquals(64, ((String) catalog.get("lockSha256")).length());
         var classes = (Map<String, Map<String, Object>>) catalog.get("classes");
         assertEquals(
-            // W9a Task 9: the four W5b excluded as needing storage are back.
+            // W9a Task 9: the four W5b excluded as needing storage are back;
+            // #18e admitted mariadb/redshift/vertica/druid.
             List.of(
+                "io.kestra.plugin.jdbc.druid.Queries",
+                "io.kestra.plugin.jdbc.druid.Query",
+                "io.kestra.plugin.jdbc.mariadb.Queries",
+                "io.kestra.plugin.jdbc.mariadb.Query",
                 "io.kestra.plugin.jdbc.mysql.Batch",
                 "io.kestra.plugin.jdbc.mysql.Queries",
                 "io.kestra.plugin.jdbc.mysql.Query",
@@ -492,15 +497,24 @@ class EgretPluginHostTest {
                 "io.kestra.plugin.jdbc.postgresql.CopyOut",
                 "io.kestra.plugin.jdbc.postgresql.Queries",
                 "io.kestra.plugin.jdbc.postgresql.Query",
-                "io.kestra.plugin.jdbc.trino.Query"
+                "io.kestra.plugin.jdbc.redshift.Queries",
+                "io.kestra.plugin.jdbc.redshift.Query",
+                "io.kestra.plugin.jdbc.trino.Query",
+                "io.kestra.plugin.jdbc.vertica.Batch",
+                "io.kestra.plugin.jdbc.vertica.Queries",
+                "io.kestra.plugin.jdbc.vertica.Query"
             ),
             List.copyOf(classes.keySet())
         );
         assertEquals(
             Map.of(
+                "io.kestra.plugin.jdbc.druid.Trigger", "trigger",
+                "io.kestra.plugin.jdbc.mariadb.Trigger", "trigger",
                 "io.kestra.plugin.jdbc.mysql.Trigger", "trigger",
                 "io.kestra.plugin.jdbc.postgresql.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.trino.Trigger", "trigger"
+                "io.kestra.plugin.jdbc.redshift.Trigger", "trigger",
+                "io.kestra.plugin.jdbc.trino.Trigger", "trigger",
+                "io.kestra.plugin.jdbc.vertica.Trigger", "trigger"
             ),
             catalog.get("excluded")
         );
@@ -522,5 +536,11 @@ class EgretPluginHostTest {
         assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Subflow.class));
         assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.postgresql.Trigger")));
         assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mysql.Query")));
+    }
+
+    @Test
+    void the_host_loads_the_mariadb_dialect() throws Exception {
+        assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Query")));
+        assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Trigger")));
     }
 }

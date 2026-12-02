@@ -16984,6 +16984,1560 @@
     }
    ]
   },
+  "io.kestra.plugin.jdbc.druid.Queries": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs multiple SQL statements against Apache Druid real-time analytics database. Optimized for fast aggregations and time-series queries. Supports parameterized queries, transactions (default enabled), and all fetch modes. Default fetchSize is 10,000 rows.##### Examples\n> Multiple queries on an Apache Druid database.\n```yaml\nid: druid_queries\nnamespace: company.team\n\ntasks:\n  - id: queries\n    type: io.kestra.plugin.jdbc.druid.Queries\n    url: jdbc:avatica:remote:url=http://localhost:8888/druid/v2/sql/avatica/;transparent_reconnection=true\n    sql: |\n      SELECT * FROM wikiticker WHERE __time >= TIMESTAMP '2023-01-01 00:00:00'; SELECT * FROM product LIMIT 1000;\n    fetchType: STORE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "transaction": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Transaction"
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.druid.Queries"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute multiple SQL statements against Apache Druid",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The list of per-query outputs",
+     "name": "outputs",
+     "type": "array"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.druid.Query": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs a SQL statement against Apache Druid real-time analytics database. Optimized for fast aggregations and time-series queries. Supports parameterized queries, transactions with afterSQL, and all fetch modes (FETCH, FETCH_ONE, STORE). Default fetchSize is 10,000 rows.##### Examples\n> Query an Apache Druid database.\n```yaml\nid: druid_query\nnamespace: company.team\n\ntasks:\n  - id: query\n    type: io.kestra.plugin.jdbc.druid.Query\n    url: jdbc:avatica:remote:url=http://localhost:8888/druid/v2/sql/avatica/;transparent_reconnection=true\n    sql: |\n      SELECT *\n      FROM wikiticker\n      WHERE __time >= TIMESTAMP '2023-01-01 00:00:00'\n    fetchType: STORE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.druid.Query"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute a SQL query against Apache Druid",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "First row of fetched data",
+     "name": "row",
+     "type": "object"
+    },
+    {
+     "description": "List of all fetched rows",
+     "name": "rows",
+     "type": "array"
+    },
+    {
+     "description": "Number of rows fetched",
+     "name": "size",
+     "type": "integer"
+    },
+    {
+     "description": "URI of stored results in internal storage",
+     "name": "uri",
+     "type": "string"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.mariadb.Queries": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs multiple SQL statements separated by semicolons. To enable multi-statement execution, add `allowMultiQueries=true` to the JDBC URL. Supports parameterized queries, transactions (default enabled), and all fetch modes. Default fetchSize is 10,000 rows. Supports LOAD DATA LOCAL INFILE via inputFile property.##### Examples\n> Send a SQL query to a Mariadb Database and fetch a row as output.\n```yaml\nid: send_multiple_queries\nnamespace: test.queries\ntasks:\n  - id: test_queries_insert\n    type: io.kestra.plugin.jdbc.mariadb.Queries\n    fetchType: FETCH\n    url: jdbc:mariadb://mariadb:3306/kestra?allowMultiQueries=true\n    username: \"${{secret('MARIADB_USERNAME')}}\"\n    password: \"${{secret('MARIADB_PASSWORD')}}\"\n    sql: \"{{ read('populate.sql') }}\"\n\n  - id: test_queries_select\n    type: io.kestra.plugin.jdbc.mariadb.Queries\n    fetchType: FETCH\n    url: jdbc:mariadb://mariadb:3306/kestra\n    username: root\n    password: \"{{ secret('MARIADB_PASSWD') }}\"\n    sql: |\n      SELECT firstName, lastName FROM employee;\n      SELECT brand FROM laptop;\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "inputFile": {
+     "$dynamic": true,
+     "$group": "source",
+     "markdownDescription": "URI to a file in Kestra's internal storage (kestra://). Used with MariaDB's LOAD DATA LOCAL INFILE statement to efficiently load CSV or delimited files into tables",
+     "title": "Input file for LOAD DATA LOCAL INFILE operations",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "transaction": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Transaction"
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.mariadb.Queries"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute multiple SQL statements against MariaDB",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The list of per-query outputs",
+     "name": "outputs",
+     "type": "array"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.mariadb.Query": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs one SQL statement and fetches results. Supports parameterized queries, transactions with afterSQL, and multiple fetch modes (FETCH, FETCH_ONE, STORE). Default fetchSize is 10,000 rows for STORE mode. Supports LOAD DATA LOCAL INFILE via inputFile property for efficient CSV loading.##### Examples\n> Send a SQL query to a MariaDB Database and fetch a row as output.\n```yaml\nid: mariadb_query\nnamespace: company.team\n\ntasks:\n  - id: query\n    type: io.kestra.plugin.jdbc.mariadb.Query\n    url: jdbc:mariadb://127.0.0.1:3306/\n    username: mariadb_user\n    password: \"{{ secret('MARIADB_PASSWORD') }}\"\n    sql: select * from mariadb_types\n    fetchType: FETCH_ONE\n\n```\n\n> Load a csv file into a Mariadb table.\n```yaml\nid: mariadb_query\nnamespace: company.team\n\ntasks:\n  - id: http_download\n    type: io.kestra.plugin.core.http.Download\n    uri: https://huggingface.co/datasets/kestra/datasets/raw/main/csv/products.csv\n\n  - id: query\n    type: io.kestra.plugin.jdbc.mariadb.Query\n    url: jdbc:mariadb://127.0.0.1:3306/products?allowLoadLocalInfile=true\n    username: mariadb_user\n    password: \"{{ secret('MARIADB_PASSWORD') }}\"\n    inputFile: \"{{ outputs.http_download.uri }}\"\n    sql: |\n      LOAD DATA LOCAL INFILE '{{ inputFile }}'\n      INTO TABLE products\n      FIELDS TERMINATED BY ','\n      ENCLOSED BY '\"'\n      LINES TERMINATED BY '\\n'\n      IGNORE 1 ROWS;\n    fetchType: NONE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "inputFile": {
+     "$dynamic": true,
+     "$group": "source",
+     "markdownDescription": "URI to a file in Kestra's internal storage (kestra://). Used with MariaDB's LOAD DATA LOCAL INFILE statement to efficiently load CSV or delimited files into tables",
+     "title": "Input file for LOAD DATA LOCAL INFILE operations",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.mariadb.Query"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute a single SQL query against MariaDB",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "First row of fetched data",
+     "name": "row",
+     "type": "object"
+    },
+    {
+     "description": "List of all fetched rows",
+     "name": "rows",
+     "type": "array"
+    },
+    {
+     "description": "Number of rows fetched",
+     "name": "size",
+     "type": "integer"
+    },
+    {
+     "description": "URI of stored results in internal storage",
+     "name": "uri",
+     "type": "string"
+    }
+   ]
+  },
   "io.kestra.plugin.jdbc.mysql.Batch": {
    "$metrics": [
     {
@@ -20690,6 +22244,776 @@
     }
    ]
   },
+  "io.kestra.plugin.jdbc.redshift.Queries": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs multiple SQL statements separated by semicolons in Amazon Redshift cloud data warehouse. Redshift natively supports multi-statement execution. Supports parameterized queries, transactions (default enabled), and all fetch modes. Default fetchSize is 10,000 rows.##### Examples\n> Send SQL queries to a Redshift database and fetch the outputs.\n```yaml\nid: redshift_queries\nnamespace: company.team\n\ntasks:\n  - id: select\n    type: io.kestra.plugin.jdbc.redshift.Queries\n    url: jdbc:redshift://123456789.eu-central-1.redshift-serverless.amazonaws.com:5439/dev\n    username: \"{{ secret('REDSHIFT_USERNAME') }}\"\n    password: \"{{ secret('REDSHIFT_PASSWORD') }}\"\n    sql: SELECT count(*) FROM employee; SELECT count(*) FROM laptop;\n    fetchType: FETCH_ONE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "transaction": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Transaction"
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.redshift.Queries"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute multiple SQL statements against Amazon Redshift",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The list of per-query outputs",
+     "name": "outputs",
+     "type": "array"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.redshift.Query": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs one SQL statement and fetches results from Amazon Redshift cloud data warehouse. Supports parameterized queries, transactions with afterSQL, and multiple fetch modes (FETCH, FETCH_ONE, STORE). Default fetchSize is 10,000 rows for STORE mode.##### Examples\n> Send a SQL query to a Redshift database and fetch a row as output.\n```yaml\nid: redshift_query\nnamespace: company.team\n\ntasks:\n  - id: select\n    type: io.kestra.plugin.jdbc.redshift.Query\n    url: jdbc:redshift://123456789.eu-central-1.redshift-serverless.amazonaws.com:5439/dev\n    username: \"{{ secret('REDSHIFT_USERNAME') }}\"\n    password: \"{{ secret('REDSHIFT_PASSWORD') }}\"\n    sql: SELECT * FROM redshift_types\n    fetchType: FETCH_ONE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.redshift.Query"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute a single SQL query against Amazon Redshift",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "First row of fetched data",
+     "name": "row",
+     "type": "object"
+    },
+    {
+     "description": "List of all fetched rows",
+     "name": "rows",
+     "type": "array"
+    },
+    {
+     "description": "Number of rows fetched",
+     "name": "size",
+     "type": "integer"
+    },
+    {
+     "description": "URI of stored results in internal storage",
+     "name": "uri",
+     "type": "string"
+    }
+   ]
+  },
   "io.kestra.plugin.jdbc.trino.Query": {
    "$metrics": [
     {
@@ -21047,6 +23371,1240 @@
     "url"
    ],
    "title": "Execute a SQL query using Trino query engine",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "First row of fetched data",
+     "name": "row",
+     "type": "object"
+    },
+    {
+     "description": "List of all fetched rows",
+     "name": "rows",
+     "type": "array"
+    },
+    {
+     "description": "Number of rows fetched",
+     "name": "size",
+     "type": "integer"
+    },
+    {
+     "description": "URI of stored results in internal storage",
+     "name": "uri",
+     "type": "string"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.vertica.Batch": {
+   "$metrics": [
+    {
+     "description": "The number of records processed.",
+     "name": "records",
+     "type": "counter",
+     "unit": "records"
+    },
+    {
+     "description": "The number of records updated.",
+     "name": "updated",
+     "type": "counter",
+     "unit": "records"
+    },
+    {
+     "description": "The number of batch queries executed.",
+     "name": "query",
+     "type": "counter",
+     "unit": "queries"
+    }
+   ],
+   "markdownDescription": "Reads ION-formatted data from Kestra internal storage and performs high-performance batch inserts using JDBC batch operations. Data is processed in chunks (default 1,000 rows) to optimize memory and performance. Optimized for Vertica's columnar storage. Supports auto-commit for databases without transaction support.##### Examples\n> Fetch rows from a table and bulk insert to another one.\n```yaml\nid: vertica_batch_query\nnamespace: company.team\n\ntasks:\n  - id: query\n    type: io.kestra.plugin.jdbc.vertica.Query\n    url: jdbc:vertica://dev:56982/db\n    username: \"{{ secret('VERTICA_USERNAME') }}\"\n    password: \"{{ secret('VERTICA_PASSWORD') }}\"\n    sql: |\n      SELECT *\n      FROM xref\n      LIMIT 1500;\n    fetchType: STORE\n\n  - id: update\n    type: io.kestra.plugin.jdbc.vertica.Batch\n    from: \"{{ outputs.query.uri }}\"\n    url: jdbc:vertica://prod:56982/db\n    username: \"{{ secret('VERTICA_USERNAME') }}\"\n    password: \"{{ secret('VERTICA_PASSWORD') }}\"\n    sql: insert into xref values( ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? )\n\n```\n\n> Fetch rows from a table and bulk insert to another one, without writing the INSERT statement.\n```yaml\n    id: vertica_batch_query\n    namespace: company.team\n\n    tasks:\n      - id: query\n        type: io.kestra.plugin.jdbc.vertica.Query\n        url: jdbc:vertica://dev:56982/db\n        username: vertica_user\n        password: \"{{ secret('VERTICA_PASSWD') }}\"\n        sql: |\n          SELECT *\n          FROM xref\n          LIMIT 1500;\n        fetchType: STORE\n\n      - id: update\n        type: io.kestra.plugin.jdbc.vertica.Batch\n        from: \"{{ outputs.query.uri }}\"\n        url: jdbc:vertica://prod:56982/db\n        username: vertica_user\n        password: \"{{ secret('VERTICA_PASSWD') }}\"\n        table: xref\n\n```",
+   "properties": {
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "chunk": {
+     "$group": "main",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "main",
+       "default": "1000",
+       "markdownDescription": "Number of rows sent per JDBC batch before commit; default 1,000\n\nDefault value is : `1000`",
+       "title": "Batch size per executeBatch call",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "main",
+       "default": "1000",
+       "markdownDescription": "Number of rows sent per JDBC batch before commit; default 1,000\n\nDefault value is : `1000`",
+       "title": "Batch size per executeBatch call",
+       "type": "string"
+      }
+     ],
+     "default": "1000",
+     "title": "Batch size per executeBatch call"
+    },
+    "columns": {
+     "$dynamic": true,
+     "$group": "processing",
+     "items": {
+      "$dynamic": true,
+      "$group": "processing",
+      "type": "string"
+     },
+     "markdownDescription": "Ordered column names matching ? placeholders; if omitted, placeholder count must match all columns in the input row",
+     "title": "Columns bound to placeholders",
+     "type": "array"
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "from": {
+     "$dynamic": true,
+     "$group": "main",
+     "$internalStorageURI": true,
+     "markdownDescription": "URI of the source file (kestra://) containing rows to insert",
+     "title": "Input file from internal storage",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "inputHandling": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "default": "AUTO",
+     "enum": [
+      "AUTO",
+      "STREAM",
+      "LOCAL"
+     ],
+     "markdownDescription": "Controls how input is read during processing and retries.\n`AUTO` buffers small files locally (<= `localBufferMaxBytes`) and streams large files.\n`STREAM` always streams from internal storage.\n`LOCAL` always buffers input to a local temporary file before processing.\n\n\nDefault value is : `AUTO`",
+     "title": "Input handling strategy",
+     "type": "string"
+    },
+    "localBufferMaxBytes": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "104857600",
+       "markdownDescription": "Used by `AUTO` and `LOCAL` input handling.\nIn `AUTO`, files larger than this threshold are streamed.\nIn `LOCAL`, files larger than this threshold fail fast.\n\n\nDefault value is : `104857600`",
+       "title": "Maximum number of bytes buffered locally",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "104857600",
+       "markdownDescription": "Used by `AUTO` and `LOCAL` input handling.\nIn `AUTO`, files larger than this threshold are streamed.\nIn `LOCAL`, files larger than this threshold fail fast.\n\n\nDefault value is : `104857600`",
+       "title": "Maximum number of bytes buffered locally",
+       "type": "string"
+      }
+     ],
+     "default": "104857600",
+     "title": "Maximum number of bytes buffered locally"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "maxRetries": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "3",
+       "markdownDescription": "Retries are attempted only for transient failures such as temporary I/O and recoverable SQL errors.\n\nDefault value is : `3`",
+       "title": "Maximum number of retries for transient failures",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "3",
+       "markdownDescription": "Retries are attempted only for transient failures such as temporary I/O and recoverable SQL errors.\n\nDefault value is : `3`",
+       "title": "Maximum number of retries for transient failures",
+       "type": "string"
+      }
+     ],
+     "default": "3",
+     "title": "Maximum number of retries for transient failures"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "resumeOnRetry": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Resume from the last successfully committed chunk on retry",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "Default value is : `\"true\"`",
+       "title": "Resume from the last successfully committed chunk on retry",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Resume from the last successfully committed chunk on retry"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "retryBackoff": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "PT1S",
+       "format": "duration",
+       "markdownDescription": "Uses ISO-8601 duration format, for example `PT1S`.\n\nDefault value is : `PT1S`",
+       "title": "Delay between retry attempts",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "PT1S",
+       "markdownDescription": "Uses ISO-8601 duration format, for example `PT1S`.\n\nDefault value is : `PT1S`",
+       "title": "Delay between retry attempts",
+       "type": "string"
+      }
+     ],
+     "default": "PT1S",
+     "title": "Delay between retry attempts"
+    },
+    "retryScope": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "default": "INPUT",
+     "enum": [
+      "NONE",
+      "INPUT",
+      "ALL"
+     ],
+     "markdownDescription": "INPUT retries input handling failures, ALL retries all retryable failures.\n\nDefault value is : `INPUT`",
+     "title": "Controls which failures are retried",
+     "type": "string"
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "processing",
+     "$language": "sql",
+     "markdownDescription": "Prepared INSERT with ? placeholders for each bound column.\nExample: INSERT INTO <table_name> VALUES (?, ?, ?) for three columns; use column list if inserting a subset\n",
+     "title": "Parameterized INSERT statement to execute",
+     "type": "string"
+    },
+    "table": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Retrieves column names from the given table when `columns` is empty.\nIf `sql` is also omitted, an INSERT statement is generated automatically using the discovered columns\n",
+     "title": "Table used to auto-discover columns",
+     "type": "string"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.vertica.Batch"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "from",
+    "id",
+    "type",
+    "url"
+   ],
+   "title": "Bulk insert rows into Vertica using prepared statements",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "Total rows read",
+     "name": "rowCount",
+     "type": "integer"
+    },
+    {
+     "description": "Rows inserted or updated",
+     "name": "updatedCount",
+     "type": "integer"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.vertica.Queries": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs multiple SQL statements against Vertica columnar analytics database. Optimized for analytical workloads and data warehousing. Supports parameterized queries, transactions (default enabled), and all fetch modes. Default fetchSize is 10,000 rows.##### Examples\n> Send SQL queries to a Vertica database, and fetch a row as output.\n```yaml\nid: vertica_queries\nnamespace: company.team\n\ntasks:\n - id: queries\n   type: io.kestra.plugin.jdbc.vertica.Queries\n   url: jdbc:vertica://127.0.0.1:56982/db\n   username: \"{{ secret('VERTICA_USERNAME') }}\"\n   password: \"{{ secret('VERTICA_PASSWORD') }}\"\n   sql: SELECT * FROM customer\n   fetchType: FETCH_ONE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "transaction": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "If one query failed, rollback transactions.\n\nDefault value is : `\"true\"`",
+       "title": "Transaction",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Transaction"
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.vertica.Queries"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute multiple SQL statements against Vertica",
+   "type": "object",
+   "x-egret-outputs": [
+    {
+     "description": "The list of per-query outputs",
+     "name": "outputs",
+     "type": "array"
+    }
+   ]
+  },
+  "io.kestra.plugin.jdbc.vertica.Query": {
+   "$metrics": [
+    {
+     "description": "The number of fetched rows.",
+     "name": "fetch.size",
+     "type": "counter",
+     "unit": "rows"
+    }
+   ],
+   "markdownDescription": "Runs one SQL statement against Vertica columnar analytics database. Optimized for analytical workloads and data warehousing. Supports parameterized queries, transactions with afterSQL, and multiple fetch modes (FETCH, FETCH_ONE, STORE). Default fetchSize is 10,000 rows.##### Examples\n> Send a SQL query to a Vertica database, and fetch a row as output.\n```yaml\nid: vertica_query\nnamespace: company.team\n\ntasks:\n  - id: query\n    type: io.kestra.plugin.jdbc.vertica.Query\n    url: jdbc:vertica://127.0.0.1:56982/db\n    username: \"{{ secret('VERTICA_USERNAME') }}\"\n    password: \"{{ secret('VERTICA_PASSWORD') }}\"\n    sql: select * from customer\n    fetchType: FETCH_ONE\n\n```",
+   "properties": {
+    "afterSQL": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "$language": "sql",
+     "markdownDescription": "Optional SQL executed in the same transaction after the main statement.\nUseful for marking rows as processed to avoid duplicates; only a single statement is allowed. Commit covers both sql and afterSQL",
+     "title": "SQL to execute after main query in same transaction",
+     "type": "string"
+    },
+    "allowFailure": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "allowWarning": {
+     "$dynamic": false,
+     "$group": "reliability",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "assets": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.assets.AssetsDeclaration"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "connectionPoolSize": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "10",
+       "markdownDescription": "Maximum connections held in the pool for a given URL and credentials. Default 10. Increase for flows that run many concurrent queries against the same database to avoid waiting for an available connection. Ignored when connectionPooling is false or for embedded drivers.\n\nDefault value is : `10`",
+       "title": "Maximum number of pooled connections",
+       "type": "string"
+      }
+     ],
+     "default": "10",
+     "title": "Maximum number of pooled connections"
+    },
+    "connectionPooling": {
+     "$group": "advanced",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "boolean"
+      },
+      {
+       "$dynamic": true,
+       "$group": "advanced",
+       "default": "true",
+       "markdownDescription": "When true (default), connections are pooled and reused across executions, keyed by URL and credentials, removing the connect and TLS-handshake cost on each run. Set to false if your SQL relies on session state persisting on the connection (for example SET search_path, session-scoped temp tables or variables), since pooled connections are reused. Embedded drivers (DuckDB, SQLite, MS Access) never pool regardless of this setting.\n\nDefault value is : `\"true\"`",
+       "title": "Reuse database connections via a connection pool",
+       "type": "string"
+      }
+     ],
+     "default": "true",
+     "title": "Reuse database connections via a connection pool"
+    },
+    "description": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "type": "string"
+    },
+    "disabled": {
+     "$dynamic": false,
+     "$group": "execution",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "fetch": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH` instead\nWhether to fetch the data from the query result to the task output. This parameter is evaluated after `fetchOne` and `store`.",
+     "type": "boolean"
+    },
+    "fetchOne": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: FETCH_ONE` instead\nWhether to fetch only one data row from the query result to the task output. This parameter is evaluated before `store` and `fetch`.",
+     "type": "boolean"
+    },
+    "fetchSize": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "integer"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "default": "10000",
+       "markdownDescription": "Controls JDBC fetch size for STORE mode. Default: 10,000 rows; use Integer.MIN_VALUE for MySQL streaming. Ignored for FETCH and FETCH_ONE\n\nDefault value is : `10000`",
+       "title": "Number of rows to fetch per database round trip",
+       "type": "string"
+      }
+     ],
+     "default": "10000",
+     "title": "Number of rows to fetch per database round trip"
+    },
+    "fetchType": {
+     "$dynamic": true,
+     "$group": "main",
+     "default": "NONE",
+     "enum": [
+      "STORE",
+      "FETCH",
+      "FETCH_ONE",
+      "NONE"
+     ],
+     "markdownDescription": "FETCH returns all rows, FETCH_ONE returns the first row only, STORE streams rows to internal storage (ION), NONE returns no data. Default: NONE\n\nDefault value is : `NONE`",
+     "title": "Result fetching mode",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 256,
+     "minLength": 1,
+     "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*",
+     "type": "string"
+    },
+    "logLevel": {
+     "$dynamic": false,
+     "$group": "logging",
+     "enum": [
+      "ERROR",
+      "WARN",
+      "INFO",
+      "DEBUG",
+      "TRACE"
+     ],
+     "type": "string"
+    },
+    "logToFile": {
+     "$dynamic": false,
+     "$group": "logging",
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "type": "boolean"
+    },
+    "outputFiles": {
+     "$dynamic": true,
+     "$group": "destination",
+     "items": {
+      "$dynamic": true,
+      "$group": "destination",
+      "type": "string"
+     },
+     "markdownDescription": "Creates named temporary files in the task working directory before the SQL runs, making their absolute paths available as `{{ outputFiles.name }}` Pebble variables in the SQL template. Only supported by embedded, in-process drivers (DuckDB, SQLite) where the database engine writes to the same filesystem as the Kestra worker. Remote database drivers (Postgres, MySQL, etc.) do not support this — they execute SQL on a separate server that cannot write to the Kestra worker filesystem.",
+     "title": "Output file names to capture after SQL execution",
+     "type": "array"
+    },
+    "parameters": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "markdownDescription": "Map of parameter names to values. Use :name placeholders rendered then bound as prepared-statement parameters; supports nulls and typed values",
+     "title": "Named parameter bindings for SQL query",
+     "type": "object"
+    },
+    "password": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user's password",
+     "type": "string"
+    },
+    "policyRefs": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "items": {
+      "$dynamic": false,
+      "$group": "advanced",
+      "type": "string"
+     },
+     "markdownDescription": "Identifiers of `enforcement: REFERENCE` governance policies to attach to this task and everything nested under it (Enterprise Edition; ignored in the open-source edition).",
+     "type": "array"
+    },
+    "retry": {
+     "anyOf": [
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Constant-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Exponential-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      },
+      {
+       "allOf": [
+        {
+         "$ref": "#/$defs/io.kestra.core.models.tasks.retrys.Random-2"
+        },
+        {
+         "$dynamic": false,
+         "$group": "reliability",
+         "markdownDescription": "Retry policy applied when the task fails.",
+         "title": "Retry"
+        }
+       ]
+      }
+     ]
+    },
+    "runIf": {
+     "$dynamic": true,
+     "$group": "reliability",
+     "default": "true",
+     "markdownDescription": "Default value is : `\"true\"`",
+     "type": "string"
+    },
+    "sql": {
+     "$dynamic": true,
+     "$group": "main",
+     "$language": "sql",
+     "markdownDescription": "Runs one or more SQL statements rendered with flow variables.\nQuery tasks accept a single statement; Queries tasks can execute multiple statements separated by semicolons",
+     "title": "SQL statement(s) to execute",
+     "type": "string"
+    },
+    "store": {
+     "$deprecated": true,
+     "$dynamic": false,
+     "default": false,
+     "markdownDescription": "Default value is : `false`",
+     "title": "DEPRECATED, please use `fetchType: STORE` instead\nWhether to fetch data row(s) from the query result to a file in internal storage. File will be saved as Amazon Ion (text format). \n See <a href=\"http://amzn.github.io/ion-docs/\">Amazon Ion documentation</a> This parameter is evaluated after `fetchOne` but before `fetch`.",
+     "type": "boolean"
+    },
+    "taskCache": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.Cache"
+      },
+      {
+       "$dynamic": false,
+       "$group": "advanced"
+      }
+     ]
+    },
+    "timeZoneId": {
+     "$dynamic": true,
+     "$group": "advanced",
+     "title": "The time zone id to use for date/time manipulation. Default value is the worker's default time zone id",
+     "type": "string"
+    },
+    "timeout": {
+     "$group": "execution",
+     "anyOf": [
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "format": "duration",
+       "type": "string"
+      },
+      {
+       "$dynamic": true,
+       "$group": "execution",
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "io.kestra.plugin.jdbc.vertica.Query"
+    },
+    "url": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The JDBC URL to connect to the database",
+     "type": "string"
+    },
+    "username": {
+     "$dynamic": true,
+     "$group": "connection",
+     "title": "The database user",
+     "type": "string"
+    },
+    "version": {
+     "$dynamic": false,
+     "$group": "advanced",
+     "markdownDescription": "Defines the version of the plugin to use.\n\nThe version must follow the Semantic Versioning (SemVer) specification:\n  - A single-digit MAJOR version (e.g., `1`).\n  - A MAJOR.MINOR version (e.g., `1.1`).\n  - A MAJOR.MINOR.PATCH version, optionally with any qualifier\n    (e.g., `1.1.2`, `1.1.0-SNAPSHOT`).\n",
+     "title": "Plugin Version",
+     "type": "string"
+    },
+    "workerSelector": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/io.kestra.core.models.tasks.WorkerSelector"
+      },
+      {
+       "$dynamic": false,
+       "$group": "execution",
+       "markdownDescription": "Routing requirements (tags + fallback) for this task."
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "sql",
+    "type",
+    "url"
+   ],
+   "title": "Execute a single SQL query against Vertica",
    "type": "object",
    "x-egret-outputs": [
     {
@@ -23638,7 +27196,7 @@
  },
  "x-egret-source": {
   "export": "GET /api/v1/plugins/schemas/flow",
-  "exported_at": "2026-11-30",
+  "exported_at": "2026-12-02",
   "image_id": "sha256:28f59bf175e1158158022db31c5addebe4801747faf41e8bad83065c787fc4bd",
   "kestra_version": "2.0.0-rc13"
  },
@@ -23647,10 +27205,10 @@
    "egret.task": 38,
    "egret.trigger": 1
   },
-  "kept_definitions": 133,
+  "kept_definitions": 142,
   "raw_bytes": 16533865,
   "raw_definitions": 1850,
-  "raw_sha256": "7b141380b55b6b73525a020e4186d645d9d681c896ebf8ad2d811e3c39e16a3e"
+  "raw_sha256": "b22e100cc5582b0ab53872d232cfae1ca90057e27c6c3206dac46b6caf55eee9"
  },
  "x-kestra-types": {
   "tasks": [

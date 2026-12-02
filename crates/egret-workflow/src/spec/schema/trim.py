@@ -41,7 +41,7 @@ import sys
 
 # The Kestra classes egret accepts (registry rows, the flowables of
 # `models::task::kind_for`, the typed triggers of `models::trigger::kind_for`
-# and the nine `plugins/catalog.json` classes). `tests/flow_schema.rs` fails
+# and the eighteen `plugins/catalog.json` classes). `tests/flow_schema.rs` fails
 # if egret accepts a Kestra FQCN that is not kept here.
 KESTRA_TYPES = [
     # registry.rs: core leaf tasks
@@ -109,6 +109,10 @@ KESTRA_TYPES = [
     "io.kestra.plugin.core.trigger.ScheduleOnDates",
     "io.kestra.plugin.core.http.Trigger",
     # plugins/catalog.json
+    "io.kestra.plugin.jdbc.druid.Queries",
+    "io.kestra.plugin.jdbc.druid.Query",
+    "io.kestra.plugin.jdbc.mariadb.Queries",
+    "io.kestra.plugin.jdbc.mariadb.Query",
     "io.kestra.plugin.jdbc.mysql.Batch",
     "io.kestra.plugin.jdbc.mysql.Queries",
     "io.kestra.plugin.jdbc.mysql.Query",
@@ -117,7 +121,12 @@ KESTRA_TYPES = [
     "io.kestra.plugin.jdbc.postgresql.CopyOut",
     "io.kestra.plugin.jdbc.postgresql.Queries",
     "io.kestra.plugin.jdbc.postgresql.Query",
+    "io.kestra.plugin.jdbc.redshift.Queries",
+    "io.kestra.plugin.jdbc.redshift.Query",
     "io.kestra.plugin.jdbc.trino.Query",
+    "io.kestra.plugin.jdbc.vertica.Batch",
+    "io.kestra.plugin.jdbc.vertica.Queries",
+    "io.kestra.plugin.jdbc.vertica.Query",
 ]
 
 FLOW = "io.kestra.core.models.flows.Flow"
