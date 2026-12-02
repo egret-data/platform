@@ -125,17 +125,26 @@ fn a_bare_catalog_fqcn_is_refused_with_the_prefixed_hint() {
         f.message
     );
 
-    // And a `kestra.` type that is not in the catalog is refused by name.
+    // A catalogued-as-excluded trigger is refused by name, pointing at #18d.
     let errs = errors_of(
         "id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n",
     );
+    let f = errs
+        .iter()
+        .find(|f| f.code == "unsupported_plugin_trigger")
+        .unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(f.message.contains("roadmap #18d"), "{}", f.message);
+
+    // And a `kestra.` type that is in neither list is refused as unknown.
+    let errs =
+        errors_of("id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.example.Nope\n");
     let f = errs
         .iter()
         .find(|f| f.code == plugins::CODE_TYPE_UNKNOWN)
         .unwrap_or_else(|| panic!("{errs:?}"));
     assert!(
         f.message
-            .contains("'io.kestra.plugin.jdbc.postgresql.Trigger' is not in the plugin catalog"),
+            .contains("'io.example.Nope' is not in the plugin catalog"),
         "{}",
         f.message
     );

@@ -33,7 +33,10 @@
 //! Refused by name, each with its own code:
 //! * a `kestra.` FQCN not in the catalog ([`CODE_TYPE_UNKNOWN`]); a bare
 //!   catalog FQCN, with the prefixed spelling as the hint
-//!   ([`CODE_TYPE_UNPREFIXED`], reported by `spec::validate`);
+//!   ([`CODE_TYPE_UNPREFIXED`], reported by `spec::validate`); a flowable /
+//!   dynamic plugin class ([`CODE_TYPE_PLUGIN_FLOWABLE`], run natively
+//!   instead) and a plugin trigger ([`CODE_TYPE_PLUGIN_TRIGGER`], roadmap
+//!   #18d), both named by the catalog's `excluded` map;
 //! * a property the catalog does not list for the class
 //!   ([`CODE_PROPERTY_UNKNOWN`]); a missing required one
 //!   ([`CODE_PROPERTY_REQUIRED`]);
@@ -80,6 +83,16 @@ pub struct Catalog {
     #[serde(rename = "lockSha256")]
     pub lock_sha256: String,
     pub classes: BTreeMap<String, PluginClass>,
+    /// FQCN -> category token of the classes the host refuses to catalogue
+    /// (`flowable-or-dynamic`, `trigger`, ...). Absent in a pre-#18c catalog.
+    #[serde(default)]
+    pub excluded: BTreeMap<String, String>,
+}
+
+/// The excluded-category token a `kestra.<FQCN>` type names in `cat`, if any.
+pub(crate) fn lookup_excluded_in<'a>(cat: &'a Catalog, type_id: &str) -> Option<&'a str> {
+    let fqcn = type_id.strip_prefix(PREFIX)?;
+    cat.excluded.get(fqcn).map(String::as_str)
 }
 
 /// One task class of the catalog.
@@ -164,6 +177,10 @@ pub struct PluginRefusal {
 
 /// A `kestra.` type the catalog does not hold.
 pub const CODE_TYPE_UNKNOWN: &str = "plugin_type_unknown";
+/// A `kestra.` flowable / dynamic task: egret runs these natively.
+pub(crate) const CODE_TYPE_PLUGIN_FLOWABLE: &str = "unsupported_plugin_flowable";
+/// A `kestra.` plugin trigger: not yet supported (roadmap #18d).
+pub(crate) const CODE_TYPE_PLUGIN_TRIGGER: &str = "unsupported_plugin_trigger";
 /// A catalog FQCN written without [`PREFIX`].
 pub const CODE_TYPE_UNPREFIXED: &str = "plugin_type_unprefixed";
 /// The catalog does not list the property for the class.
@@ -423,6 +440,43 @@ pub fn parse(type_id: &str, spec: &Value) -> Result<PluginTask, Vec<PluginRefusa
 
 /// The refusal for a `type:` that [`lookup`] does not resolve.
 fn type_refusal(type_id: &str) -> PluginRefusal {
+    type_refusal_in(catalog(), type_id)
+}
+
+/// [`type_refusal`] against an explicit catalog (the test seam).
+pub(crate) fn type_refusal_in(cat: &Catalog, type_id: &str) -> PluginRefusal {
+    if let Some(token) = lookup_excluded_in(cat, type_id) {
+        match token {
+            "flowable-or-dynamic" => {
+                return refusal(
+                    CODE_TYPE_PLUGIN_FLOWABLE,
+                    "type",
+                    format!(
+                        "'{type_id}' is a Kestra flowable / dynamic task; egret runs these \
+                         natively: use Sequential, Parallel, Dag, Loop or ForEach"
+                    ),
+                );
+            }
+            "trigger" => {
+                return refusal(
+                    CODE_TYPE_PLUGIN_TRIGGER,
+                    "type",
+                    format!(
+                        "'{type_id}' is a plugin trigger; plugin triggers are not yet supported \
+                         (roadmap #18d)"
+                    ),
+                );
+            }
+            "abstract" | "not-runnable" => {
+                return refusal(
+                    CODE_TYPE_UNKNOWN,
+                    "type",
+                    format!("'{type_id}' is not a runnable plugin task"),
+                );
+            }
+            _ => {}
+        }
+    }
     if let Some(hint) = bare_hint(type_id) {
         return refusal(
             CODE_TYPE_UNPREFIXED,
@@ -503,6 +557,40 @@ mod tests {
 
     fn sha256_hex(bytes: &[u8]) -> String {
         hex::encode(Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn an_excluded_flowable_type_is_refused_naming_native_flowables() {
+        // Synthetic: no real flowable is in the catalog. Inject one.
+        let mut cat = catalog().clone();
+        cat.excluded.insert(
+            "io.example.flow.Fan".to_string(),
+            "flowable-or-dynamic".to_string(),
+        );
+        let r = type_refusal_in(&cat, "kestra.io.example.flow.Fan");
+        assert_eq!(r.code, CODE_TYPE_PLUGIN_FLOWABLE);
+        assert!(r.message.contains("egret runs these"), "{}", r.message);
+        assert!(r.message.contains("ForEach"), "{}", r.message);
+    }
+
+    #[test]
+    fn an_excluded_trigger_type_is_refused_naming_18d() {
+        let r = type_refusal_in(catalog(), "kestra.io.kestra.plugin.jdbc.postgresql.Trigger");
+        assert_eq!(r.code, CODE_TYPE_PLUGIN_TRIGGER);
+        assert!(r.message.contains("18d"), "{}", r.message);
+    }
+
+    #[test]
+    fn an_unknown_plugin_type_still_gets_the_generic_refusal() {
+        let r = type_refusal_in(catalog(), "kestra.io.example.Nope");
+        assert_eq!(r.code, CODE_TYPE_UNKNOWN);
+    }
+
+    #[test]
+    fn a_catalog_without_excluded_parses_to_an_empty_map() {
+        let c: Catalog =
+            serde_json::from_str(r#"{"lockSha256":"x","classes":{},"kestra":"t"}"#).unwrap();
+        assert!(c.excluded.is_empty());
     }
 
     #[test]
