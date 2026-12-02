@@ -1747,8 +1747,8 @@ mod tests {
             .collect();
         assert_eq!(
             want.len(),
-            9,
-            "the three jars' nine runnable classes (W9a Task 9 re-admitted Batch ×2, CopyIn, CopyOut)"
+            18,
+            "the runnable classes of the admitted JDBC dialects (#18e added mariadb/redshift/vertica/druid)"
         );
         assert_eq!(
             reg.type_ids(),

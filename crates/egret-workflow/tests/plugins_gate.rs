@@ -90,8 +90,9 @@ fn a_catalog_fqcn_with_the_prefix_parses() {
         );
         assert!(plugins::lookup(fqcn).is_none(), "{fqcn} bare");
     }
-    // W9a Task 9: W5b's five, and the four it excluded as needing storage.
-    assert_eq!(plugins::catalog().classes.len(), 9);
+    // W9a Task 9: W5b's five, and the four it excluded as needing storage;
+    // #18e added the mariadb/redshift/vertica/druid dialects (+9).
+    assert_eq!(plugins::catalog().classes.len(), 18);
     for fqcn in [
         "io.kestra.plugin.jdbc.postgresql.Batch",
         "io.kestra.plugin.jdbc.mysql.Batch",
@@ -148,6 +149,31 @@ fn a_bare_catalog_fqcn_is_refused_with_the_prefixed_hint() {
         "{}",
         f.message
     );
+}
+
+#[test]
+fn a_newly_admitted_mariadb_query_validates() {
+    let errs = errors_of(
+        "id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.kestra.plugin.jdbc.mariadb.Query\n    url: jdbc:mariadb://h/db\n    sql: select 1\n",
+    );
+    assert!(
+        !errs.iter().any(|e| e.code == plugins::CODE_TYPE_UNKNOWN
+            || e.code == "unsupported_plugin_trigger"
+            || e.message.contains("not in the plugin catalog")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn the_mariadb_trigger_is_refused_naming_18d() {
+    let errs = errors_of(
+        "id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.kestra.plugin.jdbc.mariadb.Trigger\n",
+    );
+    let f = errs
+        .iter()
+        .find(|f| f.code == "unsupported_plugin_trigger")
+        .unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(f.message.contains("18d"), "{}", f.message);
 }
 
 #[test]

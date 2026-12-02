@@ -33,7 +33,7 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <kestra.version>2.0.0-rc13</kestra.version>
     <junit.version>5.10.3</junit.version>
-    <!-- Where the tests find the three plugin jars (fetch-plugins.sh target/plugins). -->
+    <!-- Where the tests find the plugin jars (fetch-plugins.sh target/plugins). -->
     <plugins.dir>${project.build.directory}/plugins</plugins.dir>
   </properties>
 
@@ -126,6 +126,10 @@
             <additionalClasspathElement>${plugins.dir}/plugin-jdbc-postgres-2.0.0.jar</additionalClasspathElement>
             <additionalClasspathElement>${plugins.dir}/plugin-jdbc-trino-2.0.0.jar</additionalClasspathElement>
             <additionalClasspathElement>${plugins.dir}/plugin-jdbc-mysql-2.0.0.jar</additionalClasspathElement>
+            <additionalClasspathElement>${plugins.dir}/plugin-jdbc-mariadb-2.0.0.jar</additionalClasspathElement>
+            <additionalClasspathElement>${plugins.dir}/plugin-jdbc-redshift-2.0.0.jar</additionalClasspathElement>
+            <additionalClasspathElement>${plugins.dir}/plugin-jdbc-vertica-2.0.0.jar</additionalClasspathElement>
+            <additionalClasspathElement>${plugins.dir}/plugin-jdbc-druid-2.0.0.jar</additionalClasspathElement>
           </additionalClasspathElements>
           <systemPropertyVariables>
             <egret.plugins.dir>${plugins.dir}</egret.plugins.dir>
