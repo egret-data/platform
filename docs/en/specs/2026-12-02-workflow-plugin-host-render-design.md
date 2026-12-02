@@ -100,13 +100,26 @@ Twelve identity methods, all delegating to or returning their input:
 `render(Property<T>)` is not overridden and stays delegated to `DefaultRunContext`, which now reaches
 the real `render(String)` above.
 
-### 2.2 The variable snapshot (source of truth: `render_with_secrets` inputs in `kestra.rs`)
+### 2.2 The variable snapshot (source of truth: `task.render`, `render.rs:836` / `env.rs:352`)
 
-The Rust handler already assembles the render context map it pre-renders with. The snapshot is that
-map, minus any value egret does not serialise for the outputs path, serialised to JSON. It contains
-no secrets: `secret()` is a Pebble **function** resolved at render time, not a variable, so the base
-context (`inputs`, `flow`, `execution`, `trigger`, `outputs`, `vars`, `labels`, `taskrun`, …) holds
-no secret material. A value that cannot serialise (non-JSON) is dropped from the snapshot, not failed.
+The snapshot is the execution's render context — the `RenderContext` egret pre-renders with
+(`task.render`): its bindings (`inputs`, `vars`, `flow`, `labels`, `execution`, `trigger`, and the
+outputs/parents already folded in) serialised to a JSON object.
+
+**Secret handling is NOT free.** Two sources of secret material must be kept out of the snapshot:
+
+- **`secret()`** is a Pebble **function** resolved at render time, not a binding, and the host's
+  `VariableRenderer` has no secret source — so `secret()` never lands in the snapshot, and a host
+  render that calls `secret()` fails (unsupported; §6 gap), never leaks.
+- **SECRET-typed inputs ARE bindings with clear values.** `render.rs:250` reveals the sealed SECRET
+  inputs (KI-112) into the `inputs` binding, so `{{ inputs.pw }}` renders the real secret during
+  egret's pre-render. The `RenderContext` therefore holds clear secret values in its bindings. The
+  snapshot **must be masked** before it is written to `task.json`, using the context's own
+  `redactions()` (the exact KI-112 secret-value list) through `crate::logs::mask` — the same
+  mechanism that keeps a SECRET input off every log line. After masking, a host render of
+  `{{ inputs.pw }}` yields `******`, never the secret.
+
+A value that cannot serialise (non-JSON minijinja value) is dropped from the snapshot, not failed.
 
 ### 2.3 No current consumer
 
@@ -120,9 +133,13 @@ real rendering of a brace-free string is the identity string.
 
 ### 3.1 Rust: the `variables` snapshot
 
-`TaskJson` (the serialised `task.json` shape in `kestra.rs`) gains a `variables` field: the execution
-render context as `serde_json::Value` (a JSON object), produced from the same context
-`render_with_secrets` uses. It is written for every plugin task run.
+The `Bridge` builder (the serialised `task.json` shape in `kestra.rs:156`) gains a `variables` field:
+the execution render context as `serde_json::Value` (a JSON object), produced from `task.render` and
+**masked with `task.render.redactions()`** so no SECRET-input clear value survives. A new
+`RenderContext::variables_snapshot(&self) -> serde_json::Value` on `env.rs` encapsulates it: map each
+binding to JSON (`serde_json::to_value` over the minijinja value; a value that fails to serialise is
+dropped), build the object, then mask it with the context's `redactions`. It is written for every
+plugin task run, beside `storage`/`namespaceFiles`/`kv` (`kestra.rs:283-296`).
 
 - **Byte cap.** Serialised `variables` is capped at the `MAX_VARS_BYTES` constant
   (`commands.rs:214`, 1 MiB — the same cap the host-protocol `vars`/`kv` ingest uses; it is a
@@ -216,6 +233,13 @@ double-render edge in §6.
   by the host when the plugin calls `render*` on it, where identity previously passed it through.
   Kestra would render such a value once; egret renders it twice. Narrow — egret's pre-render seldom
   emits live braces. Recorded, not fixed.
+- **`secret()` in a host render is unsupported.** The host's `VariableRenderer` has no secret source
+  (§3.1: the host holds no key), so a per-row / deferred expression that calls `secret()` fails at
+  render (exit 3), never leaks. egret resolves `secret()` only in its Rust pre-render. Recorded; a jar
+  that needs `secret()` inside a host-rendered expression is 18e work (secret injection, roadmap #10).
+- **SECRET-input values render as `******` in the host.** A host render of `{{ inputs.secretField }}`
+  yields the mask, not the secret (the snapshot is masked, §3.1). This is the correct, safe behaviour,
+  noted so a plugin author is not surprised.
 - **Snapshot size.** The snapshot duplicates context already used to pre-render; the byte cap bounds
   it. Large upstream outputs could hit the cap on a task that never renders anything at runtime; the
   cap message names the setting.
