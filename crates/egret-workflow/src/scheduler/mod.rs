@@ -201,6 +201,8 @@ mod sync;
 /// read of the backfill row. See `fire::hold`.
 #[cfg(any(test, feature = "test-util"))]
 pub use fire::hold as test_hold;
+#[cfg(any(test, feature = "test-util"))]
+pub use fire::plugin_runtime as test_plugin_runtime;
 pub use fire::{fire_due, PassReport, MAX_WHEN_WALK_PER_PASS};
 pub(crate) use fire::{SCHEDULE_ON_DATES_TYPE, SCHEDULE_TYPE};
 // The backfill routes (`triggers::backfill`) check a backfill's inputs as a

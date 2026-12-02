@@ -85,7 +85,7 @@ pub enum TriggerKind {
     /// #18d-2b. A served **polling** `kestra.<FQCN>` plugin trigger (the
     /// catalog's `trigger-polling` token): scheduled every `interval` like an
     /// `http.Trigger`. `spec` is the trigger's own properties (everything but
-    /// the base keys `Trigger` lifts); the host poll is #18d-2b Task 3.
+    /// the base keys `Trigger` lifts); the host poll is `scheduler::fire::run_plugin_poll`.
     PluginTrigger {
         r#type: String,
         spec: serde_json::Value,

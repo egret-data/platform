@@ -1,5 +1,6 @@
 //! A polling `kestra.<FQCN>` plugin trigger (#18d-2b): scheduled every
-//! `interval`, like [`super::http_trigger`]. The host poll is Task 3.
+//! `interval`, like [`super::http_trigger`]. The poll is
+//! `scheduler::fire::run_plugin_poll`.
 //!
 //! Kestra's `PollingTriggerInterface.getInterval()` is a `Duration` field with
 //! a 60-second default; neither the catalog (trigger classes are `excluded`,
