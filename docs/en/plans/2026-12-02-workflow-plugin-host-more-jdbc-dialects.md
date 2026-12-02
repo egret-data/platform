@@ -2,142 +2,163 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Admit the driver-bundled Kestra `2.0.0` `plugin-jdbc-*` dialects (all sharing the proven `AbstractJdbcQuery` RunContext surface) into the plugin host, by extending `plugin-host/plugins.lock` and regenerating the embedded `catalog.json` — so flows can use them, and so #18b's host renderer and #18c's exclusion pipeline are exercised by more real tasks.
+**Goal:** Admit four lean, open-source, network-only Kestra `2.0.0` JDBC dialects — **mariadb, redshift, vertica, druid** — into the plugin host, by extending `plugin-host/plugins.lock`, regenerating the embedded `catalog.json`, and updating every artifact that enumerates the catalog's classes (count assertions, the Java describe test, the flow-schema export, and the property-treatment census).
 
-**Architecture:** The host admits a fixed jar set named in `plugins.lock` (coord + sha256), fetched/verified by `fetch-plugins.sh`, from which `EgretPluginHost describe` builds `catalog.json`. #18e adds the vetted dialects to the lock and regenerates the catalog. No new host capability and no Rust logic change — `plugins::lookup`/`type_refusal_in`/handler registration already serve any catalog entry; only the catalog grows and the hardcoded class-count assertion moves. Each dialect contributes admitted `Query`/`Queries`/`Batch` classes and a `*.Trigger` that auto-excludes (→ `"trigger"`, refused by name via #18c). Admission is **capability-ahead**: proven by parse/validate/dispatch/load, not a live query (no live databases in CI).
+**Architecture:** The host admits a fixed jar set named in `plugins.lock` (coord + sha256), fetched/verified by `fetch-plugins.sh`, from which `EgretPluginHost describe` builds `catalog.json`. #18e adds the four dialect jars (each a self-contained fat jar, one lock line) and regenerates the catalog — which grows from 9 to **18** admitted classes and from 3 to **7** excluded `*.Trigger` entries. No new host capability and no Rust logic change (`plugins::lookup`/`type_refusal_in`/handler registration already serve any entry); the work is the lock, the regenerated catalog, and the four places that **enumerate** the catalog's classes: the Rust count assertions, the Java describe test, `kestra-flow-schema.json` (via `trim.py`), and `property-treatment.json`. Admission is **capability-ahead** (proven by parse/validate/dispatch/load, not a live query — no live databases in CI). The four dialects' `*.Trigger` classes auto-exclude (→ `"trigger"`, refused by name via #18c).
 
-**Tech Stack:** Rust (`crates/egret-workflow`) + Java 25 plugin host (Maven: `mvn -f plugin-host/pom.xml verify`). Kestra `2.0.0` `io.kestra.plugin:plugin-jdbc-*`. Jars from Maven Central (`https://repo1.maven.org/maven2`).
+**Tech Stack:** Rust (`crates/egret-workflow`) + Java 25 plugin host (Maven). Kestra `2.0.0` `io.kestra.plugin:plugin-jdbc-{mariadb,redshift,vertica,druid}`. Jars from Maven Central. Schema re-export uses the local Kestra `rc13` docker image (README §1) + `trim.py`.
 
 ## Global Constraints
 
-- Branch `feat-workflow-18e-more-jdbc-dialects`, **stacked on #18c** (`e16d90ae4`): #18c's `excluded` catalog pipeline is load-bearing (the regenerated catalog uses it). When #18c (PR #939) merges, **rebase this branch onto fresh `main`** before opening the PR — the stacked commits are #18c's code (which becomes main) plus this package's; the rebase is clean. Task 0 records the real BASE (`git rev-parse HEAD`).
-- **Migration-free** — no schema change (lock + catalog only). Task 0 confirms.
-- **No new host capability, no Rust logic change.** Only `plugins.lock`, `catalog.json`, the hardcoded count assertion, new tests, and docs. Do NOT touch `type_refusal`/`type_refusal_in`, the host dispatch gates, or the render/RunContext surface.
-- **Admission criterion (every admitted dialect must pass all three, Task 0 verifies):** (a) its full jar set — the `plugin-jdbc-<dialect>:2.0.0` jar **plus any separate JDBC driver jar** — is fetchable from Maven Central with a pinned sha256; (b) its task classes use only the proven `AbstractJdbcQuery`/`AbstractJdbcBaseQuery` RunContext surface (none of the nine kept-refused methods; nothing beyond the `storage`/`workingDir` the host already provides for `fetchType: STORE`); (c) its `*.Trigger` auto-excludes and no admitted class collides with `NATIVE_TYPES` / `spec::registry::TASK_TYPES`. A dialect failing any → **deferred list**, never half-admitted.
-- **Driver must ship, or defer.** A dialect whose driver is not bundled in the plugin jar and not added to the lock would fail at run time with `ClassNotFoundException` against a real database. Task 0 puts the driver jar in the lock or defers the dialect. Licensed / non-Central drivers (historically Oracle `ojdbc`, IBM DB2, MS SQL Server) → deferred list.
-- **`lockSha256` DOES change** this package (unlike #18a–#18c): the lock grows. The `the_committed_catalog_was_generated_from_the_committed_lockfile` test (`plugins/mod.rs:~509-519`) recomputes the hash from the committed lock, so it auto-follows; the **hardcoded** class-count assertion (`worker/handlers/kestra.rs:1749`, currently `9`) must be moved by hand to the new count.
-- **Capability-ahead, no live DB.** Admission is proven by: the catalog holds the type, a flow using it parses/validates/dispatches, the host loads the class, and the dialect's `*.Trigger` is refused by name. No live-database query is in scope.
-- Exit protocol, refusal codes, and the `excluded`/`type_refusal_in` logic from #18c are untouched — #18e only enlarges the catalog.
+- Branch `feat-workflow-18e-more-jdbc-dialects`, **stacked on #18c** (`e16d90ae4`): #18c's `excluded` catalog pipeline is load-bearing. When #18c (PR #939) merges, **rebase onto fresh `main`** before opening the PR. Task 0 recorded BASE `f2fd1cf89`.
+- **The admitted set is exactly four dialects — mariadb, redshift, vertica, druid** (user decision: lean OSS network-only). Deferred (do NOT admit): the proprietary-driver dialects (oracle, db2, hana, sybase, actianvector, as400 — licence not reviewed), the embedded-engine dialects (duckdb, sqlite, access — in-process filesystem access + size), the heavy exotic (pinot, arrow-flight, dremio — size), and the mechanically-deferred (clickhouse `describe` NPE, snowflake missing `scripts-exec` dep, rockset/vectorwise no `2.0.0` on Central).
+- **Exact lock lines to add** (Task 0 sha256, verified from Maven Central):
+  - `io.kestra.plugin:plugin-jdbc-mariadb:2.0.0 3fc347e57f3722b1b91b8398ec36728c06b2b7e64ff68ee74e7f3a12ec10b673`
+  - `io.kestra.plugin:plugin-jdbc-redshift:2.0.0 74ef9f7ee26836dd8c78eed9606d59faed68e2846503dc9a46ae538ab6c8a421`
+  - `io.kestra.plugin:plugin-jdbc-vertica:2.0.0 958fed4fb15cdfcb4a1aadaedc795183493ceb0493ae05ce8199ef915f207d03`
+  - `io.kestra.plugin:plugin-jdbc-druid:2.0.0 c9d8def75c655886d2a5762c4c384e027e2944f811503ba20cb40bffe8f9f5c6`
+- **New counts:** catalog classes **9 → 18** (mariadb +2, redshift +2, vertica +3, druid +2 = +9); excluded triggers **3 → 7**. Each dialect's `Query`/`Queries`(/`Batch` for vertica) admitted; each `Trigger` excluded (→ `"trigger"`).
+- **Migration-free** — no schema change (lock + generated artifacts only).
+- **No new host capability, no Rust logic change.** Do NOT touch `type_refusal`/`type_refusal_in`, the host dispatch gates, or the render/RunContext surface. Only the lock, the generated `catalog.json`, the enumerating artifacts, new tests, and docs.
+- **`lockSha256` DOES change** (the lock grows). The `the_committed_catalog_was_generated_from_the_committed_lockfile` test (`plugins/mod.rs:596-607`) recomputes the hash from the committed lock via `include_bytes!`, so it **auto-follows** — no hardcoded hash to edit.
+- **Every catalog-enumerating artifact must move together** (Task 0 Concern 1), or its test fails: the Rust count assertions, the Java describe test, `kestra-flow-schema.json` + `trim.py` (`flow_schema.rs::every_accepted_kestra_class_is_backed_by_the_export`), and `property-treatment.json` (`measure.rs::the_committed_property_treatment_is_what_egret_does_today`).
+- **Capability-ahead, no live DB.** Admission is proven by parse/validate/dispatch/load + the `*.Trigger` refused by name. No live-database query.
+- Exit protocol, refusal codes, and #18c's `excluded`/`type_refusal_in` logic untouched.
 - Conventional Commits; English. **No `Closes #N`** in the PR body. Commit trailer `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`. Stage by explicit path; never `git add -A`.
 - **Controller does all git.** Implementers leave changes uncommitted.
-- Rust gates before any push: `cargo fmt --all --check` AND `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p egret-workflow --lib plugins::`; `cargo test -p egret-workflow --test plugins_gate` (DB-gated — run against the throwaway Postgres `egret-18c-ci-pg` on `postgres://egret:egret@localhost:55435/egret`, kept from #18c; if gone, spin a `postgres:16-alpine`); `cargo check -p egret-workflow` (no `--tests`). Java gate: `JAVA_HOME=/Users/1pro-l4r8/Library/Java/JavaVirtualMachines/amazon-corretto-25.jdk/Contents/Home just test-plugin-host`. Read the real `test result:` / `BUILD SUCCESS` line, never a `| tail`'d exit code. No `timeout` (not on macOS).
-- Docs: user-visible changes ride the owed combined #18 docs follow-up in `egret-data/docs` (out of scope here; Task 2 updates only the in-repo roadmap + the admitted/deferred dialect list).
+- Rust gates before any push: `cargo fmt --all --check` AND `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test -p egret-workflow --lib plugins::`; `cargo test -p egret-workflow --test plugins_gate --test runtime --test flow_schema`; the property-treatment test (`cargo test -p egret-workflow <measure test>`); `cargo check -p egret-workflow`. `plugins_gate` is DB-gated — run against the throwaway Postgres `egret-18c-ci-pg` on `postgres://egret:egret@localhost:55435/egret` (up; if gone, spin `postgres:16-alpine`). Java gate: `JAVA_HOME=/Users/1pro-l4r8/Library/Java/JavaVirtualMachines/amazon-corretto-25.jdk/Contents/Home just test-plugin-host`. Read the real `test result:` / `BUILD SUCCESS` line. No `timeout` (macOS).
+- Docs: user-visible changes ride the owed combined #18 docs follow-up (out of scope; Task 3 updates only the in-repo roadmap + the README prose counts).
 
 ---
 
 ## File Structure
 
-- `plugin-host/plugins.lock` *(modify, Task 1)* — add one line per admitted jar (`io.kestra.plugin:plugin-jdbc-<dialect>:2.0.0 <sha256>`, plus any separate driver jar `io.kestra.plugin`/third-party `group:artifact:version <sha256>`). The source of truth for the admitted set.
-- `crates/egret-workflow/src/plugins/catalog.json` *(regenerate, Task 1)* — produced by `EgretPluginHost describe`; grows by each dialect's admitted `Query`/`Queries`/`Batch` classes in `classes` and each `*.Trigger` in `excluded` (→ `"trigger"`). New `lockSha256`.
-- `crates/egret-workflow/src/worker/handlers/kestra.rs` *(modify, Task 1)* — the hardcoded count assertion at `:1749` (`assert_eq!(want.len(), 9, …)`) moves to the new class count, with its message updated to name the enlarged dialect set. No other change.
-- `crates/egret-workflow/tests/plugins_gate.rs` *(modify, Task 1)* — add a case: a flow using one newly-admitted dialect's `Query` type parses and validates (capability); the dialect's `*.Trigger` is refused by name (`unsupported_plugin_trigger`). Follows the existing `errors_of` pattern.
-- `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java` *(modify, Task 2)* — the `describe` test asserts the new admitted classes and the new `excluded` trigger entries; a load-smoke that the host loads one new dialect's `Query` class from the catalog (deserialize a minimal `task.json`, reach dispatch) without a live DB.
-- `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` *(modify, Task 2)* — line 93 (#18): "More plugin jars" done for the driver-bundled JDBC dialects since #18e (deferred licensed ones named); §7 admitted-catalog count updated.
-- (reference, no change) `plugin-host/fetch-plugins.sh` loops over `plugins.lock` already; `deploy/docker/plugin-host.Dockerfile` regenerates its own catalog from the lock — Task 0 confirms neither needs editing.
+- `plugin-host/plugins.lock` *(modify, Task 1)* — add the four lock lines above.
+- `crates/egret-workflow/src/plugins/catalog.json` *(regenerate, Task 1)* — `EgretPluginHost describe` output; grows to 18 `classes` + 7 `excluded` triggers; new `lockSha256`.
+- `crates/egret-workflow/src/worker/handlers/kestra.rs` *(modify, Task 1)* — the count assertion at `:1749` (`assert_eq!(want.len(), 9, "the three jars' nine runnable classes …")`) → `18`, message updated.
+- `crates/egret-workflow/tests/plugins_gate.rs` *(modify, Task 1)* — the count assertion at `:94` (`assert_eq!(plugins::catalog().classes.len(), 9)`) → `18`; add a case: a flow using `kestra.io.kestra.plugin.jdbc.mariadb.Query` validates (no catalog-miss), and `kestra.io.kestra.plugin.jdbc.mariadb.Trigger` → `unsupported_plugin_trigger` (#18c path).
+- `crates/egret-workflow/tests/runtime.rs` *(modify, Task 1)* — the count assertion at `:2795` (`assert_eq!(plugins.len(), 9)`) → `18` (Task 0 found this; it was not in the original plan).
+- `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java` *(modify, Task 1)* — `describe_lists_the_runnable_task_classes_and_nothing_else` (`:487-505`): the exact `List.of(` of 9 FQCNs → 18 (TreeMap-sorted), and the `excluded` `Map.of(` 3 triggers → 7.
+- `crates/egret-workflow/src/spec/schema/trim.py` *(modify, Task 2)* — `KESTRA_TYPES` (the `# plugins/catalog.json` block) gains the four dialects' classes.
+- `crates/egret-workflow/src/spec/schema/kestra-flow-schema.json` *(regenerate, Task 2)* — re-export from the local Kestra `rc13` image (which ships all dialects at `2.0.0`) through `trim.py`, so the +9 class definitions appear (`flow_schema.rs::every_accepted_kestra_class_is_backed_by_the_export`).
+- `crates/egret-workflow/src/spec/schema/property-treatment.json` *(regenerate, Task 2)* — +9 rows, regenerated with `EGRET_WRITE_PROPERTY_TREATMENT=1` (`measure.rs::the_committed_property_treatment_is_what_egret_does_today`).
+- `crates/egret-workflow/src/spec/schema/README.md` *(modify, Task 2)* — the prose counts (line ~92: "each Kestra class egret accepts (53)" → 62; and the "nine catalog classes" note → 18).
+- `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` *(modify, Task 3)* — line 93 (#18): "More plugin jars" done for the four lean dialects since #18e; the rest deferred (licence / embedded / size); §7 admitted-catalog count 9 → 18.
+- (reference, no change) `fetch-plugins.sh` loops the lock; `deploy/docker/plugin-host.Dockerfile` regenerates its catalog from the lock — Task 0 confirmed neither needs editing.
 
 ---
 
-## Task 0: Load-bearing measurement — enumerate and vet the dialects
+## Task 0: Measurement — DONE
 
-**Files:** none (read-only + network to Maven Central). Record every finding in the task report — later tasks reference it.
-
-- [ ] **BASE + stacking.** `git rev-parse HEAD` on `feat-workflow-18e-more-jdbc-dialects` (stacked on #18c `e16d90ae4`). Confirm the branch contains #18c's commits (`git log --oneline` shows the #18c Task 1–3 commits) so the catalog base has the `excluded` pipeline. Confirm no migration is involved. Note: if #18c has since merged to `main`, record that the controller will rebase before PR.
-- [ ] **(§2.1) Enumerate candidates.** List every Kestra `2.0.0` `io.kestra.plugin:plugin-jdbc-*` artifact. Sources: Maven Central (`https://repo1.maven.org/maven2/io/kestra/plugin/` — list the `plugin-jdbc-*` directories that have a `2.0.0/`), cross-checked against Kestra's `plugin-jdbc` monorepo module list at the pinned line. Record each artifact id and whether a `2.0.0` jar exists on Central. Exclude the 3 already in `plugins.lock` (postgres, trino, mysql).
-- [ ] **(§2.2) Per-dialect vetting.** For each candidate, download the `plugin-jdbc-<dialect>:2.0.0` jar from Central and record:
-  1. **sha256** of the jar (the value for the lock line).
-  2. **Driver bundling:** `jar tf` the jar and check whether the JDBC driver classes are inside (e.g. `com/clickhouse/`, `org/sqlite/`, `org/mariadb/`). If the driver is a separate artifact, find it on Central, record its `group:artifact:version` + sha256 (it joins the lock); if the driver is licensed / not on Central → **defer** this dialect (record the reason).
-  3. **RunContext surface:** `javap -p` the dialect's `Query`/`Queries`/`Batch` (and confirm they extend `io.kestra.plugin.jdbc.AbstractJdbcQuery`/`AbstractJdbcBaseQuery`). Confirm no call to the nine kept-refused RunContext methods and nothing beyond the `storage`/`workingDir` surface the 3 admitted dialects use. The simplest sufficient check: the dialect's task classes add no override that calls a new RunContext method versus the admitted dialects — compare against `postgres`'s `Query`. Record the verdict.
-  4. **`exclusionCategory` behaviour:** confirm `EgretPluginHost.exclusionCategory` admits its `Query`/`Queries`/`Batch` (returns null) and excludes its `*.Trigger` (→ `"trigger"`) — same as the admitted dialects. No admitted class is in `NATIVE_TYPES` or `spec::registry::TASK_TYPES`.
-  - Produce the **admitted list** (every jar coord + sha256 to add to the lock, grouped per dialect) and the **deferred list** (dialect → reason). This list IS the scope the plan's Task 1 consumes — record it precisely.
-- [ ] **(§2.3) Count-sensitive sites + new counts.** Record the current catalog class count (9) and compute the new count = 9 + (admitted `Query`/`Queries`/`Batch`-style classes across the admitted dialects). Record the exact assertion to change: `worker/handlers/kestra.rs:1749` (`assert_eq!(want.len(), 9, "…")`). Confirm `plugins/mod.rs:~509-519` recomputes `lockSha256` from the committed lock (auto-follows — no hardcoded hash to change) by reading it. Grep for any other hardcoded `9` / catalog-count / class-list assertion in `crates/` and `plugin-host/src/test/` (e.g. `flow_schema.rs`, `spec/schema`), and record each with its new value.
-- [ ] **(§2.4) Image/fetch impact.** Sum the added jar count and bytes (each dialect jar + any driver jar). Record the host-image growth and that `fetch-plugins.sh` needs no change (it loops the lock) and `deploy/docker/plugin-host.Dockerfile` regenerates its catalog from the lock. If the total growth looks large (hundreds of MB), flag it so the controller can decide whether to trim the admitted set (a product call) before Task 1.
-- [ ] **Catalog regeneration command + build env.** Record the exact regeneration command (from #18c Task 0): from `plugin-host/`, after `JAVA_HOME=…corretto-25 plugin-host/fetch-plugins.sh plugin-host/target/plugins` and `mvn -f plugin-host/pom.xml compile`, run `<corretto-25>/bin/java -cp 'target/classes:target/lib/*:target/plugins/*' io.kestra.core.runners.EgretPluginHost describe target/plugins > ../crates/egret-workflow/src/plugins/catalog.json`. Confirm `JAVA_HOME`=corretto-25 is required and the throwaway PG `egret-18c-ci-pg` (:55435) is up for `plugins_gate` (else spin one).
+Completed; findings folded into this plan (the lean four-dialect set, the lock lines + sha256, the new counts 9→18 / 3→7, the enumerating-artifact surface, the image impact). Report: `.superpowers/sdd/2026-12-02-workflow-plugin-host-more-jdbc-dialects/task-0-report.md`. BASE `f2fd1cf89`. Key deferrals recorded in Global Constraints. No action for the implementer — start at Task 1.
 
 ---
 
-## Task 1: Extend the lock, regenerate the catalog, move the count test, add validation tests
+## Task 1: Extend the lock, regenerate the catalog, move the count assertions + Java describe test
 
 **Files:**
-- Modify: `plugin-host/plugins.lock` (add admitted jars)
+- Modify: `plugin-host/plugins.lock`
 - Regenerate: `crates/egret-workflow/src/plugins/catalog.json`
-- Modify: `crates/egret-workflow/src/worker/handlers/kestra.rs` (`:1749` count)
-- Test: `crates/egret-workflow/tests/plugins_gate.rs`
+- Modify: `crates/egret-workflow/src/worker/handlers/kestra.rs` (`:1749`), `crates/egret-workflow/tests/plugins_gate.rs` (`:94` + new cases), `crates/egret-workflow/tests/runtime.rs` (`:2795`)
+- Modify: `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java`
 
 **Interfaces:**
-- Consumes: Task 0's admitted list (jar coords + sha256) and the new class count; the regeneration command; the count-sensitive sites.
-- Produces: an enlarged `plugins.lock` + `catalog.json` (new `lockSha256`, N admitted classes, new `*.Trigger` entries in `excluded`); the moved count assertion; tests proving a new dialect parses/validates and its Trigger is refused by name.
+- Consumes: the four lock lines + new counts (Global Constraints); the regeneration command (Task 0 §5).
+- Produces: an enlarged `plugins.lock` + `catalog.json` (18 classes, 7 excluded triggers, new `lockSha256`); the three Rust count assertions and the Java describe test at the new values; tests proving a new dialect parses/validates and its Trigger is refused by name.
 
-- [ ] **Step 1: Add the admitted jars to the lock.** For each line in Task 0's admitted list, append `io.kestra.plugin:plugin-jdbc-<dialect>:2.0.0 <sha256>` (and any driver `group:artifact:version <sha256>`) to `plugin-host/plugins.lock`, one per line, matching the existing format exactly (space-separated coord and hash). Keep the 3 existing lines unchanged.
-- [ ] **Step 2: Fetch + verify the jars.** Run `JAVA_HOME=…corretto-25 plugin-host/fetch-plugins.sh plugin-host/target/plugins`. Expected: every jar (old + new) prints `fetch-plugins: ok`; a sha mismatch fails naming the jar (if so, the Task 0 sha was wrong — re-measure that jar, do not weaken the check).
-- [ ] **Step 3: Regenerate the catalog.** From `plugin-host/`, `mvn -f plugin-host/pom.xml compile` then the `describe` command (Task 0) → `crates/egret-workflow/src/plugins/catalog.json`. Inspect the diff (via `cat`/`grep`, NOT git): `classes` gained the new dialects' `Query`/`Queries`/`Batch`; `excluded` gained each new `*.Trigger` → `"trigger"`; `lockSha256` changed to the new lock's hash. No unexpected class appears.
-- [ ] **Step 4: Move the hardcoded count assertion.** In `crates/egret-workflow/src/worker/handlers/kestra.rs:1749`, change `assert_eq!(want.len(), 9, "…")` to the new count from Task 0 and update the message to name the enlarged set (e.g. "the N runnable classes of the admitted JDBC dialects").
+- [ ] **Step 1: Add the four lock lines.** Append the four `io.kestra.plugin:plugin-jdbc-<dialect>:2.0.0 <sha256>` lines (Global Constraints) to `plugin-host/plugins.lock`, one per line, matching the existing format. Keep the three existing lines unchanged.
+- [ ] **Step 2: Fetch + verify.** `JAVA_HOME=…corretto-25 plugin-host/fetch-plugins.sh plugin-host/target/plugins`. Expected: all seven jars print `fetch-plugins: ok`. A sha mismatch fails naming the jar (re-measure from Central; never weaken the check).
+- [ ] **Step 3: Regenerate the catalog.** From `plugin-host/`: `mvn -f plugin-host/pom.xml compile`, then `$JAVA_HOME/bin/java -cp 'target/classes:target/lib/*:target/plugins/*' io.kestra.core.runners.EgretPluginHost describe target/plugins > ../crates/egret-workflow/src/plugins/catalog.json`. Inspect (via `cat`/`grep`, NOT git): `classes` has 18 entries (the 9 existing + mariadb/redshift/vertica/druid `Query`/`Queries`(/`Batch`)); `excluded` has 7 triggers; `lockSha256` changed.
+- [ ] **Step 4: Move the three Rust count assertions.** `worker/handlers/kestra.rs:1749` `9` → `18` and rewrite its message (drop "three jars"/"nine"); `tests/plugins_gate.rs:94` `9` → `18`; `tests/runtime.rs:2795` `9` → `18`.
 
 ```rust
+// worker/handlers/kestra.rs — the registered runnable classes
 assert_eq!(
     want.len(),
-    <N>, // Task 0's new count
-    "the runnable classes of the admitted JDBC dialects (#18e enlarged the set)"
+    18,
+    "the runnable classes of the admitted JDBC dialects (#18e added mariadb/redshift/vertica/druid)"
 );
 ```
 
-- [ ] **Step 5: Write the validation tests.** In `crates/egret-workflow/tests/plugins_gate.rs`, add a test (following the existing `errors_of` / parse-then-validate helper) that a flow using one newly-admitted dialect's `Query` type (e.g. `type: kestra.io.kestra.plugin.jdbc.clickhouse.Query` with the feature on and a runner) parses and validates with **no** `unknown_task_type` / catalog-miss error, and a second that the dialect's `*.Trigger` (`kestra.io.kestra.plugin.jdbc.clickhouse.Trigger`) is refused with `unsupported_plugin_trigger` (the #18c path, now a real new entry).
+- [ ] **Step 5: Add the validation tests** in `tests/plugins_gate.rs` (follow the existing `errors_of` helper):
 
 ```rust
 #[test]
-fn a_newly_admitted_jdbc_dialect_query_validates() {
-    // <dialect> = one from Task 0's admitted list.
-    let errs = errors_of(/* flow using kestra.io.kestra.plugin.jdbc.<dialect>.Query */);
-    assert!(!errs.iter().any(|e| e.code == "unknown_task_type" || e.message.contains("not in the plugin catalog")));
+fn a_newly_admitted_mariadb_query_validates() {
+    let errs = errors_of(/* flow: task type kestra.io.kestra.plugin.jdbc.mariadb.Query, feature on + runner */);
+    assert!(!errs.iter().any(|e| e.code == "unknown_task_type"
+        || e.message.contains("not in the plugin catalog")));
 }
-
 #[test]
-fn a_newly_admitted_jdbc_dialect_trigger_is_refused_naming_18d() {
-    let errs = errors_of(/* flow with trigger type kestra.io.kestra.plugin.jdbc.<dialect>.Trigger */);
+fn the_mariadb_trigger_is_refused_naming_18d() {
+    let errs = errors_of(/* flow with trigger type kestra.io.kestra.plugin.jdbc.mariadb.Trigger */);
     assert!(errs.iter().any(|e| e.code == "unsupported_plugin_trigger" && e.message.contains("18d")));
 }
 ```
 
-- [ ] **Step 6: Run the Rust gates.** `cargo test -p egret-workflow --lib plugins::`; `DATABASE_URL=postgres://egret:egret@localhost:55435/egret cargo test -p egret-workflow --test plugins_gate` (expect all pass incl. the new cases and the DB-gated ones); `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo check -p egret-workflow`. All clean — read the real `test result:` lines.
-- [ ] **Step 7 (controller commits).** Stage `plugins.lock`, `catalog.json`, `handlers/kestra.rs`, `plugins_gate.rs` by explicit path. Commit: `feat(workflow): admit the driver-bundled JDBC dialects in the plugin host (#18e)`.
+- [ ] **Step 6: Update the Java describe test.** In `EgretPluginHostTest.java:487-505`, change the exact `List.of(` of 9 FQCNs to the 18 (TreeMap-sorted — add the mariadb/redshift/vertica/druid `Query`/`Queries`/`Batch` FQCNs in sorted position), and the `excluded` `Map.of(` of 3 triggers to the 7 (the 3 existing + the four new `*.Trigger` → `"trigger"`). Take the exact FQCNs from the regenerated `catalog.json`.
+- [ ] **Step 7: Run the gates.** `cargo test -p egret-workflow --lib plugins::`; `DATABASE_URL=postgres://egret:egret@localhost:55435/egret cargo test -p egret-workflow --test plugins_gate --test runtime`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo check -p egret-workflow`; `JAVA_HOME=…corretto-25 mvn -f plugin-host/pom.xml test -Dtest=EgretPluginHostTest`. All green. (`flow_schema` + property-treatment are Task 2 — they will be RED until then; note that, do not fix here.)
+- [ ] **Step 8 (controller commits).** Stage `plugins.lock`, `catalog.json`, `handlers/kestra.rs`, `plugins_gate.rs`, `runtime.rs`, `EgretPluginHostTest.java` by explicit path. Commit: `feat(workflow): admit mariadb/redshift/vertica/druid JDBC dialects (#18e)`.
 
 ---
 
-## Task 2: Host load-smoke + roadmap bookkeeping
+## Task 2: Schema census — flow-schema export + property-treatment + trim.py
 
 **Files:**
-- Modify: `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java` (describe assertions + load-smoke)
+- Modify: `crates/egret-workflow/src/spec/schema/trim.py` (`KESTRA_TYPES`)
+- Regenerate: `crates/egret-workflow/src/spec/schema/kestra-flow-schema.json`
+- Regenerate: `crates/egret-workflow/src/spec/schema/property-treatment.json`
+- Modify: `crates/egret-workflow/src/spec/schema/README.md` (prose counts)
+
+**Interfaces:**
+- Consumes: Task 1's regenerated `catalog.json` (the 18 classes); the Kestra `rc13` docker image (local; ships the dialects at `2.0.0`); the schema-export recipe in `spec/schema/README.md` §1.
+- Produces: `kestra-flow-schema.json` + `property-treatment.json` holding the +9 dialect classes, so `flow_schema.rs::every_accepted_kestra_class_is_backed_by_the_export` and `measure.rs::the_committed_property_treatment_is_what_egret_does_today` pass.
+
+- [ ] **Step 1: Confirm the tests are RED.** `cargo test -p egret-workflow --test flow_schema` and the property-treatment test — expect FAIL naming the four dialects' missing classes (this is the gap Task 1 left; proving it first anchors the fix).
+- [ ] **Step 2: Extend `trim.py` `KESTRA_TYPES`.** In `crates/egret-workflow/src/spec/schema/trim.py`, add the four dialects' admitted FQCNs (the `Query`/`Queries`/`Batch` from the regenerated `catalog.json`, NOT the `Trigger`s) to the `KESTRA_TYPES` list in the `# plugins/catalog.json` block, keeping it sorted/formatted as the existing entries are.
+- [ ] **Step 3: Re-export the flow schema.** Per `spec/schema/README.md` §1: run the local Kestra `rc13` image's schema dump (`docker run <rc13 image> server local …` as the README specifies — the image already carries the dialects at `2.0.0`), pipe through `trim.py` to produce `kestra-flow-schema.json`. Confirm (via `grep`) the file now has the four dialects' class definitions. If the README's exact command differs, follow the README verbatim (it is the source of truth for the export).
+- [ ] **Step 4: Regenerate `property-treatment.json`.** Run the property-treatment test with `EGRET_WRITE_PROPERTY_TREATMENT=1` (e.g. `EGRET_WRITE_PROPERTY_TREATMENT=1 cargo test -p egret-workflow <measure test name>`), which rewrites `property-treatment.json` with the +9 rows. Inspect the diff (`grep`) that only the four dialects' rows were added.
+- [ ] **Step 5: Update README prose.** In `spec/schema/README.md`, bump the counts the prose states (the "(53)" accepted-Kestra-class count → 62, and the "nine catalog classes" note → 18). Prose only; no logic.
+- [ ] **Step 6: Run the gates.** `cargo test -p egret-workflow --test flow_schema` and the property-treatment test → now GREEN; re-run `cargo test -p egret-workflow --lib plugins::` and `cargo check -p egret-workflow` to confirm nothing else drifted; `cargo fmt --all --check`.
+- [ ] **Step 7 (controller commits).** Stage `trim.py`, `kestra-flow-schema.json`, `property-treatment.json`, `README.md` by explicit path. Commit: `feat(workflow): schema census for the new JDBC dialects (#18e)`.
+
+---
+
+## Task 3: Host load-smoke + roadmap bookkeeping
+
+**Files:**
+- Modify: `plugin-host/src/test/java/io/kestra/core/runners/EgretPluginHostTest.java` (load-smoke)
 - Modify: `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` (line 93 + §7 count)
 
 **Interfaces:**
-- Consumes: Task 1's enlarged catalog + lock; Task 0's admitted/deferred lists and new counts.
-- Produces: Java evidence that the host loads a new dialect; the roadmap rows marking #18e done.
+- Consumes: Task 1's enlarged catalog/lock; the admitted set.
+- Produces: Java evidence the host loads a new dialect; the roadmap rows marking #18e done.
 
-- [ ] **Step 1: Write the failing describe/load test.** In `EgretPluginHostTest`, extend the `describe` assertions to include one newly-admitted dialect's `Query` FQCN in `classes` and its `Trigger` FQCN in `excluded` (→ `"trigger"`); and add a load-smoke that constructs a minimal `task.json` for that dialect's `Query` and drives the host to the point where the class is deserialized and recognised as runnable (reusing the existing host-load test harness — Task 0 names it), WITHOUT connecting to a database.
+- [ ] **Step 1: Write the load-smoke.** In `EgretPluginHostTest`, add a test that `exclusionCategory(io.kestra.plugin.jdbc.mariadb.Query.class)` is `null` (admitted) and `exclusionCategory(io.kestra.plugin.jdbc.mariadb.Trigger.class)` is `"trigger"` — proving the dialect's classes are on the classpath and classified correctly (reusing the `exclusionCategory` test pattern from #18c).
 
 ```java
 @Test
-void the_host_loads_a_newly_admitted_jdbc_dialect() throws Exception {
-    // <dialect> from Task 0's admitted list; assert the class loads + is a RunnableTask.
-    assertThat(EgretPluginHost.exclusionCategory(io.kestra.plugin.jdbc.<dialect>.Query.class)).isNull();
-    assertThat(EgretPluginHost.exclusionCategory(io.kestra.plugin.jdbc.<dialect>.Trigger.class)).isEqualTo("trigger");
+void the_host_loads_the_mariadb_dialect() {
+    assertThat(EgretPluginHost.exclusionCategory(io.kestra.plugin.jdbc.mariadb.Query.class)).isNull();
+    assertThat(EgretPluginHost.exclusionCategory(io.kestra.plugin.jdbc.mariadb.Trigger.class)).isEqualTo("trigger");
 }
 ```
 
-- [ ] **Step 2: Run it to verify it fails, then passes.** `JAVA_HOME=…corretto-25 mvn -f plugin-host/pom.xml test -Dtest=EgretPluginHostTest#the_host_loads_a_newly_admitted_jdbc_dialect`. It fails before Task 1's jars are on the classpath / catalog; with Task 1 applied it passes. Then full `JAVA_HOME=…corretto-25 just test-plugin-host` → `BUILD SUCCESS`.
-- [ ] **Step 3: Roadmap bookkeeping.** In `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` line 93 (#18 row): note "More plugin jars" is **done for the driver-bundled JDBC dialects since #18e** (name the deferred licensed-driver dialects), and that **18d (triggers) is the last remaining #18 piece**. Update the §7 admitted-catalog count (9 → N). Factual only.
-- [ ] **Step 4: Gate re-check.** `cargo check -p egret-workflow` (confirm the branch still builds clean at head). No Rust change in this task.
-- [ ] **Step 5 (controller commits).** Stage the two files by explicit path. Commit: `test(workflow): host load-smoke for new JDBC dialects + roadmap (#18e)`.
+- [ ] **Step 2: Run it.** `JAVA_HOME=…corretto-25 mvn -f plugin-host/pom.xml test -Dtest=EgretPluginHostTest#the_host_loads_the_mariadb_dialect` → PASS; then full `JAVA_HOME=…corretto-25 just test-plugin-host` → `BUILD SUCCESS`.
+- [ ] **Step 3: Roadmap bookkeeping.** In `docs/en/plans/2026-10-18-workflow-kestra-parity-roadmap.md` line 93 (#18 row): "More plugin jars" **done for the four lean OSS JDBC dialects (mariadb, redshift, vertica, druid) since #18e**; the proprietary/embedded/heavy dialects deferred by decision; **18d (triggers) is the last remaining #18 piece**. Update the §7 admitted-catalog count 9 → 18. Factual only.
+- [ ] **Step 4: Gate re-check.** `cargo check -p egret-workflow`. No Rust change in this task.
+- [ ] **Step 5 (controller commits).** Stage the two files by explicit path. Commit: `test(workflow): host load-smoke for the new JDBC dialects + roadmap (#18e)`.
 
 ---
 
 ## Whole-branch review + finish
 
-After Task 2, dispatch the whole-branch review (most capable model). On MERGEABLE: controller rebases the branch onto fresh `main` **once #18c (PR #939) has merged** (the stacked #18c commits fold into main; this package's commits replay cleanly), opens the PR (`feat(workflow): admit more JDBC dialects in the plugin host [#18e]`), runs CI, merges on green (squash, `--delete-branch`, NO `--admin`) after the user's approval. The owed combined #18 docs follow-up (user-facing `egret-data/docs`) covers the new dialects; next free KI id = **KI-372** only if a user-visible gap remains (none expected). After merge, remove the throwaway PG `egret-18c-ci-pg` (last package that needs it).
+After Task 3, dispatch the whole-branch review (most capable model). On MERGEABLE: controller rebases onto fresh `main` **once #18c (PR #939) has merged**, opens the PR (`feat(workflow): admit four JDBC dialects in the plugin host [#18e]`), runs CI, merges on green (squash, `--delete-branch`, NO `--admin`) after the user's approval (already given for the #18c→#18e sequence). The owed combined #18 docs follow-up covers the new dialects. After #18e merges, remove the throwaway PG `egret-18c-ci-pg` (last package needing it) unless 18d-1 still wants it.
 
 ---
 
 ## Self-review (writing-plans)
 
-- **Spec coverage:** §2.1 (enumerate)→Task 0; §2.2 (vetting→admitted/deferred)→Task 0; §2.3 (count sites)→Task 0 + Task 1 Step 4; §2.4 (image impact)→Task 0; §3.1 (lock+catalog)→Task 1 Steps 1–3; §3.2 (count tests + validation)→Task 1 Steps 4–5; §3.3 (load-smoke)→Task 2 Step 1; §4 (error handling)→Global Constraints (driver-or-defer, sha mismatch) + Task 1 Step 2; §5 (testing)→Tasks 1–2; §6 (risks)→Global Constraints + Task 0 §2.4; §7 (bookkeeping)→Task 2 Step 3. No gap.
-- **Type consistency:** the count `N` is defined once (Task 0 §2.3) and referenced in Task 1 Step 4; the refusal code `unsupported_plugin_trigger` (from #18c) is used identically in Task 1 Step 5 and matches the committed catalog's `"trigger"` token; the regeneration command and `JAVA_HOME` path match #18c's verbatim.
-- **Placeholder scan:** `<dialect>` / `<N>` / `<sha256>` are deliberate — Task 0 is the measurement that pins the exact dialects, counts, and hashes, exactly as #18b/#18c deferred concrete values to Task 0. The admission criterion and every mechanical step are concrete. No vague "handle errors" steps.
+- **Spec coverage:** §2 (measurement)→Task 0 (done); §3.1 (lock+catalog)→Task 1 Steps 1–3; §3.2 (count tests + validation)→Task 1 Steps 4–6 + **Task 2 (the schema-census artifacts the spec under-specified — now explicit)**; §3.3 (load-smoke)→Task 3 Step 1; §4 (error handling)→Global Constraints (sha mismatch, driver-bundled) + Task 1 Step 2; §5 (testing)→Tasks 1–3; §6 (image risk)→Global Constraints (lean set chosen to bound it); §7 (bookkeeping)→Task 3. The spec's §3.2 "no Rust logic change, only count assertions" was incomplete — Task 0 found the flow-schema + property-treatment + extra count sites; folded into Task 1/2. No remaining gap.
+- **Type consistency:** the count `18` and trigger count `7` are used identically across Task 1 (Rust asserts + Java list) and the Global Constraints; the four dialect artifact ids + sha256 appear once (Global Constraints) and are referenced by Task 1 Step 1; `unsupported_plugin_trigger` (from #18c) matches the committed catalog's `"trigger"` token.
+- **Placeholder scan:** the `/* flow: … */` markers are test-fixture descriptions (the implementer builds the flow with the exact type string given); every mechanical step carries the concrete value (lock lines, counts, file:line). The flow-schema re-export defers to the README's verbatim recipe (the source of truth) rather than guessing the docker command.
