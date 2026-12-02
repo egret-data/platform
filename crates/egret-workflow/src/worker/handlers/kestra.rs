@@ -242,8 +242,10 @@ pub struct KestraRuntime {
 static RUNTIME: std::sync::OnceLock<Arc<KestraRuntime>> = std::sync::OnceLock::new();
 
 /// Install the process-wide [`KestraRuntime`] (set once at startup by
-/// `runtime::handlers_for`, with the same `Arc` the worker uses). A second
-/// call returns the rejected runtime; the first wins.
+/// `runtime::register_runner_tasks`, with the same `Arc` the worker uses;
+/// runner deployments only -- the `none` arm installs nothing, so
+/// [`runtime_current`] stays `None` there). A second call returns the
+/// rejected runtime; the first wins.
 pub fn install_runtime(rt: Arc<KestraRuntime>) -> std::result::Result<(), Arc<KestraRuntime>> {
     RUNTIME.set(rt)
 }
@@ -1532,10 +1534,10 @@ mod tests {
         })
     }
 
-    /// The handle is a process-global `OnceLock`, so this is the only test
-    /// that installs; it asserts first-wins rather than re-installing.
+    /// The handle is a process-global `OnceLock` shared by the whole lib test
+    /// process; this asserts first-wins whoever won.
     #[test]
-    fn the_runtime_handle_round_trips_and_is_none_before_install() {
+    fn the_runtime_handle_is_first_wins_and_stable() {
         let first = runtime(
             Spy::ok(ok(serde_json::json!({}))),
             true,
@@ -1546,12 +1548,18 @@ mod tests {
             true,
             PluginConfigurations::default(),
         );
-        assert!(runtime_current().is_none());
-        assert!(install_runtime(first.clone()).is_ok());
-        assert!(Arc::ptr_eq(&runtime_current().expect("installed"), &first));
+        // Order-independent: other lib tests reach `register_runner_tasks`,
+        // which installs too, so any of them may have won the OnceLock.
+        // (`Err` hands back the rejected arg, not the installed one.)
+        let _ = install_runtime(first);
+        let baseline = runtime_current().expect("installed");
+        assert!(Arc::ptr_eq(
+            &runtime_current().expect("installed"),
+            &baseline
+        ));
         let rejected = install_runtime(second.clone()).expect_err("already set");
         assert!(Arc::ptr_eq(&rejected, &second));
-        assert!(Arc::ptr_eq(&runtime_current().unwrap(), &first));
+        assert!(Arc::ptr_eq(&runtime_current().unwrap(), &baseline));
     }
 
     /// The handler for [`QUERY`], everything allowed.
