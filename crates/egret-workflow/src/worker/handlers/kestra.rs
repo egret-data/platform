@@ -3443,25 +3443,43 @@ mod tests {
     const PG_REALTIME: &str = "io.kestra.plugin.jdbc.postgresql.RealtimeTrigger";
 
     /// The locally built host (`plugin-host/target`, `mvn package` + `fetch-plugins.sh`),
-    /// run with `$JAVA_HOME/bin/java` (the host needs JDK 25). **Panics when it is
-    /// missing**: a skipped e2e would be vacuous.
-    fn local_host() -> LocalHost {
+    /// run with `$JAVA_HOME/bin/java` (the host needs JDK 25).
+    ///
+    /// **Opt-in: `EGRET_TEST_PLUGIN_HOST=1`.** CI builds neither the host nor JDK 25, so
+    /// without the opt-in the host-spawning tests skip (`None`). With it, a missing
+    /// piece PANICS: an opted-in run that silently skipped would be vacuous.
+    fn local_host() -> Option<LocalHost> {
+        if std::env::var_os("EGRET_TEST_PLUGIN_HOST").is_none() {
+            eprintln!(
+                "skipped: plugin host not opted in; set EGRET_TEST_PLUGIN_HOST=1 (with the \
+                 host built and JAVA_HOME at JDK 25) to run"
+            );
+            return None;
+        }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-host/target");
         for need in ["classes", "lib", "plugins"] {
             assert!(
                 dir.join(need).is_dir(),
-                "{}/{need} missing: build the plugin host (mvn package + fetch-plugins.sh)",
+                "EGRET_TEST_PLUGIN_HOST is set but {}/{need} is missing: build the plugin \
+                 host (mvn package + fetch-plugins.sh)",
                 dir.display()
             );
         }
-        let java = std::env::var_os("JAVA_HOME")
-            .map(|h| std::path::PathBuf::from(h).join("bin/java"))
-            .expect("JAVA_HOME must point at JDK 25 for the plugin host");
-        LocalHost {
+        let home = std::path::PathBuf::from(
+            std::env::var_os("JAVA_HOME")
+                .expect("EGRET_TEST_PLUGIN_HOST is set but JAVA_HOME is not"),
+        );
+        let release = std::fs::read_to_string(home.join("release")).unwrap_or_default();
+        assert!(
+            release.contains("JAVA_VERSION=\"25"),
+            "EGRET_TEST_PLUGIN_HOST is set but JAVA_HOME ({}) is not JDK 25",
+            home.display()
+        );
+        Some(LocalHost {
             dir,
-            java,
+            java: home.join("bin/java"),
             max_heap: "256m".into(),
-        }
+        })
     }
 
     fn ctx() -> TriggerCtx {
@@ -3496,6 +3514,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_postgresql_polling_trigger_fires_when_rows_return_and_not_when_empty() {
+        let Some(host) = local_host() else {
+            return;
+        };
         let Some(url) = egret_test_db::url().await else {
             return;
         };
@@ -3513,7 +3534,6 @@ mod tests {
             .await
             .unwrap();
 
-        let host = local_host();
         let props = pg_props(&url, "SELECT id, name FROM trigger_eval_e2e ORDER BY id");
         let render = crate::runners::RenderContext::new();
         let secrets = OneSecret::default();
@@ -3549,12 +3569,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_realtime_trigger_is_refused_with_exit_2() {
+        let Some(host) = local_host() else {
+            return;
+        };
         let Some(url) = egret_test_db::url().await else {
             return;
         };
         let props = pg_props(&url, "SELECT 1");
         let err = evaluate_trigger(
-            &local_host(),
+            &host,
             PG_REALTIME,
             &props,
             &crate::runners::RenderContext::new(),
@@ -3566,6 +3589,20 @@ mod tests {
         .expect_err("a realtime trigger must be refused");
         let message = err.to_string();
         assert!(message.contains("trigger refused (exit 2)"), "{message}");
+    }
+
+    #[test]
+    fn an_oversize_trigger_marker_sets_failure_and_is_not_kept() {
+        use crate::worker::commands::{ingest_line, StreamState};
+        let line = r#"::{"trigger":{"fired":true,"outputs":{"rows":"0123456789012345678901234567890123456789"}}}::"#;
+        let mut r = CommandsResult::default();
+        ingest_line(&mut r, &mut StreamState::default(), 16, line, false, true);
+        assert_eq!(r.trigger, None);
+        let why = r.failure.expect("the cap must set a failure");
+        assert!(
+            why.contains("trigger marker is larger than 16 bytes"),
+            "{why}"
+        );
     }
 
     #[test]
