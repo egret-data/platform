@@ -396,15 +396,20 @@ export function computeLinkedFilters(
   return out;
 }
 
+/** `{{slug}}` in `text` replaced by the filter's value as text. `encode` (optional) is applied to
+ *  each inserted value only, never to the surrounding text: a URL template passes
+ *  `encodeURIComponent` (KI-071). Text and heading cards pass nothing and keep the plain text. */
 export function interpolateParams(
   text: string,
   parameters: DashboardParameter[],
   values: Record<string, unknown>,
+  encode?: (value: string) => string,
 ): string {
   const bySlug = new Map(parameters.map((p) => [p.slug, p]));
   return text.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, slug: string) => {
     if (!bySlug.has(slug)) return m;
-    return formatParamValue(bySlug.get(slug)!, values[slug]);
+    const out = formatParamValue(bySlug.get(slug)!, values[slug]);
+    return encode ? encode(out) : out;
   });
 }
 

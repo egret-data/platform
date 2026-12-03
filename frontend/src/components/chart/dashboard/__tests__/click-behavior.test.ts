@@ -39,4 +39,37 @@ describe("resolveClick", () => {
     const r = resolveClick(cb, ctx, params, {}) as { kind: "url"; href: string | null };
     expect(r.href).toBeNull();
   });
+
+  describe("url encoding (KI-071)", () => {
+    const tricky = "a b&c=d#e";
+    const enc = encodeURIComponent(tricky);
+    const href = (template: string, c: DrillContext, values: Record<string, unknown> = {}, ps = params) =>
+      (resolveClick({ type: "url", template }, c, ps, values) as { kind: "url"; href: string | null }).href;
+
+    it("encodes {{value}} and {{column}}", () => {
+      const c: DrillContext = { dims: [{ col: "region", value: tricky }] };
+      expect(href("https://x.com/s?a={{value}}&b={{region}}", c)).toBe(`https://x.com/s?a=${enc}&b=${enc}`);
+    });
+
+    it("encodes / ? % and unicode", () => {
+      const c: DrillContext = { dims: [{ col: "region", value: "a/b?c%d é" }] };
+      expect(href("https://x.com/{{value}}", c)).toBe("https://x.com/a%2Fb%3Fc%25d%20%C3%A9");
+    });
+
+    it("encodes dashboard parameter values", () => {
+      expect(href("https://x.com/?s={{stat}}", ctx, { stat: tricky })).toBe(`https://x.com/?s=${enc}`);
+    });
+
+    it("encodes an array parameter value as its comma-joined text", () => {
+      expect(href("https://x.com/?s={{stat}}", ctx, { stat: ["a b", "c&d"] })).toBe(
+        `https://x.com/?s=${encodeURIComponent("a b, c&d")}`,
+      );
+    });
+
+    it("an inserted value cannot change the scheme or smuggle a placeholder", () => {
+      const c: DrillContext = { dims: [{ col: "region", value: "https://evil.com" }, { col: "x", value: "{{stat}}" }] };
+      expect(href("{{value}}", c)).toBeNull();
+      expect(href("https://x.com/?q={{x}}", c, { stat: "SECRET" })).toBe("https://x.com/?q=%7B%7Bstat%7D%7D");
+    });
+  });
 });

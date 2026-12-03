@@ -15,14 +15,19 @@ export type ResolvedClick =
 const SAFE_URL = /^https?:\/\//i;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Every inserted value is URL-encoded (KI-071), so a space, `&`, `#`, `?`, `/`, `%` or a non-ASCII
+ *  letter stays inside its own query value or path segment and cannot change the scheme, add a
+ *  parameter or smuggle a `{{placeholder}}` (its braces are encoded). The template itself is the
+ *  author's and is left as written. A multi-value filter is encoded as the same comma-separated text
+ *  a text card shows ("a, b" becomes `a%2C%20b`). */
 function interpolateUrl(template: string, ctx: DrillContext, parameters: DashboardParameter[], values: Record<string, unknown>): string {
   let out = template;
   const primary = ctx.dims[0];
-  out = out.replace(/\{\{\s*value\s*\}\}/gi, primary ? String(primary.value ?? "") : "");
+  out = out.replace(/\{\{\s*value\s*\}\}/gi, () => (primary ? encodeURIComponent(String(primary.value ?? "")) : ""));
   for (const d of ctx.dims) {
-    out = out.replace(new RegExp(`\\{\\{\\s*${escapeRe(d.col)}\\s*\\}\\}`, "g"), String(d.value ?? ""));
+    out = out.replace(new RegExp(`\\{\\{\\s*${escapeRe(d.col)}\\s*\\}\\}`, "g"), () => encodeURIComponent(String(d.value ?? "")));
   }
-  return interpolateParams(out, parameters, values);   // {{slug}} for dashboard params
+  return interpolateParams(out, parameters, values, encodeURIComponent);   // {{slug}} for dashboard params
 }
 
 export function resolveClick(
