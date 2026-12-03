@@ -1239,6 +1239,22 @@ async fn flows_zip(
     ))
 }
 
+/// The zip archive an export route returns: a binary download, not an array of
+/// integers (which is what `Vec<u8>` renders as in the openapi schema).
+pub struct ZipBytes;
+
+impl utoipa::PartialSchema for ZipBytes {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for ZipBytes {}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/export/by-query",
@@ -1252,7 +1268,7 @@ async fn flows_zip(
         ("trashed" = Option<bool>, Query, description = "`true` exports only the flows in the trash; absent or `false`, only the others"),
     ),
     responses(
-        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = ZipBytes),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
@@ -1287,7 +1303,7 @@ async fn export_flows_by_query(
     params(WorkspacePath),
     request_body(content = Vec<Uuid>, description = "The ids of the flows to export (a repeated id is exported once)"),
     responses(
-        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = ZipBytes),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "An id names no flow in this workspace; nothing is exported", body = egret_core::http::ErrorBody),
@@ -1329,17 +1345,94 @@ async fn export_flows_by_ids(
 //   without a match refuses the whole call with a 400 naming each id. Kestra
 //   instead answers 200 with per-flow `skipped` reasons;
 // * ids are egret UUIDs, and the scope is either an id set or the list filter;
-// * no `/source/replace/line` (single-match replace) yet, and no paging: the
-//   search answers every matching flow of the filter.
+// * `/source/replace/line` (single-match replace) is below;
+// * `scope` (`ALL | TASKS | TRIGGERS | INPUTS`) limits the search AND every
+//   replace to one top-level YAML block, and the search pages (`page` from 1,
+//   `size` default 10; `total` is the match count before paging), both as in
+//   Kestra's `SourceSearchMatcher`.
+
+/// The part of a flow's source a search or replace looks at (Kestra's
+/// `SourceSearchScope`): the top-level `tasks:` / `triggers:` / `inputs:`
+/// block, key line included, up to the next top-level key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SourceScope {
+    #[default]
+    All,
+    Tasks,
+    Triggers,
+    Inputs,
+}
+
+impl SourceScope {
+    fn key(self) -> Option<&'static str> {
+        match self {
+            SourceScope::All => None,
+            SourceScope::Tasks => Some("tasks"),
+            SourceScope::Triggers => Some("triggers"),
+            SourceScope::Inputs => Some("inputs"),
+        }
+    }
+
+    /// The scope's lines as a 0-based half-open range (`split('\n')` lines, as
+    /// Kestra counts them), `None` when the source has no such block.
+    fn line_range(self, src: &str) -> Option<(usize, usize)> {
+        let total = src.split('\n').count();
+        let Some(key) = self.key() else {
+            return Some((0, total));
+        };
+        let is_top_level_key = |l: &str| {
+            l.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && l.split_once(':').is_some_and(|(k, _)| {
+                    k.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+        };
+        let mut start = None;
+        for (i, l) in src.split('\n').enumerate() {
+            match start {
+                None if is_top_level_key(l) && l.starts_with(&format!("{key}:")) => {
+                    start = Some(i);
+                }
+                Some(s) if is_top_level_key(l) => return Some((s, i)),
+                _ => {}
+            }
+        }
+        start.map(|s| (s, total))
+    }
+
+    /// The scope as a byte range of `src` (the last line without its `\n`).
+    fn byte_range(self, src: &str) -> Option<std::ops::Range<usize>> {
+        let (s, e) = self.line_range(src)?;
+        if s >= e {
+            return None;
+        }
+        let mut offsets = Vec::new();
+        let mut at = 0;
+        for l in src.split('\n') {
+            offsets.push((at, at + l.len()));
+            at += l.len() + 1;
+        }
+        Some(offsets[s].0..offsets[e - 1].1)
+    }
+
+    /// Whether the 1-based `line` of `src` is inside the scope.
+    fn contains_line(self, src: &str, line: usize) -> bool {
+        self.line_range(src)
+            .is_some_and(|(s, e)| line > s && line <= e)
+    }
+}
 
 /// How the search text is matched. Shared by both replace calls.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 pub struct SourceMatchOptions {
     /// The text (or, with `regex`, the pattern) to look for.
     pub query: String,
-    #[serde(default)]
+    #[serde(default, alias = "caseSensitive")]
     pub case_sensitive: bool,
-    #[serde(default)]
+    #[serde(default, alias = "wholeWord")]
     pub whole_word: bool,
     /// Treat `query` as a regular expression (and `$1`-style references in a
     /// replacement as capture groups).
@@ -1381,7 +1474,27 @@ pub struct SourceSearchQuery {
     pub folder_id: Option<Uuid>,
     pub namespace: Option<String>,
     pub state: Option<String>,
+    /// Only look inside this top-level block (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
+    /// 1-based page of the matching flows (default 1).
+    #[serde(default = "search_page_default")]
+    pub page: usize,
+    /// Flows per page (default 10).
+    #[serde(default = "search_size_default")]
+    pub size: usize,
 }
+
+fn search_page_default() -> usize {
+    1
+}
+
+fn search_size_default() -> usize {
+    10
+}
+
+/// Most flows per search page.
+const MAX_SEARCH_PAGE_SIZE: usize = 500;
 
 /// One occurrence in a flow's source.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1402,19 +1515,30 @@ pub struct SourceSearchResult {
     pub namespace: String,
     pub flow_id: String,
     pub matches: Vec<SourceMatch>,
+    /// Whether the caller may edit this flow (`workflow:manage` on it).
+    pub editable: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SourceSearchResponse {
+    /// The requested page of matching flows.
     pub results: Vec<SourceSearchResult>,
+    /// Matching flows in all, before paging.
+    pub total: usize,
 }
 
 /// Most matches reported per flow.
 const MAX_MATCHES_PER_FLOW: usize = 100;
 
-fn source_matches(re: &regex::Regex, source: &str) -> Vec<SourceMatch> {
+fn source_matches(re: &regex::Regex, source: &str, scope: SourceScope) -> Vec<SourceMatch> {
     let mut out = Vec::new();
+    let Some((from, to)) = scope.line_range(source) else {
+        return out;
+    };
     for (i, line) in source.lines().enumerate() {
+        if i < from || i >= to {
+            continue;
+        }
         for m in re.find_iter(line) {
             if m.as_str().is_empty() {
                 continue;
@@ -1447,9 +1571,12 @@ fn source_matches(re: &regex::Regex, source: &str) -> Vec<SourceMatch> {
         ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
         ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
         ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+        ("scope" = Option<SourceScope>, Query, description = "Only look inside this top-level block: ALL (default), TASKS, TRIGGERS or INPUTS"),
+        ("page" = Option<usize>, Query, description = "1-based page (default 1)"),
+        ("size" = Option<usize>, Query, description = "Flows per page (default 10, at most 500)"),
     ),
     responses(
-        (status = 200, description = "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.", body = SourceSearchResponse),
+        (status = 200, description = "One page of the flows (outside the trash) whose draft source matches, each with its matching lines and whether the caller may edit it; `total` counts every matching flow. Read-only.", body = SourceSearchResponse),
         (status = 400, description = "`q` is empty, or not a valid pattern", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
@@ -1481,19 +1608,35 @@ async fn search_flow_sources(
             },
         )
         .await?;
-    let results = rows
+    if q.page == 0 || q.size == 0 || q.size > MAX_SEARCH_PAGE_SIZE {
+        return Err(Error::InvalidInput(format!(
+            "page must be at least 1 and size between 1 and {MAX_SEARCH_PAGE_SIZE}"
+        )));
+    }
+    let hits: Vec<_> = rows
         .into_iter()
         .filter_map(|r| {
-            let matches = source_matches(&re, &r.source);
-            (!matches.is_empty()).then_some(SourceSearchResult {
-                id: r.id,
-                namespace: r.namespace,
-                flow_id: r.flow_id,
-                matches,
-            })
+            let matches = source_matches(&re, &r.source, q.scope);
+            (!matches.is_empty()).then_some((r, matches))
         })
         .collect();
-    Ok(Json(SourceSearchResponse { results }))
+    let total = hits.len();
+    let mut results = Vec::new();
+    for (r, matches) in hits
+        .into_iter()
+        .skip((q.page - 1).saturating_mul(q.size))
+        .take(q.size)
+    {
+        let editable = flow_caller_may_manage(&st, &ctx, &r).await?;
+        results.push(SourceSearchResult {
+            id: r.id,
+            namespace: r.namespace,
+            flow_id: r.flow_id,
+            matches,
+            editable,
+        });
+    }
+    Ok(Json(SourceSearchResponse { results, total }))
 }
 
 /// `POST /flows/source/replace/{preview,apply}` body.
@@ -1509,14 +1652,37 @@ pub struct SourceReplaceRequest {
     pub folder_id: Option<Uuid>,
     pub namespace: Option<String>,
     pub state: Option<String>,
+    /// Only replace inside this top-level block (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
 }
 
-fn replace_source(re: &regex::Regex, opts: &SourceMatchOptions, src: &str, with: &str) -> String {
-    if opts.regex {
-        re.replace_all(src, with).into_owned()
+/// `src` with every match inside `scope` replaced; the rest is kept byte for
+/// byte. `src` unchanged when it has no such block.
+fn replace_source(
+    re: &regex::Regex,
+    opts: &SourceMatchOptions,
+    scope: SourceScope,
+    src: &str,
+    with: &str,
+) -> String {
+    let Some(range) = scope.byte_range(src) else {
+        return src.to_string();
+    };
+    let part = &src[range.clone()];
+    let new = if opts.regex {
+        re.replace_all(part, with)
     } else {
-        re.replace_all(src, regex::NoExpand(with)).into_owned()
-    }
+        re.replace_all(part, regex::NoExpand(with))
+    };
+    format!("{}{}{}", &src[..range.start], new, &src[range.end..])
+}
+
+/// Number of matches inside `scope`.
+fn scoped_match_count(re: &regex::Regex, scope: SourceScope, src: &str) -> usize {
+    scope
+        .byte_range(src)
+        .map_or(0, |r| re.find_iter(&src[r]).count())
 }
 
 /// The ids a replace call targets: the given set, or the matching flows of the
@@ -1545,7 +1711,7 @@ async fn replace_scope(
         .await?;
     Ok(rows
         .into_iter()
-        .filter(|r| re.is_match(&r.source))
+        .filter(|r| scoped_match_count(re, body.scope, &r.source) > 0)
         .map(|r| r.id)
         .collect())
 }
@@ -1604,11 +1770,17 @@ async fn preview_flow_source_replace(
     for id in ids {
         let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
         require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
-        let replacements = re.find_iter(&row.source).count();
+        let replacements = scoped_match_count(&re, body.scope, &row.source);
         if replacements == 0 {
             continue;
         }
-        let after = replace_source(&re, &body.options, &row.source, &body.replacement);
+        let after = replace_source(
+            &re,
+            &body.options,
+            body.scope,
+            &row.source,
+            &body.replacement,
+        );
         let error = parse_draft(&after).err().map(|e| e.to_string());
         changes.push(SourceReplacePreviewItem {
             id,
@@ -1623,12 +1795,68 @@ async fn preview_flow_source_replace(
     Ok(Json(SourceReplacePreviewResponse { changes }))
 }
 
+/// How a replace call rewrites one flow's source: `None` when there is nothing
+/// to replace (no match, or none at the requested line/column).
+type Rewrite<'a> = dyn Fn(&str) -> Option<String> + Sync + 'a;
+
+/// Every match of the call.
+fn rewrite_all<'a>(
+    re: &'a regex::Regex,
+    body: &'a SourceReplaceRequest,
+) -> impl Fn(&str) -> Option<String> + Sync + 'a {
+    move |src| {
+        (scoped_match_count(re, body.scope, src) > 0)
+            .then(|| replace_source(re, &body.options, body.scope, src, &body.replacement))
+    }
+}
+
+/// Only the match that starts at `line` (1-based) and `column` (1-based, in
+/// characters -- the `SourceMatch` convention), matched line by line like the
+/// search. Everything else, line endings included, is kept byte for byte.
+fn replace_source_at(
+    re: &regex::Regex,
+    opts: &SourceMatchOptions,
+    scope: SourceScope,
+    src: &str,
+    with: &str,
+    line: usize,
+    column: usize,
+) -> Option<String> {
+    if !scope.contains_line(src, line) {
+        return None;
+    }
+    let (start, raw) = src
+        .split_inclusive('\n')
+        .scan(0usize, |off, l| {
+            let at = *off;
+            *off += l.len();
+            Some((at, l))
+        })
+        .nth(line.checked_sub(1)?)?;
+    let text = raw.trim_end_matches(['\n', '\r']);
+    let caps = re.captures_iter(text).find(|c| {
+        let m = c.get(0).expect("group 0");
+        !m.as_str().is_empty() && text[..m.start()].chars().count() + 1 == column
+    })?;
+    let m = caps.get(0).expect("group 0");
+    let mut rep = String::new();
+    if opts.regex {
+        caps.expand(with, &mut rep);
+    } else {
+        rep.push_str(with);
+    }
+    let mut out = String::with_capacity(src.len() + rep.len());
+    out.push_str(&src[..start + m.start()]);
+    out.push_str(&rep);
+    out.push_str(&src[start + m.end()..]);
+    Some(out)
+}
+
 /// Read-only: may this flow be rewritten, and is the result a flow.
 async fn replace_check(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
-    re: &regex::Regex,
-    body: &SourceReplaceRequest,
+    rewrite: &Rewrite<'_>,
     id: Uuid,
 ) -> std::result::Result<(), bulk::Invalid> {
     let (obj, row) = match flow_ref(st, ctx, id, WF_MANAGE).await {
@@ -1642,10 +1870,9 @@ async fn replace_check(
     if row.deleted_at.is_some() {
         return Err(invalid_id(id, "in the trash"));
     }
-    if !re.is_match(&row.source) {
+    let Some(after) = rewrite(&row.source) else {
         return Err(invalid_id(id, "no match"));
-    }
-    let after = replace_source(re, &body.options, &row.source, &body.replacement);
+    };
     let (namespace, flow_id, _) = parse_draft(&after)
         .map_err(|e| invalid_id(id, &format!("invalid flow after replace: {e}")))?;
     if (namespace.as_str(), flow_id.as_str()) != (row.namespace.as_str(), row.flow_id.as_str()) {
@@ -1674,13 +1901,13 @@ async fn replace_check(
 async fn replace_apply(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
-    re: &regex::Regex,
-    body: &SourceReplaceRequest,
+    rewrite: &Rewrite<'_>,
     id: Uuid,
 ) -> EgretResult<()> {
     let ws = ctx.workspace_id.0;
     let row = st.repo.get(ws, id).await?;
-    let source = replace_source(re, &body.options, &row.source, &body.replacement);
+    let source = rewrite(&row.source)
+        .ok_or_else(|| Error::InvalidInput("the source no longer has the match".into()))?;
     let (namespace, flow_id, plan) = parse_draft(&source)?;
     // DRAFT only (no publish); refused with a 409 if the draft moved since read.
     let updated = st
@@ -1738,12 +1965,128 @@ async fn apply_flow_source_replace(
     let re = body.options.matcher()?;
     let ids = replace_scope(&st, &ctx, &re, &body).await?;
     bulk_gate(&st, &ctx, ids.len()).await?;
+    let rewrite = rewrite_all(&re, &body);
     Ok(bulk::bulk_apply(
         ids,
-        |id| replace_check(&st, &ctx, &re, &body, id),
-        |id| replace_apply(&st, &ctx, &re, &body, id),
+        |id| replace_check(&st, &ctx, &rewrite, id),
+        |id| replace_apply(&st, &ctx, &rewrite, id),
     )
     .await?)
+}
+
+/// `POST /flows/source/replace/line` body: Kestra's `FlowController` shape.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SourceReplaceLineRequest {
+    #[serde(flatten)]
+    pub options: SourceMatchOptions,
+    /// What replaces the match (`$1`-style groups with `regex`).
+    pub replacement: String,
+    /// The flow's namespace.
+    pub namespace: String,
+    /// The flow's id (its `id:` in the source, not the egret UUID).
+    pub id: String,
+    /// 1-based line of the match (min 1).
+    pub line: usize,
+    /// 1-based column of the first character of the match, the same
+    /// convention as `SourceMatch.column`. Kestra's is 0-based.
+    pub column: usize,
+    /// Only a match inside this top-level block counts (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
+}
+
+/// Why the single replace did not happen.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceSkipped {
+    pub namespace: String,
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceLineResponse {
+    /// The flow rewritten (empty when skipped).
+    pub updated: Vec<SourceReplaceUpdated>,
+    pub skipped: Vec<SourceReplaceSkipped>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceUpdated {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/source/replace/line",
+    tag = "workflow",
+    operation_id = "apply_flow_source_replace_line",
+    params(WorkspacePath),
+    request_body = SourceReplaceLineRequest,
+    responses(
+        (status = 200, description = "Replaces the ONE match that starts at `line`/`column` (1-based) of the flow's draft source. Always 200: when nothing is written the flow is listed in `skipped` with a reason (unknown flow, in the trash, not yours to manage, no match at that position, or the result is not a valid flow). DRAFT only: nothing is published.", body = SourceReplaceLineResponse),
+        (status = 400, description = "`query` is empty or not a valid pattern, or `line` is 0", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn apply_flow_source_replace_line(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<SourceReplaceLineRequest>,
+) -> EgretResult<Json<SourceReplaceLineResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    if body.line == 0 {
+        return Err(Error::InvalidInput("line must be at least 1".into()));
+    }
+    let re = body.options.matcher()?;
+    let skip = |reason: &str| {
+        Json(SourceReplaceLineResponse {
+            updated: vec![],
+            skipped: vec![SourceReplaceSkipped {
+                namespace: body.namespace.clone(),
+                id: body.id.clone(),
+                reason: reason.to_string(),
+            }],
+        })
+    };
+    let Some(uuid) = st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, &body.namespace, &body.id)
+        .await?
+    else {
+        return Ok(skip("not found"));
+    };
+    let rewrite = |src: &str| {
+        replace_source_at(
+            &re,
+            &body.options,
+            body.scope,
+            src,
+            &body.replacement,
+            body.line,
+            body.column,
+        )
+    };
+    if let Err(inv) = replace_check(&st, &ctx, &rewrite, uuid).await {
+        return Ok(skip(&inv.reason));
+    }
+    match replace_apply(&st, &ctx, &rewrite, uuid).await {
+        Ok(()) => {}
+        Err(Error::Conflict(_)) => return Ok(skip("the draft changed meanwhile")),
+        Err(e) => return Err(e),
+    }
+    let row = st.repo.get(ctx.workspace_id.0, uuid).await?;
+    Ok(Json(SourceReplaceLineResponse {
+        updated: vec![SourceReplaceUpdated {
+            id: uuid,
+            namespace: row.namespace,
+            flow_id: row.flow_id,
+        }],
+        skipped: vec![],
+    }))
 }
 
 // ---------- Import flow sources (#19 Task 6) ----------
@@ -8575,13 +8918,17 @@ async fn kill_write(
 /// `workflow:manage` gate, then the worker's own refusal
 /// ([`worker::kill_would_refuse`](crate::worker::kill_would_refuse), the
 /// `kill_refusal` rule the write applies under the lock: ended with no
-/// `afterExecution:` run live). A kill that still cannot apply
-/// (`NotApplied`, a retryable race) is the apply's.
+/// `afterExecution:` run live). With `cascade` that refusal is accepted, as
+/// the single kill does (an ended execution is left as it is and its live
+/// descendants are killed); only `cascade=false` reports "already ended".
+/// A kill that still cannot apply (`NotApplied`, a retryable race) is the
+/// apply's.
 async fn kill_check(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
     ws: Uuid,
     id: Uuid,
+    cascade: bool,
 ) -> std::result::Result<(), bulk::Invalid> {
     if let Err(e) = require_exec(st, ctx, id, WF_MANAGE).await {
         return Err(invalid_id(id, gate_reason(&ExecOpError::Core(e))));
@@ -8594,6 +8941,7 @@ async fn kill_check(
         .map_err(|_| invalid_id(id, "could not be checked"))?;
     match crate::worker::kill_would_refuse(&mut conn, ws, id).await {
         Ok(None) => Ok(()),
+        Ok(Some(_)) if cascade => Ok(()),
         Ok(Some(_)) => Err(invalid_id(id, "already ended")),
         Err(Error::NotFound(_)) => Err(invalid_id(id, "not found")),
         Err(_) => Err(invalid_id(id, "could not be checked")),
@@ -8629,7 +8977,7 @@ async fn kill_bulk(
     let ws = ctx.workspace_id.0;
     Ok(bulk::bulk_apply(
         ids,
-        |id| kill_check(st, ctx, ws, id),
+        |id| kill_check(st, ctx, ws, id, cascade),
         |id| kill_apply(st, ctx, id, cascade),
     )
     .await?)
@@ -8652,7 +9000,7 @@ pub struct BulkKillByIds {
     request_body = BulkKillByIds,
     responses(
         (status = 200, description = "Every listed execution was killed (as the single route: `KILLING` while a worker still has to stop a task, else `KILLED`).", body = bulk::BulkResponse),
-        (status = 400, description = "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended.", body = bulk::BulkErrorResponse),
+        (status = 400, description = "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended (with `cascade=false`; by default an ended execution is accepted and its live descendants are killed).", body = bulk::BulkErrorResponse),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
@@ -10230,6 +10578,10 @@ pub fn management_router() -> Router<WorkflowState> {
             post(apply_flow_source_replace),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/source/replace/line",
+            post(apply_flow_source_replace_line),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/enable/by-ids",
             post(enable_flows_by_ids),
         )
@@ -10679,6 +11031,7 @@ pub fn management_router() -> Router<WorkflowState> {
         search_flow_sources,
         preview_flow_source_replace,
         apply_flow_source_replace,
+        apply_flow_source_replace_line,
         import_flows,
         enable_flows_by_ids,
         enable_flows_by_query,
@@ -10792,6 +11145,10 @@ pub fn management_router() -> Router<WorkflowState> {
         BulkLabelsByIds,
         SourceMatchOptions,
         SourceReplaceRequest,
+        SourceReplaceLineRequest,
+        SourceReplaceLineResponse,
+        SourceReplaceSkipped,
+        SourceReplaceUpdated,
         SourceReplacePreviewItem,
         SourceReplacePreviewResponse,
         SourceSearchResponse,

@@ -5145,7 +5145,7 @@ async fn kill_by_ids_with_an_ended_execution_changes_nothing() {
         &app,
         &format!("/api/ws/{ws}/workflows/executions/kill/by-ids"),
         user,
-        serde_json::json!({"ids": [a, ended, c]}),
+        serde_json::json!({"ids": [a, ended, c], "cascade": false}),
     )
     .await;
     assert_eq!(
@@ -5740,7 +5740,7 @@ async fn kill_by_ids_refuses_an_ended_execution_with_a_live_sibling_and_kills_no
         &app,
         &format!("/api/ws/{ws}/workflows/executions/kill/by-ids"),
         user,
-        serde_json::json!({"ids": [a, stuck, c]}),
+        serde_json::json!({"ids": [a, stuck, c], "cascade": false}),
     )
     .await;
     assert_eq!(

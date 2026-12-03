@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { SourceScope } from './sourceScope';
 
 export type WorkflowSearchFlowSourcesParams = {
 /**
@@ -35,4 +36,18 @@ namespace?: string;
  * Only flows in this state (draft, live, disabled)
  */
 state?: string;
+/**
+ * Only look inside this top-level block: ALL (default), TASKS, TRIGGERS or INPUTS
+ */
+scope?: SourceScope;
+/**
+ * 1-based page (default 1)
+ * @minimum 0
+ */
+page?: number;
+/**
+ * Flows per page (default 10, at most 500)
+ * @minimum 0
+ */
+size?: number;
 };

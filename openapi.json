@@ -36030,7 +36030,7 @@
             }
           },
           "400": {
-            "description": "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended.",
+            "description": "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended (with `cascade=false`; by default an ended execution is accepted and its live descendants are killed).",
             "content": {
               "application/json": {
                 "schema": {
@@ -42184,12 +42184,7 @@
             "content": {
               "application/zip": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
+                  "$ref": "#/components/schemas/ZipBytes"
                 }
               }
             }
@@ -42297,12 +42292,7 @@
             "content": {
               "application/zip": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
+                  "$ref": "#/components/schemas/ZipBytes"
                 }
               }
             }
@@ -42614,11 +42604,40 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "Only look inside this top-level block: ALL (default), TASKS, TRIGGERS or INPUTS",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SourceScope"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page (default 1)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Flows per page (default 10, at most 500)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.",
+            "description": "One page of the flows (outside the trash) whose draft source matches, each with its matching lines and whether the caller may edit it; `total` counts every matching flow. Read-only.",
             "content": {
               "application/json": {
                 "schema": {
@@ -42714,6 +42733,87 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source/replace/line": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "apply_flow_source_replace_line",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceLineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replaces the ONE match that starts at `line`/`column` (1-based) of the flow's draft source. Always 200: when nothing is written the flow is listed in `skipped` with a reason (unknown flow, in the trash, not yours to manage, no match at that position, or the result is not a valid flow). DRAFT only: nothing is published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplaceLineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`query` is empty or not a valid pattern, or `line` is 0",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -68309,6 +68409,74 @@
           }
         }
       },
+      "SourceReplaceLineRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SourceMatchOptions"
+          },
+          {
+            "type": "object",
+            "required": [
+              "replacement",
+              "namespace",
+              "id",
+              "line",
+              "column"
+            ],
+            "properties": {
+              "replacement": {
+                "type": "string",
+                "description": "What replaces the match (`$1`-style groups with `regex`)."
+              },
+              "namespace": {
+                "type": "string",
+                "description": "The flow's namespace."
+              },
+              "id": {
+                "type": "string",
+                "description": "The flow's id (its `id:` in the source, not the egret UUID)."
+              },
+              "line": {
+                "type": "integer",
+                "description": "1-based line of the match (min 1).",
+                "minimum": 0
+              },
+              "column": {
+                "type": "integer",
+                "description": "1-based column of the first character of the match, the same\nconvention as `SourceMatch.column`. Kestra's is 0-based.",
+                "minimum": 0
+              },
+              "scope": {
+                "$ref": "#/components/schemas/SourceScope",
+                "description": "Only a match inside this top-level block counts (default `ALL`)."
+              }
+            }
+          }
+        ],
+        "description": "`POST /flows/source/replace/line` body: Kestra's `FlowController` shape."
+      },
+      "SourceReplaceLineResponse": {
+        "type": "object",
+        "required": [
+          "updated",
+          "skipped"
+        ],
+        "properties": {
+          "updated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplaceUpdated"
+            },
+            "description": "The flow rewritten (empty when skipped)."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplaceSkipped"
+            }
+          }
+        }
+      },
       "SourceReplacePreviewItem": {
         "type": "object",
         "required": [
@@ -68410,23 +68578,84 @@
                   "string",
                   "null"
                 ]
+              },
+              "scope": {
+                "$ref": "#/components/schemas/SourceScope",
+                "description": "Only replace inside this top-level block (default `ALL`)."
               }
             }
           }
         ],
         "description": "`POST /flows/source/replace/{preview,apply}` body."
       },
+      "SourceReplaceSkipped": {
+        "type": "object",
+        "description": "Why the single replace did not happen.",
+        "required": [
+          "namespace",
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "SourceReplaceUpdated": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SourceScope": {
+        "type": "string",
+        "description": "The part of a flow's source a search or replace looks at (Kestra's\n`SourceSearchScope`): the top-level `tasks:` / `triggers:` / `inputs:`\nblock, key line included, up to the next top-level key.",
+        "enum": [
+          "ALL",
+          "TASKS",
+          "TRIGGERS",
+          "INPUTS"
+        ]
+      },
       "SourceSearchResponse": {
         "type": "object",
         "required": [
-          "results"
+          "results",
+          "total"
         ],
         "properties": {
           "results": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SourceSearchResult"
-            }
+            },
+            "description": "The requested page of matching flows."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Matching flows in all, before paging.",
+            "minimum": 0
           }
         }
       },
@@ -68436,7 +68665,8 @@
           "id",
           "namespace",
           "flow_id",
-          "matches"
+          "matches",
+          "editable"
         ],
         "properties": {
           "id": {
@@ -68454,6 +68684,10 @@
             "items": {
               "$ref": "#/components/schemas/SourceMatch"
             }
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "Whether the caller may edit this flow (`workflow:manage` on it)."
           }
         }
       },
@@ -74215,6 +74449,10 @@
             "description": "Permissions held through the parent chain and not held directly; a\nholder of the role has them too."
           }
         }
+      },
+      "ZipBytes": {
+        "type": "string",
+        "format": "binary"
       }
     },
     "securitySchemes": {

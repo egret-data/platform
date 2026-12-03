@@ -12,4 +12,6 @@ export interface SourceSearchResult {
   namespace: string;
   flow_id: string;
   matches: SourceMatch[];
+  /** Whether the caller may edit this flow (`workflow:manage` on it). */
+  editable: boolean;
 }
