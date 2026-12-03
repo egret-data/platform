@@ -602,6 +602,11 @@ fn secret_findings(flow: &Flow, report: &mut ValidationReport) {
         /// request fields and `responseCondition` resolve `secret()` in the
         /// scheduler's poll, so they are not walked as "outside".
         http_trigger: HashSet<(&'a str, &'a str)>,
+        /// The (`id`, `type`) of every served polling `kestra.<FQCN>` trigger
+        /// (`TriggerKind::PluginTrigger`): its own properties resolve `secret()`
+        /// in the scheduler's poll (`run_plugin_poll`), injected at poll time
+        /// and never stored. The base trigger keys stay walked as "outside".
+        plugin_trigger: HashSet<(&'a str, &'a str)>,
         report: &'a mut ValidationReport,
     }
 
@@ -678,6 +683,7 @@ fn secret_findings(flow: &Flow, report: &mut ValidationReport) {
                         matches!((id, ty), (Some(i), Some(t)) if self.webhook.contains(&(i, t)));
                     let in_flow_trigger = matches!((id, ty), (Some(i), Some(t)) if self.flow_trigger.contains(&(i, t)));
                     let in_http_trigger = matches!((id, ty), (Some(i), Some(t)) if self.http_trigger.contains(&(i, t)));
+                    let in_plugin_trigger = matches!((id, ty), (Some(i), Some(t)) if self.plugin_trigger.contains(&(i, t)));
                     // W9c spec §7: a `Set` or `Put` task's `value`.
                     let kv_value_of = match (id, ty) {
                         (Some(i), Some(t)) if t == kv::SET || t == kv::PUT => Some(i),
@@ -765,6 +771,19 @@ fn secret_findings(flow: &Flow, report: &mut ValidationReport) {
                             for (p, text) in found {
                                 self.property(p, text);
                             }
+                        } else if is_trigger_property
+                            && in_plugin_trigger
+                            && !PLUGIN_TRIGGER_BASE_KEYS.contains(&k.as_str())
+                        {
+                            // A served polling plugin trigger's own properties
+                            // resolve `secret()` in the scheduler's poll. The
+                            // base keys (`when:` included) stay refused; a
+                            // `namespace=` / `full=` in the call still is.
+                            let mut found = Vec::new();
+                            strings(v, here, &mut found);
+                            for (p, text) in found {
+                                self.property(p, text);
+                            }
                         } else if is_plugin && !TASK_KEYS.contains(&k.as_str()) {
                             let mut found = Vec::new();
                             strings(v, here, &mut found);
@@ -840,10 +859,31 @@ fn secret_findings(flow: &Flow, report: &mut ValidationReport) {
             .filter(|t| matches!(t.kind, TriggerKind::HttpTrigger(_)))
             .map(|t| (t.id.as_str(), t.r#type.as_str()))
             .collect(),
+        plugin_trigger: flow
+            .triggers
+            .iter()
+            .filter(|t| matches!(t.kind, TriggerKind::PluginTrigger { .. }))
+            .map(|t| (t.id.as_str(), t.r#type.as_str()))
+            .collect(),
         report,
     };
     walk.value(&doc, String::new());
 }
+
+/// The base trigger keys `Trigger` lifts out of a plugin trigger's spec: they
+/// are not the plugin's properties, so `secret()` stays refused in them.
+const PLUGIN_TRIGGER_BASE_KEYS: &[&str] = &[
+    "id",
+    "type",
+    "description",
+    "when",
+    "disabled",
+    "labels",
+    "stopAfter",
+    "logToFile",
+    "failOnTriggerError",
+    "allowConcurrent",
+];
 
 /// The `http.Trigger` property keys whose `secret()` the scheduler's poll
 /// resolves (package 11e Task 3): the request fields and `responseCondition`.
@@ -6269,6 +6309,49 @@ mod tests {
             .filter(|f| f.code == code)
             .map(|f| f.path)
             .collect()
+    }
+
+    fn plugin_trigger_flow(body: &str) -> String {
+        format!(
+            "id: f\nnamespace: a.b\ntasks:\n  - id: l\n    \
+             type: io.kestra.plugin.core.log.Log\n    message: hi\ntriggers:\n{body}"
+        )
+    }
+
+    #[test]
+    fn a_secret_in_a_served_polling_plugin_trigger_property_is_allowed() {
+        use crate::plugins::CODE_SECRET_OUTSIDE_PLUGIN_TASK;
+        let pg = "kestra.io.kestra.plugin.jdbc.postgresql.Trigger";
+        let src = plugin_trigger_flow(&format!(
+            "  - id: p\n    type: {pg}\n    password: \"{{{{ secret('db') }}}}\"\n"
+        ));
+        assert!(paths_of(&src, CODE_SECRET_OUTSIDE_PLUGIN_TASK).is_empty());
+        // `when:` is a base key: still refused.
+        let src = plugin_trigger_flow(&format!(
+            "  - id: p\n    type: {pg}\n    when: \"{{{{ secret('db') }}}}\"\n"
+        ));
+        assert_eq!(
+            paths_of(&src, CODE_SECRET_OUTSIDE_PLUGIN_TASK),
+            vec!["triggers.p.when".to_string()]
+        );
+        // A realtime / unknown `kestra.*` trigger stays an opaque leaf: refused.
+        for ty in [
+            "kestra.io.kestra.plugin.aws.sqs.realtime.Trigger",
+            "kestra.io.kestra.plugin.nope.Trigger",
+        ] {
+            let src = plugin_trigger_flow(&format!(
+                "  - id: p\n    type: {ty}\n    password: \"{{{{ secret('db') }}}}\"\n"
+            ));
+            assert!(
+                !paths_of(&src, CODE_SECRET_OUTSIDE_PLUGIN_TASK).is_empty(),
+                "{ty}"
+            );
+        }
+        // A non-plugin leaf too.
+        let src = plugin_trigger_flow(
+            "  - id: p\n    type: io.kestra.plugin.aws.sqs.Trigger\n    password: \"{{ secret('db') }}\"\n",
+        );
+        assert!(!paths_of(&src, CODE_SECRET_OUTSIDE_PLUGIN_TASK).is_empty());
     }
 
     #[test]
