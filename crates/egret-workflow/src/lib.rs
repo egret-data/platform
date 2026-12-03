@@ -46,6 +46,7 @@ pub mod bulk;
 /// execution or task-run context, with SECRET values sealed by construction.
 pub(crate) mod eval;
 pub mod executor;
+pub(crate) mod flow_disabled;
 /// W13a: `process_events`, the Flow-trigger outbox processor. `pub` because
 /// `tests/flow_trigger_fire.rs` drives it directly.
 pub mod flow_trigger;

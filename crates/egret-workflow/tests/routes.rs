@@ -2498,3 +2498,220 @@ async fn export_by_ids_never_exports_another_workspaces_flow() {
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// #19 Task 3: bulk enable / disable / delete (`/flows/{enable,disable,delete}/by-{ids,query}`)
+// ---------------------------------------------------------------------------
+
+async fn flow_source(app: &common::App, ws: Uuid, user: egret_core::UserId, id: &str) -> String {
+    let v =
+        common::json(common::get(app, &format!("/api/ws/{ws}/workflows/flows/{id}"), user).await)
+            .await;
+    v["source"].as_str().unwrap().to_string()
+}
+
+async fn bulk_post(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    op: &str,
+    by: &str,
+    query: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    common::post(
+        app,
+        &format!("/api/ws/{ws}/workflows/flows/{op}/{by}{query}"),
+        user,
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn bulk_disable_then_enable_by_ids_rewrites_the_sources() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "bulk.a").await;
+    let (b, _) = created_flow(&app, ws, user, "bulk.b").await;
+    let (c, _) = created_flow(&app, ws, user, "bulk.c").await;
+
+    let ids = serde_json::json!([a, b]);
+    let res = bulk_post(&app, ws, user, "disable", "by-ids", "", ids.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 2);
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        format!("{}disabled: true\n", minimal_flow("bulk.a"))
+    );
+    assert_eq!(
+        flow_source(&app, ws, user, &b).await,
+        format!("{}disabled: true\n", minimal_flow("bulk.b"))
+    );
+    assert_eq!(
+        flow_source(&app, ws, user, &c).await,
+        minimal_flow("bulk.c")
+    );
+
+    let res = bulk_post(&app, ws, user, "enable", "by-ids", "", ids).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        minimal_flow("bulk.a")
+    );
+    assert_eq!(
+        flow_source(&app, ws, user, &b).await,
+        minimal_flow("bulk.b")
+    );
+}
+
+#[tokio::test]
+async fn bulk_disable_by_query_hits_only_the_matching_flows() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "bq.one").await;
+    let (b, _) = created_flow(&app, ws, user, "bq.two").await;
+
+    let q = "?namespace=bq.one";
+    let res = bulk_post(
+        &app,
+        ws,
+        user,
+        "disable",
+        "by-query",
+        q,
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 1);
+    assert!(flow_source(&app, ws, user, &a)
+        .await
+        .ends_with("disabled: true\n"));
+    assert_eq!(
+        flow_source(&app, ws, user, &b).await,
+        minimal_flow("bq.two")
+    );
+
+    let res = bulk_post(
+        &app,
+        ws,
+        user,
+        "enable",
+        "by-query",
+        q,
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        minimal_flow("bq.one")
+    );
+}
+
+#[tokio::test]
+async fn bulk_delete_by_ids_and_by_query_move_flows_to_the_trash() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "bd.a").await;
+    let (_b, _) = created_flow(&app, ws, user, "bd.b").await;
+    let (c, _) = created_flow(&app, ws, user, "bd.c").await;
+
+    let res = bulk_post(
+        &app,
+        ws,
+        user,
+        "delete",
+        "by-ids",
+        "",
+        serde_json::json!([a]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 1);
+    let q = "?namespace=bd.b";
+    let res = bulk_post(
+        &app,
+        ws,
+        user,
+        "delete",
+        "by-query",
+        q,
+        serde_json::json!(null),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 1);
+
+    let list =
+        common::json(common::get(&app, &format!("/api/ws/{ws}/workflows/flows"), user).await).await;
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![c.as_str()]);
+    let trash = common::json(
+        common::get(
+            &app,
+            &format!("/api/ws/{ws}/workflows/flows?trashed=true"),
+            user,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(trash.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_bad_id_refuses_the_whole_bulk_call_and_applies_nothing() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let (other_ws, other) = common::seed_workspace(&db).await;
+    common::grant(&db, other_ws, other, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "aon.a").await;
+    let (foreign, _) = created_flow(&app, other_ws, other, "aon.foreign").await;
+    let missing = Uuid::new_v4().to_string();
+
+    for op in ["disable", "enable", "delete"] {
+        let body = serde_json::json!([a, foreign, missing]);
+        let res = bulk_post(&app, ws, user, op, "by-ids", "", body).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{op}");
+        let body = common::json(res).await;
+        let bad: Vec<&str> = body["invalids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(bad, vec![foreign.as_str(), missing.as_str()], "{op}");
+    }
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("aon.a"));
+    let foreign_src = flow_source(&app, other_ws, other, &foreign).await;
+    assert_eq!(foreign_src, minimal_flow("aon.foreign"));
+}
+
+#[tokio::test]
+async fn bulk_flow_ops_need_workflow_manage() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read"]).await;
+    let app = common::app(&db).await;
+    let id = Uuid::new_v4();
+    for op in ["enable", "disable", "delete"] {
+        let res = bulk_post(&app, ws, user, op, "by-ids", "", serde_json::json!([id])).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{op} by-ids");
+        let res = bulk_post(&app, ws, user, op, "by-query", "", serde_json::json!(null)).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{op} by-query");
+    }
+}

@@ -1316,6 +1316,316 @@ async fn export_flows_by_ids(
     flows_zip(entries).await
 }
 
+// ---------- Bulk enable / disable / delete (#19 Task 3) ----------
+//
+// Kestra's `FlowController` `{enable,disable,delete}/by-{ids,query}`. egret's
+// 7f convention instead of Kestra's per-item counts: every id is checked first
+// and the call is ALL-OR-NOTHING (any bad id refuses it with a 400 naming each
+// one, and nothing is applied). Ids are egret flow UUIDs of this workspace.
+//
+// Enable / disable have no state writer of their own: a flow is switched off by
+// `disabled: true` in its source, so both rewrite that key
+// (`flow_disabled::set_disabled`) and save the DRAFT -- no publish, as Kestra's
+// own enable/disable is a plain flow update. Delete is the single route's
+// soft delete (to the trash).
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlowBulkOp {
+    Enable,
+    Disable,
+    Delete,
+}
+
+/// The list filter the by-query bulk routes take. No `trashed`: a flow in the
+/// trash is not one of these operations' targets.
+#[derive(Debug, Deserialize)]
+pub struct FlowBulkQuery {
+    pub folder_id: Option<Uuid>,
+    pub namespace: Option<String>,
+    pub state: Option<String>,
+}
+
+/// Read-only: may the caller manage this flow, and can the operation be
+/// applied to it.
+async fn flow_bulk_check(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    op: FlowBulkOp,
+) -> std::result::Result<(), bulk::Invalid> {
+    let (obj, row) = match flow_ref(st, ctx, id, WF_MANAGE).await {
+        Ok(r) => r,
+        Err(Error::NotFound(_)) => return Err(invalid_id(id, "not found")),
+        Err(_) => return Err(invalid_id(id, "could not be checked")),
+    };
+    if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
+        return Err(invalid_id(id, "not yours to manage"));
+    }
+    if row.deleted_at.is_some() {
+        return Err(invalid_id(id, "in the trash"));
+    }
+    match op {
+        FlowBulkOp::Delete => Ok(()),
+        FlowBulkOp::Enable | FlowBulkOp::Disable => {
+            crate::flow_disabled::set_disabled(&row.source, op == FlowBulkOp::Disable)
+                .map(|_| ())
+                .map_err(|m| invalid_id(id, &m))
+        }
+    }
+}
+
+/// The write and its audit for one flow. The caller has run
+/// [`flow_bulk_check`].
+async fn flow_bulk_apply(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    op: FlowBulkOp,
+) -> EgretResult<()> {
+    let ws = ctx.workspace_id.0;
+    if op == FlowBulkOp::Delete {
+        st.repo.soft_delete(ws, id).await?;
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ws),
+            "workflow_flow:delete",
+            "workflow_flow",
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+        return Ok(());
+    }
+    let row = st.repo.get(ws, id).await?;
+    let source = crate::flow_disabled::set_disabled(&row.source, op == FlowBulkOp::Disable)
+        .map_err(Error::InvalidInput)?;
+    if source == row.source {
+        return Ok(());
+    }
+    let (namespace, flow_id, plan) = parse_draft(&source)?;
+    // Written only if the draft is still the one just read: a save that landed
+    // in between is a 409 for this flow, never overwritten.
+    let updated = st
+        .repo
+        .update(
+            ws,
+            id,
+            ctx.principal.user_id,
+            &UpdateFlowInput {
+                namespace: Some(namespace),
+                flow_id: Some(flow_id),
+                source: Some(source),
+                plan: Some(plan),
+                folder_id: None,
+                if_updated_at: Some(row.updated_at),
+            },
+        )
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "workflow_flow:update",
+        "workflow_flow",
+        Some(id.to_string()),
+        serde_json::json!({
+            "namespace": updated.namespace,
+            "flow_id": updated.flow_id,
+            "disabled": op == FlowBulkOp::Disable,
+        }),
+    ));
+    Ok(())
+}
+
+async fn flow_bulk_by_ids(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    mut ids: Vec<Uuid>,
+    op: FlowBulkOp,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    bulk_gate(st, ctx, ids.len()).await?;
+    // A repeated id would find its row already changed (or gone) the second time.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    Ok(bulk::bulk_apply(
+        ids,
+        |id| flow_bulk_check(st, ctx, id, op),
+        |id| flow_bulk_apply(st, ctx, id, op),
+    )
+    .await?)
+}
+
+async fn flow_bulk_by_query(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    q: FlowBulkQuery,
+    op: FlowBulkOp,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    bulk_gate(st, ctx, 0).await?;
+    let rows = st
+        .repo
+        .list(
+            ctx.workspace_id.0,
+            &ListFilter {
+                folder_id: q.folder_id,
+                namespace: q.namespace,
+                state: q.state,
+                trashed: false,
+            },
+        )
+        .await?;
+    // Same cap as a by-ids call, and a refusal rather than a silent truncation.
+    flow_bulk_by_ids(st, ctx, rows.into_iter().map(|r| r.id).collect(), op).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/enable/by-ids",
+    tag = "workflow",
+    operation_id = "enable_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to enable (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow is enabled: its draft source no longer says `disabled: true` (the key is removed). A flow already enabled is left untouched. Saves the DRAFT; nothing is published.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn enable_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Enable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/enable/by-query",
+    tag = "workflow",
+    operation_id = "enable_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) is enabled, as `enable/by-ids`.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn enable_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Enable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/disable/by-ids",
+    tag = "workflow",
+    operation_id = "disable_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to disable (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow is disabled: its draft source now says `disabled: true`. Saves the DRAFT; nothing is published, so a published version keeps running until the flow is published again.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn disable_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Disable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/disable/by-query",
+    tag = "workflow",
+    operation_id = "disable_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) is disabled, as `disable/by-ids`.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn disable_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Disable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/delete/by-ids",
+    tag = "workflow",
+    operation_id = "delete_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to delete (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow was moved to the trash, as `DELETE /flows/{id}` does (restorable).", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was deleted: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, already in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Delete).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/delete/by-query",
+    tag = "workflow",
+    operation_id = "delete_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) was moved to the trash.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was deleted: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Delete).await
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/schema",
@@ -9113,6 +9423,30 @@ pub fn management_router() -> Router<WorkflowState> {
             post(export_flows_by_ids),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/enable/by-ids",
+            post(enable_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/enable/by-query",
+            post(enable_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/disable/by-ids",
+            post(disable_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/disable/by-query",
+            post(disable_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/delete/by-ids",
+            post(delete_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/delete/by-query",
+            post(delete_flows_by_query),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/{id}",
             get(get_flow).put(update_flow).delete(delete_flow),
         )
@@ -9531,6 +9865,12 @@ pub fn management_router() -> Router<WorkflowState> {
         validate_flow_trigger,
         export_flows_by_query,
         export_flows_by_ids,
+        enable_flows_by_ids,
+        enable_flows_by_query,
+        disable_flows_by_ids,
+        disable_flows_by_query,
+        delete_flows_by_ids,
+        delete_flows_by_query,
         get_flow_schema,
         publish_flow,
         list_flow_versions,

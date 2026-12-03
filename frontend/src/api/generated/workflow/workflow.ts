@@ -90,10 +90,13 @@ import type {
   WorkflowDeleteExecutionParams,
   WorkflowDeleteExecutionsByIdsParams,
   WorkflowDeleteExecutionsByQueryParams,
+  WorkflowDeleteFlowsByQueryParams,
   WorkflowDeleteNamespaceFileParams,
+  WorkflowDisableFlowsByQueryParams,
   WorkflowDownloadExecutionFileParams,
   WorkflowDownloadExecutionLogsParams,
   WorkflowDownloadNamespaceFileParams,
+  WorkflowEnableFlowsByQueryParams,
   WorkflowExecutionFileMetasParams,
   WorkflowExportExecutionsCsvParams,
   WorkflowExportFlowsByQueryParams,
@@ -6785,6 +6788,624 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getWorkflowCreateFlowMutationOptions(options), queryClient);
+    }
+    export type workflowDeleteFlowsByIdsResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowDeleteFlowsByIdsResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowDeleteFlowsByIdsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDeleteFlowsByIdsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDeleteFlowsByIdsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowDeleteFlowsByIdsResponseSuccess = (workflowDeleteFlowsByIdsResponse200) & {
+  headers: Headers;
+};
+export type workflowDeleteFlowsByIdsResponseError = (workflowDeleteFlowsByIdsResponse400 | workflowDeleteFlowsByIdsResponse401 | workflowDeleteFlowsByIdsResponse403 | workflowDeleteFlowsByIdsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowDeleteFlowsByIdsResponse = (workflowDeleteFlowsByIdsResponseSuccess | workflowDeleteFlowsByIdsResponseError)
+
+export const getWorkflowDeleteFlowsByIdsUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-ids`
+}
+
+export const workflowDeleteFlowsByIds = async (workspace: string,
+    workflowDeleteFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowsByIdsResponse> => {
+
+  return customInstance<workflowDeleteFlowsByIdsResponse>(getWorkflowDeleteFlowsByIdsUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowDeleteFlowsByIdsBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowDeleteFlowsByIdsMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext> => {
+
+const mutationKey = ['workflowDeleteFlowsByIds'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>, {workspace: string;data: string[]}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowDeleteFlowsByIds(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDeleteFlowsByIdsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>>
+    export type WorkflowDeleteFlowsByIdsMutationBody = string[]
+    export type WorkflowDeleteFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowDeleteFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>,
+        TError,
+        {workspace: string;data: string[]},
+        TContext
+      > => {
+      return useMutation(getWorkflowDeleteFlowsByIdsMutationOptions(options), queryClient);
+    }
+    export type workflowDeleteFlowsByQueryResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowDeleteFlowsByQueryResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowDeleteFlowsByQueryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDeleteFlowsByQueryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDeleteFlowsByQueryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowDeleteFlowsByQueryResponseSuccess = (workflowDeleteFlowsByQueryResponse200) & {
+  headers: Headers;
+};
+export type workflowDeleteFlowsByQueryResponseError = (workflowDeleteFlowsByQueryResponse400 | workflowDeleteFlowsByQueryResponse401 | workflowDeleteFlowsByQueryResponse403 | workflowDeleteFlowsByQueryResponse500) & {
+  headers: Headers;
+};
+
+export type workflowDeleteFlowsByQueryResponse = (workflowDeleteFlowsByQueryResponseSuccess | workflowDeleteFlowsByQueryResponseError)
+
+export const getWorkflowDeleteFlowsByQueryUrl = (workspace: string,
+    params?: WorkflowDeleteFlowsByQueryParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-query`
+}
+
+export const workflowDeleteFlowsByQuery = async (workspace: string,
+    params?: WorkflowDeleteFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowsByQueryResponse> => {
+
+  return customInstance<workflowDeleteFlowsByQueryResponse>(getWorkflowDeleteFlowsByQueryUrl(workspace,params),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowDeleteFlowsByQueryMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDeleteFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDeleteFlowsByQueryParams}, TContext> => {
+
+const mutationKey = ['workflowDeleteFlowsByQuery'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>, {workspace: string;params?: WorkflowDeleteFlowsByQueryParams}> = (props) => {
+          const {workspace,params} = props ?? {};
+
+          return  workflowDeleteFlowsByQuery(workspace,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDeleteFlowsByQueryMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>>
+
+    export type WorkflowDeleteFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowDeleteFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDeleteFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>,
+        TError,
+        {workspace: string;params?: WorkflowDeleteFlowsByQueryParams},
+        TContext
+      > => {
+      return useMutation(getWorkflowDeleteFlowsByQueryMutationOptions(options), queryClient);
+    }
+    export type workflowDisableFlowsByIdsResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowDisableFlowsByIdsResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowDisableFlowsByIdsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDisableFlowsByIdsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDisableFlowsByIdsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowDisableFlowsByIdsResponseSuccess = (workflowDisableFlowsByIdsResponse200) & {
+  headers: Headers;
+};
+export type workflowDisableFlowsByIdsResponseError = (workflowDisableFlowsByIdsResponse400 | workflowDisableFlowsByIdsResponse401 | workflowDisableFlowsByIdsResponse403 | workflowDisableFlowsByIdsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowDisableFlowsByIdsResponse = (workflowDisableFlowsByIdsResponseSuccess | workflowDisableFlowsByIdsResponseError)
+
+export const getWorkflowDisableFlowsByIdsUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-ids`
+}
+
+export const workflowDisableFlowsByIds = async (workspace: string,
+    workflowDisableFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowDisableFlowsByIdsResponse> => {
+
+  return customInstance<workflowDisableFlowsByIdsResponse>(getWorkflowDisableFlowsByIdsUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowDisableFlowsByIdsBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowDisableFlowsByIdsMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext> => {
+
+const mutationKey = ['workflowDisableFlowsByIds'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>, {workspace: string;data: string[]}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowDisableFlowsByIds(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDisableFlowsByIdsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>>
+    export type WorkflowDisableFlowsByIdsMutationBody = string[]
+    export type WorkflowDisableFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowDisableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDisableFlowsByIds>>,
+        TError,
+        {workspace: string;data: string[]},
+        TContext
+      > => {
+      return useMutation(getWorkflowDisableFlowsByIdsMutationOptions(options), queryClient);
+    }
+    export type workflowDisableFlowsByQueryResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowDisableFlowsByQueryResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowDisableFlowsByQueryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDisableFlowsByQueryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDisableFlowsByQueryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowDisableFlowsByQueryResponseSuccess = (workflowDisableFlowsByQueryResponse200) & {
+  headers: Headers;
+};
+export type workflowDisableFlowsByQueryResponseError = (workflowDisableFlowsByQueryResponse400 | workflowDisableFlowsByQueryResponse401 | workflowDisableFlowsByQueryResponse403 | workflowDisableFlowsByQueryResponse500) & {
+  headers: Headers;
+};
+
+export type workflowDisableFlowsByQueryResponse = (workflowDisableFlowsByQueryResponseSuccess | workflowDisableFlowsByQueryResponseError)
+
+export const getWorkflowDisableFlowsByQueryUrl = (workspace: string,
+    params?: WorkflowDisableFlowsByQueryParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-query`
+}
+
+export const workflowDisableFlowsByQuery = async (workspace: string,
+    params?: WorkflowDisableFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDisableFlowsByQueryResponse> => {
+
+  return customInstance<workflowDisableFlowsByQueryResponse>(getWorkflowDisableFlowsByQueryUrl(workspace,params),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowDisableFlowsByQueryMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDisableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDisableFlowsByQueryParams}, TContext> => {
+
+const mutationKey = ['workflowDisableFlowsByQuery'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>, {workspace: string;params?: WorkflowDisableFlowsByQueryParams}> = (props) => {
+          const {workspace,params} = props ?? {};
+
+          return  workflowDisableFlowsByQuery(workspace,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDisableFlowsByQueryMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>>
+
+    export type WorkflowDisableFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowDisableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDisableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>,
+        TError,
+        {workspace: string;params?: WorkflowDisableFlowsByQueryParams},
+        TContext
+      > => {
+      return useMutation(getWorkflowDisableFlowsByQueryMutationOptions(options), queryClient);
+    }
+    export type workflowEnableFlowsByIdsResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowEnableFlowsByIdsResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowEnableFlowsByIdsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowEnableFlowsByIdsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowEnableFlowsByIdsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowEnableFlowsByIdsResponseSuccess = (workflowEnableFlowsByIdsResponse200) & {
+  headers: Headers;
+};
+export type workflowEnableFlowsByIdsResponseError = (workflowEnableFlowsByIdsResponse400 | workflowEnableFlowsByIdsResponse401 | workflowEnableFlowsByIdsResponse403 | workflowEnableFlowsByIdsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowEnableFlowsByIdsResponse = (workflowEnableFlowsByIdsResponseSuccess | workflowEnableFlowsByIdsResponseError)
+
+export const getWorkflowEnableFlowsByIdsUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-ids`
+}
+
+export const workflowEnableFlowsByIds = async (workspace: string,
+    workflowEnableFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowEnableFlowsByIdsResponse> => {
+
+  return customInstance<workflowEnableFlowsByIdsResponse>(getWorkflowEnableFlowsByIdsUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowEnableFlowsByIdsBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowEnableFlowsByIdsMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext> => {
+
+const mutationKey = ['workflowEnableFlowsByIds'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>, {workspace: string;data: string[]}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowEnableFlowsByIds(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowEnableFlowsByIdsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>>
+    export type WorkflowEnableFlowsByIdsMutationBody = string[]
+    export type WorkflowEnableFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowEnableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowEnableFlowsByIds>>,
+        TError,
+        {workspace: string;data: string[]},
+        TContext
+      > => {
+      return useMutation(getWorkflowEnableFlowsByIdsMutationOptions(options), queryClient);
+    }
+    export type workflowEnableFlowsByQueryResponse200 = {
+  data: BulkResponse
+  status: 200
+}
+
+export type workflowEnableFlowsByQueryResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowEnableFlowsByQueryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowEnableFlowsByQueryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowEnableFlowsByQueryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowEnableFlowsByQueryResponseSuccess = (workflowEnableFlowsByQueryResponse200) & {
+  headers: Headers;
+};
+export type workflowEnableFlowsByQueryResponseError = (workflowEnableFlowsByQueryResponse400 | workflowEnableFlowsByQueryResponse401 | workflowEnableFlowsByQueryResponse403 | workflowEnableFlowsByQueryResponse500) & {
+  headers: Headers;
+};
+
+export type workflowEnableFlowsByQueryResponse = (workflowEnableFlowsByQueryResponseSuccess | workflowEnableFlowsByQueryResponseError)
+
+export const getWorkflowEnableFlowsByQueryUrl = (workspace: string,
+    params?: WorkflowEnableFlowsByQueryParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-query`
+}
+
+export const workflowEnableFlowsByQuery = async (workspace: string,
+    params?: WorkflowEnableFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowEnableFlowsByQueryResponse> => {
+
+  return customInstance<workflowEnableFlowsByQueryResponse>(getWorkflowEnableFlowsByQueryUrl(workspace,params),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowEnableFlowsByQueryMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowEnableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowEnableFlowsByQueryParams}, TContext> => {
+
+const mutationKey = ['workflowEnableFlowsByQuery'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>, {workspace: string;params?: WorkflowEnableFlowsByQueryParams}> = (props) => {
+          const {workspace,params} = props ?? {};
+
+          return  workflowEnableFlowsByQuery(workspace,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowEnableFlowsByQueryMutationResult = NonNullable<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>>
+
+    export type WorkflowEnableFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowEnableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowEnableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>,
+        TError,
+        {workspace: string;params?: WorkflowEnableFlowsByQueryParams},
+        TContext
+      > => {
+      return useMutation(getWorkflowEnableFlowsByQueryMutationOptions(options), queryClient);
     }
     export type workflowExportFlowsByIdsResponse200 = {
   data: Blob
