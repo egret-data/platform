@@ -49,6 +49,28 @@
 
 ---
 
+## Task 0 findings — FOLDED (2026-12-02; full report in the workspace `task-0-report.md`)
+
+BASE `79149bad5` (rebased onto main `eefba44b3`). Newest migration **0248**; **no schema change** for any op. **All six operations are ABSENT** — none already served, so all six become tasks. **These findings + the rulings below OVERRIDE the task text where they differ. Re-grep every `~` line before editing.**
+
+**The gap list (= the task set), each with its Kestra shape + egret seam:**
+1. **Export** — Kestra `GET /export/by-query` + `POST /export/by-ids`, both → zip. Reuse the streaming zip **writer** at `storage/nsfiles/zip.rs:151`.
+2. **Import** — Kestra `POST /import` (multipart; zip or multi-doc YAML; `failOnError`) → list of failed names. egret `create_flow` handles a single JSON source only, no update-by-identity. **RULING (user 2026-12-02): multi-doc YAML only (`---` separated), NO zip** (no zip reader exists; adding the `zip` crate was declined) — zip import is a recorded follow-up. Import is a **draft** create-or-update, **no auto-publish** (see ruling below).
+3. **Bulk enable/disable/delete** — Kestra 6 routes `/{enable,disable,delete}/by-{ids,query}` → `{count}`. **RULING (user 2026-12-02): follow egret's 7f convention — reuse `bulk_apply` (`bulk.rs`), ALL-OR-NOTHING (invalid ids → 400 listing them), NOT Kestra's per-item counts.** Record the divergence from Kestra in the spec/roadmap. enable/disable have **no** writer today: a flow is disabled via `disabled: true` in its YAML or `state='disabled'` — Kestra-parity enable/disable **rewrites the `disabled:` line in the source then `repo.update`** (build the helper).
+4. **Search + replace** — Kestra `GET /source`, `POST /source/replace/{preview,apply}`, `/line`. `list_flows` has no source filter. Replace = **draft** update, **no auto-publish**.
+5. **Validate task / trigger** — Kestra `POST /validate/task` + `/validate/trigger` → **200 with `constraints`** even for violations. **No fragment validator exists** (`walk_task`/`validate_trigger`/`validate_plugin_tasks` are private, take a whole `Flow`): **seam = wrap the fragment in a synthetic flow, run `validate_flow_source` (`routes.rs:1054`), filter findings by path.** **RULING: `workflow:manage`** (the existing whole-flow validate routes at `routes.rs:1025`/`:1070` use manage; reviewer-recommended for consistency — overrides the spec's `workflow:read`).
+6. **Delete revisions** — Kestra `DELETE {ns}/{id}/revisions?revisions=N...` → 204. **egret keeps a real revision history: `workflow.flow_versions`, written only by publish (`repo.rs:818`).** Real op (not a no-op). Copy `prune_revisions` (`repo.rs:908`); **MUST protect the live version — the FK is `ON DELETE SET NULL` and would silently null the live pointer.**
+
+**Cross-cutting rulings (controller, 2026-12-02):**
+- **Replace + import write the DRAFT only, no auto-publish.** In egret, create/update/replace write the draft; only **publish** creates a `flow_versions` row. The spec's "produce new revisions" wording is corrected: replace/import are draft updates.
+- **Ids are egret-native UUIDs** (by-ids takes UUIDs; by-query takes a filter) — NOT Kestra's `{namespace,id}` tuples. Resolve via `FlowRepo::find_in_workspace` (`repo.rs:1023`) where needed.
+- **RBAC:** `workflow:read` for read-only (export, search `GET /source`), `workflow:manage` for mutations AND for validate-task/trigger (per ruling 5).
+- **Editor autocomplete** for new routes is not in scope (parity is the API surface).
+
+**Task order (6 build + docs):** T1 validate-task/trigger (simplest, no state) · T2 export (zip writer) · T3 bulk enable/disable/delete (bulk_apply + `disabled:` rewrite helper) · T4 delete-revisions (prune_revisions + protect live) · T5 search + replace · T6 import (multi-doc YAML) · T7 docs/roadmap. Each: route(s) + RBAC + reuse the seam above + route tests + `openapi.json`/`gen:api` regen + `--test routes`.
+
+---
+
 ## Tasks 1..N: one per gap operation
 
 *(Task 0 produces the exact list; the candidates below are the six #19 operations. Each follows the SAME pattern — build only those Task 0 marks as gaps.)*
