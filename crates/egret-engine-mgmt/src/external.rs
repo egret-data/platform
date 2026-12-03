@@ -364,6 +364,7 @@ pub(crate) async fn detach_declared_and_recompile(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/engines/{id}/external",
+    summary = "Update external engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     request_body = UpdateExternalEngine,
@@ -498,6 +499,7 @@ async fn update_external_engine(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/external",
+    summary = "Register external engine",
     tag = "control-plane-engines",
     request_body = RegisterExternalEngine,
     responses(
@@ -868,6 +870,7 @@ fn plugin_config_judgements(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/ranger-plugin-config",
+    summary = "Get the engine's Ranger plugin configuration",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -974,6 +977,7 @@ pub struct OpaPluginConfigDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/opa-plugin-config",
+    summary = "Get the engine's OPA plugin configuration",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(

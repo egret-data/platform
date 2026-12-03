@@ -83,6 +83,7 @@ pub struct OidcApi;
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/login",
+    summary = "Start an OIDC sign-in",
     tag = "oidc",
     responses(
         (status = 303, description = "Redirect to the OIDC provider's authorize endpoint (sets the encrypted state cookie)"),
@@ -127,6 +128,7 @@ pub(crate) fn login_response(
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/callback",
+    summary = "Complete an OIDC sign-in",
     tag = "oidc",
     params(
         ("code" = String, Query, description = "Authorization code from the OIDC provider"),
@@ -463,6 +465,7 @@ struct BackchannelLogoutForm {
 #[utoipa::path(
     post,
     path = "/api/auth/oidc/backchannel-logout",
+    summary = "Receive an OIDC back-channel logout", description = "Receives an OIDC back-channel logout token from the identity provider and ends the matching sessions.",
     tag = "oidc",
     request_body(content = BackchannelLogoutForm, content_type = "application/x-www-form-urlencoded"),
     responses(

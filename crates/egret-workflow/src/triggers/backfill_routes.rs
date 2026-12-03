@@ -376,6 +376,7 @@ async fn change_many(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/triggers/{trigger_id}/backfill",
+    summary = "Start a trigger backfill",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -417,6 +418,7 @@ pub(crate) async fn create_trigger_backfill(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/flows/{id}/triggers/{trigger_id}/backfill/paused",
+    summary = "Pause or resume a trigger backfill",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -453,6 +455,7 @@ pub(crate) async fn set_trigger_backfill_paused(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/flows/{id}/triggers/{trigger_id}/backfill",
+    summary = "Delete a trigger backfill",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -484,6 +487,7 @@ pub(crate) async fn delete_trigger_backfill(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/triggers/backfill/paused",
+    summary = "Pause or resume backfills of several triggers",
     tag = "workflow",
     params(WorkspacePath),
     request_body = SetBackfillsPausedRequest,
@@ -516,6 +520,7 @@ pub(crate) async fn set_triggers_backfill_paused(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/triggers/backfill/delete",
+    summary = "Delete backfills of several triggers",
     tag = "workflow",
     params(WorkspacePath),
     request_body = DeleteBackfillsRequest,

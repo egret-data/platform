@@ -1325,6 +1325,7 @@ pub fn routes() -> Router<CpState> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/query-log/status",
+    summary = "Get the engine's query-log status",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -1350,6 +1351,7 @@ async fn query_log_status(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/query-log",
+    summary = "List an engine's query log",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id"), QueryLogParams),
     responses(
@@ -1424,6 +1426,7 @@ async fn read_page(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/query-log/{queryId}",
+    summary = "Get query log entry",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -1463,6 +1466,7 @@ async fn get_query_log_entry(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/query-log/setup",
+    summary = "Set up the engine's query log",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(

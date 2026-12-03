@@ -91,6 +91,9 @@ export const getControlPlaneSecretsListUrl = () => {
   return `/api/control-plane/secrets`
 }
 
+/**
+ * @summary List secrets
+ */
 export const controlPlaneSecretsList = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneSecretsListResponse> => {
 
   return customInstance<controlPlaneSecretsListResponse>(getControlPlaneSecretsListUrl(),
@@ -159,6 +162,9 @@ export function useControlPlaneSecretsList<TData = Awaited<ReturnType<typeof con
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List secrets
+ */
 
 export function useControlPlaneSecretsList<TData = Awaited<ReturnType<typeof controlPlaneSecretsList>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -224,6 +230,9 @@ export const getControlPlaneSecretsCreateUrl = () => {
   return `/api/control-plane/secrets`
 }
 
+/**
+ * @summary Create a secret
+ */
 export const controlPlaneSecretsCreate = async (createSecretInput: CreateSecretInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneSecretsCreateResponse> => {
 
   return customInstance<controlPlaneSecretsCreateResponse>(getControlPlaneSecretsCreateUrl(),
@@ -270,7 +279,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneSecretsCreateMutationBody = CreateSecretInput
     export type ControlPlaneSecretsCreateMutationError = ErrorBody
 
-    export const useControlPlaneSecretsCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a secret
+ */
+export const useControlPlaneSecretsCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneSecretsCreate>>, TError,{data: CreateSecretInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneSecretsCreate>>,
@@ -332,6 +344,9 @@ export const getControlPlaneSecretsUpdateUrl = (id: string,) => {
   return `/api/control-plane/secrets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a secret
+ */
 export const controlPlaneSecretsUpdate = async (id: string,
     updateSecretInput: UpdateSecretInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneSecretsUpdateResponse> => {
 
@@ -379,7 +394,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneSecretsUpdateMutationBody = UpdateSecretInput
     export type ControlPlaneSecretsUpdateMutationError = ErrorBody
 
-    export const useControlPlaneSecretsUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a secret
+ */
+export const useControlPlaneSecretsUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneSecretsUpdate>>, TError,{id: string;data: UpdateSecretInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneSecretsUpdate>>,
@@ -436,6 +454,9 @@ export const getControlPlaneSecretsRemoveUrl = (id: string,) => {
   return `/api/control-plane/secrets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a secret
+ */
 export const controlPlaneSecretsRemove = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneSecretsRemoveResponse> => {
 
   return customInstance<controlPlaneSecretsRemoveResponse>(getControlPlaneSecretsRemoveUrl(id),
@@ -482,7 +503,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneSecretsRemoveMutationError = ErrorBody
 
-    export const useControlPlaneSecretsRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a secret
+ */
+export const useControlPlaneSecretsRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneSecretsRemove>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneSecretsRemove>>,

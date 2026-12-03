@@ -62,6 +62,7 @@ pub struct ObjectTags {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/tags/{catalog_id}",
+    summary = "List tags on a catalog object",
     tag = "control-plane-governance",
     params(
         ("catalog_id" = Uuid, Path, description = "Registry catalog id"),

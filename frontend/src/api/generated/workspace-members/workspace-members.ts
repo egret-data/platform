@@ -108,8 +108,7 @@ export const getWorkspaceMembersListWorkspaceAccessRequestsUrl = (workspace: str
 }
 
 /**
- * @summary `GET /ws/{workspace}/access-requests?status=` — the workspace's join requests
-filtered by `status` (default `pending`). Gated on `workspace:manage_members`.
+ * @summary List workspace join requests
  */
 export const workspaceMembersListWorkspaceAccessRequests = async (workspace: string,
     params?: WorkspaceMembersListWorkspaceAccessRequestsParams, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersListWorkspaceAccessRequestsResponse> => {
@@ -186,8 +185,7 @@ export function useWorkspaceMembersListWorkspaceAccessRequests<TData = Awaited<R
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /ws/{workspace}/access-requests?status=` — the workspace's join requests
-filtered by `status` (default `pending`). Gated on `workspace:manage_members`.
+ * @summary List workspace join requests
  */
 
 export function useWorkspaceMembersListWorkspaceAccessRequests<TData = Awaited<ReturnType<typeof workspaceMembersListWorkspaceAccessRequests>>, TError = ErrorBody>(
@@ -262,10 +260,7 @@ export const getWorkspaceMembersApproveAccessRequestUrl = (workspace: string,
 }
 
 /**
- * @summary `POST /ws/{workspace}/access-requests/{id}/approve` — approve a pending request:
-add the requester as a member with the chosen role + optional expiry via the
-repo's single grant path, then mark it approved. The repo enforces the
-cross-workspace guard (`NotFound` → 404) and pending guard (`Conflict` → 409).
+ * @summary Approve a join request
  */
 export const workspaceMembersApproveAccessRequest = async (workspace: string,
     id: string,
@@ -316,10 +311,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkspaceMembersApproveAccessRequestMutationError = ErrorBody
 
     /**
- * @summary `POST /ws/{workspace}/access-requests/{id}/approve` — approve a pending request:
-add the requester as a member with the chosen role + optional expiry via the
-repo's single grant path, then mark it approved. The repo enforces the
-cross-workspace guard (`NotFound` → 404) and pending guard (`Conflict` → 409).
+ * @summary Approve a join request
  */
 export const useWorkspaceMembersApproveAccessRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersApproveAccessRequest>>, TError,{workspace: string;id: string;data: ApproveAccessRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -375,8 +367,7 @@ export const getWorkspaceMembersDenyAccessRequestUrl = (workspace: string,
 }
 
 /**
- * @summary `POST /ws/{workspace}/access-requests/{id}/deny` — deny a pending request with
-an optional note. The repo enforces the cross-workspace + pending guards.
+ * @summary Deny a join request
  */
 export const workspaceMembersDenyAccessRequest = async (workspace: string,
     id: string,
@@ -427,8 +418,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkspaceMembersDenyAccessRequestMutationError = ErrorBody
 
     /**
- * @summary `POST /ws/{workspace}/access-requests/{id}/deny` — deny a pending request with
-an optional note. The repo enforces the cross-workspace + pending guards.
+ * @summary Deny a join request
  */
 export const useWorkspaceMembersDenyAccessRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersDenyAccessRequest>>, TError,{workspace: string;id: string;data: DenyAccessRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -488,23 +478,8 @@ export const getWorkspaceMembersWsImpersonateStartUrl = (workspace: string,) => 
 }
 
 /**
- * Guards run in a deliberate order so a caller learns nothing before its own
- * authority is proven: (1) not already impersonating; (2) caller is `ws_admin`
- * here or a platform_admin; (3) the shared target guards (not-self, reason
- * non-empty, target exists, and — because the overlay THIS endpoint writes is
- * workspace-scoped — the target holds NO platform-scoped role grant at all;
- * `validate_impersonation_target`, and read its ⚠ paragraph: that third guard is
- * what stops this endpoint minting a scoped overlay with platform authority,
- * which no `/api/control-plane` route confines, and it is deliberately WIDER here
- * than on the platform endpoint); (4) the target is a
- * MEMBER of this workspace and is NOT itself a `ws_admin` of it. Step-up re-auth
- * then mirrors the platform endpoint: a local caller re-enters their password; an
- * OIDC caller gets a `409` with an authorize URL whose sealed intent carries this
- * `workspace_id`, and the overlay is created by the OIDC callback.
- * @summary `POST /api/ws/{workspace}/impersonate` — a `ws_admin` of `{workspace}` (or a
-platform_admin) starts impersonating a MEMBER of that workspace. The resulting
-overlay is **workspace-scoped**: `WsContext` confines it to `{workspace}` even
-though the target may belong to others (see the containment guard there).
+ * Starts a workspace-scoped impersonation of a member who is not a workspace admin. Requires step-up re-authentication: local users re-enter their password; OIDC users receive a 409 with an authorize URL.
+ * @summary Start impersonating a workspace member
  */
 export const workspaceMembersWsImpersonateStart = async (workspace: string,
     startWsImpersonation: StartWsImpersonation, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersWsImpersonateStartResponse> => {
@@ -554,10 +529,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkspaceMembersWsImpersonateStartMutationError = ErrorBody | void
 
     /**
- * @summary `POST /api/ws/{workspace}/impersonate` — a `ws_admin` of `{workspace}` (or a
-platform_admin) starts impersonating a MEMBER of that workspace. The resulting
-overlay is **workspace-scoped**: `WsContext` confines it to `{workspace}` even
-though the target may belong to others (see the containment guard there).
+ * @summary Start impersonating a workspace member
  */
 export const useWorkspaceMembersWsImpersonateStart = <TError = ErrorBody | void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersWsImpersonateStart>>, TError,{workspace: string;data: StartWsImpersonation}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -606,6 +578,9 @@ export const getWorkspaceMembersListInvitesUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/invites`
 }
 
+/**
+ * @summary List pending invites
+ */
 export const workspaceMembersListInvites = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersListInvitesResponse> => {
 
   return customInstance<workspaceMembersListInvitesResponse>(getWorkspaceMembersListInvitesUrl(workspace),
@@ -674,6 +649,9 @@ export function useWorkspaceMembersListInvites<TData = Awaited<ReturnType<typeof
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workspaceMembersListInvites>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List pending invites
+ */
 
 export function useWorkspaceMembersListInvites<TData = Awaited<ReturnType<typeof workspaceMembersListInvites>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workspaceMembersListInvites>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -735,6 +713,9 @@ export const getWorkspaceMembersDeleteInviteUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/invites/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete an invite
+ */
 export const workspaceMembersDeleteInvite = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersDeleteInviteResponse> => {
 
@@ -782,7 +763,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkspaceMembersDeleteInviteMutationError = ErrorBody
 
-    export const useWorkspaceMembersDeleteInvite = <TError = ErrorBody,
+    /**
+ * @summary Delete an invite
+ */
+export const useWorkspaceMembersDeleteInvite = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersDeleteInvite>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workspaceMembersDeleteInvite>>,
@@ -829,6 +813,9 @@ export const getWorkspaceMembersListMembersUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/members`
 }
 
+/**
+ * @summary List workspace members
+ */
 export const workspaceMembersListMembers = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersListMembersResponse> => {
 
   return customInstance<workspaceMembersListMembersResponse>(getWorkspaceMembersListMembersUrl(workspace),
@@ -897,6 +884,9 @@ export function useWorkspaceMembersListMembers<TData = Awaited<ReturnType<typeof
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workspaceMembersListMembers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List workspace members
+ */
 
 export function useWorkspaceMembersListMembers<TData = Awaited<ReturnType<typeof workspaceMembersListMembers>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workspaceMembersListMembers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -957,6 +947,9 @@ export const getWorkspaceMembersAddMemberUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/members`
 }
 
+/**
+ * @summary Add a workspace member
+ */
 export const workspaceMembersAddMember = async (workspace: string,
     addMember: AddMember, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersAddMemberResponse> => {
 
@@ -1004,7 +997,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkspaceMembersAddMemberMutationBody = AddMember
     export type WorkspaceMembersAddMemberMutationError = ErrorBody
 
-    export const useWorkspaceMembersAddMember = <TError = ErrorBody,
+    /**
+ * @summary Add a workspace member
+ */
+export const useWorkspaceMembersAddMember = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersAddMember>>, TError,{workspace: string;data: AddMember}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workspaceMembersAddMember>>,
@@ -1053,6 +1049,9 @@ export const getWorkspaceMembersRemoveMemberUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/members/${encodeURIComponent(ptype)}/${encodeURIComponent(pid)}`
 }
 
+/**
+ * @summary Remove a workspace member
+ */
 export const workspaceMembersRemoveMember = async (workspace: string,
     ptype: string,
     pid: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersRemoveMemberResponse> => {
@@ -1101,7 +1100,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkspaceMembersRemoveMemberMutationError = ErrorBody
 
-    export const useWorkspaceMembersRemoveMember = <TError = ErrorBody,
+    /**
+ * @summary Remove a workspace member
+ */
+export const useWorkspaceMembersRemoveMember = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workspaceMembersRemoveMember>>, TError,{workspace: string;ptype: string;pid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workspaceMembersRemoveMember>>,
@@ -1149,10 +1151,7 @@ export const getWorkspaceMembersListWorkspaceRolesUrl = (workspace: string,) => 
 }
 
 /**
- * @summary `GET /ws/{workspace}/roles` — the workspace-scope role catalog with each
-role's direct permissions. Read-only, so a workspace admin can SEE what each
-role grants; gated on `workspace:manage_members` (the same gate as the
-member routes) rather than the platform-level `role:read`.
+ * @summary List workspace roles
  */
 export const workspaceMembersListWorkspaceRoles = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersListWorkspaceRolesResponse> => {
 
@@ -1223,10 +1222,7 @@ export function useWorkspaceMembersListWorkspaceRoles<TData = Awaited<ReturnType
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /ws/{workspace}/roles` — the workspace-scope role catalog with each
-role's direct permissions. Read-only, so a workspace admin can SEE what each
-role grants; gated on `workspace:manage_members` (the same gate as the
-member routes) rather than the platform-level `role:read`.
+ * @summary List workspace roles
  */
 
 export function useWorkspaceMembersListWorkspaceRoles<TData = Awaited<ReturnType<typeof workspaceMembersListWorkspaceRoles>>, TError = ErrorBody>(
@@ -1284,13 +1280,7 @@ export const getWorkspaceMembersListWorkspaceSharesUrl = (workspace: string,) =>
 }
 
 /**
- * @summary `GET /ws/{workspace}/shares` — every OBJECT grant whose object lives in THIS
-workspace (charts, dashboards, datasets, folders, saved queries, apps),
-enriched with object name, role name, principal name and effect. Read-only, so
-a workspace admin can SEE what has been shared; gated on
-`workspace:manage_members` (the same gate as the member/role routes). The
-object set is restricted to this workspace in SQL — a grant on an object in
-another workspace is never returned (cross-workspace IDOR guard).
+ * @summary List workspace shares
  */
 export const workspaceMembersListWorkspaceShares = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workspaceMembersListWorkspaceSharesResponse> => {
 
@@ -1361,13 +1351,7 @@ export function useWorkspaceMembersListWorkspaceShares<TData = Awaited<ReturnTyp
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /ws/{workspace}/shares` — every OBJECT grant whose object lives in THIS
-workspace (charts, dashboards, datasets, folders, saved queries, apps),
-enriched with object name, role name, principal name and effect. Read-only, so
-a workspace admin can SEE what has been shared; gated on
-`workspace:manage_members` (the same gate as the member/role routes). The
-object set is restricted to this workspace in SQL — a grant on an object in
-another workspace is never returned (cross-workspace IDOR guard).
+ * @summary List workspace shares
  */
 
 export function useWorkspaceMembersListWorkspaceShares<TData = Awaited<ReturnType<typeof workspaceMembersListWorkspaceShares>>, TError = ErrorBody>(

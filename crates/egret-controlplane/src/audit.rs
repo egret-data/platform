@@ -66,7 +66,7 @@ fn parse_cursor(s: &str) -> Option<(chrono::DateTime<chrono::Utc>, i64)> {
 }
 
 #[utoipa::path(
-    get, path = "/api/control-plane/audit", tag = "control-plane-audit",
+    get, path = "/api/control-plane/audit", summary = "List audit log entries", tag = "control-plane-audit",
     params(AuditQueryParams),
     responses(
         (status = 200, description = "Audit entries (newest first)", body = AuditPage),

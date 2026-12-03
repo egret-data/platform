@@ -50,7 +50,7 @@ pub fn pdp_source_router() -> Router<PdpSourceState> {
 pub struct PdpSourceApi;
 
 #[utoipa::path(
-    get, path = "/api/control-plane/perm/pdp-source", tag = "control-plane-perm",
+    get, path = "/api/control-plane/perm/pdp-source", summary = "Get the policy decision source", tag = "control-plane-perm",
     responses(
         (status = 200, description = "Current PDP policy source + audit", body = SourceState),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
@@ -65,7 +65,7 @@ async fn get_source(
 }
 
 #[utoipa::path(
-    post, path = "/api/control-plane/perm/pdp-source/report", tag = "control-plane-perm",
+    post, path = "/api/control-plane/perm/pdp-source/report", summary = "Report policy decision source differences", tag = "control-plane-perm",
     responses(
         (status = 200, description = "Live equivalence report (empty ⇒ safe to switch)", body = [Divergence]),
         (status = 403, description = "Not a platform admin", body = egret_core::http::ErrorBody),
@@ -79,7 +79,7 @@ async fn post_report(
     Ok(Json(CedarPdp::report(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/shadow", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/shadow", summary = "Enter policy-source shadow mode", tag = "control-plane-perm",
     responses((status = 200, body = SourceState), (status = 403, body = egret_core::http::ErrorBody)))]
 async fn post_shadow(
     State(st): State<PdpSourceState>,
@@ -90,7 +90,7 @@ async fn post_shadow(
     Ok(Json(read_state(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/switch", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/switch", summary = "Switch to the unified policy source", tag = "control-plane-perm",
     responses(
         (status = 200, description = "Switched to compiled (report was clean)", body = SourceState),
         (status = 403, body = egret_core::http::ErrorBody),
@@ -119,7 +119,7 @@ async fn post_switch(
     Ok(Json(read_state(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/undo", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/pdp-source/undo", summary = "Step back one policy-source level", tag = "control-plane-perm",
     responses((status = 200, description = "Stepped back one state", body = SourceState),
         (status = 403, body = egret_core::http::ErrorBody)))]
 async fn post_undo(

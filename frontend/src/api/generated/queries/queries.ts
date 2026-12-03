@@ -94,6 +94,9 @@ export const getQueriesHistoryUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/queries`
 }
 
+/**
+ * @summary List your query history
+ */
 export const queriesHistory = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<queriesHistoryResponse> => {
 
   return customInstance<queriesHistoryResponse>(getQueriesHistoryUrl(workspace),
@@ -162,6 +165,9 @@ export function useQueriesHistory<TData = Awaited<ReturnType<typeof queriesHisto
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof queriesHistory>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List your query history
+ */
 
 export function useQueriesHistory<TData = Awaited<ReturnType<typeof queriesHistory>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof queriesHistory>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -227,6 +233,9 @@ export const getQueriesSubmitUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/queries`
 }
 
+/**
+ * @summary Submit a SQL query
+ */
 export const queriesSubmit = async (workspace: string,
     submitQuery: SubmitQuery, options?: Parameters<typeof customInstance>[1]): Promise<queriesSubmitResponse> => {
 
@@ -274,7 +283,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type QueriesSubmitMutationBody = SubmitQuery
     export type QueriesSubmitMutationError = ErrorBody
 
-    export const useQueriesSubmit = <TError = ErrorBody,
+    /**
+ * @summary Submit a SQL query
+ */
+export const useQueriesSubmit = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof queriesSubmit>>, TError,{workspace: string;data: SubmitQuery}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof queriesSubmit>>,
@@ -321,6 +333,9 @@ export const getQueriesHistoryClearUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/queries`
 }
 
+/**
+ * @summary Clear your query history
+ */
 export const queriesHistoryClear = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<queriesHistoryClearResponse> => {
 
   return customInstance<queriesHistoryClearResponse>(getQueriesHistoryClearUrl(workspace),
@@ -367,7 +382,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type QueriesHistoryClearMutationError = ErrorBody
 
-    export const useQueriesHistoryClear = <TError = ErrorBody,
+    /**
+ * @summary Clear your query history
+ */
+export const useQueriesHistoryClear = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof queriesHistoryClear>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof queriesHistoryClear>>,
@@ -420,6 +438,9 @@ export const getQueriesStatusUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/queries/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a query's status
+ */
 export const queriesStatus = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<queriesStatusResponse> => {
 
@@ -494,6 +515,9 @@ export function useQueriesStatus<TData = Awaited<ReturnType<typeof queriesStatus
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof queriesStatus>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a query's status
+ */
 
 export function useQueriesStatus<TData = Awaited<ReturnType<typeof queriesStatus>>, TError = ErrorBody>(
  workspace: string,
@@ -556,6 +580,9 @@ export const getQueriesCancelUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/queries/${encodeURIComponent(id)}/cancel`
 }
 
+/**
+ * @summary Cancel a query
+ */
 export const queriesCancel = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<queriesCancelResponse> => {
 
@@ -603,7 +630,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type QueriesCancelMutationError = ErrorBody
 
-    export const useQueriesCancel = <TError = ErrorBody,
+    /**
+ * @summary Cancel a query
+ */
+export const useQueriesCancel = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof queriesCancel>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof queriesCancel>>,
@@ -664,6 +694,9 @@ export const getQueriesResultsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/queries/${encodeURIComponent(id)}/results?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/queries/${encodeURIComponent(id)}/results`
 }
 
+/**
+ * @summary Get a query's results
+ */
 export const queriesResults = async (workspace: string,
     id: string,
     params?: QueriesResultsParams, options?: Parameters<typeof customInstance>[1]): Promise<queriesResultsResponse> => {
@@ -744,6 +777,9 @@ export function useQueriesResults<TData = Awaited<ReturnType<typeof queriesResul
     params?: QueriesResultsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof queriesResults>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a query's results
+ */
 
 export function useQueriesResults<TData = Awaited<ReturnType<typeof queriesResults>>, TError = ErrorBody>(
  workspace: string,
@@ -807,6 +843,9 @@ export const getQueriesResultsCsvUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/queries/${encodeURIComponent(id)}/results.csv`
 }
 
+/**
+ * @summary Download a query's results as CSV
+ */
 export const queriesResultsCsv = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<queriesResultsCsvResponse> => {
 
@@ -881,6 +920,9 @@ export function useQueriesResultsCsv<TData = Awaited<ReturnType<typeof queriesRe
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof queriesResultsCsv>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Download a query's results as CSV
+ */
 
 export function useQueriesResultsCsv<TData = Awaited<ReturnType<typeof queriesResultsCsv>>, TError = ErrorBody>(
  workspace: string,

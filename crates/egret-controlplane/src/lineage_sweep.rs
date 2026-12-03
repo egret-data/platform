@@ -23,6 +23,7 @@ pub fn router() -> Router<CpState> {
 #[utoipa::path(
     post,
     path = "/api/control-plane/classifications/lineage-sweep",
+    summary = "Run a classification lineage sweep",
     tag = "control-plane-tags",
     responses(
         (status = 200, description = "The sweep ran. `failures` names every view (or listing) whose lineage could not be computed; those views keep their tags", body = SweepReport),

@@ -116,6 +116,9 @@ export const getControlPlaneEnginesListWorkspaceEnginesUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/engines`
 }
 
+/**
+ * @summary List workspace engines
+ */
 export const controlPlaneEnginesListWorkspaceEngines = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListWorkspaceEnginesResponse> => {
 
   return customInstance<controlPlaneEnginesListWorkspaceEnginesResponse>(getControlPlaneEnginesListWorkspaceEnginesUrl(id),
@@ -184,6 +187,9 @@ export function useControlPlaneEnginesListWorkspaceEngines<TData = Awaited<Retur
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListWorkspaceEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List workspace engines
+ */
 
 export function useControlPlaneEnginesListWorkspaceEngines<TData = Awaited<ReturnType<typeof controlPlaneEnginesListWorkspaceEngines>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListWorkspaceEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -254,6 +260,9 @@ export const getControlPlaneEnginesAssignWorkspaceEngineUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/engines`
 }
 
+/**
+ * @summary Assign workspace engine
+ */
 export const controlPlaneEnginesAssignWorkspaceEngine = async (id: string,
     assignEngineBody: AssignEngineBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesAssignWorkspaceEngineResponse> => {
 
@@ -301,7 +310,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesAssignWorkspaceEngineMutationBody = AssignEngineBody
     export type ControlPlaneEnginesAssignWorkspaceEngineMutationError = ErrorBody
 
-    export const useControlPlaneEnginesAssignWorkspaceEngine = <TError = ErrorBody,
+    /**
+ * @summary Assign workspace engine
+ */
+export const useControlPlaneEnginesAssignWorkspaceEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesAssignWorkspaceEngine>>, TError,{id: string;data: AssignEngineBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesAssignWorkspaceEngine>>,
@@ -359,6 +371,9 @@ export const getControlPlaneEnginesUnassignWorkspaceEngineUrl = (id: string,
   return `/api/admin/workspaces/${encodeURIComponent(id)}/engines/${encodeURIComponent(engineId)}`
 }
 
+/**
+ * @summary Unassign workspace engine
+ */
 export const controlPlaneEnginesUnassignWorkspaceEngine = async (id: string,
     engineId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesUnassignWorkspaceEngineResponse> => {
 
@@ -406,7 +421,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneEnginesUnassignWorkspaceEngineMutationError = ErrorBody | EngineConflictBody
 
-    export const useControlPlaneEnginesUnassignWorkspaceEngine = <TError = ErrorBody | EngineConflictBody,
+    /**
+ * @summary Unassign workspace engine
+ */
+export const useControlPlaneEnginesUnassignWorkspaceEngine = <TError = ErrorBody | EngineConflictBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesUnassignWorkspaceEngine>>, TError,{id: string;engineId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesUnassignWorkspaceEngine>>,
@@ -453,6 +471,9 @@ export const getControlPlaneEnginesListEnginesUrl = () => {
   return `/api/control-plane/engines`
 }
 
+/**
+ * @summary List engines
+ */
 export const controlPlaneEnginesListEngines = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListEnginesResponse> => {
 
   return customInstance<controlPlaneEnginesListEnginesResponse>(getControlPlaneEnginesListEnginesUrl(),
@@ -521,6 +542,9 @@ export function useControlPlaneEnginesListEngines<TData = Awaited<ReturnType<typ
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List engines
+ */
 
 export function useControlPlaneEnginesListEngines<TData = Awaited<ReturnType<typeof controlPlaneEnginesListEngines>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -586,6 +610,9 @@ export const getControlPlaneEnginesCreateEngineUrl = () => {
   return `/api/control-plane/engines`
 }
 
+/**
+ * @summary Create engine
+ */
 export const controlPlaneEnginesCreateEngine = async (createEngineBody: CreateEngineBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesCreateEngineResponse> => {
 
   return customInstance<controlPlaneEnginesCreateEngineResponse>(getControlPlaneEnginesCreateEngineUrl(),
@@ -632,7 +659,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesCreateEngineMutationBody = CreateEngineBody
     export type ControlPlaneEnginesCreateEngineMutationError = ErrorBody
 
-    export const useControlPlaneEnginesCreateEngine = <TError = ErrorBody,
+    /**
+ * @summary Create engine
+ */
+export const useControlPlaneEnginesCreateEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesCreateEngine>>, TError,{data: CreateEngineBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesCreateEngine>>,
@@ -694,6 +724,9 @@ export const getControlPlaneEnginesRegisterExternalEngineUrl = () => {
   return `/api/control-plane/engines/external`
 }
 
+/**
+ * @summary Register external engine
+ */
 export const controlPlaneEnginesRegisterExternalEngine = async (registerExternalEngine: RegisterExternalEngine, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRegisterExternalEngineResponse> => {
 
   return customInstance<controlPlaneEnginesRegisterExternalEngineResponse>(getControlPlaneEnginesRegisterExternalEngineUrl(),
@@ -740,7 +773,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesRegisterExternalEngineMutationBody = RegisterExternalEngine
     export type ControlPlaneEnginesRegisterExternalEngineMutationError = ErrorBody
 
-    export const useControlPlaneEnginesRegisterExternalEngine = <TError = ErrorBody,
+    /**
+ * @summary Register external engine
+ */
+export const useControlPlaneEnginesRegisterExternalEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesRegisterExternalEngine>>, TError,{data: RegisterExternalEngine}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesRegisterExternalEngine>>,
@@ -782,6 +818,9 @@ export const getControlPlaneEnginesListModelledRangerPluginsUrl = () => {
   return `/api/control-plane/engines/modelled-ranger-plugins`
 }
 
+/**
+ * @summary List modelled Ranger plugins
+ */
 export const controlPlaneEnginesListModelledRangerPlugins = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListModelledRangerPluginsResponse> => {
 
   return customInstance<controlPlaneEnginesListModelledRangerPluginsResponse>(getControlPlaneEnginesListModelledRangerPluginsUrl(),
@@ -850,6 +889,9 @@ export function useControlPlaneEnginesListModelledRangerPlugins<TData = Awaited<
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListModelledRangerPlugins>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List modelled Ranger plugins
+ */
 
 export function useControlPlaneEnginesListModelledRangerPlugins<TData = Awaited<ReturnType<typeof controlPlaneEnginesListModelledRangerPlugins>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListModelledRangerPlugins>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -910,6 +952,9 @@ export const getControlPlaneEnginesGetEngineUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get engine
+ */
 export const controlPlaneEnginesGetEngine = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesGetEngineResponse> => {
 
   return customInstance<controlPlaneEnginesGetEngineResponse>(getControlPlaneEnginesGetEngineUrl(id),
@@ -978,6 +1023,9 @@ export function useControlPlaneEnginesGetEngine<TData = Awaited<ReturnType<typeo
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetEngine>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get engine
+ */
 
 export function useControlPlaneEnginesGetEngine<TData = Awaited<ReturnType<typeof controlPlaneEnginesGetEngine>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetEngine>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1053,6 +1101,9 @@ export const getControlPlaneEnginesUpdateEngineUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update engine
+ */
 export const controlPlaneEnginesUpdateEngine = async (id: string,
     createEngineBody: CreateEngineBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesUpdateEngineResponse> => {
 
@@ -1100,7 +1151,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesUpdateEngineMutationBody = CreateEngineBody
     export type ControlPlaneEnginesUpdateEngineMutationError = ErrorBody
 
-    export const useControlPlaneEnginesUpdateEngine = <TError = ErrorBody,
+    /**
+ * @summary Update engine
+ */
+export const useControlPlaneEnginesUpdateEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesUpdateEngine>>, TError,{id: string;data: CreateEngineBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesUpdateEngine>>,
@@ -1167,6 +1221,9 @@ export const getControlPlaneEnginesDeleteEngineUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete engine
+ */
 export const controlPlaneEnginesDeleteEngine = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesDeleteEngineResponse> => {
 
   return customInstance<controlPlaneEnginesDeleteEngineResponse>(getControlPlaneEnginesDeleteEngineUrl(id),
@@ -1213,7 +1270,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneEnginesDeleteEngineMutationError = ErrorBody | EngineConflictBody
 
-    export const useControlPlaneEnginesDeleteEngine = <TError = ErrorBody | EngineConflictBody,
+    /**
+ * @summary Delete engine
+ */
+export const useControlPlaneEnginesDeleteEngine = <TError = ErrorBody | EngineConflictBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesDeleteEngine>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesDeleteEngine>>,
@@ -1277,34 +1337,8 @@ export const getControlPlaneEnginesTestCatalogUrl = (id: string,
 }
 
 /**
- * SP3c-2 Task 4 deleted this route's five siblings but KEPT this one: it is
- * the only route in the product that tests a *named engine's* view of a
- * catalog. The registry's `POST /catalogs/{id}/test` (`test_registry_catalog`
- * in `catalogs.rs`) picks an applied Trino attachment across ALL of a
- * catalog's engines and cannot be pointed at one, and it gates on
- * `catalog_registry:read`, and it tests an applied attachment across ALL of a
- * catalog's engines rather than one named engine. This route is the only
- * ENGINE-SCOPED test, which is why it survived SP3c-2 Task 4 while its five
- * siblings did not.
- *
- * It is NOT kept for an `engine:read`-only persona, whatever an earlier draft
- * of this comment said. Task 3 re-pointed `EngineDetail.tsx`'s Catalogs tab at
- * the registry list, so that operator now sees a 403 pane and zero rows —
- * there is no `cid` for them to press Test on. `EngineDetail.tsx`'s per-row
- * Test button is a live caller (SP3c review F-3), but its user holds
- * `catalog_registry:read` like everyone else who can see a row.
- * @summary `POST /engines/{id}/catalogs/{cid}/test` — "test connection": runs
-`SHOW SCHEMAS FROM "<catalog>"` against the engine's Trino coordinator via
-the native-monitor coordinator proxy ([`crate::monitor::coordinator_call`],
-same service name + auth headers as query monitoring) and reports whether
-the query reaches `FINISHED`. Submits `POST /v1/statement`, then follows
-`nextUri` (GET) until a terminal state, an `error` object, or
-[`CATALOG_TEST_MAX_POLLS`] iterations are exhausted (→ `ok:false`,
-"timed out"). Never returns a transport/coordinator-shape failure as an
-HTTP error status — those map to `ok:false` with an explanatory message —
-EXCEPT when the coordinator itself is unreachable or kubernetes isn't
-configured, which surface as the usual `CpError` (mirrors the other
-coordinator-proxied routes in this file and in `monitor.rs`).
+ * Tests connectivity of one catalog registered on an engine. Requires `catalog_registry:read` on the catalog.
+ * @summary Test a catalog on an engine
  */
 export const controlPlaneEnginesTestCatalog = async (id: string,
     cid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesTestCatalogResponse> => {
@@ -1354,18 +1388,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesTestCatalogMutationError = ErrorBody
 
     /**
- * @summary `POST /engines/{id}/catalogs/{cid}/test` — "test connection": runs
-`SHOW SCHEMAS FROM "<catalog>"` against the engine's Trino coordinator via
-the native-monitor coordinator proxy ([`crate::monitor::coordinator_call`],
-same service name + auth headers as query monitoring) and reports whether
-the query reaches `FINISHED`. Submits `POST /v1/statement`, then follows
-`nextUri` (GET) until a terminal state, an `error` object, or
-[`CATALOG_TEST_MAX_POLLS`] iterations are exhausted (→ `ok:false`,
-"timed out"). Never returns a transport/coordinator-shape failure as an
-HTTP error status — those map to `ok:false` with an explanatory message —
-EXCEPT when the coordinator itself is unreachable or kubernetes isn't
-configured, which surface as the usual `CpError` (mirrors the other
-coordinator-proxied routes in this file and in `monitor.rs`).
+ * @summary Test a catalog on an engine
  */
 export const useControlPlaneEnginesTestCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesTestCatalog>>, TError,{id: string;cid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1429,6 +1452,9 @@ export const getControlPlaneEnginesGetClusterUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/cluster`
 }
 
+/**
+ * @summary Get an engine's cluster status
+ */
 export const controlPlaneEnginesGetCluster = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesGetClusterResponse> => {
 
   return customInstance<controlPlaneEnginesGetClusterResponse>(getControlPlaneEnginesGetClusterUrl(id),
@@ -1497,6 +1523,9 @@ export function useControlPlaneEnginesGetCluster<TData = Awaited<ReturnType<type
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetCluster>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get an engine's cluster status
+ */
 
 export function useControlPlaneEnginesGetCluster<TData = Awaited<ReturnType<typeof controlPlaneEnginesGetCluster>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetCluster>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1568,7 +1597,7 @@ export const getControlPlaneEnginesUpdateExternalEngineUrl = (id: string,) => {
 }
 
 /**
- * @summary `PATCH /api/control-plane/engines/{id}/external`.
+ * @summary Update external engine
  */
 export const controlPlaneEnginesUpdateExternalEngine = async (id: string,
     updateExternalEngine: UpdateExternalEngine, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesUpdateExternalEngineResponse> => {
@@ -1618,7 +1647,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesUpdateExternalEngineMutationError = ErrorBody
 
     /**
- * @summary `PATCH /api/control-plane/engines/{id}/external`.
+ * @summary Update external engine
  */
 export const useControlPlaneEnginesUpdateExternalEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesUpdateExternalEngine>>, TError,{id: string;data: UpdateExternalEngine}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1678,7 +1707,7 @@ export const getControlPlaneEnginesOpaPluginConfigUrl = (id: string,) => {
 }
 
 /**
- * @summary `GET /api/control-plane/engines/{id}/opa-plugin-config`.
+ * @summary Get the engine's OPA plugin configuration
  */
 export const controlPlaneEnginesOpaPluginConfig = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesOpaPluginConfigResponse> => {
 
@@ -1749,7 +1778,7 @@ export function useControlPlaneEnginesOpaPluginConfig<TData = Awaited<ReturnType
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /api/control-plane/engines/{id}/opa-plugin-config`.
+ * @summary Get the engine's OPA plugin configuration
  */
 
 export function useControlPlaneEnginesOpaPluginConfig<TData = Awaited<ReturnType<typeof controlPlaneEnginesOpaPluginConfig>>, TError = ErrorBody>(
@@ -1821,11 +1850,7 @@ export const getControlPlaneEnginesPodExecUrl = (id: string,
 }
 
 /**
- * @summary `GET /engines/{id}/pods/{pod}/exec` — upgrades to a WebSocket and bridges it
-to a `/bin/sh` session inside the pod via `KubeClient::exec`. Same
-ownership guard as [`pod_logs`]: the pod must be one of the engine's live
-pods, checked BEFORE the WS upgrade so an unknown pod 404s instead of
-upgrading and failing inside the socket.
+ * @summary Open a shell in an engine pod (WebSocket)
  */
 export const controlPlaneEnginesPodExec = async (id: string,
     pod: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesPodExecResponse> => {
@@ -1902,11 +1927,7 @@ export function useControlPlaneEnginesPodExec<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /engines/{id}/pods/{pod}/exec` — upgrades to a WebSocket and bridges it
-to a `/bin/sh` session inside the pod via `KubeClient::exec`. Same
-ownership guard as [`pod_logs`]: the pod must be one of the engine's live
-pods, checked BEFORE the WS upgrade so an unknown pod 404s instead of
-upgrading and failing inside the socket.
+ * @summary Open a shell in an engine pod (WebSocket)
  */
 
 export function useControlPlaneEnginesPodExec<TData = Awaited<ReturnType<typeof controlPlaneEnginesPodExec>>, TError = void | ErrorBody>(
@@ -1989,10 +2010,7 @@ export const getControlPlaneEnginesPodLogsUrl = (id: string,
 }
 
 /**
- * @summary `GET /engines/{id}/pods/{pod}/logs?tail=&previous=&container=` — bounded tail
-of a pod's logs. The pod must belong to the engine (verified against the live
-pod list from `EngineProvisioner::status`), so one platform admin can't read
-an arbitrary pod's logs by guessing a name.
+ * @summary Get recent logs of an engine pod
  */
 export const controlPlaneEnginesPodLogs = async (id: string,
     pod: string,
@@ -2075,10 +2093,7 @@ export function useControlPlaneEnginesPodLogs<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /engines/{id}/pods/{pod}/logs?tail=&previous=&container=` — bounded tail
-of a pod's logs. The pod must belong to the engine (verified against the live
-pod list from `EngineProvisioner::status`), so one platform admin can't read
-an arbitrary pod's logs by guessing a name.
+ * @summary Get recent logs of an engine pod
  */
 
 export function useControlPlaneEnginesPodLogs<TData = Awaited<ReturnType<typeof controlPlaneEnginesPodLogs>>, TError = ErrorBody>(
@@ -2160,13 +2175,7 @@ export const getControlPlaneEnginesPodLogsFollowUrl = (id: string,
 }
 
 /**
- * @summary `GET /engines/{id}/pods/{pod}/logs/follow?tail=` — upgrades to a WebSocket
-and streams the pod's logs as they arrive (`kubectl logs -f` equivalent),
-a ONE-directional stream (pod -> browser), unlike [`pod_exec`]'s
-bidirectional bridge. Same ownership guard as [`pod_logs`]/[`pod_exec`]:
-the pod must be one of the engine's live pods, checked BEFORE the WS
-upgrade so an unknown pod 404s instead of upgrading and failing inside
-the socket.
+ * @summary Stream the logs of an engine pod (WebSocket)
  */
 export const controlPlaneEnginesPodLogsFollow = async (id: string,
     pod: string,
@@ -2249,13 +2258,7 @@ export function useControlPlaneEnginesPodLogsFollow<TData = Awaited<ReturnType<t
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /engines/{id}/pods/{pod}/logs/follow?tail=` — upgrades to a WebSocket
-and streams the pod's logs as they arrive (`kubectl logs -f` equivalent),
-a ONE-directional stream (pod -> browser), unlike [`pod_exec`]'s
-bidirectional bridge. Same ownership guard as [`pod_logs`]/[`pod_exec`]:
-the pod must be one of the engine's live pods, checked BEFORE the WS
-upgrade so an unknown pod 404s instead of upgrading and failing inside
-the socket.
+ * @summary Stream the logs of an engine pod (WebSocket)
  */
 
 export function useControlPlaneEnginesPodLogsFollow<TData = Awaited<ReturnType<typeof controlPlaneEnginesPodLogsFollow>>, TError = void | ErrorBody>(
@@ -2329,6 +2332,9 @@ export const getControlPlaneEnginesListQueriesUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/queries`
 }
 
+/**
+ * @summary List running queries on an engine
+ */
 export const controlPlaneEnginesListQueries = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListQueriesResponse> => {
 
   return customInstance<controlPlaneEnginesListQueriesResponse>(getControlPlaneEnginesListQueriesUrl(id),
@@ -2397,6 +2403,9 @@ export function useControlPlaneEnginesListQueries<TData = Awaited<ReturnType<typ
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListQueries>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List running queries on an engine
+ */
 
 export function useControlPlaneEnginesListQueries<TData = Awaited<ReturnType<typeof controlPlaneEnginesListQueries>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListQueries>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2468,6 +2477,9 @@ export const getControlPlaneEnginesGetQueryUrl = (id: string,
   return `/api/control-plane/engines/${encodeURIComponent(id)}/queries/${encodeURIComponent(qid)}`
 }
 
+/**
+ * @summary Get a running query on an engine
+ */
 export const controlPlaneEnginesGetQuery = async (id: string,
     qid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesGetQueryResponse> => {
 
@@ -2542,6 +2554,9 @@ export function useControlPlaneEnginesGetQuery<TData = Awaited<ReturnType<typeof
     qid: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetQuery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a running query on an engine
+ */
 
 export function useControlPlaneEnginesGetQuery<TData = Awaited<ReturnType<typeof controlPlaneEnginesGetQuery>>, TError = ErrorBody>(
  id: string,
@@ -2614,6 +2629,9 @@ export const getControlPlaneEnginesKillQueryUrl = (id: string,
   return `/api/control-plane/engines/${encodeURIComponent(id)}/queries/${encodeURIComponent(qid)}`
 }
 
+/**
+ * @summary Kill a running query on an engine
+ */
 export const controlPlaneEnginesKillQuery = async (id: string,
     qid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesKillQueryResponse> => {
 
@@ -2661,7 +2679,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneEnginesKillQueryMutationError = ErrorBody
 
-    export const useControlPlaneEnginesKillQuery = <TError = ErrorBody,
+    /**
+ * @summary Kill a running query on an engine
+ */
+export const useControlPlaneEnginesKillQuery = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesKillQuery>>, TError,{id: string;qid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesKillQuery>>,
@@ -2736,6 +2757,9 @@ export const getControlPlaneEnginesListQueryLogUrl = (id: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/engines/${encodeURIComponent(id)}/query-log?${stringifiedParams}` : `/api/control-plane/engines/${encodeURIComponent(id)}/query-log`
 }
 
+/**
+ * @summary List an engine's query log
+ */
 export const controlPlaneEnginesListQueryLog = async (id: string,
     params?: ControlPlaneEnginesListQueryLogParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListQueryLogResponse> => {
 
@@ -2810,6 +2834,9 @@ export function useControlPlaneEnginesListQueryLog<TData = Awaited<ReturnType<ty
     params?: ControlPlaneEnginesListQueryLogParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListQueryLog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List an engine's query log
+ */
 
 export function useControlPlaneEnginesListQueryLog<TData = Awaited<ReturnType<typeof controlPlaneEnginesListQueryLog>>, TError = ErrorBody>(
  id: string,
@@ -2881,6 +2908,9 @@ export const getControlPlaneEnginesSetupQueryLogUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/query-log/setup`
 }
 
+/**
+ * @summary Set up the engine's query log
+ */
 export const controlPlaneEnginesSetupQueryLog = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesSetupQueryLogResponse> => {
 
   return customInstance<controlPlaneEnginesSetupQueryLogResponse>(getControlPlaneEnginesSetupQueryLogUrl(id),
@@ -2927,7 +2957,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneEnginesSetupQueryLogMutationError = ErrorBody
 
-    export const useControlPlaneEnginesSetupQueryLog = <TError = ErrorBody,
+    /**
+ * @summary Set up the engine's query log
+ */
+export const useControlPlaneEnginesSetupQueryLog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesSetupQueryLog>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesSetupQueryLog>>,
@@ -2984,6 +3017,9 @@ export const getControlPlaneEnginesQueryLogStatusUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/query-log/status`
 }
 
+/**
+ * @summary Get the engine's query-log status
+ */
 export const controlPlaneEnginesQueryLogStatus = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesQueryLogStatusResponse> => {
 
   return customInstance<controlPlaneEnginesQueryLogStatusResponse>(getControlPlaneEnginesQueryLogStatusUrl(id),
@@ -3052,6 +3088,9 @@ export function useControlPlaneEnginesQueryLogStatus<TData = Awaited<ReturnType<
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesQueryLogStatus>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the engine's query-log status
+ */
 
 export function useControlPlaneEnginesQueryLogStatus<TData = Awaited<ReturnType<typeof controlPlaneEnginesQueryLogStatus>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesQueryLogStatus>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3128,6 +3167,9 @@ export const getControlPlaneEnginesGetQueryLogEntryUrl = (id: string,
   return `/api/control-plane/engines/${encodeURIComponent(id)}/query-log/${encodeURIComponent(queryId)}`
 }
 
+/**
+ * @summary Get query log entry
+ */
 export const controlPlaneEnginesGetQueryLogEntry = async (id: string,
     queryId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesGetQueryLogEntryResponse> => {
 
@@ -3202,6 +3244,9 @@ export function useControlPlaneEnginesGetQueryLogEntry<TData = Awaited<ReturnTyp
     queryId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesGetQueryLogEntry>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get query log entry
+ */
 
 export function useControlPlaneEnginesGetQueryLogEntry<TData = Awaited<ReturnType<typeof controlPlaneEnginesGetQueryLogEntry>>, TError = ErrorBody>(
  id: string,
@@ -3269,7 +3314,7 @@ export const getControlPlaneEnginesRangerPluginConfigUrl = (id: string,) => {
 }
 
 /**
- * @summary `GET /api/control-plane/engines/{id}/ranger-plugin-config`.
+ * @summary Get the engine's Ranger plugin configuration
  */
 export const controlPlaneEnginesRangerPluginConfig = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRangerPluginConfigResponse> => {
 
@@ -3340,7 +3385,7 @@ export function useControlPlaneEnginesRangerPluginConfig<TData = Awaited<ReturnT
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /api/control-plane/engines/{id}/ranger-plugin-config`.
+ * @summary Get the engine's Ranger plugin configuration
  */
 
 export function useControlPlaneEnginesRangerPluginConfig<TData = Awaited<ReturnType<typeof controlPlaneEnginesRangerPluginConfig>>, TError = ErrorBody>(
@@ -3418,13 +3463,7 @@ export const getControlPlaneEnginesRestartEngineUrl = (id: string,) => {
 }
 
 /**
- * @summary `POST /engines/{id}/restart` — roll the engine's pods without changing config
-(like `kubectl rollout restart`). Unlike `update`, this always forces a roll:
-`prov.restart` patches a fresh timestamp annotation onto the pod templates
-regardless of whether the rendered config changed. For Trino this rolls the
-coordinator + worker Deployments directly; for StarRocks it merge-patches the
-restart stamp onto the `StarRocksCluster` CR's FE + CN specs and the operator
-propagates it to the pod templates.
+ * @summary Restart engine
  */
 export const controlPlaneEnginesRestartEngine = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRestartEngineResponse> => {
 
@@ -3473,13 +3512,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesRestartEngineMutationError = ErrorBody
 
     /**
- * @summary `POST /engines/{id}/restart` — roll the engine's pods without changing config
-(like `kubectl rollout restart`). Unlike `update`, this always forces a roll:
-`prov.restart` patches a fresh timestamp annotation onto the pod templates
-regardless of whether the rendered config changed. For Trino this rolls the
-coordinator + worker Deployments directly; for StarRocks it merge-patches the
-restart stamp onto the `StarRocksCluster` CR's FE + CN specs and the operator
-propagates it to the pod templates.
+ * @summary Restart engine
  */
 export const useControlPlaneEnginesRestartEngine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesRestartEngine>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3549,14 +3582,7 @@ export const getControlPlaneEnginesRetirePreviousRangerCredentialUrl = (id: stri
  * a matching `installed` it answers 204 and deletes nothing. A provisioned
  * engine's previous credential is retired by egret once the rollout of the
  * current one is observed complete, so it is refused (409).
- * @summary `POST /engines/{id}/retire-previous-ranger-credential` — the operator's
-confirmation that an EXTERNAL engine's plugin now runs with the credential
-named `installed` (the `credentialId` registration or the last rotation
-returned): the previous one is deleted by its exact id and stops
-authenticating. Standing rule: egret never deletes a credential the cluster
-may still hold, and for an external engine only its operator can say it no
-longer does — about a SPECIFIC credential, so a stale or duplicated
-confirmation sent before a later rotation retires nothing (409).
+ * @summary Retire previous Ranger credential
  */
 export const controlPlaneEnginesRetirePreviousRangerCredential = async (id: string,
     retirePreviousRangerCredential: RetirePreviousRangerCredential, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRetirePreviousRangerCredentialResponse> => {
@@ -3606,14 +3632,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesRetirePreviousRangerCredentialMutationError = ErrorBody
 
     /**
- * @summary `POST /engines/{id}/retire-previous-ranger-credential` — the operator's
-confirmation that an EXTERNAL engine's plugin now runs with the credential
-named `installed` (the `credentialId` registration or the last rotation
-returned): the previous one is deleted by its exact id and stops
-authenticating. Standing rule: egret never deletes a credential the cluster
-may still hold, and for an external engine only its operator can say it no
-longer does — about a SPECIFIC credential, so a stale or duplicated
-confirmation sent before a later rotation retires nothing (409).
+ * @summary Retire previous Ranger credential
  */
 export const useControlPlaneEnginesRetirePreviousRangerCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesRetirePreviousRangerCredential>>, TError,{id: string;data: RetirePreviousRangerCredential}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3688,28 +3707,8 @@ export const getControlPlaneEnginesRotateRangerCredentialUrl = (id: string,) => 
 }
 
 /**
- * **Provisioned engine** (Trino or StarRocks): the new credential is applied
- * and the route answers 204 once Kubernetes ACCEPTS the apply; the pods then
- * roll. The previous credential stays valid until that rollout is OBSERVED
- * complete — every pod that runs the plugin (Trino: coordinator and workers;
- * StarRocks: the FE) runs the new credential and none of an older template is
- * left — and is then deleted by its exact id, by a periodic sweep or the next
- * read of the engine
- * ([`crate::ranger_credential::RangerCredentialStore::retire_previous_if_rolled_out`]).
- * A stalled rollout keeps it valid for as long as it stalls. A failed apply
- * deletes nothing; the previous one is retired once a later apply has rolled
- * out the current one.
- *
- * **External engine**: nothing is applied (egret never touches its cluster).
- * The answer is 200 with the new credential — **shown once** — for the
- * operator to install. No apply can prove they did, so the previous one stays
- * valid until the operator confirms with
- * `POST /engines/{id}/retire-previous-ranger-credential`.
- * @summary `POST /engines/{id}/rotate-ranger-credential` — mint a new Ranger plugin
-credential. Spec 2026-10-20-ranger-surface-auth A10/A11: the new credential
-is committed and the old one demoted to previous; both authenticate until
-the previous one is retired. A rotation is refused (409) while a previous
-one is still pending, so a rotation never deletes a credential.
+ * Rotates the engine credential used for Ranger policy download and returns the new secret once.
+ * @summary Rotate Ranger credential
  */
 export const controlPlaneEnginesRotateRangerCredential = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRotateRangerCredentialResponse> => {
 
@@ -3758,11 +3757,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesRotateRangerCredentialMutationError = ErrorBody
 
     /**
- * @summary `POST /engines/{id}/rotate-ranger-credential` — mint a new Ranger plugin
-credential. Spec 2026-10-20-ranger-surface-auth A10/A11: the new credential
-is committed and the old one demoted to previous; both authenticate until
-the previous one is retired. A rotation is refused (409) while a previous
-one is still pending, so a rotation never deletes a credential.
+ * @summary Rotate Ranger credential
  */
 export const useControlPlaneEnginesRotateRangerCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesRotateRangerCredential>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3832,17 +3827,7 @@ export const getControlPlaneEnginesRotateEngineSecretsUrl = (id: string,) => {
 }
 
 /**
- * @summary `POST /engines/{id}/rotate-secrets` — mint a new Trino internal-communication
-secret and `egret-monitor` password and re-apply the engine (pods roll). The
-new pair is recorded on the row even if the apply fails — the cluster may
-already have received it — so a failed rotation's pair is kept resolvable,
-never deleted, alongside whatever it superseded. A later successful
-rotation deletes only the ONE pair its own apply superseded; anything
-further back (left by an earlier failed rotation, or by a losing
-concurrent apply) stays orphaned but resolvable until the engine itself is
-deleted — a wider sweep here could destroy a pair a DIFFERENT, still
-in-flight apply on this engine just minted, which is the one thing this
-route must never do.
+ * @summary Rotate engine secrets
  */
 export const controlPlaneEnginesRotateEngineSecrets = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesRotateEngineSecretsResponse> => {
 
@@ -3891,17 +3876,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesRotateEngineSecretsMutationError = ErrorBody
 
     /**
- * @summary `POST /engines/{id}/rotate-secrets` — mint a new Trino internal-communication
-secret and `egret-monitor` password and re-apply the engine (pods roll). The
-new pair is recorded on the row even if the apply fails — the cluster may
-already have received it — so a failed rotation's pair is kept resolvable,
-never deleted, alongside whatever it superseded. A later successful
-rotation deletes only the ONE pair its own apply superseded; anything
-further back (left by an earlier failed rotation, or by a losing
-concurrent apply) stays orphaned but resolvable until the engine itself is
-deleted — a wider sweep here could destroy a pair a DIFFERENT, still
-in-flight apply on this engine just minted, which is the one thing this
-route must never do.
+ * @summary Rotate engine secrets
  */
 export const useControlPlaneEnginesRotateEngineSecrets = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesRotateEngineSecrets>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3976,7 +3951,7 @@ export const getControlPlaneEnginesSecurityUpgradeUrl = (id: string,) => {
  * the engine: a Job sets the root password on the running FE and the FE and
  * CN pods restart. The engine is re-applied on every call, so a repeat
  * finishes a run whose apply failed.
- * @summary Bring a legacy StarRocks engine up to egret's security baseline
+ * @summary Upgrade a legacy engine to the security baseline
  */
 export const controlPlaneEnginesSecurityUpgrade = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesSecurityUpgradeResponse> => {
 
@@ -4025,7 +4000,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesSecurityUpgradeMutationError = ErrorBody
 
     /**
- * @summary Bring a legacy StarRocks engine up to egret's security baseline
+ * @summary Upgrade a legacy engine to the security baseline
  */
 export const useControlPlaneEnginesSecurityUpgrade = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesSecurityUpgrade>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4079,6 +4054,9 @@ export const getControlPlaneEnginesListEngineWorkspacesUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/workspaces`
 }
 
+/**
+ * @summary List engine workspaces
+ */
 export const controlPlaneEnginesListEngineWorkspaces = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesListEngineWorkspacesResponse> => {
 
   return customInstance<controlPlaneEnginesListEngineWorkspacesResponse>(getControlPlaneEnginesListEngineWorkspacesUrl(id),
@@ -4147,6 +4125,9 @@ export function useControlPlaneEnginesListEngineWorkspaces<TData = Awaited<Retur
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListEngineWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List engine workspaces
+ */
 
 export function useControlPlaneEnginesListEngineWorkspaces<TData = Awaited<ReturnType<typeof controlPlaneEnginesListEngineWorkspaces>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneEnginesListEngineWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -4217,6 +4198,9 @@ export const getControlPlaneEnginesSetEngineWorkspacesUrl = (id: string,) => {
   return `/api/control-plane/engines/${encodeURIComponent(id)}/workspaces`
 }
 
+/**
+ * @summary Set engine workspaces
+ */
 export const controlPlaneEnginesSetEngineWorkspaces = async (id: string,
     setWorkspacesBody: SetWorkspacesBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneEnginesSetEngineWorkspacesResponse> => {
 
@@ -4264,7 +4248,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneEnginesSetEngineWorkspacesMutationBody = SetWorkspacesBody
     export type ControlPlaneEnginesSetEngineWorkspacesMutationError = ErrorBody | EngineConflictBody
 
-    export const useControlPlaneEnginesSetEngineWorkspaces = <TError = ErrorBody | EngineConflictBody,
+    /**
+ * @summary Set engine workspaces
+ */
+export const useControlPlaneEnginesSetEngineWorkspaces = <TError = ErrorBody | EngineConflictBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneEnginesSetEngineWorkspaces>>, TError,{id: string;data: SetWorkspacesBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneEnginesSetEngineWorkspaces>>,

@@ -93,6 +93,9 @@ export const getControlPlaneStorageListUrl = () => {
   return `/api/control-plane/storage`
 }
 
+/**
+ * @summary List storage connections
+ */
 export const controlPlaneStorageList = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageListResponse> => {
 
   return customInstance<controlPlaneStorageListResponse>(getControlPlaneStorageListUrl(),
@@ -161,6 +164,9 @@ export function useControlPlaneStorageList<TData = Awaited<ReturnType<typeof con
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneStorageList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List storage connections
+ */
 
 export function useControlPlaneStorageList<TData = Awaited<ReturnType<typeof controlPlaneStorageList>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneStorageList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -226,6 +232,9 @@ export const getControlPlaneStorageCreateUrl = () => {
   return `/api/control-plane/storage`
 }
 
+/**
+ * @summary Create a storage connection
+ */
 export const controlPlaneStorageCreate = async (storageInput: StorageInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageCreateResponse> => {
 
   return customInstance<controlPlaneStorageCreateResponse>(getControlPlaneStorageCreateUrl(),
@@ -272,7 +281,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneStorageCreateMutationBody = StorageInput
     export type ControlPlaneStorageCreateMutationError = ErrorBody
 
-    export const useControlPlaneStorageCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a storage connection
+ */
+export const useControlPlaneStorageCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneStorageCreate>>, TError,{data: StorageInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneStorageCreate>>,
@@ -324,6 +336,9 @@ export const getControlPlaneStorageDetailUrl = (id: string,) => {
   return `/api/control-plane/storage/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a storage connection
+ */
 export const controlPlaneStorageDetail = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageDetailResponse> => {
 
   return customInstance<controlPlaneStorageDetailResponse>(getControlPlaneStorageDetailUrl(id),
@@ -392,6 +407,9 @@ export function useControlPlaneStorageDetail<TData = Awaited<ReturnType<typeof c
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneStorageDetail>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a storage connection
+ */
 
 export function useControlPlaneStorageDetail<TData = Awaited<ReturnType<typeof controlPlaneStorageDetail>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneStorageDetail>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -462,6 +480,9 @@ export const getControlPlaneStorageUpdateUrl = (id: string,) => {
   return `/api/control-plane/storage/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a storage connection
+ */
 export const controlPlaneStorageUpdate = async (id: string,
     storageInput: StorageInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageUpdateResponse> => {
 
@@ -509,7 +530,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneStorageUpdateMutationBody = StorageInput
     export type ControlPlaneStorageUpdateMutationError = ErrorBody
 
-    export const useControlPlaneStorageUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a storage connection
+ */
+export const useControlPlaneStorageUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneStorageUpdate>>, TError,{id: string;data: StorageInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneStorageUpdate>>,
@@ -561,6 +585,9 @@ export const getControlPlaneStorageRemoveUrl = (id: string,) => {
   return `/api/control-plane/storage/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a storage connection
+ */
 export const controlPlaneStorageRemove = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageRemoveResponse> => {
 
   return customInstance<controlPlaneStorageRemoveResponse>(getControlPlaneStorageRemoveUrl(id),
@@ -607,7 +634,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneStorageRemoveMutationError = ErrorBody
 
-    export const useControlPlaneStorageRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a storage connection
+ */
+export const useControlPlaneStorageRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneStorageRemove>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneStorageRemove>>,
@@ -673,7 +703,7 @@ export const getControlPlaneStorageDownloadObjectUrl = (id: string,
 }
 
 /**
- * @summary Stream a single object from a storage connection's bucket as an attachment.
+ * @summary Download an object from a storage connection
  */
 export const controlPlaneStorageDownloadObject = async (id: string,
     params: ControlPlaneStorageDownloadObjectParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageDownloadObjectResponse> => {
@@ -750,7 +780,7 @@ export function useControlPlaneStorageDownloadObject<TData = Awaited<ReturnType<
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Stream a single object from a storage connection's bucket as an attachment.
+ * @summary Download an object from a storage connection
  */
 
 export function useControlPlaneStorageDownloadObject<TData = Awaited<ReturnType<typeof controlPlaneStorageDownloadObject>>, TError = ErrorBody>(
@@ -827,7 +857,7 @@ export const getControlPlaneStorageBrowseObjectsUrl = (id: string,
 }
 
 /**
- * @summary Browse the objects/folders in a storage connection's bucket (folder-style).
+ * @summary Browse objects in a storage connection
  */
 export const controlPlaneStorageBrowseObjects = async (id: string,
     params?: ControlPlaneStorageBrowseObjectsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneStorageBrowseObjectsResponse> => {
@@ -904,7 +934,7 @@ export function useControlPlaneStorageBrowseObjects<TData = Awaited<ReturnType<t
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Browse the objects/folders in a storage connection's bucket (folder-style).
+ * @summary Browse objects in a storage connection
  */
 
 export function useControlPlaneStorageBrowseObjects<TData = Awaited<ReturnType<typeof controlPlaneStorageBrowseObjects>>, TError = ErrorBody>(

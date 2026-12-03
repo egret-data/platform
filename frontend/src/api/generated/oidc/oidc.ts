@@ -79,16 +79,8 @@ export const getOidcBackchannelLogoutUrl = () => {
 }
 
 /**
- * Keycloak (or any conformant IdP) calls this server-to-server when a user logs
- * out or their session ends upstream. There is no cookie and no CSRF token on
- * this request — it's secured entirely by the logout token's JWS signature
- * (verified against the provider's JWKS, `iss`/`aud`/`exp` enforced) — see
- * [`crate::oidc::verify_logout_token`]. On success, every egret session for the
- * token's `sub` is revoked. An unrecognized `sub` (e.g. a user who never
- * completed OIDC login) is a no-op 200, matching the spec's guidance that the
- * RP should not leak whether it knows a given subject. Always sets
- * `Cache-Control: no-store` per the Back-Channel Logout spec.
- * @summary `POST /api/auth/oidc/backchannel-logout` — OIDC Back-Channel Logout 1.0.
+ * Receives an OIDC back-channel logout token from the identity provider and ends the matching sessions.
+ * @summary Receive an OIDC back-channel logout
  */
 export const oidcBackchannelLogout = async (backchannelLogoutForm: BackchannelLogoutForm, options?: Parameters<typeof customInstance>[1]): Promise<oidcBackchannelLogoutResponse> => {
     const formUrlEncoded = new URLSearchParams();
@@ -139,7 +131,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type OidcBackchannelLogoutMutationError = void
 
     /**
- * @summary `POST /api/auth/oidc/backchannel-logout` — OIDC Back-Channel Logout 1.0.
+ * @summary Receive an OIDC back-channel logout
  */
 export const useOidcBackchannelLogout = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof oidcBackchannelLogout>>, TError,{data: BackchannelLogoutForm}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -198,6 +190,9 @@ export const getOidcOidcCallbackUrl = (params: OidcOidcCallbackParams,) => {
   return stringifiedParams.length > 0 ? `/api/auth/oidc/callback?${stringifiedParams}` : `/api/auth/oidc/callback`
 }
 
+/**
+ * @summary Complete an OIDC sign-in
+ */
 export const oidcOidcCallback = async (params: OidcOidcCallbackParams, options?: Parameters<typeof customInstance>[1]): Promise<oidcOidcCallbackResponse> => {
 
   return customInstance<oidcOidcCallbackResponse>(getOidcOidcCallbackUrl(params),
@@ -266,6 +261,9 @@ export function useOidcOidcCallback<TData = Awaited<ReturnType<typeof oidcOidcCa
  params: OidcOidcCallbackParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof oidcOidcCallback>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Complete an OIDC sign-in
+ */
 
 export function useOidcOidcCallback<TData = Awaited<ReturnType<typeof oidcOidcCallback>>, TError = void>(
  params: OidcOidcCallbackParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof oidcOidcCallback>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -304,6 +302,9 @@ export const getOidcOidcLoginUrl = () => {
   return `/api/auth/oidc/login`
 }
 
+/**
+ * @summary Start an OIDC sign-in
+ */
 export const oidcOidcLogin = async ( options?: Parameters<typeof customInstance>[1]): Promise<oidcOidcLoginResponse> => {
 
   return customInstance<oidcOidcLoginResponse>(getOidcOidcLoginUrl(),
@@ -372,6 +373,9 @@ export function useOidcOidcLogin<TData = Awaited<ReturnType<typeof oidcOidcLogin
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof oidcOidcLogin>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Start an OIDC sign-in
+ */
 
 export function useOidcOidcLogin<TData = Awaited<ReturnType<typeof oidcOidcLogin>>, TError = void>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof oidcOidcLogin>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}

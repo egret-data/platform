@@ -96,6 +96,9 @@ export const getAccessRequestsCreateAccessRequestUrl = () => {
   return `/api/access-requests`
 }
 
+/**
+ * @summary Create access request
+ */
 export const accessRequestsCreateAccessRequest = async (createAccessRequest: CreateAccessRequest, options?: Parameters<typeof customInstance>[1]): Promise<accessRequestsCreateAccessRequestResponse> => {
 
   return customInstance<accessRequestsCreateAccessRequestResponse>(getAccessRequestsCreateAccessRequestUrl(),
@@ -142,7 +145,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AccessRequestsCreateAccessRequestMutationBody = CreateAccessRequest
     export type AccessRequestsCreateAccessRequestMutationError = ErrorBody
 
-    export const useAccessRequestsCreateAccessRequest = <TError = ErrorBody,
+    /**
+ * @summary Create access request
+ */
+export const useAccessRequestsCreateAccessRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof accessRequestsCreateAccessRequest>>, TError,{data: CreateAccessRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof accessRequestsCreateAccessRequest>>,
@@ -184,6 +190,9 @@ export const getAccessRequestsListJoinableUrl = () => {
   return `/api/access-requests/joinable`
 }
 
+/**
+ * @summary List workspaces you can ask to join
+ */
 export const accessRequestsListJoinable = async ( options?: Parameters<typeof customInstance>[1]): Promise<accessRequestsListJoinableResponse> => {
 
   return customInstance<accessRequestsListJoinableResponse>(getAccessRequestsListJoinableUrl(),
@@ -252,6 +261,9 @@ export function useAccessRequestsListJoinable<TData = Awaited<ReturnType<typeof 
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof accessRequestsListJoinable>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List workspaces you can ask to join
+ */
 
 export function useAccessRequestsListJoinable<TData = Awaited<ReturnType<typeof accessRequestsListJoinable>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof accessRequestsListJoinable>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -302,6 +314,9 @@ export const getAccessRequestsListMyAccessRequestsUrl = () => {
   return `/api/access-requests/mine`
 }
 
+/**
+ * @summary List my access requests
+ */
 export const accessRequestsListMyAccessRequests = async ( options?: Parameters<typeof customInstance>[1]): Promise<accessRequestsListMyAccessRequestsResponse> => {
 
   return customInstance<accessRequestsListMyAccessRequestsResponse>(getAccessRequestsListMyAccessRequestsUrl(),
@@ -370,6 +385,9 @@ export function useAccessRequestsListMyAccessRequests<TData = Awaited<ReturnType
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof accessRequestsListMyAccessRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List my access requests
+ */
 
 export function useAccessRequestsListMyAccessRequests<TData = Awaited<ReturnType<typeof accessRequestsListMyAccessRequests>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof accessRequestsListMyAccessRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -425,6 +443,9 @@ export const getAccessRequestsCancelAccessRequestUrl = (id: string,) => {
   return `/api/access-requests/${encodeURIComponent(id)}/cancel`
 }
 
+/**
+ * @summary Cancel access request
+ */
 export const accessRequestsCancelAccessRequest = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<accessRequestsCancelAccessRequestResponse> => {
 
   return customInstance<accessRequestsCancelAccessRequestResponse>(getAccessRequestsCancelAccessRequestUrl(id),
@@ -471,7 +492,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AccessRequestsCancelAccessRequestMutationError = ErrorBody
 
-    export const useAccessRequestsCancelAccessRequest = <TError = ErrorBody,
+    /**
+ * @summary Cancel access request
+ */
+export const useAccessRequestsCancelAccessRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof accessRequestsCancelAccessRequest>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof accessRequestsCancelAccessRequest>>,

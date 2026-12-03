@@ -91,6 +91,9 @@ export const getRangerListDefsUrl = () => {
   return `/ranger/service/plugins/definitions`
 }
 
+/**
+ * @summary List Ranger service definitions
+ */
 export const rangerListDefs = async ( options?: Parameters<typeof customInstance>[1]): Promise<rangerListDefsResponse> => {
 
   return customInstance<rangerListDefsResponse>(getRangerListDefsUrl(),
@@ -159,6 +162,9 @@ export function useRangerListDefs<TData = Awaited<ReturnType<typeof rangerListDe
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerListDefs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List Ranger service definitions
+ */
 
 export function useRangerListDefs<TData = Awaited<ReturnType<typeof rangerListDefs>>, TError = void | RangerErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerListDefs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -219,6 +225,9 @@ export const getRangerGetDefUrl = (name: string,) => {
   return `/ranger/service/plugins/definitions/name/${encodeURIComponent(name)}`
 }
 
+/**
+ * @summary Get a Ranger service definition
+ */
 export const rangerGetDef = async (name: string, options?: Parameters<typeof customInstance>[1]): Promise<rangerGetDefResponse> => {
 
   return customInstance<rangerGetDefResponse>(getRangerGetDefUrl(name),
@@ -287,6 +296,9 @@ export function useRangerGetDef<TData = Awaited<ReturnType<typeof rangerGetDef>>
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerGetDef>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a Ranger service definition
+ */
 
 export function useRangerGetDef<TData = Awaited<ReturnType<typeof rangerGetDef>>, TError = void | RangerErrorBody>(
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerGetDef>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -362,7 +374,7 @@ export const getRangerDownloadPoliciesUrl = (service: string,
 
 /**
  * Returns 304 when the plugin's cached version matches; 200 + `ServicePolicies` otherwise.
- * @summary `GET /plugins/policies/download/{service}?lastKnownVersion=N`
+ * @summary Download a service's policies (Ranger plugin)
  */
 export const rangerDownloadPolicies = async (service: string,
     params?: RangerDownloadPoliciesParams, options?: Parameters<typeof customInstance>[1]): Promise<rangerDownloadPoliciesResponse> => {
@@ -439,7 +451,7 @@ export function useRangerDownloadPolicies<TData = Awaited<ReturnType<typeof rang
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /plugins/policies/download/{service}?lastKnownVersion=N`
+ * @summary Download a service's policies (Ranger plugin)
  */
 
 export function useRangerDownloadPolicies<TData = Awaited<ReturnType<typeof rangerDownloadPolicies>>, TError = void | RangerErrorBody>(
@@ -502,6 +514,9 @@ export const getRangerGetPolicyUrl = (id: number,) => {
   return `/ranger/service/plugins/policies/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a Ranger policy
+ */
 export const rangerGetPolicy = async (id: number, options?: Parameters<typeof customInstance>[1]): Promise<rangerGetPolicyResponse> => {
 
   return customInstance<rangerGetPolicyResponse>(getRangerGetPolicyUrl(id),
@@ -570,6 +585,9 @@ export function useRangerGetPolicy<TData = Awaited<ReturnType<typeof rangerGetPo
  id: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerGetPolicy>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a Ranger policy
+ */
 
 export function useRangerGetPolicy<TData = Awaited<ReturnType<typeof rangerGetPolicy>>, TError = void | RangerErrorBody>(
  id: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerGetPolicy>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -625,6 +643,9 @@ export const getRangerListServicesUrl = () => {
   return `/ranger/service/plugins/services`
 }
 
+/**
+ * @summary List Ranger services
+ */
 export const rangerListServices = async ( options?: Parameters<typeof customInstance>[1]): Promise<rangerListServicesResponse> => {
 
   return customInstance<rangerListServicesResponse>(getRangerListServicesUrl(),
@@ -693,6 +714,9 @@ export function useRangerListServices<TData = Awaited<ReturnType<typeof rangerLi
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerListServices>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List Ranger services
+ */
 
 export function useRangerListServices<TData = Awaited<ReturnType<typeof rangerListServices>>, TError = void | RangerErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof rangerListServices>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -770,7 +794,7 @@ export const getRangerDownloadTagsUrl = (service: string,
  * Serves the real resource→tag mapping (`catalog_tag_assignments`) for the
  * service's warehouse(s) as a Ranger `ServiceTags`. Returns 304 when the
  * plugin's cached `tagVersion` matches the current one; 200 otherwise.
- * @summary `GET /tags/download/{service}?lastKnownVersion=N`
+ * @summary Download a service's tags (Ranger plugin)
  */
 export const rangerDownloadTags = async (service: string,
     params?: RangerDownloadTagsParams, options?: Parameters<typeof customInstance>[1]): Promise<rangerDownloadTagsResponse> => {
@@ -847,7 +871,7 @@ export function useRangerDownloadTags<TData = Awaited<ReturnType<typeof rangerDo
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /tags/download/{service}?lastKnownVersion=N`
+ * @summary Download a service's tags (Ranger plugin)
  */
 
 export function useRangerDownloadTags<TData = Awaited<ReturnType<typeof rangerDownloadTags>>, TError = void | RangerErrorBody>(

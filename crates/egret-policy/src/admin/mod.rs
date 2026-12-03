@@ -606,6 +606,7 @@ fn values_at(res: Option<&serde_json::Map<String, Value>>, k: &str) -> Vec<Strin
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies/resource-lookup",
+    summary = "Look up resource suggestions for a policy",
     tag = "policy-admin",
     params(ResourceLookupQuery),
     responses(
@@ -721,6 +722,7 @@ async fn resource_lookup(
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies",
+    summary = "List policies",
     tag = "policy-admin",
     params(ListQuery),
     responses(
@@ -764,6 +766,7 @@ async fn list_policies(
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies/{id}",
+    summary = "Get policy",
     tag = "policy-admin",
     params(("id" = i64, Path, description = "Policy id")),
     responses(
@@ -793,6 +796,7 @@ async fn get_policy(
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies/services",
+    summary = "List policy profiles",
     tag = "policy-admin",
     responses(
         (status = 200, description = "Enforcement points with their linked engines and policy counts", body = Vec<ProfileDto>),
@@ -941,6 +945,7 @@ pub struct CreatedProfile {
 #[utoipa::path(
     post,
     path = "/api/control-plane/policies/services",
+    summary = "Create a policy profile", description = "Creates a policy service for an engine.",
     tag = "policy-admin",
     request_body = CreateProfileBody,
     responses(
@@ -990,6 +995,7 @@ async fn create_profile(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/policies/services/{service}",
+    summary = "Delete a policy profile",
     tag = "policy-admin",
     params(("service" = String, Path, description = "Enforcement point (Ranger service) name")),
     responses(
@@ -1083,6 +1089,7 @@ pub struct ProfileTagService {
 #[utoipa::path(
     put,
     path = "/api/control-plane/policies/services/{service}/tag-service",
+    summary = "Set a profile's tag service", description = "Links or unlinks the tag service of a policy service.",
     tag = "policy-admin",
     params(("service" = String, Path, description = "Enforcement point (Ranger service) name")),
     request_body = SetTagServiceBody,
@@ -1163,6 +1170,7 @@ async fn set_tag_service(
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies/services/{service}/trino-config",
+    summary = "Get the Trino plugin files for a profile",
     tag = "policy-admin",
     params(("service" = String, Path, description = "Enforcement point (Ranger service) name")),
     responses(
@@ -1232,6 +1240,7 @@ async fn trino_config(
 #[utoipa::path(
     post,
     path = "/api/control-plane/policies/services/{service}/seed-defaults",
+    summary = "Seed a profile's default policies",
     tag = "policy-admin",
     params(("service" = String, Path, description = "Enforcement point (Ranger service) name")),
     responses(
@@ -1265,6 +1274,7 @@ async fn seed_defaults(
 #[utoipa::path(
     get,
     path = "/api/control-plane/policies/service-def/{name}",
+    summary = "Get a service definition",
     tag = "policy-admin",
     params(("name" = String, Path, description = "Enforcement point name (resolved to its service-def) or a def name directly")),
     responses(
@@ -1337,6 +1347,7 @@ const PRINCIPAL_LIMIT: i64 = 50;
 #[utoipa::path(
     get,
     path = "/api/control-plane/principals",
+    summary = "List users and groups for the policy picker",
     tag = "policy-admin",
     params(PrincipalQuery),
     responses(
@@ -2095,6 +2106,7 @@ fn require_service(v: &Value) -> Result<&str, PolicyHttpError> {
 #[utoipa::path(
     post,
     path = "/api/control-plane/policies",
+    summary = "Create policy",
     tag = "policy-admin",
     request_body = Object,
     responses(
@@ -2180,6 +2192,7 @@ async fn create_policy(
 #[utoipa::path(
     put,
     path = "/api/control-plane/policies/{id}",
+    summary = "Update policy", description = "Replaces a policy.",
     tag = "policy-admin",
     params(("id" = i64, Path, description = "Policy id")),
     request_body = Object,
@@ -2251,6 +2264,7 @@ async fn update_policy(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/policies/{id}",
+    summary = "Delete a policy",
     tag = "policy-admin",
     params(("id" = i64, Path, description = "Policy id")),
     responses(
@@ -2301,6 +2315,7 @@ pub struct EnabledBody {
 #[utoipa::path(
     put,
     path = "/api/control-plane/policies/{id}/enabled",
+    summary = "Enable or disable a policy",
     tag = "policy-admin",
     params(("id" = i64, Path, description = "Policy id")),
     request_body = EnabledBody,

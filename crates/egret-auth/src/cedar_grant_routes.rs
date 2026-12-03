@@ -48,7 +48,7 @@ pub fn cedar_grant_router() -> Router<CedarGrantState> {
 pub struct CedarGrantApi;
 
 #[utoipa::path(
-    get, path = "/api/control-plane/perm/cedar-grants", tag = "control-plane-perm",
+    get, path = "/api/control-plane/perm/cedar-grants", summary = "Get the Cedar grant-source state", tag = "control-plane-perm",
     operation_id = "cedar_grants_state",
     responses(
         (status = 200, description = "Current grant source + audit", body = GrantSourceState),
@@ -64,7 +64,7 @@ async fn get_state(
 }
 
 #[utoipa::path(
-    post, path = "/api/control-plane/perm/cedar-grants/report", tag = "control-plane-perm",
+    post, path = "/api/control-plane/perm/cedar-grants/report", summary = "Report Cedar grant-source differences", tag = "control-plane-perm",
     operation_id = "cedar_grants_report",
     responses(
         (status = 200, description = "Live equivalence report (empty => safe to switch)", body = [GrantDivergence]),
@@ -80,7 +80,7 @@ async fn post_report(
     Ok(Json(AccessGrantStore::new(st.db.clone()).report().await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/fold", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/fold", summary = "Backfill the Cedar grant mirror", tag = "control-plane-perm",
     operation_id = "cedar_grants_fold",
     responses((status = 200, description = "Mirror backfilled; source unchanged", body = GrantSourceState),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
@@ -94,7 +94,7 @@ async fn post_fold(
     Ok(Json(read_state(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/shadow", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/shadow", summary = "Enter Cedar grant-source shadow mode", tag = "control-plane-perm",
     operation_id = "cedar_grants_shadow",
     responses((status = 200, description = "Entered shadow (observe); still serves access_grants", body = GrantSourceState),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
@@ -108,7 +108,7 @@ async fn post_shadow(
     Ok(Json(read_state(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/switch", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/switch", summary = "Switch grants to the unified Cedar source", tag = "control-plane-perm",
     operation_id = "cedar_grants_switch",
     responses(
         (status = 200, description = "Switched to unified (report was clean)", body = GrantSourceState),
@@ -133,7 +133,7 @@ async fn post_switch(
     Ok(Json(read_state(&st.db).await?))
 }
 
-#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/undo", tag = "control-plane-perm",
+#[utoipa::path(post, path = "/api/control-plane/perm/cedar-grants/undo", summary = "Step back one Cedar grant-source level", tag = "control-plane-perm",
     operation_id = "cedar_grants_undo",
     responses((status = 200, description = "Stepped back one level: unified to shadow to legacy", body = GrantSourceState),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),

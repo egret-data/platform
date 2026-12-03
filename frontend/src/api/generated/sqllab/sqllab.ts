@@ -105,6 +105,9 @@ export const getSqllabCatalogsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/catalogs`
 }
 
+/**
+ * @summary List a database's catalogs
+ */
 export const sqllabCatalogs = async (workspace: string,
     db: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabCatalogsResponse> => {
 
@@ -179,6 +182,9 @@ export function useSqllabCatalogs<TData = Awaited<ReturnType<typeof sqllabCatalo
     db: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabCatalogs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a database's catalogs
+ */
 
 export function useSqllabCatalogs<TData = Awaited<ReturnType<typeof sqllabCatalogs>>, TError = ErrorBody>(
  workspace: string,
@@ -249,6 +255,9 @@ export const getSqllabColumnsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/columns?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/columns`
 }
 
+/**
+ * @summary List a table's columns
+ */
 export const sqllabColumns = async (workspace: string,
     db: string,
     params?: SqllabColumnsParams, options?: Parameters<typeof customInstance>[1]): Promise<sqllabColumnsResponse> => {
@@ -329,6 +338,9 @@ export function useSqllabColumns<TData = Awaited<ReturnType<typeof sqllabColumns
     params?: SqllabColumnsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabColumns>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a table's columns
+ */
 
 export function useSqllabColumns<TData = Awaited<ReturnType<typeof sqllabColumns>>, TError = ErrorBody>(
  workspace: string,
@@ -400,6 +412,9 @@ export const getSqllabSchemasUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/schemas?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/schemas`
 }
 
+/**
+ * @summary List a database's schemas
+ */
 export const sqllabSchemas = async (workspace: string,
     db: string,
     params?: SqllabSchemasParams, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSchemasResponse> => {
@@ -480,6 +495,9 @@ export function useSqllabSchemas<TData = Awaited<ReturnType<typeof sqllabSchemas
     params?: SqllabSchemasParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabSchemas>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a database's schemas
+ */
 
 export function useSqllabSchemas<TData = Awaited<ReturnType<typeof sqllabSchemas>>, TError = ErrorBody>(
  workspace: string,
@@ -541,6 +559,9 @@ export const getSqllabSearchUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/search?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/search`
 }
 
+/**
+ * @summary Search a database's tables and columns
+ */
 export const sqllabSearch = async (workspace: string,
     db: string,
     params?: SqllabSearchParams, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSearchResponse> => {
@@ -621,6 +642,9 @@ export function useSqllabSearch<TData = Awaited<ReturnType<typeof sqllabSearch>>
     params?: SqllabSearchParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabSearch>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Search a database's tables and columns
+ */
 
 export function useSqllabSearch<TData = Awaited<ReturnType<typeof sqllabSearch>>, TError = ErrorBody>(
  workspace: string,
@@ -692,6 +716,9 @@ export const getSqllabTablesUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/tables?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/sqllab/databases/${encodeURIComponent(db)}/tables`
 }
 
+/**
+ * @summary List a schema's tables
+ */
 export const sqllabTables = async (workspace: string,
     db: string,
     params?: SqllabTablesParams, options?: Parameters<typeof customInstance>[1]): Promise<sqllabTablesResponse> => {
@@ -772,6 +799,9 @@ export function useSqllabTables<TData = Awaited<ReturnType<typeof sqllabTables>>
     params?: SqllabTablesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabTables>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a schema's tables
+ */
 
 export function useSqllabTables<TData = Awaited<ReturnType<typeof sqllabTables>>, TError = ErrorBody>(
  workspace: string,
@@ -829,6 +859,9 @@ export const getSqllabListUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries`
 }
 
+/**
+ * @summary List saved queries
+ */
 export const sqllabList = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabListResponse> => {
 
   return customInstance<sqllabListResponse>(getSqllabListUrl(workspace),
@@ -897,6 +930,9 @@ export function useSqllabList<TData = Awaited<ReturnType<typeof sqllabList>>, TE
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List saved queries
+ */
 
 export function useSqllabList<TData = Awaited<ReturnType<typeof sqllabList>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -952,6 +988,9 @@ export const getSqllabSaveUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries`
 }
 
+/**
+ * @summary Save a query
+ */
 export const sqllabSave = async (workspace: string,
     saveQuery: SaveQuery, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSaveResponse> => {
 
@@ -999,7 +1038,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SqllabSaveMutationBody = SaveQuery
     export type SqllabSaveMutationError = ErrorBody
 
-    export const useSqllabSave = <TError = ErrorBody,
+    /**
+ * @summary Save a query
+ */
+export const useSqllabSave = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabSave>>, TError,{workspace: string;data: SaveQuery}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabSave>>,
@@ -1052,6 +1094,9 @@ export const getSqllabLoadUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a saved query
+ */
 export const sqllabLoad = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabLoadResponse> => {
 
@@ -1126,6 +1171,9 @@ export function useSqllabLoad<TData = Awaited<ReturnType<typeof sqllabLoad>>, TE
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabLoad>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a saved query
+ */
 
 export function useSqllabLoad<TData = Awaited<ReturnType<typeof sqllabLoad>>, TError = ErrorBody>(
  workspace: string,
@@ -1188,6 +1236,9 @@ export const getSqllabUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a saved query
+ */
 export const sqllabUpdate = async (workspace: string,
     id: string,
     saveQuery: SaveQuery, options?: Parameters<typeof customInstance>[1]): Promise<sqllabUpdateResponse> => {
@@ -1236,7 +1287,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SqllabUpdateMutationBody = SaveQuery
     export type SqllabUpdateMutationError = ErrorBody
 
-    export const useSqllabUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a saved query
+ */
+export const useSqllabUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabUpdate>>, TError,{workspace: string;id: string;data: SaveQuery}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabUpdate>>,
@@ -1289,6 +1343,9 @@ export const getSqllabRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a saved query
+ */
 export const sqllabRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabRemoveResponse> => {
 
@@ -1336,7 +1393,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type SqllabRemoveMutationError = ErrorBody
 
-    export const useSqllabRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a saved query
+ */
+export const useSqllabRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabRemove>>,
@@ -1389,6 +1449,9 @@ export const getSqllabSqSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/queries/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move a saved query to a folder
+ */
 export const sqllabSqSetFolder = async (workspace: string,
     id: string,
     setFolder: SetFolder, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSqSetFolderResponse> => {
@@ -1437,7 +1500,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SqllabSqSetFolderMutationBody = SetFolder
     export type SqllabSqSetFolderMutationError = ErrorBody
 
-    export const useSqllabSqSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move a saved query to a folder
+ */
+export const useSqllabSqSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabSqSetFolder>>, TError,{workspace: string;id: string;data: SetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabSqSetFolder>>,
@@ -1467,6 +1533,9 @@ export const getSqllabSnippetsListUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/snippets`
 }
 
+/**
+ * @summary List SQL snippets
+ */
 export const sqllabSnippetsList = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSnippetsListResponse> => {
 
   return customInstance<sqllabSnippetsListResponse>(getSqllabSnippetsListUrl(workspace),
@@ -1535,6 +1604,9 @@ export function useSqllabSnippetsList<TData = Awaited<ReturnType<typeof sqllabSn
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabSnippetsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List SQL snippets
+ */
 
 export function useSqllabSnippetsList<TData = Awaited<ReturnType<typeof sqllabSnippetsList>>, TError = unknown>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sqllabSnippetsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1573,6 +1645,9 @@ export const getSqllabSnippetsCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/snippets`
 }
 
+/**
+ * @summary Create a SQL snippet
+ */
 export const sqllabSnippetsCreate = async (workspace: string,
     snippetBody: SnippetBody, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSnippetsCreateResponse> => {
 
@@ -1620,7 +1695,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SqllabSnippetsCreateMutationBody = SnippetBody
     export type SqllabSnippetsCreateMutationError = unknown
 
-    export const useSqllabSnippetsCreate = <TError = unknown,
+    /**
+ * @summary Create a SQL snippet
+ */
+export const useSqllabSnippetsCreate = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabSnippetsCreate>>, TError,{workspace: string;data: SnippetBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabSnippetsCreate>>,
@@ -1658,6 +1736,9 @@ export const getSqllabSnippetsUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/snippets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a SQL snippet
+ */
 export const sqllabSnippetsUpdate = async (workspace: string,
     id: string,
     snippetBody: SnippetBody, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSnippetsUpdateResponse> => {
@@ -1706,7 +1787,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SqllabSnippetsUpdateMutationBody = SnippetBody
     export type SqllabSnippetsUpdateMutationError = ErrorBody
 
-    export const useSqllabSnippetsUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a SQL snippet
+ */
+export const useSqllabSnippetsUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabSnippetsUpdate>>, TError,{workspace: string;id: string;data: SnippetBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabSnippetsUpdate>>,
@@ -1737,6 +1821,9 @@ export const getSqllabSnippetsRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/sqllab/snippets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a SQL snippet
+ */
 export const sqllabSnippetsRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<sqllabSnippetsRemoveResponse> => {
 
@@ -1784,7 +1871,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type SqllabSnippetsRemoveMutationError = unknown
 
-    export const useSqllabSnippetsRemove = <TError = unknown,
+    /**
+ * @summary Delete a SQL snippet
+ */
+export const useSqllabSnippetsRemove = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sqllabSnippetsRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sqllabSnippetsRemove>>,

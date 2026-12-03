@@ -106,6 +106,9 @@ export const getControlPlaneCatalogRegistryListRegistryCatalogsUrl = (params?: C
   return stringifiedParams.length > 0 ? `/api/control-plane/catalogs?${stringifiedParams}` : `/api/control-plane/catalogs`
 }
 
+/**
+ * @summary List registry catalogs
+ */
 export const controlPlaneCatalogRegistryListRegistryCatalogs = async (params?: ControlPlaneCatalogRegistryListRegistryCatalogsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryListRegistryCatalogsResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryListRegistryCatalogsResponse>(getControlPlaneCatalogRegistryListRegistryCatalogsUrl(params),
@@ -174,6 +177,9 @@ export function useControlPlaneCatalogRegistryListRegistryCatalogs<TData = Await
  params?: ControlPlaneCatalogRegistryListRegistryCatalogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryListRegistryCatalogs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List registry catalogs
+ */
 
 export function useControlPlaneCatalogRegistryListRegistryCatalogs<TData = Awaited<ReturnType<typeof controlPlaneCatalogRegistryListRegistryCatalogs>>, TError = ErrorBody>(
  params?: ControlPlaneCatalogRegistryListRegistryCatalogsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryListRegistryCatalogs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -239,6 +245,9 @@ export const getControlPlaneCatalogRegistryCreateRegistryCatalogUrl = () => {
   return `/api/control-plane/catalogs`
 }
 
+/**
+ * @summary Create registry catalog
+ */
 export const controlPlaneCatalogRegistryCreateRegistryCatalog = async (createRegistryCatalogBody: CreateRegistryCatalogBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryCreateRegistryCatalogResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryCreateRegistryCatalogResponse>(getControlPlaneCatalogRegistryCreateRegistryCatalogUrl(),
@@ -285,7 +294,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogRegistryCreateRegistryCatalogMutationBody = CreateRegistryCatalogBody
     export type ControlPlaneCatalogRegistryCreateRegistryCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryCreateRegistryCatalog = <TError = ErrorBody,
+    /**
+ * @summary Create registry catalog
+ */
+export const useControlPlaneCatalogRegistryCreateRegistryCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryCreateRegistryCatalog>>, TError,{data: CreateRegistryCatalogBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryCreateRegistryCatalog>>,
@@ -337,6 +349,9 @@ export const getControlPlaneCatalogRegistryGetRegistryCatalogUrl = (id: string,)
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get registry catalog
+ */
 export const controlPlaneCatalogRegistryGetRegistryCatalog = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryGetRegistryCatalogResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryGetRegistryCatalogResponse>(getControlPlaneCatalogRegistryGetRegistryCatalogUrl(id),
@@ -405,6 +420,9 @@ export function useControlPlaneCatalogRegistryGetRegistryCatalog<TData = Awaited
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryGetRegistryCatalog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get registry catalog
+ */
 
 export function useControlPlaneCatalogRegistryGetRegistryCatalog<TData = Awaited<ReturnType<typeof controlPlaneCatalogRegistryGetRegistryCatalog>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryGetRegistryCatalog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -470,6 +488,9 @@ export const getControlPlaneCatalogRegistryUpdateRegistryCatalogUrl = (id: strin
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update registry catalog
+ */
 export const controlPlaneCatalogRegistryUpdateRegistryCatalog = async (id: string,
     updateRegistryCatalogBody: UpdateRegistryCatalogBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryUpdateRegistryCatalogResponse> => {
 
@@ -517,7 +538,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogRegistryUpdateRegistryCatalogMutationBody = UpdateRegistryCatalogBody
     export type ControlPlaneCatalogRegistryUpdateRegistryCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryUpdateRegistryCatalog = <TError = ErrorBody,
+    /**
+ * @summary Update registry catalog
+ */
+export const useControlPlaneCatalogRegistryUpdateRegistryCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryUpdateRegistryCatalog>>, TError,{id: string;data: UpdateRegistryCatalogBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryUpdateRegistryCatalog>>,
@@ -574,6 +598,9 @@ export const getControlPlaneCatalogRegistryDeleteRegistryCatalogUrl = (id: strin
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete registry catalog
+ */
 export const controlPlaneCatalogRegistryDeleteRegistryCatalog = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryDeleteRegistryCatalogResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryDeleteRegistryCatalogResponse>(getControlPlaneCatalogRegistryDeleteRegistryCatalogUrl(id),
@@ -620,7 +647,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryDeleteRegistryCatalogMutationError = ErrorBody | CatalogConflictBody
 
-    export const useControlPlaneCatalogRegistryDeleteRegistryCatalog = <TError = ErrorBody | CatalogConflictBody,
+    /**
+ * @summary Delete registry catalog
+ */
+export const useControlPlaneCatalogRegistryDeleteRegistryCatalog = <TError = ErrorBody | CatalogConflictBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryDeleteRegistryCatalog>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryDeleteRegistryCatalog>>,
@@ -688,6 +718,9 @@ export const getControlPlaneCatalogRegistryRegistryAttachCatalogUrl = (id: strin
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/engines/${encodeURIComponent(engineId)}`
 }
 
+/**
+ * @summary Attach a registry catalog to an engine
+ */
 export const controlPlaneCatalogRegistryRegistryAttachCatalog = async (id: string,
     engineId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryRegistryAttachCatalogResponse> => {
 
@@ -735,7 +768,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryRegistryAttachCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryRegistryAttachCatalog = <TError = ErrorBody,
+    /**
+ * @summary Attach a registry catalog to an engine
+ */
+export const useControlPlaneCatalogRegistryRegistryAttachCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryRegistryAttachCatalog>>, TError,{id: string;engineId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryRegistryAttachCatalog>>,
@@ -803,6 +839,9 @@ export const getControlPlaneCatalogRegistryDetachCatalogUrl = (id: string,
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/engines/${encodeURIComponent(engineId)}`
 }
 
+/**
+ * @summary Detach a registry catalog from an engine
+ */
 export const controlPlaneCatalogRegistryDetachCatalog = async (id: string,
     engineId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryDetachCatalogResponse> => {
 
@@ -850,7 +889,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryDetachCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryDetachCatalog = <TError = ErrorBody,
+    /**
+ * @summary Detach a registry catalog from an engine
+ */
+export const useControlPlaneCatalogRegistryDetachCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryDetachCatalog>>, TError,{id: string;engineId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryDetachCatalog>>,
@@ -902,6 +944,9 @@ export const getControlPlaneCatalogRegistryCatalogImpactUrl = (id: string,) => {
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/impact`
 }
 
+/**
+ * @summary Preview the impact of changing a registry catalog
+ */
 export const controlPlaneCatalogRegistryCatalogImpact = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryCatalogImpactResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryCatalogImpactResponse>(getControlPlaneCatalogRegistryCatalogImpactUrl(id),
@@ -970,6 +1015,9 @@ export function useControlPlaneCatalogRegistryCatalogImpact<TData = Awaited<Retu
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryCatalogImpact>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Preview the impact of changing a registry catalog
+ */
 
 export function useControlPlaneCatalogRegistryCatalogImpact<TData = Awaited<ReturnType<typeof controlPlaneCatalogRegistryCatalogImpact>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryCatalogImpact>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1030,6 +1078,9 @@ export const getControlPlaneCatalogRegistryReapplyRegistryCatalogUrl = (id: stri
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/reapply`
 }
 
+/**
+ * @summary Reapply registry catalog
+ */
 export const controlPlaneCatalogRegistryReapplyRegistryCatalog = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryReapplyRegistryCatalogResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryReapplyRegistryCatalogResponse>(getControlPlaneCatalogRegistryReapplyRegistryCatalogUrl(id),
@@ -1076,7 +1127,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryReapplyRegistryCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryReapplyRegistryCatalog = <TError = ErrorBody,
+    /**
+ * @summary Reapply registry catalog
+ */
+export const useControlPlaneCatalogRegistryReapplyRegistryCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryReapplyRegistryCatalog>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryReapplyRegistryCatalog>>,
@@ -1138,6 +1192,9 @@ export const getControlPlaneCatalogRegistryTestRegistryCatalogUrl = (id: string,
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/test`
 }
 
+/**
+ * @summary Test registry catalog
+ */
 export const controlPlaneCatalogRegistryTestRegistryCatalog = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryTestRegistryCatalogResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryTestRegistryCatalogResponse>(getControlPlaneCatalogRegistryTestRegistryCatalogUrl(id),
@@ -1184,7 +1241,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryTestRegistryCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryTestRegistryCatalog = <TError = ErrorBody,
+    /**
+ * @summary Test registry catalog
+ */
+export const useControlPlaneCatalogRegistryTestRegistryCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryTestRegistryCatalog>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryTestRegistryCatalog>>,
@@ -1236,6 +1296,9 @@ export const getControlPlaneCatalogRegistryListCatalogWorkspacesUrl = (id: strin
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/workspaces`
 }
 
+/**
+ * @summary List catalog workspaces
+ */
 export const controlPlaneCatalogRegistryListCatalogWorkspaces = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryListCatalogWorkspacesResponse> => {
 
   return customInstance<controlPlaneCatalogRegistryListCatalogWorkspacesResponse>(getControlPlaneCatalogRegistryListCatalogWorkspacesUrl(id),
@@ -1304,6 +1367,9 @@ export function useControlPlaneCatalogRegistryListCatalogWorkspaces<TData = Awai
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryListCatalogWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List catalog workspaces
+ */
 
 export function useControlPlaneCatalogRegistryListCatalogWorkspaces<TData = Awaited<ReturnType<typeof controlPlaneCatalogRegistryListCatalogWorkspaces>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryListCatalogWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1364,6 +1430,9 @@ export const getControlPlaneCatalogRegistrySetCatalogWorkspacesUrl = (id: string
   return `/api/control-plane/catalogs/${encodeURIComponent(id)}/workspaces`
 }
 
+/**
+ * @summary Set catalog workspaces
+ */
 export const controlPlaneCatalogRegistrySetCatalogWorkspaces = async (id: string,
     setCatalogWorkspacesBody: SetCatalogWorkspacesBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistrySetCatalogWorkspacesResponse> => {
 
@@ -1411,7 +1480,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogRegistrySetCatalogWorkspacesMutationBody = SetCatalogWorkspacesBody
     export type ControlPlaneCatalogRegistrySetCatalogWorkspacesMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistrySetCatalogWorkspaces = <TError = ErrorBody,
+    /**
+ * @summary Set catalog workspaces
+ */
+export const useControlPlaneCatalogRegistrySetCatalogWorkspaces = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistrySetCatalogWorkspaces>>, TError,{id: string;data: SetCatalogWorkspacesBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistrySetCatalogWorkspaces>>,
@@ -1479,6 +1551,9 @@ export const getControlPlaneCatalogRegistryAttachCatalogUrl = (id: string,
   return `/api/control-plane/engines/${encodeURIComponent(id)}/catalogs/${encodeURIComponent(cid)}`
 }
 
+/**
+ * @summary Attach a catalog to an engine
+ */
 export const controlPlaneCatalogRegistryAttachCatalog = async (id: string,
     cid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryAttachCatalogResponse> => {
 
@@ -1526,7 +1601,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryAttachCatalogMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryAttachCatalog = <TError = ErrorBody,
+    /**
+ * @summary Attach a catalog to an engine
+ */
+export const useControlPlaneCatalogRegistryAttachCatalog = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryAttachCatalog>>, TError,{id: string;cid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryAttachCatalog>>,
@@ -1594,6 +1672,9 @@ export const getControlPlaneCatalogRegistryRetryCatalogApplyUrl = (id: string,
   return `/api/control-plane/engines/${encodeURIComponent(id)}/catalogs/${encodeURIComponent(cid)}/apply`
 }
 
+/**
+ * @summary Retry applying a catalog to an engine
+ */
 export const controlPlaneCatalogRegistryRetryCatalogApply = async (id: string,
     cid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRegistryRetryCatalogApplyResponse> => {
 
@@ -1641,7 +1722,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRegistryRetryCatalogApplyMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRegistryRetryCatalogApply = <TError = ErrorBody,
+    /**
+ * @summary Retry applying a catalog to an engine
+ */
+export const useControlPlaneCatalogRegistryRetryCatalogApply = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRegistryRetryCatalogApply>>, TError,{id: string;cid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRegistryRetryCatalogApply>>,

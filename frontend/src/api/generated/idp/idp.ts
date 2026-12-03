@@ -81,6 +81,9 @@ export const getIdpJwksUrl = () => {
   return `/.well-known/jwks.json`
 }
 
+/**
+ * @summary Get the public signing keys (JWKS)
+ */
 export const idpJwks = async ( options?: Parameters<typeof customInstance>[1]): Promise<idpJwksResponse> => {
 
   return customInstance<idpJwksResponse>(getIdpJwksUrl(),
@@ -149,6 +152,9 @@ export function useIdpJwks<TData = Awaited<ReturnType<typeof idpJwks>>, TError =
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof idpJwks>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the public signing keys (JWKS)
+ */
 
 export function useIdpJwks<TData = Awaited<ReturnType<typeof idpJwks>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof idpJwks>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -187,6 +193,9 @@ export const getIdpDiscoveryUrl = () => {
   return `/.well-known/openid-configuration`
 }
 
+/**
+ * @summary Get the OpenID discovery document
+ */
 export const idpDiscovery = async ( options?: Parameters<typeof customInstance>[1]): Promise<idpDiscoveryResponse> => {
 
   return customInstance<idpDiscoveryResponse>(getIdpDiscoveryUrl(),
@@ -255,6 +264,9 @@ export function useIdpDiscovery<TData = Awaited<ReturnType<typeof idpDiscovery>>
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof idpDiscovery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the OpenID discovery document
+ */
 
 export function useIdpDiscovery<TData = Awaited<ReturnType<typeof idpDiscovery>>, TError = unknown>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof idpDiscovery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -315,6 +327,9 @@ export const getIdpTokenEndpointUrl = () => {
   return `/oauth/token`
 }
 
+/**
+ * @summary Get an access token
+ */
 export const idpTokenEndpoint = async (tokenForm: TokenForm, options?: Parameters<typeof customInstance>[1]): Promise<idpTokenEndpointResponse> => {
     const formUrlEncoded = new URLSearchParams();
 if(tokenForm.grant_type !== undefined && tokenForm.grant_type !== null) {
@@ -380,7 +395,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type IdpTokenEndpointMutationBody = TokenForm
     export type IdpTokenEndpointMutationError = ErrorBody
 
-    export const useIdpTokenEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Get an access token
+ */
+export const useIdpTokenEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof idpTokenEndpoint>>, TError,{data: TokenForm}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof idpTokenEndpoint>>,

@@ -122,6 +122,9 @@ export const getDataApiActivityCallsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/data-api/activity/calls?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/data-api/activity/calls`
 }
 
+/**
+ * @summary List recent Data API calls
+ */
 export const dataApiActivityCalls = async (workspace: string,
     params: DataApiActivityCallsParams, options?: Parameters<typeof customInstance>[1]): Promise<dataApiActivityCallsResponse> => {
 
@@ -196,6 +199,9 @@ export function useDataApiActivityCalls<TData = Awaited<ReturnType<typeof dataAp
     params: DataApiActivityCallsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiActivityCalls>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List recent Data API calls
+ */
 
 export function useDataApiActivityCalls<TData = Awaited<ReturnType<typeof dataApiActivityCalls>>, TError = ErrorBody>(
  workspace: string,
@@ -260,6 +266,9 @@ export const getDataApiActivitySummaryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/data-api/activity/summary?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/data-api/activity/summary`
 }
 
+/**
+ * @summary Summarize Data API activity
+ */
 export const dataApiActivitySummary = async (workspace: string,
     params: DataApiActivitySummaryParams, options?: Parameters<typeof customInstance>[1]): Promise<dataApiActivitySummaryResponse> => {
 
@@ -334,6 +343,9 @@ export function useDataApiActivitySummary<TData = Awaited<ReturnType<typeof data
     params: DataApiActivitySummaryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiActivitySummary>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Summarize Data API activity
+ */
 
 export function useDataApiActivitySummary<TData = Awaited<ReturnType<typeof dataApiActivitySummary>>, TError = ErrorBody>(
  workspace: string,
@@ -396,6 +408,9 @@ export const getDataApiRevokeClientUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/clients/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Revoke a Data API client
+ */
 export const dataApiRevokeClient = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiRevokeClientResponse> => {
 
@@ -443,7 +458,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiRevokeClientMutationError = ErrorBody
 
-    export const useDataApiRevokeClient = <TError = ErrorBody,
+    /**
+ * @summary Revoke a Data API client
+ */
+export const useDataApiRevokeClient = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiRevokeClient>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiRevokeClient>>,
@@ -498,6 +516,9 @@ export const getDataApiListEndpointsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints`
 }
 
+/**
+ * @summary List endpoints
+ */
 export const dataApiListEndpoints = async (workspace: string,
     params?: DataApiListEndpointsParams, options?: Parameters<typeof customInstance>[1]): Promise<dataApiListEndpointsResponse> => {
 
@@ -572,6 +593,9 @@ export function useDataApiListEndpoints<TData = Awaited<ReturnType<typeof dataAp
     params?: DataApiListEndpointsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListEndpoints>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List endpoints
+ */
 
 export function useDataApiListEndpoints<TData = Awaited<ReturnType<typeof dataApiListEndpoints>>, TError = ErrorBody>(
  workspace: string,
@@ -643,6 +667,9 @@ export const getDataApiCreateEndpointUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints`
 }
 
+/**
+ * @summary Create endpoint
+ */
 export const dataApiCreateEndpoint = async (workspace: string,
     createEndpointInput: CreateEndpointInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiCreateEndpointResponse> => {
 
@@ -690,7 +717,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiCreateEndpointMutationBody = CreateEndpointInput
     export type DataApiCreateEndpointMutationError = ErrorBody
 
-    export const useDataApiCreateEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Create endpoint
+ */
+export const useDataApiCreateEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiCreateEndpoint>>, TError,{workspace: string;data: CreateEndpointInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiCreateEndpoint>>,
@@ -743,6 +773,9 @@ export const getDataApiGetEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get endpoint
+ */
 export const dataApiGetEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiGetEndpointResponse> => {
 
@@ -817,6 +850,9 @@ export function useDataApiGetEndpoint<TData = Awaited<ReturnType<typeof dataApiG
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiGetEndpoint>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get endpoint
+ */
 
 export function useDataApiGetEndpoint<TData = Awaited<ReturnType<typeof dataApiGetEndpoint>>, TError = ErrorBody>(
  workspace: string,
@@ -879,6 +915,9 @@ export const getDataApiDeleteEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete endpoint
+ */
 export const dataApiDeleteEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiDeleteEndpointResponse> => {
 
@@ -926,7 +965,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiDeleteEndpointMutationError = ErrorBody
 
-    export const useDataApiDeleteEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Delete endpoint
+ */
+export const useDataApiDeleteEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiDeleteEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiDeleteEndpoint>>,
@@ -989,6 +1031,9 @@ export const getDataApiUpdateEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update endpoint
+ */
 export const dataApiUpdateEndpoint = async (workspace: string,
     id: string,
     updateEndpointInput: UpdateEndpointInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiUpdateEndpointResponse> => {
@@ -1037,7 +1082,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiUpdateEndpointMutationBody = UpdateEndpointInput
     export type DataApiUpdateEndpointMutationError = ErrorBody
 
-    export const useDataApiUpdateEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Update endpoint
+ */
+export const useDataApiUpdateEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiUpdateEndpoint>>, TError,{workspace: string;id: string;data: UpdateEndpointInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiUpdateEndpoint>>,
@@ -1090,6 +1138,9 @@ export const getDataApiBookmarkEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Bookmark a Data API endpoint
+ */
 export const dataApiBookmarkEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiBookmarkEndpointResponse> => {
 
@@ -1137,7 +1188,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiBookmarkEndpointMutationError = ErrorBody
 
-    export const useDataApiBookmarkEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Bookmark a Data API endpoint
+ */
+export const useDataApiBookmarkEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiBookmarkEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiBookmarkEndpoint>>,
@@ -1190,6 +1244,9 @@ export const getDataApiUnbookmarkEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove an endpoint bookmark
+ */
 export const dataApiUnbookmarkEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiUnbookmarkEndpointResponse> => {
 
@@ -1237,7 +1294,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiUnbookmarkEndpointMutationError = ErrorBody
 
-    export const useDataApiUnbookmarkEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Remove an endpoint bookmark
+ */
+export const useDataApiUnbookmarkEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiUnbookmarkEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiUnbookmarkEndpoint>>,
@@ -1295,6 +1355,9 @@ export const getDataApiDisableEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/disable`
 }
 
+/**
+ * @summary Disable a Data API endpoint
+ */
 export const dataApiDisableEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiDisableEndpointResponse> => {
 
@@ -1342,7 +1405,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiDisableEndpointMutationError = ErrorBody
 
-    export const useDataApiDisableEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Disable a Data API endpoint
+ */
+export const useDataApiDisableEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiDisableEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiDisableEndpoint>>,
@@ -1401,11 +1467,7 @@ export const getDataApiEnableEndpointUrl = (workspace: string,
 }
 
 /**
- * @summary The other half of `disable`, and the reason `disable` keeps
-`live_version_id`: without this route that promise is unfalsifiable, and an
-endpoint taken out of service could only come back by publishing a NEW
-version — a fresh describe, a new version number, and a fresh chance for the
-definition to have drifted in the meantime.
+ * @summary Enable a Data API endpoint
  */
 export const dataApiEnableEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiEnableEndpointResponse> => {
@@ -1455,11 +1517,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiEnableEndpointMutationError = ErrorBody
 
     /**
- * @summary The other half of `disable`, and the reason `disable` keeps
-`live_version_id`: without this route that promise is unfalsifiable, and an
-endpoint taken out of service could only come back by publishing a NEW
-version — a fresh describe, a new version number, and a fresh chance for the
-definition to have drifted in the meantime.
+ * @summary Enable a Data API endpoint
  */
 export const useDataApiEnableEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiEnableEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1514,6 +1572,9 @@ export const getDataApiListEndpointGrantsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/grants`
 }
 
+/**
+ * @summary List who may invoke an endpoint
+ */
 export const dataApiListEndpointGrants = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiListEndpointGrantsResponse> => {
 
@@ -1588,6 +1649,9 @@ export function useDataApiListEndpointGrants<TData = Awaited<ReturnType<typeof d
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListEndpointGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List who may invoke an endpoint
+ */
 
 export function useDataApiListEndpointGrants<TData = Awaited<ReturnType<typeof dataApiListEndpointGrants>>, TError = ErrorBody>(
  workspace: string,
@@ -1650,6 +1714,9 @@ export const getDataApiGrantEndpointInvokeUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/grants`
 }
 
+/**
+ * @summary Let a service account invoke an endpoint
+ */
 export const dataApiGrantEndpointInvoke = async (workspace: string,
     id: string,
     grantInvokeInput: GrantInvokeInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiGrantEndpointInvokeResponse> => {
@@ -1698,7 +1765,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiGrantEndpointInvokeMutationBody = GrantInvokeInput
     export type DataApiGrantEndpointInvokeMutationError = ErrorBody
 
-    export const useDataApiGrantEndpointInvoke = <TError = ErrorBody,
+    /**
+ * @summary Let a service account invoke an endpoint
+ */
+export const useDataApiGrantEndpointInvoke = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiGrantEndpointInvoke>>, TError,{workspace: string;id: string;data: GrantInvokeInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiGrantEndpointInvoke>>,
@@ -1752,6 +1822,9 @@ export const getDataApiRevokeEndpointInvokeUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/grants/${encodeURIComponent(serviceAccountId)}`
 }
 
+/**
+ * @summary Stop a service account invoking an endpoint
+ */
 export const dataApiRevokeEndpointInvoke = async (workspace: string,
     id: string,
     serviceAccountId: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiRevokeEndpointInvokeResponse> => {
@@ -1800,7 +1873,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiRevokeEndpointInvokeMutationError = ErrorBody
 
-    export const useDataApiRevokeEndpointInvoke = <TError = ErrorBody,
+    /**
+ * @summary Stop a service account invoking an endpoint
+ */
+export const useDataApiRevokeEndpointInvoke = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiRevokeEndpointInvoke>>, TError,{workspace: string;id: string;serviceAccountId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiRevokeEndpointInvoke>>,
@@ -1858,6 +1934,9 @@ export const getDataApiPreviewEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/preview`
 }
 
+/**
+ * @summary Preview a Data API endpoint
+ */
 export const dataApiPreviewEndpoint = async (workspace: string,
     id: string,
     previewEndpointInput: PreviewEndpointInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiPreviewEndpointResponse> => {
@@ -1906,7 +1985,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiPreviewEndpointMutationBody = PreviewEndpointInput
     export type DataApiPreviewEndpointMutationError = ErrorBody
 
-    export const useDataApiPreviewEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Preview a Data API endpoint
+ */
+export const useDataApiPreviewEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiPreviewEndpoint>>, TError,{workspace: string;id: string;data: PreviewEndpointInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiPreviewEndpoint>>,
@@ -1969,6 +2051,9 @@ export const getDataApiPublishEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/publish`
 }
 
+/**
+ * @summary Publish a Data API endpoint
+ */
 export const dataApiPublishEndpoint = async (workspace: string,
     id: string,
     publishEndpointInput: PublishEndpointInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiPublishEndpointResponse> => {
@@ -2017,7 +2102,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiPublishEndpointMutationBody = PublishEndpointInput
     export type DataApiPublishEndpointMutationError = ErrorBody
 
-    export const useDataApiPublishEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Publish a Data API endpoint
+ */
+export const useDataApiPublishEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiPublishEndpoint>>, TError,{workspace: string;id: string;data: PublishEndpointInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiPublishEndpoint>>,
@@ -2077,8 +2165,7 @@ export const getDataApiRestoreEndpointUrl = (workspace: string,
 
 /**
  * Comes back `disabled`, never `live`. See [`EndpointStore::restore`].
- * @summary The other half of `trash`, and the reason trash keeps the invoke grants and the
-live version pointer: without this route that promise is unfalsifiable.
+ * @summary Restore a Data API endpoint from the trash
  */
 export const dataApiRestoreEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiRestoreEndpointResponse> => {
@@ -2128,8 +2215,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiRestoreEndpointMutationError = ErrorBody
 
     /**
- * @summary The other half of `trash`, and the reason trash keeps the invoke grants and the
-live version pointer: without this route that promise is unfalsifiable.
+ * @summary Restore a Data API endpoint from the trash
  */
 export const useDataApiRestoreEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiRestoreEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2194,6 +2280,9 @@ export const getDataApiRollbackEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/rollback`
 }
 
+/**
+ * @summary Roll a Data API endpoint back to an earlier version
+ */
 export const dataApiRollbackEndpoint = async (workspace: string,
     id: string,
     rollbackEndpointInput: RollbackEndpointInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiRollbackEndpointResponse> => {
@@ -2242,7 +2331,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiRollbackEndpointMutationBody = RollbackEndpointInput
     export type DataApiRollbackEndpointMutationError = ErrorBody
 
-    export const useDataApiRollbackEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Roll a Data API endpoint back to an earlier version
+ */
+export const useDataApiRollbackEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiRollbackEndpoint>>, TError,{workspace: string;id: string;data: RollbackEndpointInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiRollbackEndpoint>>,
@@ -2300,6 +2392,9 @@ export const getDataApiTrashEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/trash`
 }
 
+/**
+ * @summary Move a Data API endpoint to the trash
+ */
 export const dataApiTrashEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiTrashEndpointResponse> => {
 
@@ -2347,7 +2442,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiTrashEndpointMutationError = ErrorBody
 
-    export const useDataApiTrashEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Move a Data API endpoint to the trash
+ */
+export const useDataApiTrashEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiTrashEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiTrashEndpoint>>,
@@ -2405,6 +2503,9 @@ export const getDataApiTryEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/try`
 }
 
+/**
+ * @summary Try a Data API endpoint
+ */
 export const dataApiTryEndpoint = async (workspace: string,
     id: string,
     tryRequest: TryRequest, options?: Parameters<typeof customInstance>[1]): Promise<dataApiTryEndpointResponse> => {
@@ -2453,7 +2554,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiTryEndpointMutationBody = TryRequest
     export type DataApiTryEndpointMutationError = ErrorBody
 
-    export const useDataApiTryEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Try a Data API endpoint
+ */
+export const useDataApiTryEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiTryEndpoint>>, TError,{workspace: string;id: string;data: TryRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiTryEndpoint>>,
@@ -2511,6 +2615,9 @@ export const getDataApiValidateEndpointUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/validate`
 }
 
+/**
+ * @summary Validate a Data API endpoint
+ */
 export const dataApiValidateEndpoint = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiValidateEndpointResponse> => {
 
@@ -2558,7 +2665,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiValidateEndpointMutationError = ErrorBody
 
-    export const useDataApiValidateEndpoint = <TError = ErrorBody,
+    /**
+ * @summary Validate a Data API endpoint
+ */
+export const useDataApiValidateEndpoint = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiValidateEndpoint>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiValidateEndpoint>>,
@@ -2611,6 +2721,9 @@ export const getDataApiListEndpointVersionsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/endpoints/${encodeURIComponent(id)}/versions`
 }
 
+/**
+ * @summary List a Data API endpoint's versions
+ */
 export const dataApiListEndpointVersions = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiListEndpointVersionsResponse> => {
 
@@ -2685,6 +2798,9 @@ export function useDataApiListEndpointVersions<TData = Awaited<ReturnType<typeof
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListEndpointVersions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a Data API endpoint's versions
+ */
 
 export function useDataApiListEndpointVersions<TData = Awaited<ReturnType<typeof dataApiListEndpointVersions>>, TError = ErrorBody>(
  workspace: string,
@@ -2764,6 +2880,9 @@ export const getDataApiGetOpenapiUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/data-api/openapi?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/data-api/openapi`
 }
 
+/**
+ * @summary Get the workspace's Data API contract
+ */
 export const dataApiGetOpenapi = async (workspace: string,
     params: DataApiGetOpenapiParams, options?: Parameters<typeof customInstance>[1]): Promise<dataApiGetOpenapiResponse> => {
 
@@ -2838,6 +2957,9 @@ export function useDataApiGetOpenapi<TData = Awaited<ReturnType<typeof dataApiGe
     params: DataApiGetOpenapiParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiGetOpenapi>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the workspace's Data API contract
+ */
 
 export function useDataApiGetOpenapi<TData = Awaited<ReturnType<typeof dataApiGetOpenapi>>, TError = ErrorBody>(
  workspace: string,
@@ -2894,6 +3016,9 @@ export const getDataApiListServiceAccountsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/service-accounts`
 }
 
+/**
+ * @summary List service accounts
+ */
 export const dataApiListServiceAccounts = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiListServiceAccountsResponse> => {
 
   return customInstance<dataApiListServiceAccountsResponse>(getDataApiListServiceAccountsUrl(workspace),
@@ -2962,6 +3087,9 @@ export function useDataApiListServiceAccounts<TData = Awaited<ReturnType<typeof 
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListServiceAccounts>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List service accounts
+ */
 
 export function useDataApiListServiceAccounts<TData = Awaited<ReturnType<typeof dataApiListServiceAccounts>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListServiceAccounts>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3027,6 +3155,9 @@ export const getDataApiCreateServiceAccountUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/service-accounts`
 }
 
+/**
+ * @summary Create service account
+ */
 export const dataApiCreateServiceAccount = async (workspace: string,
     createServiceAccountInput: CreateServiceAccountInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiCreateServiceAccountResponse> => {
 
@@ -3074,7 +3205,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiCreateServiceAccountMutationBody = CreateServiceAccountInput
     export type DataApiCreateServiceAccountMutationError = ErrorBody
 
-    export const useDataApiCreateServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Create service account
+ */
+export const useDataApiCreateServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiCreateServiceAccount>>, TError,{workspace: string;data: CreateServiceAccountInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiCreateServiceAccount>>,
@@ -3132,6 +3266,9 @@ export const getDataApiDeleteServiceAccountUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/service-accounts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a Data API service account
+ */
 export const dataApiDeleteServiceAccount = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiDeleteServiceAccountResponse> => {
 
@@ -3179,7 +3316,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiDeleteServiceAccountMutationError = ErrorBody
 
-    export const useDataApiDeleteServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Delete a Data API service account
+ */
+export const useDataApiDeleteServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiDeleteServiceAccount>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiDeleteServiceAccount>>,
@@ -3232,6 +3372,9 @@ export const getDataApiListClientsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/service-accounts/${encodeURIComponent(id)}/clients`
 }
 
+/**
+ * @summary List a service account's clients
+ */
 export const dataApiListClients = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiListClientsResponse> => {
 
@@ -3306,6 +3449,9 @@ export function useDataApiListClients<TData = Awaited<ReturnType<typeof dataApiL
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiListClients>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a service account's clients
+ */
 
 export function useDataApiListClients<TData = Awaited<ReturnType<typeof dataApiListClients>>, TError = ErrorBody>(
  workspace: string,
@@ -3373,6 +3519,9 @@ export const getDataApiIssueClientUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/data-api/service-accounts/${encodeURIComponent(id)}/clients`
 }
 
+/**
+ * @summary Issue a client for a service account
+ */
 export const dataApiIssueClient = async (workspace: string,
     id: string,
     issueClientInput: IssueClientInput, options?: Parameters<typeof customInstance>[1]): Promise<dataApiIssueClientResponse> => {
@@ -3421,7 +3570,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DataApiIssueClientMutationBody = IssueClientInput
     export type DataApiIssueClientMutationError = ErrorBody
 
-    export const useDataApiIssueClient = <TError = ErrorBody,
+    /**
+ * @summary Issue a client for a service account
+ */
+export const useDataApiIssueClient = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiIssueClient>>, TError,{workspace: string;id: string;data: IssueClientInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiIssueClient>>,

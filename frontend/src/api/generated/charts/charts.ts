@@ -104,6 +104,9 @@ export const getChartsChListUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/charts?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/charts`
 }
 
+/**
+ * @summary List charts
+ */
 export const chartsChList = async (workspace: string,
     params?: ChartsChListParams, options?: Parameters<typeof customInstance>[1]): Promise<chartsChListResponse> => {
 
@@ -178,6 +181,9 @@ export function useChartsChList<TData = Awaited<ReturnType<typeof chartsChList>>
     params?: ChartsChListParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof chartsChList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List charts
+ */
 
 export function useChartsChList<TData = Awaited<ReturnType<typeof chartsChList>>, TError = ErrorBody>(
  workspace: string,
@@ -244,6 +250,9 @@ export const getChartsChCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/charts`
 }
 
+/**
+ * @summary Create a chart
+ */
 export const chartsChCreate = async (workspace: string,
     createChart: CreateChart, options?: Parameters<typeof customInstance>[1]): Promise<chartsChCreateResponse> => {
 
@@ -291,7 +300,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChCreateMutationBody = CreateChart
     export type ChartsChCreateMutationError = ErrorBody
 
-    export const useChartsChCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a chart
+ */
+export const useChartsChCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChCreate>>, TError,{workspace: string;data: CreateChart}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChCreate>>,
@@ -348,6 +360,9 @@ export const getChartsChDataUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/charts/data`
 }
 
+/**
+ * @summary Run a chart query without saving
+ */
 export const chartsChData = async (workspace: string,
     chartDataBody: ChartDataBody, options?: Parameters<typeof customInstance>[1]): Promise<chartsChDataResponse> => {
 
@@ -395,7 +410,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChDataMutationBody = ChartDataBody
     export type ChartsChDataMutationError = ErrorBody
 
-    export const useChartsChData = <TError = ErrorBody,
+    /**
+ * @summary Run a chart query without saving
+ */
+export const useChartsChData = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChData>>, TError,{workspace: string;data: ChartDataBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChData>>,
@@ -458,18 +476,8 @@ export const getChartsChRunSpecUrl = (workspace: string,) => {
 }
 
 /**
- * This is `ch_run` for a spec that is not (yet) a saved chart: the chart
- * builder's preview, dashboard edit-mode cards, and filter-value dropdowns. It
- * exists so those three do not have to go through the free-form SQL endpoint —
- * which lets `POST /queries` be gated on the SQL Lab entitlement without
- * breaking chart authoring, and stops raw SQL crossing the wire when a user is
- * only building a chart.
- *
- * Authorization is workspace-scoped `CH_READ`, exactly like the `ch_data`
- * build-only endpoint it replaces. It is deliberately NOT object-scoped: there
- * is no chart id to resolve, so an object guest cannot reach it — guests keep
- * using `ch_run` (`/charts/{id}/data`), which is object-scoped.
- * @summary Run a client-supplied `QuerySpec` against a dataset and return the rows.
+ * Runs a chart query and returns its result rows.
+ * @summary Run a chart query spec
  */
 export const chartsChRunSpec = async (workspace: string,
     chartDataBody: ChartDataBody, options?: Parameters<typeof customInstance>[1]): Promise<chartsChRunSpecResponse> => {
@@ -519,7 +527,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChRunSpecMutationError = ErrorBody
 
     /**
- * @summary Run a client-supplied `QuerySpec` against a dataset and return the rows.
+ * @summary Run a chart query spec
  */
 export const useChartsChRunSpec = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChRunSpec>>, TError,{workspace: string;data: ChartDataBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -574,6 +582,9 @@ export const getChartsChGetUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a chart
+ */
 export const chartsChGet = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChGetResponse> => {
 
@@ -648,6 +659,9 @@ export function useChartsChGet<TData = Awaited<ReturnType<typeof chartsChGet>>, 
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof chartsChGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a chart
+ */
 
 export function useChartsChGet<TData = Awaited<ReturnType<typeof chartsChGet>>, TError = ErrorBody>(
  workspace: string,
@@ -715,6 +729,9 @@ export const getChartsChUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a chart
+ */
 export const chartsChUpdate = async (workspace: string,
     id: string,
     updateChart: UpdateChart, options?: Parameters<typeof customInstance>[1]): Promise<chartsChUpdateResponse> => {
@@ -763,7 +780,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChUpdateMutationBody = UpdateChart
     export type ChartsChUpdateMutationError = ErrorBody
 
-    export const useChartsChUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a chart
+ */
+export const useChartsChUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChUpdate>>, TError,{workspace: string;id: string;data: UpdateChart}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChUpdate>>,
@@ -816,6 +836,9 @@ export const getChartsChRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a chart
+ */
 export const chartsChRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChRemoveResponse> => {
 
@@ -863,7 +886,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChRemoveMutationError = ErrorBody
 
-    export const useChartsChRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a chart
+ */
+export const useChartsChRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChRemove>>,
@@ -916,6 +942,9 @@ export const getChartsChBookmarkAddUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Bookmark a chart
+ */
 export const chartsChBookmarkAdd = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChBookmarkAddResponse> => {
 
@@ -963,7 +992,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChBookmarkAddMutationError = ErrorBody
 
-    export const useChartsChBookmarkAdd = <TError = ErrorBody,
+    /**
+ * @summary Bookmark a chart
+ */
+export const useChartsChBookmarkAdd = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChBookmarkAdd>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChBookmarkAdd>>,
@@ -1016,6 +1048,9 @@ export const getChartsChBookmarkRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove a chart bookmark
+ */
 export const chartsChBookmarkRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChBookmarkRemoveResponse> => {
 
@@ -1063,7 +1098,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChBookmarkRemoveMutationError = ErrorBody
 
-    export const useChartsChBookmarkRemove = <TError = ErrorBody,
+    /**
+ * @summary Remove a chart bookmark
+ */
+export const useChartsChBookmarkRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChBookmarkRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChBookmarkRemove>>,
@@ -1127,10 +1165,7 @@ export const getChartsChRunUrl = (workspace: string,
 }
 
 /**
- * @summary Object-scoped: runs ONLY the chart's persisted query (no client-supplied
-spec — the handler takes only the path id), so an object guest with a
-`chart:read` grant can view the shared chart's data without any query:run
-workspace permission.
+ * @summary Run a saved chart's query
  */
 export const chartsChRun = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChRunResponse> => {
@@ -1180,10 +1215,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChRunMutationError = ErrorBody
 
     /**
- * @summary Object-scoped: runs ONLY the chart's persisted query (no client-supplied
-spec — the handler takes only the path id), so an object guest with a
-`chart:read` grant can view the shared chart's data without any query:run
-workspace permission.
+ * @summary Run a saved chart's query
  */
 export const useChartsChRun = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChRun>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1238,6 +1270,9 @@ export const getChartsChDuplicateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/duplicate`
 }
 
+/**
+ * @summary Duplicate a chart
+ */
 export const chartsChDuplicate = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChDuplicateResponse> => {
 
@@ -1285,7 +1320,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChDuplicateMutationError = ErrorBody
 
-    export const useChartsChDuplicate = <TError = ErrorBody,
+    /**
+ * @summary Duplicate a chart
+ */
+export const useChartsChDuplicate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChDuplicate>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChDuplicate>>,
@@ -1338,6 +1376,9 @@ export const getChartsChSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move a chart to a folder
+ */
 export const chartsChSetFolder = async (workspace: string,
     id: string,
     setFolder: SetFolder, options?: Parameters<typeof customInstance>[1]): Promise<chartsChSetFolderResponse> => {
@@ -1386,7 +1427,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ChartsChSetFolderMutationBody = SetFolder
     export type ChartsChSetFolderMutationError = ErrorBody
 
-    export const useChartsChSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move a chart to a folder
+ */
+export const useChartsChSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChSetFolder>>, TError,{workspace: string;id: string;data: SetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChSetFolder>>,
@@ -1439,6 +1483,9 @@ export const getChartsChRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore a chart from the trash
+ */
 export const chartsChRestore = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChRestoreResponse> => {
 
@@ -1486,7 +1533,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChRestoreMutationError = ErrorBody
 
-    export const useChartsChRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore a chart from the trash
+ */
+export const useChartsChRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChRestore>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChRestore>>,
@@ -1539,6 +1589,9 @@ export const getChartsChTrashUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/charts/${encodeURIComponent(id)}/trash`
 }
 
+/**
+ * @summary Move a chart to the trash
+ */
 export const chartsChTrash = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<chartsChTrashResponse> => {
 
@@ -1586,7 +1639,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ChartsChTrashMutationError = ErrorBody
 
-    export const useChartsChTrash = <TError = ErrorBody,
+    /**
+ * @summary Move a chart to the trash
+ */
+export const useChartsChTrash = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof chartsChTrash>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof chartsChTrash>>,

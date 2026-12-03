@@ -101,6 +101,7 @@ pub struct ObjectQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/objects/{catalog_id}/handwritten",
+    summary = "List hand-written policies that reach an object",
     tag = "control-plane-governance",
     params(("catalog_id" = Uuid, Path, description = "Registry catalog id"), ObjectQuery),
     description = "Every hand-written (operator) Ranger policy of the enforcement points whose engines reach \
@@ -142,6 +143,7 @@ async fn object_handwritten(
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/principals/{kind}/{id}/handwritten",
+    summary = "List hand-written policies that name a principal",
     tag = "control-plane-governance",
     params(
         ("kind" = String, Path, description = "`user`, `group` or `role`"),
@@ -178,6 +180,7 @@ async fn principal_handwritten(
 #[utoipa::path(
     get,
     path = "/api/control-plane/classifications/{id}/handwritten",
+    summary = "List hand-written tag policies of a classification",
     tag = "control-plane-governance",
     params(("id" = Uuid, Path, description = "Tag id")),
     description = "Every hand-written (operator) policy of every usable tag service whose tag \

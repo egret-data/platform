@@ -106,6 +106,9 @@ export const getDashboardsDbListUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dashboards?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dashboards`
 }
 
+/**
+ * @summary List dashboards
+ */
 export const dashboardsDbList = async (workspace: string,
     params?: DashboardsDbListParams, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbListResponse> => {
 
@@ -180,6 +183,9 @@ export function useDashboardsDbList<TData = Awaited<ReturnType<typeof dashboards
     params?: DashboardsDbListParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dashboardsDbList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List dashboards
+ */
 
 export function useDashboardsDbList<TData = Awaited<ReturnType<typeof dashboardsDbList>>, TError = ErrorBody>(
  workspace: string,
@@ -236,6 +242,9 @@ export const getDashboardsDbCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards`
 }
 
+/**
+ * @summary Create a dashboard
+ */
 export const dashboardsDbCreate = async (workspace: string,
     createDashboard: CreateDashboard, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbCreateResponse> => {
 
@@ -283,7 +292,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbCreateMutationBody = CreateDashboard
     export type DashboardsDbCreateMutationError = ErrorBody
 
-    export const useDashboardsDbCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a dashboard
+ */
+export const useDashboardsDbCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbCreate>>, TError,{workspace: string;data: CreateDashboard}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbCreate>>,
@@ -336,6 +348,9 @@ export const getDashboardsDbGetUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a dashboard
+ */
 export const dashboardsDbGet = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbGetResponse> => {
 
@@ -410,6 +425,9 @@ export function useDashboardsDbGet<TData = Awaited<ReturnType<typeof dashboardsD
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dashboardsDbGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a dashboard
+ */
 
 export function useDashboardsDbGet<TData = Awaited<ReturnType<typeof dashboardsDbGet>>, TError = ErrorBody>(
  workspace: string,
@@ -477,6 +495,9 @@ export const getDashboardsDbUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a dashboard
+ */
 export const dashboardsDbUpdate = async (workspace: string,
     id: string,
     updateDashboard: UpdateDashboard, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbUpdateResponse> => {
@@ -525,7 +546,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbUpdateMutationBody = UpdateDashboard
     export type DashboardsDbUpdateMutationError = ErrorBody
 
-    export const useDashboardsDbUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a dashboard
+ */
+export const useDashboardsDbUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbUpdate>>, TError,{workspace: string;id: string;data: UpdateDashboard}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbUpdate>>,
@@ -578,6 +602,9 @@ export const getDashboardsDbRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a dashboard
+ */
 export const dashboardsDbRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbRemoveResponse> => {
 
@@ -625,7 +652,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbRemoveMutationError = ErrorBody
 
-    export const useDashboardsDbRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a dashboard
+ */
+export const useDashboardsDbRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbRemove>>,
@@ -678,6 +708,9 @@ export const getDashboardsDbBookmarkAddUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Bookmark a dashboard
+ */
 export const dashboardsDbBookmarkAdd = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbBookmarkAddResponse> => {
 
@@ -725,7 +758,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbBookmarkAddMutationError = ErrorBody
 
-    export const useDashboardsDbBookmarkAdd = <TError = ErrorBody,
+    /**
+ * @summary Bookmark a dashboard
+ */
+export const useDashboardsDbBookmarkAdd = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbBookmarkAdd>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbBookmarkAdd>>,
@@ -778,6 +814,9 @@ export const getDashboardsDbBookmarkRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove a dashboard bookmark
+ */
 export const dashboardsDbBookmarkRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbBookmarkRemoveResponse> => {
 
@@ -825,7 +864,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbBookmarkRemoveMutationError = ErrorBody
 
-    export const useDashboardsDbBookmarkRemove = <TError = ErrorBody,
+    /**
+ * @summary Remove a dashboard bookmark
+ */
+export const useDashboardsDbBookmarkRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbBookmarkRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbBookmarkRemove>>,
@@ -896,12 +938,7 @@ export const getDashboardsDbCardRunUrl = (workspace: string,
  * against the dataset's real columns (an unknown column → 400) and renders the
  * values/operators through the injection-safe `sql_literal`/`FilterOp` path. The
  * client cannot inject a predicate on an arbitrary column.
- * @summary Object-scoped on the DASHBOARD: a `dashboard:read` object grant TRANSITIVELY
-authorizes running the data of any card on that dashboard — NO per-chart
-grant is needed. The card must belong to the path dashboard (else 404). Runs
-the card chart's persisted query, optionally merged with resolved
-dashboard-parameter filters from the request body, so a shared viewer can
-view the card's (filtered) data without any `query:run` permission.
+ * @summary Run a dashboard card's query
  */
 export const dashboardsDbCardRun = async (workspace: string,
     id: string,
@@ -953,12 +990,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbCardRunMutationError = ErrorBody
 
     /**
- * @summary Object-scoped on the DASHBOARD: a `dashboard:read` object grant TRANSITIVELY
-authorizes running the data of any card on that dashboard — NO per-chart
-grant is needed. The card must belong to the path dashboard (else 404). Runs
-the card chart's persisted query, optionally merged with resolved
-dashboard-parameter filters from the request body, so a shared viewer can
-view the card's (filtered) data without any `query:run` permission.
+ * @summary Run a dashboard card's query
  */
 export const useDashboardsDbCardRun = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbCardRun>>, TError,{workspace: string;id: string;cardId: string;data: CardRunBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1013,6 +1045,9 @@ export const getDashboardsDbSetCertificationUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/certification`
 }
 
+/**
+ * @summary Set a dashboard certification
+ */
 export const dashboardsDbSetCertification = async (workspace: string,
     id: string,
     setDashboardCertification: SetDashboardCertification, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbSetCertificationResponse> => {
@@ -1061,7 +1096,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbSetCertificationMutationBody = SetDashboardCertification
     export type DashboardsDbSetCertificationMutationError = ErrorBody
 
-    export const useDashboardsDbSetCertification = <TError = ErrorBody,
+    /**
+ * @summary Set a dashboard certification
+ */
+export const useDashboardsDbSetCertification = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbSetCertification>>, TError,{workspace: string;id: string;data: SetDashboardCertification}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbSetCertification>>,
@@ -1114,6 +1152,9 @@ export const getDashboardsDbDuplicateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/duplicate`
 }
 
+/**
+ * @summary Duplicate a dashboard
+ */
 export const dashboardsDbDuplicate = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbDuplicateResponse> => {
 
@@ -1161,7 +1202,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbDuplicateMutationError = ErrorBody
 
-    export const useDashboardsDbDuplicate = <TError = ErrorBody,
+    /**
+ * @summary Duplicate a dashboard
+ */
+export const useDashboardsDbDuplicate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbDuplicate>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbDuplicate>>,
@@ -1214,6 +1258,9 @@ export const getDashboardsDbSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move a dashboard to a folder
+ */
 export const dashboardsDbSetFolder = async (workspace: string,
     id: string,
     setFolder: SetFolder, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbSetFolderResponse> => {
@@ -1262,7 +1309,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbSetFolderMutationBody = SetFolder
     export type DashboardsDbSetFolderMutationError = ErrorBody
 
-    export const useDashboardsDbSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move a dashboard to a folder
+ */
+export const useDashboardsDbSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbSetFolder>>, TError,{workspace: string;id: string;data: SetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbSetFolder>>,
@@ -1315,6 +1365,9 @@ export const getDashboardsDbRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore a dashboard from the trash
+ */
 export const dashboardsDbRestore = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbRestoreResponse> => {
 
@@ -1362,7 +1415,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbRestoreMutationError = ErrorBody
 
-    export const useDashboardsDbRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore a dashboard from the trash
+ */
+export const useDashboardsDbRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbRestore>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbRestore>>,
@@ -1416,9 +1472,7 @@ export const getDashboardsDbRevisionsUrl = (workspace: string,
 }
 
 /**
- * @summary Reading history needs only `dashboard:read` — it discloses who edited the dashboard and when,
-which anyone who can read the dashboard can already see in the info sidebar. Reverting needs
-`dashboard:manage`, because it writes.
+ * @summary List a dashboard's revisions
  */
 export const dashboardsDbRevisions = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbRevisionsResponse> => {
@@ -1495,9 +1549,7 @@ export function useDashboardsDbRevisions<TData = Awaited<ReturnType<typeof dashb
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Reading history needs only `dashboard:read` — it discloses who edited the dashboard and when,
-which anyone who can read the dashboard can already see in the info sidebar. Reverting needs
-`dashboard:manage`, because it writes.
+ * @summary List a dashboard's revisions
  */
 
 export function useDashboardsDbRevisions<TData = Awaited<ReturnType<typeof dashboardsDbRevisions>>, TError = ErrorBody>(
@@ -1568,21 +1620,8 @@ export const getDashboardsDbRevisionRevertUrl = (workspace: string,
 }
 
 /**
- * The snapshot CARRIES the card and tab ids it was taken with, so a revert keeps the id of every
- * card that still exists instead of renumbering the whole dashboard. Nothing is remapped here:
- * `replace_layout` decides what an id means, and it honours one only when this dashboard already
- * owns it — a card deleted since the revision comes back with a fresh id, and an id that never
- * belonged here cannot be adopted. (This is still NOT `DashboardRepo::duplicate`, which needs a
- * tab_map because it copies rows into a DIFFERENT dashboard.)
- *
- * A revision recorded before ids were carried has none, and reverts exactly as it always did —
- * every card inserted fresh. Revalidation is
- * not optional: a chart a revision references may have been deleted since, and
- * `require_cards_in_ws` inside `apply_dashboard_update` turns that into a 404 rather than a
- * dangling card.
- *
- * The revert is itself recorded, as kind 'revert', so undoing a revert is an ordinary revert.
- * @summary Restore an earlier revision by replaying it through the ordinary update path.
+ * Reverts a dashboard to an earlier revision. The revert is recorded as a new revision.
+ * @summary Revert a dashboard to an earlier revision
  */
 export const dashboardsDbRevisionRevert = async (workspace: string,
     id: string,
@@ -1633,7 +1672,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DashboardsDbRevisionRevertMutationError = ErrorBody
 
     /**
- * @summary Restore an earlier revision by replaying it through the ordinary update path.
+ * @summary Revert a dashboard to an earlier revision
  */
 export const useDashboardsDbRevisionRevert = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbRevisionRevert>>, TError,{workspace: string;id: string;revisionId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1688,6 +1727,9 @@ export const getDashboardsDbTrashUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/dashboards/${encodeURIComponent(id)}/trash`
 }
 
+/**
+ * @summary Move a dashboard to the trash
+ */
 export const dashboardsDbTrash = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<dashboardsDbTrashResponse> => {
 
@@ -1735,7 +1777,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DashboardsDbTrashMutationError = ErrorBody
 
-    export const useDashboardsDbTrash = <TError = ErrorBody,
+    /**
+ * @summary Move a dashboard to the trash
+ */
+export const useDashboardsDbTrash = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dashboardsDbTrash>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dashboardsDbTrash>>,

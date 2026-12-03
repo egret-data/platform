@@ -111,6 +111,9 @@ export const getAppsListUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/apps?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/apps`
 }
 
+/**
+ * @summary List data apps
+ */
 export const appsList = async (workspace: string,
     params?: AppsListParams, options?: Parameters<typeof customInstance>[1]): Promise<appsListResponse> => {
 
@@ -185,6 +188,9 @@ export function useAppsList<TData = Awaited<ReturnType<typeof appsList>>, TError
     params?: AppsListParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List data apps
+ */
 
 export function useAppsList<TData = Awaited<ReturnType<typeof appsList>>, TError = ErrorBody>(
  workspace: string,
@@ -251,6 +257,9 @@ export const getAppsCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/apps`
 }
 
+/**
+ * @summary Create a data app
+ */
 export const appsCreate = async (workspace: string,
     appCreate: AppCreate, options?: Parameters<typeof customInstance>[1]): Promise<appsCreateResponse> => {
 
@@ -298,7 +307,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsCreateMutationBody = AppCreate
     export type AppsCreateMutationError = ErrorBody
 
-    export const useAppsCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a data app
+ */
+export const useAppsCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsCreate>>, TError,{workspace: string;data: AppCreate}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsCreate>>,
@@ -345,6 +357,9 @@ export const getAppsCapabilitiesUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/apps/capabilities`
 }
 
+/**
+ * @summary Get data app capabilities
+ */
 export const appsCapabilities = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<appsCapabilitiesResponse> => {
 
   return customInstance<appsCapabilitiesResponse>(getAppsCapabilitiesUrl(workspace),
@@ -413,6 +428,9 @@ export function useAppsCapabilities<TData = Awaited<ReturnType<typeof appsCapabi
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsCapabilities>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get data app capabilities
+ */
 
 export function useAppsCapabilities<TData = Awaited<ReturnType<typeof appsCapabilities>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsCapabilities>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -474,6 +492,9 @@ export const getAppsGetOneUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a data app
+ */
 export const appsGetOne = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsGetOneResponse> => {
 
@@ -548,6 +569,9 @@ export function useAppsGetOne<TData = Awaited<ReturnType<typeof appsGetOne>>, TE
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsGetOne>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a data app
+ */
 
 export function useAppsGetOne<TData = Awaited<ReturnType<typeof appsGetOne>>, TError = ErrorBody>(
  workspace: string,
@@ -615,6 +639,9 @@ export const getAppsDeleteAppUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a data app
+ */
 export const appsDeleteApp = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsDeleteAppResponse> => {
 
@@ -662,7 +689,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsDeleteAppMutationError = ErrorBody
 
-    export const useAppsDeleteApp = <TError = ErrorBody,
+    /**
+ * @summary Delete a data app
+ */
+export const useAppsDeleteApp = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsDeleteApp>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsDeleteApp>>,
@@ -725,6 +755,9 @@ export const getAppsUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a data app
+ */
 export const appsUpdate = async (workspace: string,
     id: string,
     appUpdate: AppUpdate, options?: Parameters<typeof customInstance>[1]): Promise<appsUpdateResponse> => {
@@ -773,7 +806,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsUpdateMutationBody = AppUpdate
     export type AppsUpdateMutationError = ErrorBody
 
-    export const useAppsUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a data app
+ */
+export const useAppsUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsUpdate>>, TError,{workspace: string;id: string;data: AppUpdate}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsUpdate>>,
@@ -826,6 +862,9 @@ export const getAppsBookmarkAddUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Bookmark a data app
+ */
 export const appsBookmarkAdd = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsBookmarkAddResponse> => {
 
@@ -873,7 +912,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsBookmarkAddMutationError = ErrorBody
 
-    export const useAppsBookmarkAdd = <TError = ErrorBody,
+    /**
+ * @summary Bookmark a data app
+ */
+export const useAppsBookmarkAdd = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsBookmarkAdd>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsBookmarkAdd>>,
@@ -926,6 +968,9 @@ export const getAppsBookmarkRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove a data app bookmark
+ */
 export const appsBookmarkRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsBookmarkRemoveResponse> => {
 
@@ -973,7 +1018,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsBookmarkRemoveMutationError = ErrorBody
 
-    export const useAppsBookmarkRemove = <TError = ErrorBody,
+    /**
+ * @summary Remove a data app bookmark
+ */
+export const useAppsBookmarkRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsBookmarkRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsBookmarkRemove>>,
@@ -1026,6 +1074,9 @@ export const getAppsDraftGetUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/draft`
 }
 
+/**
+ * @summary Get a data app's draft
+ */
 export const appsDraftGet = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsDraftGetResponse> => {
 
@@ -1100,6 +1151,9 @@ export function useAppsDraftGet<TData = Awaited<ReturnType<typeof appsDraftGet>>
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsDraftGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a data app's draft
+ */
 
 export function useAppsDraftGet<TData = Awaited<ReturnType<typeof appsDraftGet>>, TError = ErrorBody>(
  workspace: string,
@@ -1182,6 +1236,9 @@ export const getAppsDraftPutUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/draft`
 }
 
+/**
+ * @summary Save a data app's draft
+ */
 export const appsDraftPut = async (workspace: string,
     id: string,
     appSaveDraft: AppSaveDraft, options?: Parameters<typeof customInstance>[1]): Promise<appsDraftPutResponse> => {
@@ -1230,7 +1287,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsDraftPutMutationBody = AppSaveDraft
     export type AppsDraftPutMutationError = ErrorBody | AppConflict
 
-    export const useAppsDraftPut = <TError = ErrorBody | AppConflict,
+    /**
+ * @summary Save a data app's draft
+ */
+export const useAppsDraftPut = <TError = ErrorBody | AppConflict,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsDraftPut>>, TError,{workspace: string;id: string;data: AppSaveDraft}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsDraftPut>>,
@@ -1288,6 +1348,9 @@ export const getAppsDuplicateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/duplicate`
 }
 
+/**
+ * @summary Duplicate a data app
+ */
 export const appsDuplicate = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsDuplicateResponse> => {
 
@@ -1335,7 +1398,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsDuplicateMutationError = ErrorBody
 
-    export const useAppsDuplicate = <TError = ErrorBody,
+    /**
+ * @summary Duplicate a data app
+ */
+export const useAppsDuplicate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsDuplicate>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsDuplicate>>,
@@ -1393,6 +1459,9 @@ export const getAppsSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move a data app to a folder
+ */
 export const appsSetFolder = async (workspace: string,
     id: string,
     appSetFolder: AppSetFolder, options?: Parameters<typeof customInstance>[1]): Promise<appsSetFolderResponse> => {
@@ -1441,7 +1510,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsSetFolderMutationBody = AppSetFolder
     export type AppsSetFolderMutationError = ErrorBody
 
-    export const useAppsSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move a data app to a folder
+ */
+export const useAppsSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsSetFolder>>, TError,{workspace: string;id: string;data: AppSetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsSetFolder>>,
@@ -1504,6 +1576,9 @@ export const getAppsPublishUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/publish`
 }
 
+/**
+ * @summary Publish a data app
+ */
 export const appsPublish = async (workspace: string,
     id: string,
     nullAppPublish?: null | AppPublish, options?: Parameters<typeof customInstance>[1]): Promise<appsPublishResponse> => {
@@ -1552,7 +1627,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsPublishMutationBody = null | AppPublish | undefined
     export type AppsPublishMutationError = ErrorBody | AppConflict
 
-    export const useAppsPublish = <TError = ErrorBody | AppConflict,
+    /**
+ * @summary Publish a data app
+ */
+export const useAppsPublish = <TError = ErrorBody | AppConflict,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsPublish>>, TError,{workspace: string;id: string;data?: null | AppPublish}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsPublish>>,
@@ -1605,6 +1683,9 @@ export const getAppsRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore a data app from the trash
+ */
 export const appsRestore = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsRestoreResponse> => {
 
@@ -1652,7 +1733,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsRestoreMutationError = ErrorBody
 
-    export const useAppsRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore a data app from the trash
+ */
+export const useAppsRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsRestore>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsRestore>>,
@@ -1720,6 +1804,9 @@ export const getAppsTicketUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/ticket`
 }
 
+/**
+ * @summary Get a ticket to open a data app
+ */
 export const appsTicket = async (workspace: string,
     id: string,
     appTicketRequest: AppTicketRequest, options?: Parameters<typeof customInstance>[1]): Promise<appsTicketResponse> => {
@@ -1768,7 +1855,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AppsTicketMutationBody = AppTicketRequest
     export type AppsTicketMutationError = ErrorBody
 
-    export const useAppsTicket = <TError = ErrorBody,
+    /**
+ * @summary Get a ticket to open a data app
+ */
+export const useAppsTicket = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsTicket>>, TError,{workspace: string;id: string;data: AppTicketRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsTicket>>,
@@ -1821,6 +1911,9 @@ export const getAppsTrashUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/trash`
 }
 
+/**
+ * @summary Move a data app to the trash
+ */
 export const appsTrash = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsTrashResponse> => {
 
@@ -1868,7 +1961,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsTrashMutationError = ErrorBody
 
-    export const useAppsTrash = <TError = ErrorBody,
+    /**
+ * @summary Move a data app to the trash
+ */
+export const useAppsTrash = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsTrash>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsTrash>>,
@@ -1921,6 +2017,9 @@ export const getAppsVersionsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/versions`
 }
 
+/**
+ * @summary List a data app's versions
+ */
 export const appsVersions = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<appsVersionsResponse> => {
 
@@ -1995,6 +2094,9 @@ export function useAppsVersions<TData = Awaited<ReturnType<typeof appsVersions>>
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsVersions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a data app's versions
+ */
 
 export function useAppsVersions<TData = Awaited<ReturnType<typeof appsVersions>>, TError = ErrorBody>(
  workspace: string,
@@ -2058,6 +2160,9 @@ export const getAppsVersionGetUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}`
 }
 
+/**
+ * @summary Get a data app version
+ */
 export const appsVersionGet = async (workspace: string,
     id: string,
     versionId: string, options?: Parameters<typeof customInstance>[1]): Promise<appsVersionGetResponse> => {
@@ -2138,6 +2243,9 @@ export function useAppsVersionGet<TData = Awaited<ReturnType<typeof appsVersionG
     versionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof appsVersionGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a data app version
+ */
 
 export function useAppsVersionGet<TData = Awaited<ReturnType<typeof appsVersionGet>>, TError = ErrorBody>(
  workspace: string,
@@ -2207,6 +2315,9 @@ export const getAppsVersionRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`
 }
 
+/**
+ * @summary Restore a data app version
+ */
 export const appsVersionRestore = async (workspace: string,
     id: string,
     versionId: string, options?: Parameters<typeof customInstance>[1]): Promise<appsVersionRestoreResponse> => {
@@ -2255,7 +2366,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AppsVersionRestoreMutationError = ErrorBody
 
-    export const useAppsVersionRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore a data app version
+ */
+export const useAppsVersionRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof appsVersionRestore>>, TError,{workspace: string;id: string;versionId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof appsVersionRestore>>,

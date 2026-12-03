@@ -79,6 +79,9 @@ export const getMeListMyWorkspacesUrl = () => {
   return `/api/me/workspaces`
 }
 
+/**
+ * @summary List my workspaces
+ */
 export const meListMyWorkspaces = async ( options?: Parameters<typeof customInstance>[1]): Promise<meListMyWorkspacesResponse> => {
 
   return customInstance<meListMyWorkspacesResponse>(getMeListMyWorkspacesUrl(),
@@ -147,6 +150,9 @@ export function useMeListMyWorkspaces<TData = Awaited<ReturnType<typeof meListMy
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof meListMyWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List my workspaces
+ */
 
 export function useMeListMyWorkspaces<TData = Awaited<ReturnType<typeof meListMyWorkspaces>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof meListMyWorkspaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}

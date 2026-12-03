@@ -139,6 +139,9 @@ export const getPermClearedPeopleUrl = (tagId: string,) => {
   return `/api/control-plane/perm/clearances/${encodeURIComponent(tagId)}/people`
 }
 
+/**
+ * @summary List people cleared for a tag
+ */
 export const permClearedPeople = async (tagId: string, options?: Parameters<typeof customInstance>[1]): Promise<permClearedPeopleResponse> => {
 
   return customInstance<permClearedPeopleResponse>(getPermClearedPeopleUrl(tagId),
@@ -207,6 +210,9 @@ export function usePermClearedPeople<TData = Awaited<ReturnType<typeof permClear
  tagId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permClearedPeople>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List people cleared for a tag
+ */
 
 export function usePermClearedPeople<TData = Awaited<ReturnType<typeof permClearedPeople>>, TError = ErrorBody>(
  tagId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permClearedPeople>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -283,10 +289,7 @@ export const getPermCompileUrl = (serviceId: number,) => {
  * an engine newly bound to a profile, a profile that had no binding when a
  * grant was written, a tag renamed out from under a rule. This is how an
  * operator brings one profile current without editing the model.
- * @summary The manual/repair trigger. Unlike the mutating routes it has no write of
-its own to be atomic with, so it opens its own transaction around
-`recompile_service_in_tx` and the `profile:compile` governance event (DG
-#3); a refused compile also records its failure in `perm.compile_runs`.
+ * @summary Recompile a policy profile
  */
 export const permCompile = async (serviceId: number, options?: Parameters<typeof customInstance>[1]): Promise<permCompileResponse> => {
 
@@ -335,10 +338,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermCompileMutationError = ErrorBody
 
     /**
- * @summary The manual/repair trigger. Unlike the mutating routes it has no write of
-its own to be atomic with, so it opens its own transaction around
-`recompile_service_in_tx` and the `profile:compile` governance event (DG
-#3); a refused compile also records its failure in `perm.compile_runs`.
+ * @summary Recompile a policy profile
  */
 export const usePermCompile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permCompile>>, TError,{serviceId: number}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -382,6 +382,9 @@ export const getPermListEngineCapabilitiesUrl = () => {
   return `/api/control-plane/perm/engine-capabilities`
 }
 
+/**
+ * @summary List engine capabilities
+ */
 export const permListEngineCapabilities = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListEngineCapabilitiesResponse> => {
 
   return customInstance<permListEngineCapabilitiesResponse>(getPermListEngineCapabilitiesUrl(),
@@ -450,6 +453,9 @@ export function usePermListEngineCapabilities<TData = Awaited<ReturnType<typeof 
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListEngineCapabilities>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List engine capabilities
+ */
 
 export function usePermListEngineCapabilities<TData = Awaited<ReturnType<typeof permListEngineCapabilities>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListEngineCapabilities>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -500,6 +506,9 @@ export const getPermListAllEngineGrantsUrl = () => {
   return `/api/control-plane/perm/engine-grants`
 }
 
+/**
+ * @summary List all engine grants
+ */
 export const permListAllEngineGrants = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListAllEngineGrantsResponse> => {
 
   return customInstance<permListAllEngineGrantsResponse>(getPermListAllEngineGrantsUrl(),
@@ -568,6 +577,9 @@ export function usePermListAllEngineGrants<TData = Awaited<ReturnType<typeof per
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListAllEngineGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List all engine grants
+ */
 
 export function usePermListAllEngineGrants<TData = Awaited<ReturnType<typeof permListAllEngineGrants>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListAllEngineGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -623,6 +635,9 @@ export const getPermDeleteEngineGrantUrl = (id: string,) => {
   return `/api/control-plane/perm/engine-grants/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete engine grant
+ */
 export const permDeleteEngineGrant = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<permDeleteEngineGrantResponse> => {
 
   return customInstance<permDeleteEngineGrantResponse>(getPermDeleteEngineGrantUrl(id),
@@ -669,7 +684,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PermDeleteEngineGrantMutationError = ErrorBody
 
-    export const usePermDeleteEngineGrant = <TError = ErrorBody,
+    /**
+ * @summary Delete engine grant
+ */
+export const usePermDeleteEngineGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permDeleteEngineGrant>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permDeleteEngineGrant>>,
@@ -726,6 +744,9 @@ export const getPermPatchEngineGrantUrl = (id: string,) => {
   return `/api/control-plane/perm/engine-grants/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update an engine grant
+ */
 export const permPatchEngineGrant = async (id: string,
     newEngineGrant: NewEngineGrant, options?: Parameters<typeof customInstance>[1]): Promise<permPatchEngineGrantResponse> => {
 
@@ -773,7 +794,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermPatchEngineGrantMutationBody = NewEngineGrant
     export type PermPatchEngineGrantMutationError = ErrorBody
 
-    export const usePermPatchEngineGrant = <TError = ErrorBody,
+    /**
+ * @summary Update an engine grant
+ */
+export const usePermPatchEngineGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permPatchEngineGrant>>, TError,{id: string;data: NewEngineGrant}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permPatchEngineGrant>>,
@@ -820,6 +844,9 @@ export const getPermListEngineGrantsUrl = (engineId: string,) => {
   return `/api/control-plane/perm/engines/${encodeURIComponent(engineId)}/grants`
 }
 
+/**
+ * @summary List engine grants
+ */
 export const permListEngineGrants = async (engineId: string, options?: Parameters<typeof customInstance>[1]): Promise<permListEngineGrantsResponse> => {
 
   return customInstance<permListEngineGrantsResponse>(getPermListEngineGrantsUrl(engineId),
@@ -888,6 +915,9 @@ export function usePermListEngineGrants<TData = Awaited<ReturnType<typeof permLi
  engineId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListEngineGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List engine grants
+ */
 
 export function usePermListEngineGrants<TData = Awaited<ReturnType<typeof permListEngineGrants>>, TError = ErrorBody>(
  engineId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListEngineGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -953,6 +983,9 @@ export const getPermCreateEngineGrantUrl = (engineId: string,) => {
   return `/api/control-plane/perm/engines/${encodeURIComponent(engineId)}/grants`
 }
 
+/**
+ * @summary Create engine grant
+ */
 export const permCreateEngineGrant = async (engineId: string,
     newEngineGrant: NewEngineGrant, options?: Parameters<typeof customInstance>[1]): Promise<permCreateEngineGrantResponse> => {
 
@@ -1000,7 +1033,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermCreateEngineGrantMutationBody = NewEngineGrant
     export type PermCreateEngineGrantMutationError = ErrorBody
 
-    export const usePermCreateEngineGrant = <TError = ErrorBody,
+    /**
+ * @summary Create engine grant
+ */
+export const usePermCreateEngineGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permCreateEngineGrant>>, TError,{engineId: string;data: NewEngineGrant}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permCreateEngineGrant>>,
@@ -1053,44 +1089,8 @@ export const getPermExplainUrl = () => {
 }
 
 /**
- * # What this answers with, and why it changed (SP4d-2a)
- *
- * Until SP4d-2a this handler evaluated egret's OWN permission model
- * (`egret_perm::eval::evaluate`) and never read `policy.authz_policies` at
- * all. The engine evaluates the compiled artifact it downloads from egret.
- * Those were two implementations of one question, and they had already been
- * measured disagreeing in production — a predecessor package caught `explain`
- * reporting a decision the engine did not make. So there is now ONE answer
- * and it is the engine's: the disagreement class disappears instead of
- * becoming visible.
- *
- * It also removes a real blindness. Auto-bind seeds thirteen `egret-admin`
- * hierarchies granting `*` on everything onto every generated profile
- * (`egret_policy::default_policies`), and the model-only evaluator could not
- * see one of them: an operator asking "why can this person read that?" got
- * `no_grant_matched` while the engine allowed.
- *
- * Four properties of the implementation below are load-bearing:
- *
- * 1. **The artifact is assembled by [`artifact_via`], which mirrors
- *    `download_policies` field for field and loads each profile's policy set
- *    through `enabled_policies_for_service` — the same assembler the download
- *    route uses, not `list_policies`.** "What explain evaluated" and "what the
- *    engine received" must not be able to drift.
- * 2. **`roles` and `groups` are empty** — see [`ExplainSubject`].
- * 3. **`resolved_tags` carries egret's own resolution, and
- *    [`resolved_tags_for_target`] is what decides whether it may.** Until
- *    SP4d-2b Task 7 this was `None` unconditionally, which made every verdict on
- *    every catalog a profile serves `Undecidable` while that profile's tag block
- *    held any policy at all. It is now a real tag set for the one resolution
- *    shown enricher-equivalent, and still `None` — so still a refusal — for
- *    every state where it is not. The whole argument is on that function.
- * 4. **A `write` explain is several evaluations**, one per Ranger access type
- *    the action maps to on that engine, reported separately.
- * @summary POST because the request carries a subject, an action and a whole target
-scope — a body, not a query string. **It is nonetheless read-only**: it
-opens no transaction and issues no write. It gates on `policy:read`, not
-`policy:update`, precisely so the method does not decide the permission.
+ * Explains why a subject is or is not allowed an action on a resource. Evaluates the same policy artifact the engine receives. For `write`, one verdict is returned per Ranger access type the action maps to on that engine.
+ * @summary Explain an access decision
  */
 export const permExplain = async (explainRequest: ExplainRequest, options?: Parameters<typeof customInstance>[1]): Promise<permExplainResponse> => {
 
@@ -1139,10 +1139,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermExplainMutationError = ErrorBody
 
     /**
- * @summary POST because the request carries a subject, an action and a whole target
-scope — a body, not a query string. **It is nonetheless read-only**: it
-opens no transaction and issues no write. It gates on `policy:read`, not
-`policy:update`, precisely so the method does not decide the permission.
+ * @summary Explain an access decision
  */
 export const usePermExplain = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permExplain>>, TError,{data: ExplainRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1203,6 +1200,7 @@ export const getPermExplainCapabilityUrl = () => {
 
 /**
  * Evaluate one user and one engine capability on the artifact the engine's profile serves. Undecidable is returned as such: on a delegating Trino profile every impersonation question is Undecidable, because the self-impersonation baseline names `{USER}`, which egret's evaluator does not expand.
+ * @summary Explain an engine capability decision
  */
 export const permExplainCapability = async (explainCapabilityRequest: ExplainCapabilityRequest, options?: Parameters<typeof customInstance>[1]): Promise<permExplainCapabilityResponse> => {
 
@@ -1250,7 +1248,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermExplainCapabilityMutationBody = ExplainCapabilityRequest
     export type PermExplainCapabilityMutationError = ErrorBody
 
-    export const usePermExplainCapability = <TError = ErrorBody,
+    /**
+ * @summary Explain an engine capability decision
+ */
+export const usePermExplainCapability = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permExplainCapability>>, TError,{data: ExplainCapabilityRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permExplainCapability>>,
@@ -1302,6 +1303,9 @@ export const getPermExplainPrincipalUrl = () => {
   return `/api/control-plane/perm/explain/principal`
 }
 
+/**
+ * @summary Explain what a principal can access
+ */
 export const permExplainPrincipal = async (explainPrincipalRequest: ExplainPrincipalRequest, options?: Parameters<typeof customInstance>[1]): Promise<permExplainPrincipalResponse> => {
 
   return customInstance<permExplainPrincipalResponse>(getPermExplainPrincipalUrl(),
@@ -1348,7 +1352,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermExplainPrincipalMutationBody = ExplainPrincipalRequest
     export type PermExplainPrincipalMutationError = ErrorBody
 
-    export const usePermExplainPrincipal = <TError = ErrorBody,
+    /**
+ * @summary Explain what a principal can access
+ */
+export const usePermExplainPrincipal = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permExplainPrincipal>>, TError,{data: ExplainPrincipalRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permExplainPrincipal>>,
@@ -1395,6 +1402,9 @@ export const getPermListGrantsUrl = () => {
   return `/api/control-plane/perm/grants`
 }
 
+/**
+ * @summary List grants
+ */
 export const permListGrants = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListGrantsResponse> => {
 
   return customInstance<permListGrantsResponse>(getPermListGrantsUrl(),
@@ -1463,6 +1473,9 @@ export function usePermListGrants<TData = Awaited<ReturnType<typeof permListGran
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List grants
+ */
 
 export function usePermListGrants<TData = Awaited<ReturnType<typeof permListGrants>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1528,6 +1541,9 @@ export const getPermCreateGrantUrl = () => {
   return `/api/control-plane/perm/grants`
 }
 
+/**
+ * @summary Create grant
+ */
 export const permCreateGrant = async (newGrant: NewGrant, options?: Parameters<typeof customInstance>[1]): Promise<permCreateGrantResponse> => {
 
   return customInstance<permCreateGrantResponse>(getPermCreateGrantUrl(),
@@ -1574,7 +1590,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermCreateGrantMutationBody = NewGrant
     export type PermCreateGrantMutationError = ErrorBody
 
-    export const usePermCreateGrant = <TError = ErrorBody,
+    /**
+ * @summary Create grant
+ */
+export const usePermCreateGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permCreateGrant>>, TError,{data: NewGrant}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permCreateGrant>>,
@@ -1631,6 +1650,9 @@ export const getPermDeleteGrantUrl = (id: string,) => {
   return `/api/control-plane/perm/grants/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete grant
+ */
 export const permDeleteGrant = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<permDeleteGrantResponse> => {
 
   return customInstance<permDeleteGrantResponse>(getPermDeleteGrantUrl(id),
@@ -1677,7 +1699,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PermDeleteGrantMutationError = ErrorBody
 
-    export const usePermDeleteGrant = <TError = ErrorBody,
+    /**
+ * @summary Delete grant
+ */
+export const usePermDeleteGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permDeleteGrant>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permDeleteGrant>>,
@@ -1743,12 +1768,7 @@ export const getPermPatchGrantUrl = (id: string,) => {
  * Replace a grant's body, keeping its id, and recompile the UNION of the profiles it affected before and after the change — a patch that moves the grant to another catalog must reap the policy from the profile it used to reach, or that engine enforces it forever.
  *
  * **The body is the WHOLE grant, exactly the create route's shape.** This replaces the grant and keeps only its id; a field left out is cleared, not preserved. `principals.include` may not be empty — a grant that includes nobody compiles to nothing, so accepting one here would silently revoke the grant it replaces.
- * @summary **Edit in place, keeping the id — SP4b D1.** The body is the whole grant,
-exactly the create route's shape: this replaces the grant's body and keeps
-its identity, which is what a UI "Edit" must mean. Before this route the
-only way to change a grant was delete-plus-create, i.e. a new id, two
-recompiles and a window with no row — and an `explain` reason carries the
-`grant_id` the UI deep-links from, so every such link broke on every edit.
+ * @summary Update a grant
  */
 export const permPatchGrant = async (id: string,
     newGrant: NewGrant, options?: Parameters<typeof customInstance>[1]): Promise<permPatchGrantResponse> => {
@@ -1798,12 +1818,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermPatchGrantMutationError = ErrorBody
 
     /**
- * @summary **Edit in place, keeping the id — SP4b D1.** The body is the whole grant,
-exactly the create route's shape: this replaces the grant's body and keeps
-its identity, which is what a UI "Edit" must mean. Before this route the
-only way to change a grant was delete-plus-create, i.e. a new id, two
-recompiles and a window with no row — and an `explain` reason carries the
-`grant_id` the UI deep-links from, so every such link broke on every edit.
+ * @summary Update a grant
  */
 export const usePermPatchGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permPatchGrant>>, TError,{id: string;data: NewGrant}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1858,10 +1873,7 @@ export const getPermMigrateClearancesUrl = () => {
 }
 
 /**
- * @summary SP3c-2: migrate every gated clearance into a `withhold` rule exempting the
-holders of its required roles and groups, PROVABLY — the compiled artifact
-of every affected profile is fingerprinted before and after and the whole
-transaction rolls back on any difference. Reversible via the `undo` route.
+ * @summary Migrate clearances to rules
  */
 export const permMigrateClearances = async ( options?: Parameters<typeof customInstance>[1]): Promise<permMigrateClearancesResponse> => {
 
@@ -1910,10 +1922,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermMigrateClearancesMutationError = ErrorBody
 
     /**
- * @summary SP3c-2: migrate every gated clearance into a `withhold` rule exempting the
-holders of its required roles and groups, PROVABLY — the compiled artifact
-of every affected profile is fingerprinted before and after and the whole
-transaction rolls back on any difference. Reversible via the `undo` route.
+ * @summary Migrate clearances to rules
  */
 export const usePermMigrateClearances = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permMigrateClearances>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1973,9 +1982,7 @@ export const getPermUndoClearancesUrl = () => {
 }
 
 /**
- * @summary SP3c-2: undo one clearance migration, restoring `classification_policies`
-and removing the withhold rules it created. Refuses, changing nothing, if a
-created rule's exemptions changed since.
+ * @summary Undo a clearance migration
  */
 export const permUndoClearances = async (undoClearancesRequest: UndoClearancesRequest, options?: Parameters<typeof customInstance>[1]): Promise<permUndoClearancesResponse> => {
 
@@ -2024,9 +2031,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermUndoClearancesMutationError = ErrorBody
 
     /**
- * @summary SP3c-2: undo one clearance migration, restoring `classification_policies`
-and removing the withhold rules it created. Refuses, changing nothing, if a
-created rule's exemptions changed since.
+ * @summary Undo a clearance migration
  */
 export const usePermUndoClearances = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permUndoClearances>>, TError,{data: UndoClearancesRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2081,10 +2086,7 @@ export const getPermFinalizeMigrationUrl = () => {
 }
 
 /**
- * @summary SP3d Package C: close the switch to the permission model, irreversibly.
-Refused (409, nothing written) unless every enforcement point is
-migration-complete; then deletes all migration provenance and the
-switched-off original operator policies in one transaction. Idempotent.
+ * @summary Finalize the move to the permission model
  */
 export const permFinalizeMigration = async ( options?: Parameters<typeof customInstance>[1]): Promise<permFinalizeMigrationResponse> => {
 
@@ -2133,10 +2135,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermFinalizeMigrationMutationError = ErrorBody
 
     /**
- * @summary SP3d Package C: close the switch to the permission model, irreversibly.
-Refused (409, nothing written) unless every enforcement point is
-migration-complete; then deletes all migration provenance and the
-switched-off original operator policies in one transaction. Idempotent.
+ * @summary Finalize the move to the permission model
  */
 export const usePermFinalizeMigration = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permFinalizeMigration>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2191,11 +2190,7 @@ export const getPermMigrateRolePrincipalsUrl = () => {
 }
 
 /**
- * @summary SP3c-1: rewrite every `role` principal (grants, rule exemptions, engine
-grants) into a ref to that role's managed `role:<name> holders` group,
-PROVABLY — the compiled artifact of every affected profile is fingerprinted
-before and after and the whole transaction rolls back on any difference.
-Reversible via the `undo` route.
+ * @summary Migrate role principals to managed groups
  */
 export const permMigrateRolePrincipals = async ( options?: Parameters<typeof customInstance>[1]): Promise<permMigrateRolePrincipalsResponse> => {
 
@@ -2244,11 +2239,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermMigrateRolePrincipalsMutationError = ErrorBody
 
     /**
- * @summary SP3c-1: rewrite every `role` principal (grants, rule exemptions, engine
-grants) into a ref to that role's managed `role:<name> holders` group,
-PROVABLY — the compiled artifact of every affected profile is fingerprinted
-before and after and the whole transaction rolls back on any difference.
-Reversible via the `undo` route.
+ * @summary Migrate role principals to managed groups
  */
 export const usePermMigrateRolePrincipals = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permMigrateRolePrincipals>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2308,8 +2299,7 @@ export const getPermUndoRolePrincipalsUrl = () => {
 }
 
 /**
- * @summary SP3c-1: undo one role-principal migration, restoring the `role` refs it
-rewrote. Refuses, changing nothing, if a rewritten row changed since.
+ * @summary Undo a role-principal migration
  */
 export const permUndoRolePrincipals = async (undoRolePrincipalsRequest: UndoRolePrincipalsRequest, options?: Parameters<typeof customInstance>[1]): Promise<permUndoRolePrincipalsResponse> => {
 
@@ -2358,8 +2348,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermUndoRolePrincipalsMutationError = ErrorBody
 
     /**
- * @summary SP3c-1: undo one role-principal migration, restoring the `role` refs it
-rewrote. Refuses, changing nothing, if a rewritten row changed since.
+ * @summary Undo a role-principal migration
  */
 export const usePermUndoRolePrincipals = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permUndoRolePrincipals>>, TError,{data: UndoRolePrincipalsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2414,11 +2403,7 @@ export const getPermMigrateWsAssignmentsUrl = () => {
 }
 
 /**
- * @summary SP3c-3: rewrite every implicit workspace-assignment grant into an explicit
-grant on the managed `ws:<slug> members` group, PROVABLY — the compiled
-artifact of every affected profile is fingerprinted before and after and the
-whole transaction rolls back on any difference. Reversible via the `undo`
-route.
+ * @summary Migrate workspace assignments to explicit grants
  */
 export const permMigrateWsAssignments = async ( options?: Parameters<typeof customInstance>[1]): Promise<permMigrateWsAssignmentsResponse> => {
 
@@ -2467,11 +2452,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermMigrateWsAssignmentsMutationError = ErrorBody
 
     /**
- * @summary SP3c-3: rewrite every implicit workspace-assignment grant into an explicit
-grant on the managed `ws:<slug> members` group, PROVABLY — the compiled
-artifact of every affected profile is fingerprinted before and after and the
-whole transaction rolls back on any difference. Reversible via the `undo`
-route.
+ * @summary Migrate workspace assignments to explicit grants
  */
 export const usePermMigrateWsAssignments = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permMigrateWsAssignments>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2531,8 +2512,7 @@ export const getPermUndoWsAssignmentsUrl = () => {
 }
 
 /**
- * @summary SP3c-3: undo one workspace-assignment migration, restoring the implicit
-grants it rewrote. Refuses, changing nothing, if a rewritten row changed since.
+ * @summary Undo a workspace-assignment migration
  */
 export const permUndoWsAssignments = async (undoWsAssignmentsRequest: UndoWsAssignmentsRequest, options?: Parameters<typeof customInstance>[1]): Promise<permUndoWsAssignmentsResponse> => {
 
@@ -2581,8 +2561,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermUndoWsAssignmentsMutationError = ErrorBody
 
     /**
- * @summary SP3c-3: undo one workspace-assignment migration, restoring the implicit
-grants it rewrote. Refuses, changing nothing, if a rewritten row changed since.
+ * @summary Undo a workspace-assignment migration
  */
 export const usePermUndoWsAssignments = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permUndoWsAssignments>>, TError,{data: UndoWsAssignmentsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2632,8 +2611,7 @@ export const getPermListOverlapsUrl = () => {
 }
 
 /**
- * @summary Every mask / row-filter pair already stored in a profile's download. Writes
-refuse only the pairs they create; this is where an operator sees the rest.
+ * @summary List overlapping mask and row-filter policies
  */
 export const permListOverlaps = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListOverlapsResponse> => {
 
@@ -2704,8 +2682,7 @@ export function usePermListOverlaps<TData = Awaited<ReturnType<typeof permListOv
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Every mask / row-filter pair already stored in a profile's download. Writes
-refuse only the pairs they create; this is where an operator sees the rest.
+ * @summary List overlapping mask and row-filter policies
  */
 
 export function usePermListOverlaps<TData = Awaited<ReturnType<typeof permListOverlaps>>, TError = ErrorBody>(
@@ -2774,6 +2751,9 @@ export const getPermListPeopleUrl = (params?: PermListPeopleParams,) => {
   return stringifiedParams.length > 0 ? `/api/control-plane/perm/people?${stringifiedParams}` : `/api/control-plane/perm/people`
 }
 
+/**
+ * @summary List people and their access
+ */
 export const permListPeople = async (params?: PermListPeopleParams, options?: Parameters<typeof customInstance>[1]): Promise<permListPeopleResponse> => {
 
   return customInstance<permListPeopleResponse>(getPermListPeopleUrl(params),
@@ -2842,6 +2822,9 @@ export function usePermListPeople<TData = Awaited<ReturnType<typeof permListPeop
  params?: PermListPeopleParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListPeople>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List people and their access
+ */
 
 export function usePermListPeople<TData = Awaited<ReturnType<typeof permListPeople>>, TError = ErrorBody>(
  params?: PermListPeopleParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListPeople>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2902,6 +2885,9 @@ export const getPermReadGroupUrl = (name: string,) => {
   return `/api/control-plane/perm/people/groups/${encodeURIComponent(name)}`
 }
 
+/**
+ * @summary Get a group's access
+ */
 export const permReadGroup = async (name: string, options?: Parameters<typeof customInstance>[1]): Promise<permReadGroupResponse> => {
 
   return customInstance<permReadGroupResponse>(getPermReadGroupUrl(name),
@@ -2970,6 +2956,9 @@ export function usePermReadGroup<TData = Awaited<ReturnType<typeof permReadGroup
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadGroup>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a group's access
+ */
 
 export function usePermReadGroup<TData = Awaited<ReturnType<typeof permReadGroup>>, TError = ErrorBody>(
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadGroup>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3030,6 +3019,9 @@ export const getPermReadRoleUrl = (name: string,) => {
   return `/api/control-plane/perm/people/roles/${encodeURIComponent(name)}`
 }
 
+/**
+ * @summary Get a role's access
+ */
 export const permReadRole = async (name: string, options?: Parameters<typeof customInstance>[1]): Promise<permReadRoleResponse> => {
 
   return customInstance<permReadRoleResponse>(getPermReadRoleUrl(name),
@@ -3098,6 +3090,9 @@ export function usePermReadRole<TData = Awaited<ReturnType<typeof permReadRole>>
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadRole>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a role's access
+ */
 
 export function usePermReadRole<TData = Awaited<ReturnType<typeof permReadRole>>, TError = ErrorBody>(
  name: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadRole>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3158,6 +3153,9 @@ export const getPermReadUserUrl = (userId: string,) => {
   return `/api/control-plane/perm/people/users/${encodeURIComponent(userId)}`
 }
 
+/**
+ * @summary Get a user's access
+ */
 export const permReadUser = async (userId: string, options?: Parameters<typeof customInstance>[1]): Promise<permReadUserResponse> => {
 
   return customInstance<permReadUserResponse>(getPermReadUserUrl(userId),
@@ -3226,6 +3224,9 @@ export function usePermReadUser<TData = Awaited<ReturnType<typeof permReadUser>>
  userId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadUser>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a user's access
+ */
 
 export function usePermReadUser<TData = Awaited<ReturnType<typeof permReadUser>>, TError = ErrorBody>(
  userId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permReadUser>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3291,6 +3292,9 @@ export const getPermAllocateUsernameUrl = (userId: string,) => {
   return `/api/control-plane/perm/people/users/${encodeURIComponent(userId)}/username`
 }
 
+/**
+ * @summary Allocate an engine username for a user
+ */
 export const permAllocateUsername = async (userId: string, options?: Parameters<typeof customInstance>[1]): Promise<permAllocateUsernameResponse> => {
 
   return customInstance<permAllocateUsernameResponse>(getPermAllocateUsernameUrl(userId),
@@ -3337,7 +3341,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PermAllocateUsernameMutationError = ErrorBody | StaleUserRefsConflict
 
-    export const usePermAllocateUsername = <TError = ErrorBody | StaleUserRefsConflict,
+    /**
+ * @summary Allocate an engine username for a user
+ */
+export const usePermAllocateUsername = <TError = ErrorBody | StaleUserRefsConflict,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permAllocateUsername>>, TError,{userId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permAllocateUsername>>,
@@ -3390,12 +3397,7 @@ export const getPermClassifyServicePoliciesUrl = (serviceId: number,) => {
 }
 
 /**
- * @summary SP4d-3 Task 5: every policy of one profile, classified — its owner,
-whether it can be migrated into the permission model, and if not, every
-reason as a sentence naming the offending value. Read-only; `infra` and
-`compiler` rows are reported (as not migratable, with the reason), never
-omitted. The `classify` module doc says how the service kind, the catalog
-lookup and the tag lookup are derived from the profile.
+ * @summary Classify a profile's policies for migration
  */
 export const permClassifyServicePolicies = async (serviceId: number, options?: Parameters<typeof customInstance>[1]): Promise<permClassifyServicePoliciesResponse> => {
 
@@ -3466,12 +3468,7 @@ export function usePermClassifyServicePolicies<TData = Awaited<ReturnType<typeof
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary SP4d-3 Task 5: every policy of one profile, classified — its owner,
-whether it can be migrated into the permission model, and if not, every
-reason as a sentence naming the offending value. Read-only; `infra` and
-`compiler` rows are reported (as not migratable, with the reason), never
-omitted. The `classify` module doc says how the service kind, the catalog
-lookup and the tag lookup are derived from the profile.
+ * @summary Classify a profile's policies for migration
  */
 
 export function usePermClassifyServicePolicies<TData = Awaited<ReturnType<typeof permClassifyServicePolicies>>, TError = ErrorBody>(
@@ -3553,11 +3550,7 @@ export const getPermMigrateServicePoliciesUrl = (serviceId: number,) => {
  * line below that decides to commit.** A proven migration answers 200; one
  * the gate did not prove answers 422 with the same body shape (its
  * disagreements, or why the gate refused), and nothing is written.
- * @summary SP4d-3 Task 7: migrate hand-written policies of one profile into the
-permission model, PROVABLY — see `crate::migrate` for the transaction, its
-order, and the refusal order. The equivalence gate runs inside the
-transaction over every profile the new objects compile into, against the
-downloads as they stand after the write.
+ * @summary Migrate a profile's policies to the permission model
  */
 export const permMigrateServicePolicies = async (serviceId: number,
     migrateRequest: MigrateRequest, options?: Parameters<typeof customInstance>[1]): Promise<permMigrateServicePoliciesResponse> => {
@@ -3607,11 +3600,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermMigrateServicePoliciesMutationError = ErrorBody | MigrateResponse
 
     /**
- * @summary SP4d-3 Task 7: migrate hand-written policies of one profile into the
-permission model, PROVABLY — see `crate::migrate` for the transaction, its
-order, and the refusal order. The equivalence gate runs inside the
-transaction over every profile the new objects compile into, against the
-downloads as they stand after the write.
+ * @summary Migrate a profile's policies to the permission model
  */
 export const usePermMigrateServicePolicies = <TError = ErrorBody | MigrateResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permMigrateServicePolicies>>, TError,{serviceId: number;data: MigrateRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3676,9 +3665,7 @@ export const getPermUndoServicePolicyMigrationUrl = (serviceId: number,) => {
 }
 
 /**
- * @summary SP4d-3 Task 7: undo migrations — delete the grants and rules provenance
-names, recompile, switch each original back on, delete the provenance. One
-transaction.
+ * @summary Undo a profile's policy migration
  */
 export const permUndoServicePolicyMigration = async (serviceId: number,
     undoRequest: UndoRequest, options?: Parameters<typeof customInstance>[1]): Promise<permUndoServicePolicyMigrationResponse> => {
@@ -3728,9 +3715,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermUndoServicePolicyMigrationMutationError = ErrorBody
 
     /**
- * @summary SP4d-3 Task 7: undo migrations — delete the grants and rules provenance
-names, recompile, switch each original back on, delete the provenance. One
-transaction.
+ * @summary Undo a profile's policy migration
  */
 export const usePermUndoServicePolicyMigration = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permUndoServicePolicyMigration>>, TError,{serviceId: number;data: UndoRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3784,6 +3769,9 @@ export const getPermServiceMigrationGateUrl = (serviceId: number,) => {
   return `/api/control-plane/perm/policies/services/${encodeURIComponent(serviceId)}/migration-gate`
 }
 
+/**
+ * @summary Get a profile's migration gate
+ */
 export const permServiceMigrationGate = async (serviceId: number, options?: Parameters<typeof customInstance>[1]): Promise<permServiceMigrationGateResponse> => {
 
   return customInstance<permServiceMigrationGateResponse>(getPermServiceMigrationGateUrl(serviceId),
@@ -3852,6 +3840,9 @@ export function usePermServiceMigrationGate<TData = Awaited<ReturnType<typeof pe
  serviceId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permServiceMigrationGate>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a profile's migration gate
+ */
 
 export function usePermServiceMigrationGate<TData = Awaited<ReturnType<typeof permServiceMigrationGate>>, TError = ErrorBody>(
  serviceId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permServiceMigrationGate>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3913,10 +3904,7 @@ export const getPermServiceMigrationStatusUrl = (serviceId: number,) => {
 }
 
 /**
- * @summary SP3b: the enforcement point's migration standing — how many of its operator
-policies are migrated, pending or blocked, and whether it is complete (every
-operator policy migrated). Read-only; rolled up from the same classification
-`GET .../classify` returns.
+ * @summary Get a profile's migration status
  */
 export const permServiceMigrationStatus = async (serviceId: number, options?: Parameters<typeof customInstance>[1]): Promise<permServiceMigrationStatusResponse> => {
 
@@ -3987,10 +3975,7 @@ export function usePermServiceMigrationStatus<TData = Awaited<ReturnType<typeof 
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary SP3b: the enforcement point's migration standing — how many of its operator
-policies are migrated, pending or blocked, and whether it is complete (every
-operator policy migrated). Read-only; rolled up from the same classification
-`GET .../classify` returns.
+ * @summary Get a profile's migration status
  */
 
 export function usePermServiceMigrationStatus<TData = Awaited<ReturnType<typeof permServiceMigrationStatus>>, TError = ErrorBody>(
@@ -4053,12 +4038,7 @@ export const getPermServicePolicyWarningsUrl = (serviceId: number,) => {
 }
 
 /**
- * @summary SP4d-4 Task 11: the policies of one profile whose stored resource levels
-Ranger reads differently from how the editor shows them — a policy that
-stops above `column` and allows `select` (it grants no column read), or one
-with a gap (it decides nothing) — with `warningCount` for the profile.
-Read-only: a stored row is flagged here, never rewritten. The same
-`warnings` ride on each policy of `GET .../classify`.
+ * @summary List a profile's policy warnings
  */
 export const permServicePolicyWarnings = async (serviceId: number, options?: Parameters<typeof customInstance>[1]): Promise<permServicePolicyWarningsResponse> => {
 
@@ -4129,12 +4109,7 @@ export function usePermServicePolicyWarnings<TData = Awaited<ReturnType<typeof p
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary SP4d-4 Task 11: the policies of one profile whose stored resource levels
-Ranger reads differently from how the editor shows them — a policy that
-stops above `column` and allows `select` (it grants no column read), or one
-with a gap (it decides nothing) — with `warningCount` for the profile.
-Read-only: a stored row is flagged here, never rewritten. The same
-`warnings` ride on each policy of `GET .../classify`.
+ * @summary List a profile's policy warnings
  */
 
 export function usePermServicePolicyWarnings<TData = Awaited<ReturnType<typeof permServicePolicyWarnings>>, TError = ErrorBody>(
@@ -4208,7 +4183,7 @@ export const getPermPreviewUrl = () => {
 
 /**
  * Dry-run a grant or rule write: report the enforcement points it would recompile, and the compile error it would fail with, without storing anything. Runs the real write in a transaction that is rolled back, so the answer cannot differ from what the write would do.
- * @summary **The dry run — SP4b D2. It runs the REAL write and rolls it back.**
+ * @summary Dry-run a grant or rule write
  */
 export const permPreview = async (previewRequest: PreviewRequest, options?: Parameters<typeof customInstance>[1]): Promise<permPreviewResponse> => {
 
@@ -4257,7 +4232,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermPreviewMutationError = ErrorBody
 
     /**
- * @summary **The dry run — SP4b D2. It runs the REAL write and rolls it back.**
+ * @summary Dry-run a grant or rule write
  */
 export const usePermPreview = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permPreview>>, TError,{data: PreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4306,6 +4281,9 @@ export const getPermListRulesUrl = () => {
   return `/api/control-plane/perm/rules`
 }
 
+/**
+ * @summary List rules
+ */
 export const permListRules = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListRulesResponse> => {
 
   return customInstance<permListRulesResponse>(getPermListRulesUrl(),
@@ -4374,6 +4352,9 @@ export function usePermListRules<TData = Awaited<ReturnType<typeof permListRules
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListRules>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List rules
+ */
 
 export function usePermListRules<TData = Awaited<ReturnType<typeof permListRules>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permListRules>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -4441,6 +4422,7 @@ export const getPermCreateRuleUrl = () => {
 
 /**
  * Create a named mask or row-filter rule and recompile the enforcement points it affects, in one transaction. A tag-selected rule is installation-wide: it recompiles every Trino and StarRocks profile an engine binds, and a compile failure on any one of them fails this request and rolls the rule back.
+ * @summary Create rule
  */
 export const permCreateRule = async (newRule: NewRule, options?: Parameters<typeof customInstance>[1]): Promise<permCreateRuleResponse> => {
 
@@ -4488,7 +4470,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermCreateRuleMutationBody = NewRule
     export type PermCreateRuleMutationError = ErrorBody
 
-    export const usePermCreateRule = <TError = ErrorBody,
+    /**
+ * @summary Create rule
+ */
+export const usePermCreateRule = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permCreateRule>>, TError,{data: NewRule}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permCreateRule>>,
@@ -4548,10 +4533,7 @@ export const getPermRulesEnforcementUrl = (params?: PermRulesEnforcementParams,)
 }
 
 /**
- * @summary Whether each listed STORED rule is enforced — the `enforcedBy` /
-`notEnforced` / `catalogs` half of `GET /perm/rules/{id}/effect`, computed by the same
-functions, for surfaces that list rules. Bounded by
-[`crate::effect::RULE_ENFORCEMENT_CAP`] ids per request.
+ * @summary Show whether rules are enforced
  */
 export const permRulesEnforcement = async (params?: PermRulesEnforcementParams, options?: Parameters<typeof customInstance>[1]): Promise<permRulesEnforcementResponse> => {
 
@@ -4622,10 +4604,7 @@ export function usePermRulesEnforcement<TData = Awaited<ReturnType<typeof permRu
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Whether each listed STORED rule is enforced — the `enforcedBy` /
-`notEnforced` / `catalogs` half of `GET /perm/rules/{id}/effect`, computed by the same
-functions, for surfaces that list rules. Bounded by
-[`crate::effect::RULE_ENFORCEMENT_CAP`] ids per request.
+ * @summary Show whether rules are enforced
  */
 
 export function usePermRulesEnforcement<TData = Awaited<ReturnType<typeof permRulesEnforcement>>, TError = ErrorBody>(
@@ -4692,6 +4671,9 @@ export const getPermDeleteRuleUrl = (id: string,) => {
   return `/api/control-plane/perm/rules/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete rule
+ */
 export const permDeleteRule = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<permDeleteRuleResponse> => {
 
   return customInstance<permDeleteRuleResponse>(getPermDeleteRuleUrl(id),
@@ -4738,7 +4720,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PermDeleteRuleMutationError = ErrorBody
 
-    export const usePermDeleteRule = <TError = ErrorBody,
+    /**
+ * @summary Delete rule
+ */
+export const usePermDeleteRule = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permDeleteRule>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof permDeleteRule>>,
@@ -4804,9 +4789,7 @@ export const getPermPatchRuleUrl = (id: string,) => {
  * Replace a rule's body, keeping its id, and recompile the UNION of the profiles it affected before and after the change. A patch that turns a path selector into a tag selector (or back) changes that set by the whole installation, not by one profile.
  *
  * **The body is the WHOLE rule, exactly the create route's shape.** This replaces the rule and keeps only its id; a field left out is cleared, not preserved — including `exempt`, where an omitted set means no exemptions at all.
- * @summary Edit a rule in place, keeping the id — the rule half of SP4b D1. Same
-old-plus-new union as [`patch_grant`], and the same reason: an `explain`
-reason carries the `rule_id` a UI links from.
+ * @summary Update a rule
  */
 export const permPatchRule = async (id: string,
     newRule: NewRule, options?: Parameters<typeof customInstance>[1]): Promise<permPatchRuleResponse> => {
@@ -4856,9 +4839,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PermPatchRuleMutationError = ErrorBody
 
     /**
- * @summary Edit a rule in place, keeping the id — the rule half of SP4b D1. Same
-old-plus-new union as [`patch_grant`], and the same reason: an `explain`
-reason carries the `rule_id` a UI links from.
+ * @summary Update a rule
  */
 export const usePermPatchRule = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof permPatchRule>>, TError,{id: string;data: NewRule}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4913,9 +4894,7 @@ export const getPermRuleEffectUrl = (id: string,) => {
 }
 
 /**
- * @summary What a STORED rule does — the same [`crate::effect::RuleEffect`] a preview
-returns, from the same [`crate::effect::rule_effect`], so a surface showing
-a stored rule can say "Not enforced yet" with the preview's reason.
+ * @summary Show what a rule does
  */
 export const permRuleEffect = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<permRuleEffectResponse> => {
 
@@ -4986,9 +4965,7 @@ export function usePermRuleEffect<TData = Awaited<ReturnType<typeof permRuleEffe
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary What a STORED rule does — the same [`crate::effect::RuleEffect`] a preview
-returns, from the same [`crate::effect::rule_effect`], so a surface showing
-a stored rule can say "Not enforced yet" with the preview's reason.
+ * @summary Show what a rule does
  */
 
 export function usePermRuleEffect<TData = Awaited<ReturnType<typeof permRuleEffect>>, TError = ErrorBody>(
@@ -5046,10 +5023,7 @@ export const getPermListUnresolvedPrincipalsUrl = () => {
 }
 
 /**
- * @summary Every stored grant principal and rule exemption whose ref matches nobody
-(J-F3 Task 2, design R5/R6). Writes refuse such a ref since J-F3 Task 1; a
-row stored before that, or naming a principal deleted since, is listed
-here, never rewritten.
+ * @summary List principals that match nobody
  */
 export const permListUnresolvedPrincipals = async ( options?: Parameters<typeof customInstance>[1]): Promise<permListUnresolvedPrincipalsResponse> => {
 
@@ -5120,10 +5094,7 @@ export function usePermListUnresolvedPrincipals<TData = Awaited<ReturnType<typeo
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Every stored grant principal and rule exemption whose ref matches nobody
-(J-F3 Task 2, design R5/R6). Writes refuse such a ref since J-F3 Task 1; a
-row stored before that, or naming a principal deleted since, is listed
-here, never rewritten.
+ * @summary List principals that match nobody
  */
 
 export function usePermListUnresolvedPrincipals<TData = Awaited<ReturnType<typeof permListUnresolvedPrincipals>>, TError = ErrorBody>(
@@ -5182,6 +5153,7 @@ export const getPermUsernameReuseUrl = () => {
 
 /**
  * Evidence of past username takeovers (before migration 0209 a deleted user's username could be minted for the next person): user refs and policy bodies older than the person who now holds the name, `egret-admin` bodies naming someone who is not an active platform admin, and refs nobody holds. Reported only; nothing is changed.
+ * @summary List evidence of reused usernames
  */
 export const permUsernameReuse = async ( options?: Parameters<typeof customInstance>[1]): Promise<permUsernameReuseResponse> => {
 
@@ -5251,6 +5223,9 @@ export function usePermUsernameReuse<TData = Awaited<ReturnType<typeof permUsern
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permUsernameReuse>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List evidence of reused usernames
+ */
 
 export function usePermUsernameReuse<TData = Awaited<ReturnType<typeof permUsernameReuse>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permUsernameReuse>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}

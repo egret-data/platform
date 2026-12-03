@@ -97,6 +97,7 @@ pub fn workspace_database_router() -> Router<DatabaseState> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/databases",
+    summary = "List databases",
     tag = "databases",
     params(WorkspacePath),
     responses(
@@ -212,6 +213,7 @@ async fn resolve_secret_id(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/databases",
+    summary = "Create a database connection",
     tag = "databases",
     params(WorkspacePath),
     request_body = DatabaseInput,
@@ -245,6 +247,7 @@ async fn create(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/databases/{id}",
+    summary = "Get a database connection",
     tag = "databases",
     params(
         WorkspacePath,
@@ -275,6 +278,7 @@ async fn detail(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/databases/{id}",
+    summary = "Update a database connection",
     tag = "databases",
     params(
         WorkspacePath,
@@ -319,6 +323,7 @@ async fn update(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/databases/{id}",
+    summary = "Delete a database connection",
     tag = "databases",
     params(
         WorkspacePath,
@@ -347,6 +352,7 @@ async fn remove(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/databases/{id}/test",
+    summary = "Test a saved database connection",
     tag = "databases",
     params(
         WorkspacePath,
@@ -393,6 +399,7 @@ async fn test_saved(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/databases/test",
+    summary = "Test an unsaved database connection",
     tag = "databases",
     params(WorkspacePath),
     request_body = TestInput,
@@ -426,6 +433,7 @@ async fn test_unsaved(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/engines",
+    summary = "List engines available to the workspace",
     tag = "databases",
     params(WorkspacePath),
     responses(
@@ -457,6 +465,7 @@ async fn list_engines(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/engines/{engine_id}",
+    summary = "Get an engine available to the workspace",
     tag = "databases",
     params(
         WorkspacePath,

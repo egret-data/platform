@@ -346,6 +346,7 @@ async fn coordinator_json(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/queries",
+    summary = "List running queries on an engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -376,6 +377,7 @@ async fn list_queries(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/queries/{qid}",
+    summary = "Get a running query on an engine",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -405,6 +407,7 @@ async fn get_query(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/engines/{id}/queries/{qid}",
+    summary = "Kill a running query on an engine",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -445,6 +448,7 @@ async fn kill_query(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/cluster",
+    summary = "Get an engine's cluster status",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(

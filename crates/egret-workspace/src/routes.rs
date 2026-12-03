@@ -195,6 +195,7 @@ pub fn admin_workspace_router() -> Router<WorkspaceState> {
 #[utoipa::path(
     post,
     path = "/api/admin/workspaces",
+    summary = "Create workspace",
     tag = "admin-workspaces",
     request_body = CreateWorkspace,
     responses(
@@ -228,6 +229,7 @@ async fn create_ws(
 #[utoipa::path(
     get,
     path = "/api/admin/workspaces",
+    summary = "List workspaces",
     tag = "admin-workspaces",
     params(
         ("page" = Option<u32>, Query, description = "Page number (1-based)"),
@@ -272,6 +274,7 @@ async fn list_ws(
 #[utoipa::path(
     get,
     path = "/api/admin/workspaces/{id}",
+    summary = "Get workspace",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -309,6 +312,7 @@ async fn get_ws(
 #[utoipa::path(
     put,
     path = "/api/admin/workspaces/{id}",
+    summary = "Update workspace",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     request_body = UpdateWorkspace,
@@ -338,6 +342,7 @@ async fn update_ws(
 #[utoipa::path(
     delete,
     path = "/api/admin/workspaces/{id}",
+    summary = "Archive workspace",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -365,6 +370,7 @@ async fn archive_ws(
 #[utoipa::path(
     get,
     path = "/api/admin/workspaces/{id}/stats",
+    summary = "Get workspace statistics",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -394,6 +400,7 @@ async fn workspace_stats(
 #[utoipa::path(
     post,
     path = "/api/admin/workspaces/{id}/restore",
+    summary = "Restore workspace",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -421,6 +428,7 @@ async fn restore_ws(
 #[utoipa::path(
     post,
     path = "/api/admin/workspaces/{id}/transfer",
+    summary = "Transfer workspace ownership",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     request_body = TransferOwner,
@@ -538,6 +546,7 @@ fn features_dto(disabled: &std::collections::HashSet<String>) -> Vec<FeatureDto>
 #[utoipa::path(
     get,
     path = "/api/admin/workspaces/{id}/features",
+    summary = "Get a workspace's feature switches",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -566,6 +575,7 @@ async fn ws_features(
 #[utoipa::path(
     put,
     path = "/api/admin/workspaces/{id}/features",
+    summary = "Set workspace features",
     tag = "admin-workspaces",
     params(("id" = Uuid, Path, description = "Workspace id")),
     request_body = SetFeatures,
@@ -626,6 +636,7 @@ async fn set_ws_features(
 #[utoipa::path(
     get,
     path = "/api/me/workspaces",
+    summary = "List my workspaces",
     tag = "me",
     responses(
         (status = 200, description = "Workspaces the caller can see (all, if platform admin)", body = Vec<WorkspaceDto>),
@@ -764,6 +775,7 @@ pub fn access_request_router() -> Router<WorkspaceState> {
 #[utoipa::path(
     get,
     path = "/api/access-requests/joinable",
+    summary = "List workspaces you can ask to join",
     tag = "access-requests",
     responses(
         (status = 200, description = "Active workspaces the caller may request to join", body = Vec<JoinableWorkspaceDto>),
@@ -794,6 +806,7 @@ async fn list_joinable(
 #[utoipa::path(
     post,
     path = "/api/access-requests",
+    summary = "Create access request",
     tag = "access-requests",
     request_body = CreateAccessRequest,
     responses(
@@ -854,6 +867,7 @@ async fn create_access_request(
 #[utoipa::path(
     get,
     path = "/api/access-requests/mine",
+    summary = "List my access requests",
     tag = "access-requests",
     responses(
         (status = 200, description = "The caller's own join requests, newest first", body = Vec<AccessRequestDto>),
@@ -876,6 +890,7 @@ async fn list_my_access_requests(
 #[utoipa::path(
     post,
     path = "/api/access-requests/{id}/cancel",
+    summary = "Cancel access request",
     tag = "access-requests",
     params(("id" = Uuid, Path, description = "Access-request id")),
     responses(
@@ -923,6 +938,7 @@ pub fn admin_user_router() -> Router<WorkspaceState> {
 #[utoipa::path(
     get,
     path = "/api/admin/users",
+    summary = "List users",
     tag = "admin-users",
     params(
         ("page" = Option<u32>, Query, description = "Page number (1-based)"),
@@ -969,6 +985,7 @@ async fn list_users(
 #[utoipa::path(
     get,
     path = "/api/admin/users/{id}",
+    summary = "Get user",
     tag = "admin-users",
     params(("id" = Uuid, Path, description = "User id")),
     responses(
@@ -1005,6 +1022,7 @@ async fn get_user(
 #[utoipa::path(
     put,
     path = "/api/admin/users/{id}/platform-roles",
+    summary = "Set platform roles",
     tag = "admin-users",
     params(("id" = Uuid, Path, description = "User id")),
     request_body = SetPlatformRoles,
@@ -1140,6 +1158,7 @@ pub struct StartWsImpersonation {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/impersonate",
+    summary = "Start impersonating a workspace member", description = "Starts a workspace-scoped impersonation of a member who is not a workspace admin. Requires step-up re-authentication: local users re-enter their password; OIDC users receive a 409 with an authorize URL.",
     tag = "workspace-members",
     params(WorkspacePath),
     request_body = StartWsImpersonation,
@@ -1298,6 +1317,7 @@ async fn session_id_from_jar(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/members",
+    summary = "List workspace members",
     tag = "workspace-members",
     params(WorkspacePath),
     responses(
@@ -1334,6 +1354,7 @@ async fn list_members(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/members",
+    summary = "Add a workspace member",
     tag = "workspace-members",
     params(WorkspacePath),
     request_body = AddMember,
@@ -1459,6 +1480,7 @@ async fn invite_member(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/invites",
+    summary = "List pending invites",
     tag = "workspace-members",
     params(WorkspacePath),
     responses(
@@ -1497,6 +1519,7 @@ async fn list_invites(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/invites/{id}",
+    summary = "Delete an invite",
     tag = "workspace-members",
     params(
         WorkspacePath,
@@ -1540,6 +1563,7 @@ async fn delete_invite(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/members/{ptype}/{pid}",
+    summary = "Remove a workspace member",
     tag = "workspace-members",
     params(
         WorkspacePath,
@@ -1651,6 +1675,7 @@ impl From<crate::access_views::WsRole> for WsRoleDto {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/roles",
+    summary = "List workspace roles",
     tag = "workspace-members",
     params(WorkspacePath),
     responses(
@@ -1717,6 +1742,7 @@ impl From<crate::access_views::ObjectGrantRollup> for ObjectGrantRollupDto {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/shares",
+    summary = "List workspace shares",
     tag = "workspace-members",
     params(WorkspacePath),
     responses(
@@ -1775,6 +1801,7 @@ pub struct DenyAccessRequest {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/access-requests",
+    summary = "List workspace join requests",
     tag = "workspace-members",
     params(
         WorkspacePath,
@@ -1811,6 +1838,7 @@ async fn list_workspace_access_requests(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/access-requests/{id}/approve",
+    summary = "Approve a join request",
     tag = "workspace-members",
     params(
         WorkspacePath,
@@ -1865,6 +1893,7 @@ async fn approve_access_request(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/access-requests/{id}/deny",
+    summary = "Deny a join request",
     tag = "workspace-members",
     params(
         WorkspacePath,

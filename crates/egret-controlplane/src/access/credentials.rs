@@ -478,6 +478,7 @@ async fn require_credential(st: &CpState, sa: Uuid, cid: Uuid) -> Result<Credent
 #[utoipa::path(
     get,
     path = "/api/control-plane/service-accounts/{id}/credentials",
+    summary = "List credentials",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     responses(
@@ -501,6 +502,7 @@ pub(super) async fn list_credentials(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/credentials",
+    summary = "Create credential",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     request_body = CreateCredentialBody,
@@ -545,6 +547,7 @@ pub(super) async fn create_credential(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/credentials/{cid}/rotate",
+    summary = "Rotate credential",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Service account user id"),
@@ -596,6 +599,7 @@ pub(super) async fn rotate_credential(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/credentials/{cid}/revoke",
+    summary = "Revoke credential",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Service account user id"),
@@ -626,6 +630,7 @@ pub(super) async fn revoke_credential(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/credentials/{cid}/expiry",
+    summary = "Set a credential's expiry",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Service account user id"),

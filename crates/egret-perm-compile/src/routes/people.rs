@@ -102,6 +102,7 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/people",
+    summary = "List people and their access",
     tag = "perm",
     params(PeopleQuery),
     responses(
@@ -241,6 +242,7 @@ macro_rules! snapshot {
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/people/users/{user_id}",
+    summary = "Get a user's access",
     tag = "perm",
     params(("user_id" = Uuid, Path, description = "The user's id")),
     responses(
@@ -265,6 +267,7 @@ pub(super) async fn read_user(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/people/groups/{name}",
+    summary = "Get a group's access",
     tag = "perm",
     params(("name" = String, Path, description = "The group's name, as a grant principal stores it; `public` for everyone")),
     responses(
@@ -290,6 +293,7 @@ pub(super) async fn read_group(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/people/roles/{name}",
+    summary = "Get a role's access",
     tag = "perm",
     params(("name" = String, Path, description = "The role's name, across every scope defining it")),
     responses(
@@ -314,6 +318,7 @@ pub(super) async fn read_role(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/clearances/{tag_id}/people",
+    summary = "List people cleared for a tag",
     tag = "perm",
     params(("tag_id" = Uuid, Path, description = "The classification's (tag's) id")),
     responses(
@@ -409,6 +414,7 @@ pub struct ExplainPrincipalResponse {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/explain/principal",
+    summary = "Explain what a principal can access",
     tag = "perm",
     request_body = ExplainPrincipalRequest,
     responses(
@@ -539,6 +545,7 @@ pub struct StaleUserRefsConflict {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/people/users/{user_id}/username",
+    summary = "Allocate an engine username for a user",
     tag = "perm",
     params(("user_id" = Uuid, Path, description = "The user's id")),
     responses(

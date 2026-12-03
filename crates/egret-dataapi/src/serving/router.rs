@@ -809,6 +809,7 @@ impl utoipa::Modify for ErrorCodeEnumAddon {
 #[utoipa::path(
     get,
     path = "/data-api/v1/{ws}/{path}",
+    summary = "Call a published Data API endpoint (GET)",
     tag = "data-api-serving",
     params(
         ("ws" = String, Path, description = "Workspace slug; must match the token's `ws` claim"),
@@ -845,6 +846,7 @@ async fn serve_get(
 #[utoipa::path(
     post,
     path = "/data-api/v1/{ws}/{path}",
+    summary = "Call a published Data API endpoint (POST)",
     tag = "data-api-serving",
     params(
         ("ws" = String, Path, description = "Workspace slug; must match the token's `ws` claim"),

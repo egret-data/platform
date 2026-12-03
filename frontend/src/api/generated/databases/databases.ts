@@ -95,6 +95,9 @@ export const getDatabasesListUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/databases`
 }
 
+/**
+ * @summary List databases
+ */
 export const databasesList = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesListResponse> => {
 
   return customInstance<databasesListResponse>(getDatabasesListUrl(workspace),
@@ -163,6 +166,9 @@ export function useDatabasesList<TData = Awaited<ReturnType<typeof databasesList
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List databases
+ */
 
 export function useDatabasesList<TData = Awaited<ReturnType<typeof databasesList>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -223,6 +229,9 @@ export const getDatabasesCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/databases`
 }
 
+/**
+ * @summary Create a database connection
+ */
 export const databasesCreate = async (workspace: string,
     databaseInput: DatabaseInput, options?: Parameters<typeof customInstance>[1]): Promise<databasesCreateResponse> => {
 
@@ -270,7 +279,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatabasesCreateMutationBody = DatabaseInput
     export type DatabasesCreateMutationError = ErrorBody
 
-    export const useDatabasesCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a database connection
+ */
+export const useDatabasesCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof databasesCreate>>, TError,{workspace: string;data: DatabaseInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof databasesCreate>>,
@@ -322,6 +334,9 @@ export const getDatabasesTestUnsavedUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/databases/test`
 }
 
+/**
+ * @summary Test an unsaved database connection
+ */
 export const databasesTestUnsaved = async (workspace: string,
     testInput: TestInput, options?: Parameters<typeof customInstance>[1]): Promise<databasesTestUnsavedResponse> => {
 
@@ -369,7 +384,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatabasesTestUnsavedMutationBody = TestInput
     export type DatabasesTestUnsavedMutationError = ErrorBody
 
-    export const useDatabasesTestUnsaved = <TError = ErrorBody,
+    /**
+ * @summary Test an unsaved database connection
+ */
+export const useDatabasesTestUnsaved = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof databasesTestUnsaved>>, TError,{workspace: string;data: TestInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof databasesTestUnsaved>>,
@@ -422,6 +440,9 @@ export const getDatabasesDetailUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/databases/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a database connection
+ */
 export const databasesDetail = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesDetailResponse> => {
 
@@ -496,6 +517,9 @@ export function useDatabasesDetail<TData = Awaited<ReturnType<typeof databasesDe
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesDetail>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a database connection
+ */
 
 export function useDatabasesDetail<TData = Awaited<ReturnType<typeof databasesDetail>>, TError = ErrorBody>(
  workspace: string,
@@ -563,6 +587,9 @@ export const getDatabasesUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/databases/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a database connection
+ */
 export const databasesUpdate = async (workspace: string,
     id: string,
     databaseInput: DatabaseInput, options?: Parameters<typeof customInstance>[1]): Promise<databasesUpdateResponse> => {
@@ -611,7 +638,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatabasesUpdateMutationBody = DatabaseInput
     export type DatabasesUpdateMutationError = ErrorBody
 
-    export const useDatabasesUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a database connection
+ */
+export const useDatabasesUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof databasesUpdate>>, TError,{workspace: string;id: string;data: DatabaseInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof databasesUpdate>>,
@@ -664,6 +694,9 @@ export const getDatabasesRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/databases/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a database connection
+ */
 export const databasesRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesRemoveResponse> => {
 
@@ -711,7 +744,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatabasesRemoveMutationError = ErrorBody
 
-    export const useDatabasesRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a database connection
+ */
+export const useDatabasesRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof databasesRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof databasesRemove>>,
@@ -764,6 +800,9 @@ export const getDatabasesTestSavedUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/databases/${encodeURIComponent(id)}/test`
 }
 
+/**
+ * @summary Test a saved database connection
+ */
 export const databasesTestSaved = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesTestSavedResponse> => {
 
@@ -811,7 +850,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatabasesTestSavedMutationError = ErrorBody
 
-    export const useDatabasesTestSaved = <TError = ErrorBody,
+    /**
+ * @summary Test a saved database connection
+ */
+export const useDatabasesTestSaved = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof databasesTestSaved>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof databasesTestSaved>>,
@@ -858,6 +900,9 @@ export const getDatabasesListEnginesUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/engines`
 }
 
+/**
+ * @summary List engines available to the workspace
+ */
 export const databasesListEngines = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesListEnginesResponse> => {
 
   return customInstance<databasesListEnginesResponse>(getDatabasesListEnginesUrl(workspace),
@@ -926,6 +971,9 @@ export function useDatabasesListEngines<TData = Awaited<ReturnType<typeof databa
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesListEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List engines available to the workspace
+ */
 
 export function useDatabasesListEngines<TData = Awaited<ReturnType<typeof databasesListEngines>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesListEngines>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -987,6 +1035,9 @@ export const getDatabasesEngineDetailUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/engines/${encodeURIComponent(engineId)}`
 }
 
+/**
+ * @summary Get an engine available to the workspace
+ */
 export const databasesEngineDetail = async (workspace: string,
     engineId: string, options?: Parameters<typeof customInstance>[1]): Promise<databasesEngineDetailResponse> => {
 
@@ -1061,6 +1112,9 @@ export function useDatabasesEngineDetail<TData = Awaited<ReturnType<typeof datab
     engineId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof databasesEngineDetail>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get an engine available to the workspace
+ */
 
 export function useDatabasesEngineDetail<TData = Awaited<ReturnType<typeof databasesEngineDetail>>, TError = ErrorBody>(
  workspace: string,

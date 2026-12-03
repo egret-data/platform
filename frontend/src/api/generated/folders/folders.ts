@@ -97,6 +97,9 @@ export const getFoldersFoldersListUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/folders/${encodeURIComponent(kind)}`
 }
 
+/**
+ * @summary List folders
+ */
 export const foldersFoldersList = async (workspace: string,
     kind: string, options?: Parameters<typeof customInstance>[1]): Promise<foldersFoldersListResponse> => {
 
@@ -171,6 +174,9 @@ export function useFoldersFoldersList<TData = Awaited<ReturnType<typeof foldersF
     kind: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof foldersFoldersList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List folders
+ */
 
 export function useFoldersFoldersList<TData = Awaited<ReturnType<typeof foldersFoldersList>>, TError = ErrorBody>(
  workspace: string,
@@ -233,6 +239,9 @@ export const getFoldersFoldersCreateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/folders/${encodeURIComponent(kind)}`
 }
 
+/**
+ * @summary Create a folder
+ */
 export const foldersFoldersCreate = async (workspace: string,
     kind: string,
     createFolder: CreateFolder, options?: Parameters<typeof customInstance>[1]): Promise<foldersFoldersCreateResponse> => {
@@ -281,7 +290,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type FoldersFoldersCreateMutationBody = CreateFolder
     export type FoldersFoldersCreateMutationError = ErrorBody
 
-    export const useFoldersFoldersCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a folder
+ */
+export const useFoldersFoldersCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof foldersFoldersCreate>>, TError,{workspace: string;kind: string;data: CreateFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof foldersFoldersCreate>>,
@@ -335,6 +347,9 @@ export const getFoldersFoldersDeleteUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/folders/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a folder
+ */
 export const foldersFoldersDelete = async (workspace: string,
     kind: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<foldersFoldersDeleteResponse> => {
@@ -383,7 +398,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type FoldersFoldersDeleteMutationError = ErrorBody
 
-    export const useFoldersFoldersDelete = <TError = ErrorBody,
+    /**
+ * @summary Delete a folder
+ */
+export const useFoldersFoldersDelete = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof foldersFoldersDelete>>, TError,{workspace: string;kind: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof foldersFoldersDelete>>,
@@ -437,6 +455,9 @@ export const getFoldersFoldersRenameUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/folders/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Rename a folder
+ */
 export const foldersFoldersRename = async (workspace: string,
     kind: string,
     id: string,
@@ -486,7 +507,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type FoldersFoldersRenameMutationBody = RenameFolder
     export type FoldersFoldersRenameMutationError = ErrorBody
 
-    export const useFoldersFoldersRename = <TError = ErrorBody,
+    /**
+ * @summary Rename a folder
+ */
+export const useFoldersFoldersRename = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof foldersFoldersRename>>, TError,{workspace: string;kind: string;id: string;data: RenameFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof foldersFoldersRename>>,

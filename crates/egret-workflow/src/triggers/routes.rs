@@ -376,6 +376,7 @@ async fn snapshot(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}/triggers",
+    summary = "List flow triggers",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -656,6 +657,7 @@ pub(crate) fn build_rows(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/triggers",
+    summary = "List triggers",
     tag = "workflow",
     params(WorkspacePath, ListTriggersQuery),
     responses(
@@ -998,6 +1000,7 @@ async fn switch_one(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/flows/{id}/triggers/{trigger_id}/disabled",
+    summary = "Enable or disable a trigger",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1041,6 +1044,7 @@ pub(crate) async fn set_trigger_disabled(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/triggers/disabled",
+    summary = "Enable or disable several triggers",
     tag = "workflow",
     params(WorkspacePath),
     request_body = SetTriggersDisabledRequest,

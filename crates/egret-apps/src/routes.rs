@@ -598,6 +598,7 @@ pub(crate) fn if_match(headers: &HeaderMap) -> AppsResult<i64> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/capabilities",
+    summary = "Get data app capabilities",
     tag = "apps",
     params(WorkspacePath),
     responses(
@@ -625,6 +626,7 @@ async fn capabilities(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps",
+    summary = "List data apps",
     tag = "apps",
     params(
         WorkspacePath,
@@ -658,6 +660,7 @@ async fn list(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps",
+    summary = "Create a data app",
     tag = "apps",
     params(WorkspacePath),
     request_body = AppCreate,
@@ -716,6 +719,7 @@ async fn create(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/{id}",
+    summary = "Get a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -740,6 +744,7 @@ async fn get_one(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/apps/{id}",
+    summary = "Update a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     request_body = AppUpdate,
@@ -782,6 +787,7 @@ async fn update(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/apps/{id}",
+    summary = "Delete a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -815,6 +821,7 @@ async fn delete_app(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/trash",
+    summary = "Move a data app to the trash",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -840,6 +847,7 @@ async fn trash(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/restore",
+    summary = "Restore a data app from the trash",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -865,6 +873,7 @@ async fn restore(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/duplicate",
+    summary = "Duplicate a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App to copy")),
     responses(
@@ -899,6 +908,7 @@ async fn duplicate(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/apps/{id}/folder",
+    summary = "Move a data app to a folder",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     request_body = AppSetFolder,
@@ -939,6 +949,7 @@ async fn set_folder(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/bookmark",
+    summary = "Bookmark a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -965,6 +976,7 @@ async fn bookmark_add(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/apps/{id}/bookmark",
+    summary = "Remove a data app bookmark",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -991,6 +1003,7 @@ async fn bookmark_remove(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/{id}/draft",
+    summary = "Get a data app's draft",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -1028,6 +1041,7 @@ async fn draft_get(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/apps/{id}/draft",
+    summary = "Save a data app's draft",
     tag = "apps",
     params(
         WorkspacePath,
@@ -1088,6 +1102,7 @@ async fn draft_put(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/ticket",
+    summary = "Get a ticket to open a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     request_body = AppTicketRequest,
@@ -1203,6 +1218,7 @@ fn publish_body(body: &[u8]) -> AppsResult<AppPublish> {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/publish",
+    summary = "Publish a data app",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     request_body(content = Option<AppPublish>, description = "Optional: a bare POST (no body) publishes the current draft"),
@@ -1256,6 +1272,7 @@ async fn publish(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/{id}/versions",
+    summary = "List a data app's versions",
     tag = "apps",
     params(WorkspacePath, ("id" = Uuid, Path, description = "App id")),
     responses(
@@ -1280,6 +1297,7 @@ async fn versions(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/apps/{id}/versions/{version_id}",
+    summary = "Get a data app version",
     tag = "apps",
     params(
         WorkspacePath,
@@ -1315,6 +1333,7 @@ async fn version_get(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/apps/{id}/versions/{version_id}/restore",
+    summary = "Restore a data app version",
     tag = "apps",
     params(
         WorkspacePath,

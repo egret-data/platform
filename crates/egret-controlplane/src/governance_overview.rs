@@ -388,6 +388,7 @@ pub(crate) struct ControlPlaneGovernanceOverviewApi;
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/attention",
+    summary = "List what needs attention in governance",
     tag = "control-plane-governance",
     description = "Findings computed from egret's own records, each only for a reader holding \
                    its source's permissions; the rest are listed in `notChecked`. A source that \

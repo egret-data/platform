@@ -104,6 +104,9 @@ export const getAuthImpersonateStartUrl = () => {
   return `/api/admin/impersonate`
 }
 
+/**
+ * @summary Start impersonating a user (platform admin)
+ */
 export const authImpersonateStart = async (startImpersonation: StartImpersonation, options?: Parameters<typeof customInstance>[1]): Promise<authImpersonateStartResponse> => {
 
   return customInstance<authImpersonateStartResponse>(getAuthImpersonateStartUrl(),
@@ -150,7 +153,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AuthImpersonateStartMutationBody = StartImpersonation
     export type AuthImpersonateStartMutationError = ErrorBody | OidcStepUp
 
-    export const useAuthImpersonateStart = <TError = ErrorBody | OidcStepUp,
+    /**
+ * @summary Start impersonating a user (platform admin)
+ */
+export const useAuthImpersonateStart = <TError = ErrorBody | OidcStepUp,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof authImpersonateStart>>, TError,{data: StartImpersonation}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof authImpersonateStart>>,
@@ -187,6 +193,9 @@ export const getAuthAuthConfigUrl = () => {
   return `/api/auth/config`
 }
 
+/**
+ * @summary Get the sign-in options
+ */
 export const authAuthConfig = async ( options?: Parameters<typeof customInstance>[1]): Promise<authAuthConfigResponse> => {
 
   return customInstance<authAuthConfigResponse>(getAuthAuthConfigUrl(),
@@ -255,6 +264,9 @@ export function useAuthAuthConfig<TData = Awaited<ReturnType<typeof authAuthConf
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof authAuthConfig>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the sign-in options
+ */
 
 export function useAuthAuthConfig<TData = Awaited<ReturnType<typeof authAuthConfig>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof authAuthConfig>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -305,6 +317,9 @@ export const getAuthImpersonateExitUrl = () => {
   return `/api/auth/impersonation/exit`
 }
 
+/**
+ * @summary Stop impersonating
+ */
 export const authImpersonateExit = async ( options?: Parameters<typeof customInstance>[1]): Promise<authImpersonateExitResponse> => {
 
   return customInstance<authImpersonateExitResponse>(getAuthImpersonateExitUrl(),
@@ -351,7 +366,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AuthImpersonateExitMutationError = ErrorBody
 
-    export const useAuthImpersonateExit = <TError = ErrorBody,
+    /**
+ * @summary Stop impersonating
+ */
+export const useAuthImpersonateExit = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof authImpersonateExit>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof authImpersonateExit>>,
@@ -398,6 +416,9 @@ export const getAuthLoginUrl = () => {
   return `/api/auth/login`
 }
 
+/**
+ * @summary Sign in with email and password
+ */
 export const authLogin = async (loginRequest: LoginRequest, options?: Parameters<typeof customInstance>[1]): Promise<authLoginResponse> => {
 
   return customInstance<authLoginResponse>(getAuthLoginUrl(),
@@ -444,7 +465,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AuthLoginMutationBody = LoginRequest
     export type AuthLoginMutationError = ErrorBody | RateLimited
 
-    export const useAuthLogin = <TError = ErrorBody | RateLimited,
+    /**
+ * @summary Sign in with email and password
+ */
+export const useAuthLogin = <TError = ErrorBody | RateLimited,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof authLogin>>, TError,{data: LoginRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof authLogin>>,
@@ -481,6 +505,9 @@ export const getAuthLogoutUrl = () => {
   return `/api/auth/logout`
 }
 
+/**
+ * @summary Sign out
+ */
 export const authLogout = async ( options?: Parameters<typeof customInstance>[1]): Promise<authLogoutResponse> => {
 
   return customInstance<authLogoutResponse>(getAuthLogoutUrl(),
@@ -527,7 +554,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AuthLogoutMutationError = ErrorBody
 
-    export const useAuthLogout = <TError = ErrorBody,
+    /**
+ * @summary Sign out
+ */
+export const useAuthLogout = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof authLogout>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof authLogout>>,
@@ -569,6 +599,9 @@ export const getAuthMeUrl = () => {
   return `/api/auth/me`
 }
 
+/**
+ * @summary Get the signed-in user
+ */
 export const authMe = async ( options?: Parameters<typeof customInstance>[1]): Promise<authMeResponse> => {
 
   return customInstance<authMeResponse>(getAuthMeUrl(),
@@ -637,6 +670,9 @@ export function useAuthMe<TData = Awaited<ReturnType<typeof authMe>>, TError = E
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof authMe>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the signed-in user
+ */
 
 export function useAuthMe<TData = Awaited<ReturnType<typeof authMe>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof authMe>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}

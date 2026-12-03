@@ -279,6 +279,9 @@ export const getDataApiServingServeGetUrl = (ws: string,
   return `/data-api/v1/${encodeURIComponent(ws)}/${encodeURIComponent(path)}`
 }
 
+/**
+ * @summary Call a published Data API endpoint (GET)
+ */
 export const dataApiServingServeGet = async (ws: string,
     path: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiServingServeGetResponse> => {
 
@@ -353,6 +356,9 @@ export function useDataApiServingServeGet<TData = Awaited<ReturnType<typeof data
     path: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dataApiServingServeGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Call a published Data API endpoint (GET)
+ */
 
 export function useDataApiServingServeGet<TData = Awaited<ReturnType<typeof dataApiServingServeGet>>, TError = ServingErrorBody>(
  ws: string,
@@ -450,6 +456,9 @@ export const getDataApiServingServePostUrl = (ws: string,
   return `/data-api/v1/${encodeURIComponent(ws)}/${encodeURIComponent(path)}`
 }
 
+/**
+ * @summary Call a published Data API endpoint (POST)
+ */
 export const dataApiServingServePost = async (ws: string,
     path: string, options?: Parameters<typeof customInstance>[1]): Promise<dataApiServingServePostResponse> => {
 
@@ -497,7 +506,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DataApiServingServePostMutationError = ServingErrorBody
 
-    export const useDataApiServingServePost = <TError = ServingErrorBody,
+    /**
+ * @summary Call a published Data API endpoint (POST)
+ */
+export const useDataApiServingServePost = <TError = ServingErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dataApiServingServePost>>, TError,{ws: string;path: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dataApiServingServePost>>,
