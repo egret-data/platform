@@ -74,6 +74,8 @@ import type {
   SetBackfillsPausedRequest,
   SetTriggerDisabledRequest,
   SetTriggersDisabledRequest,
+  SourceReplaceLineRequest,
+  SourceReplaceLineResponse,
   SourceReplacePreviewResponse,
   SourceReplaceRequest,
   SourceSearchResponse,
@@ -8159,6 +8161,111 @@ export const useWorkflowApplyFlowSourceReplace = <TError = BulkErrorResponse | E
         TContext
       > => {
       return useMutation(getWorkflowApplyFlowSourceReplaceMutationOptions(options), queryClient);
+    }
+    export type workflowApplyFlowSourceReplaceLineResponse200 = {
+  data: SourceReplaceLineResponse
+  status: 200
+}
+
+export type workflowApplyFlowSourceReplaceLineResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowApplyFlowSourceReplaceLineResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowApplyFlowSourceReplaceLineResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowApplyFlowSourceReplaceLineResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowApplyFlowSourceReplaceLineResponseSuccess = (workflowApplyFlowSourceReplaceLineResponse200) & {
+  headers: Headers;
+};
+export type workflowApplyFlowSourceReplaceLineResponseError = (workflowApplyFlowSourceReplaceLineResponse400 | workflowApplyFlowSourceReplaceLineResponse401 | workflowApplyFlowSourceReplaceLineResponse403 | workflowApplyFlowSourceReplaceLineResponse500) & {
+  headers: Headers;
+};
+
+export type workflowApplyFlowSourceReplaceLineResponse = (workflowApplyFlowSourceReplaceLineResponseSuccess | workflowApplyFlowSourceReplaceLineResponseError)
+
+export const getWorkflowApplyFlowSourceReplaceLineUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source/replace/line`
+}
+
+/**
+ * @summary Replace one match in a flow source
+ */
+export const workflowApplyFlowSourceReplaceLine = async (workspace: string,
+    sourceReplaceLineRequest: SourceReplaceLineRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowApplyFlowSourceReplaceLineResponse> => {
+
+  return customInstance<workflowApplyFlowSourceReplaceLineResponse>(getWorkflowApplyFlowSourceReplaceLineUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(sourceReplaceLineRequest)
+  }
+);}
+
+
+
+
+
+export const getWorkflowApplyFlowSourceReplaceLineMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>, TError,{workspace: string;data: SourceReplaceLineRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>, TError,{workspace: string;data: SourceReplaceLineRequest}, TContext> => {
+
+const mutationKey = ['workflowApplyFlowSourceReplaceLine'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>, {workspace: string;data: SourceReplaceLineRequest}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowApplyFlowSourceReplaceLine(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowApplyFlowSourceReplaceLineMutationResult = NonNullable<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>>
+    export type WorkflowApplyFlowSourceReplaceLineMutationBody = SourceReplaceLineRequest
+    export type WorkflowApplyFlowSourceReplaceLineMutationError = ErrorBody
+
+    /**
+ * @summary Replace one match in a flow source
+ */
+export const useWorkflowApplyFlowSourceReplaceLine = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>, TError,{workspace: string;data: SourceReplaceLineRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>,
+        TError,
+        {workspace: string;data: SourceReplaceLineRequest},
+        TContext
+      > => {
+      return useMutation(getWorkflowApplyFlowSourceReplaceLineMutationOptions(options), queryClient);
     }
     export type workflowPreviewFlowSourceReplaceResponse200 = {
   data: SourceReplacePreviewResponse

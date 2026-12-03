@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { SourceMatchOptions } from './sourceMatchOptions';
+import type { SourceScope } from './sourceScope';
 
 /**
  * `POST /flows/source/replace/{preview,apply}` body.
@@ -25,4 +26,6 @@ export type SourceReplaceRequest = SourceMatchOptions & ({
   namespace?: string | null;
   /** @nullable */
   state?: string | null;
+  /** Only replace inside this top-level block (default `ALL`). */
+  scope?: SourceScope;
 });

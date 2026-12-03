@@ -1711,3 +1711,75 @@ async fn a_report_to_a_terminal_parent_does_not_lock_it(pool: sqlx::PgPool) {
     drop(app);
     impatient.close().await;
 }
+
+// ── Bulk kill of a terminal execution is cascade-aware, as the single kill ──
+
+async fn bulk_kill(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    common::send_raw(
+        app,
+        "DELETE",
+        &format!("/api/ws/{ws}/workflows/executions/kill/by-ids"),
+        user,
+        "application/json",
+        body.to_string().into_bytes(),
+    )
+    .await
+}
+
+/// **A bulk kill of an ended execution with the default cascade is accepted**
+/// (as the single kill): its live descendants are killed and it is untouched.
+/// With `cascade=false` the pre-flight still rejects it as "already ended"
+/// and nothing is written.
+#[sqlx::test(migrations = "../../migrations")]
+async fn bulk_kill_of_a_terminal_execution_cascades_unless_told_not_to(pool: sqlx::PgPool) {
+    let (db, ws, user, app) = setup(&pool).await;
+    file_flow(&db, ws, user, &one_pause("detached")).await;
+    let parent = start(&pool, ws, &fire_and_forget("bulk_ended_parent")).await;
+    let child = child_of_task(&pool, parent, "fire").await;
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+    assert_eq!(exec_state(&pool, child).await, "PAUSED");
+    let history = exec_history(&pool, parent).await;
+
+    let res = bulk_kill(&app, ws, user, json!({"ids": [parent], "cascade": false})).await;
+    assert_eq!(res.status(), 400);
+    let body = common::json(res).await;
+    assert_eq!(body["invalids"][0]["reason"], "already ended", "{body}");
+    assert_eq!(exec_state(&pool, child).await, "PAUSED");
+
+    let res = bulk_kill(&app, ws, user, json!({"ids": [parent]})).await;
+    assert_eq!(res.status(), 200, "accepted, not 'already ended'");
+    finish_kills(&pool).await;
+    assert_eq!(exec_state(&pool, child).await, "KILLED");
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+    assert_eq!(exec_history(&pool, parent).await, history);
+}
+
+/// **An ended execution whose row cannot be loaded** takes the same rule on
+/// the single route: with the cascade the kill is accepted and its live child
+/// killed; without it, 409. (The bulk route's `require_exec` gate already
+/// refuses an unloadable row before the pre-flight, so it never reaches the
+/// apply: no partial apply.)
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_unloadable_execution_honours_cascade(pool: sqlx::PgPool) {
+    let (db, ws, user, app) = setup(&pool).await;
+    file_flow(&db, ws, user, &one_pause("detached")).await;
+    let parent = start(&pool, ws, &fire_and_forget("unloadable_ended")).await;
+    let child = child_of_task(&pool, parent, "fire").await;
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+    make_unloadable(&pool, parent).await;
+
+    let res = kill(&app, ws, parent, "?cascade=false", user).await;
+    assert_eq!(res.status(), 409);
+    assert_eq!(exec_state(&pool, child).await, "PAUSED");
+
+    let res = kill(&app, ws, parent, "", user).await;
+    assert_eq!(res.status(), 202, "{}", common::json(res).await);
+    finish_kills(&pool).await;
+    assert_eq!(exec_state(&pool, child).await, "KILLED");
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+}
