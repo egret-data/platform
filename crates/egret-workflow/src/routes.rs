@@ -1746,6 +1746,306 @@ async fn apply_flow_source_replace(
     .await?)
 }
 
+// ---------- Import flow sources (#19 Task 6) ----------
+//
+// Kestra's `FlowController` `POST /import`: a multipart upload (field
+// `fileUpload`) of flow sources -> create-or-update each by identity
+// (namespace + id). Differences, all recorded:
+// * MULTI-DOCUMENT YAML ONLY (`---` separated). Kestra also takes a zip;
+//   egret has no zip reader, so zip import is a follow-up (re-importing the
+//   zip `export/*` produces is the owed case).
+// * Every flow is written as a DRAFT through the same parse + `repo.create` /
+//   `repo.update` path as `POST /flows` / `PUT /flows/{id}`; nothing is
+//   published (no `flow_versions` row).
+// * `failOnError` defaults to TRUE and then the call is ALL-OR-NOTHING (7f):
+//   any bad document is a 400 naming each one and nothing is written. With
+//   `failOnError=false` the good documents are imported and the bad ones are
+//   listed in `failed` (Kestra's list of failed names, with a reason).
+
+/// `POST /flows/import` query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct ImportFlowsQuery {
+    /// Default `true`: any invalid document refuses the whole upload (400,
+    /// nothing written). `false`: import the valid documents and list the
+    /// rest in `failed`.
+    #[serde(default = "import_fail_on_error_default", rename = "failOnError")]
+    #[param(rename = "failOnError")]
+    pub fail_on_error: bool,
+}
+
+fn import_fail_on_error_default() -> bool {
+    true
+}
+
+/// `multipart/form-data` body of `POST /flows/import`.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct ImportFlowsMultipart {
+    /// A YAML file of one or more flows separated by `---` lines.
+    #[schema(value_type = String, format = Binary)]
+    #[serde(rename = "fileUpload")]
+    file_upload: Vec<u8>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportedFlowDto {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// `true` when the flow was new, `false` when an existing draft was updated.
+    pub created: bool,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportFailedDto {
+    /// `namespace.id` when the document parsed, else `document N` (1-based).
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportFlowsResponse {
+    pub imported: Vec<ImportedFlowDto>,
+    pub failed: Vec<ImportFailedDto>,
+}
+
+/// Split a multi-document YAML text on `---` separator lines. Blank and
+/// comment-only documents are dropped.
+fn split_yaml_documents(text: &str) -> Vec<String> {
+    let mut docs = vec![String::new()];
+    for line in text.lines() {
+        if line.trim_end() == "---" {
+            docs.push(String::new());
+        } else if let Some(cur) = docs.last_mut() {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    docs.into_iter()
+        .filter(|d| {
+            d.lines()
+                .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        })
+        .collect()
+}
+
+struct ImportDoc {
+    namespace: String,
+    flow_id: String,
+    source: String,
+    plan: serde_json::Value,
+    /// The existing draft this document updates, with its `updated_at`.
+    existing: Option<(Uuid, chrono::DateTime<chrono::Utc>)>,
+}
+
+async fn prepare_import_doc(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    source: String,
+) -> std::result::Result<ImportDoc, String> {
+    let (namespace, flow_id, plan) = parse_draft(&source).map_err(|e| match e {
+        Error::InvalidInput(m) => m,
+        e => e.to_string(),
+    })?;
+    require_secret_use(st, ctx, &source)
+        .await
+        .map_err(|_| USE_SECRETS_REFUSAL.to_string())?;
+    let found = st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, &namespace, &flow_id)
+        .await
+        .map_err(|_| "could not be checked".to_string())?;
+    let existing = match found {
+        None => None,
+        Some(id) => {
+            let (obj, row) = flow_ref(st, ctx, id, WF_MANAGE)
+                .await
+                .map_err(|_| "could not be checked".to_string())?;
+            if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
+                return Err("not yours to manage".into());
+            }
+            if row.deleted_at.is_some() {
+                return Err("an existing flow with this identity is in the trash".into());
+            }
+            Some((id, row.updated_at))
+        }
+    };
+    Ok(ImportDoc {
+        namespace,
+        flow_id,
+        source,
+        plan,
+        existing,
+    })
+}
+
+async fn apply_import_doc(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    doc: ImportDoc,
+) -> EgretResult<ImportedFlowDto> {
+    let ws = ctx.workspace_id.0;
+    let (row, created) = match doc.existing {
+        None => (
+            st.repo
+                .create(
+                    ws,
+                    ctx.principal.user_id,
+                    &CreateFlowInput {
+                        namespace: doc.namespace,
+                        flow_id: doc.flow_id,
+                        source: doc.source,
+                        plan: doc.plan,
+                        folder_id: None,
+                    },
+                )
+                .await?,
+            true,
+        ),
+        Some((id, updated_at)) => (
+            st.repo
+                .update(
+                    ws,
+                    id,
+                    ctx.principal.user_id,
+                    &UpdateFlowInput {
+                        namespace: Some(doc.namespace),
+                        flow_id: Some(doc.flow_id),
+                        source: Some(doc.source),
+                        plan: Some(doc.plan),
+                        // Keep the flow where it is.
+                        folder_id: None,
+                        // Never overwrite a save that landed since the check.
+                        if_updated_at: Some(updated_at),
+                    },
+                )
+                .await?,
+            false,
+        ),
+    };
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        if created {
+            "workflow_flow:create"
+        } else {
+            "workflow_flow:update"
+        },
+        "workflow_flow",
+        Some(row.id.to_string()),
+        serde_json::json!({
+            "namespace": row.namespace,
+            "flow_id": row.flow_id,
+            "import": true,
+        }),
+    ));
+    Ok(ImportedFlowDto {
+        id: row.id,
+        namespace: row.namespace,
+        flow_id: row.flow_id,
+        created,
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/import",
+    tag = "workflow",
+    operation_id = "import_flows",
+    params(WorkspacePath, ImportFlowsQuery),
+    request_body(content = ImportFlowsMultipart, content_type = "multipart/form-data", description = "A `fileUpload` part holding a multi-document YAML (flows separated by `---`). At most 1000 documents and 8 MiB. Zip archives are not accepted (follow-up)."),
+    responses(
+        (status = 200, description = "Each valid document was created (new namespace + id) or its draft updated (existing). DRAFTS only: nothing is published. `failed` lists the documents refused when `failOnError=false`.", body = ImportFlowsResponse),
+        (status = 400, description = "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash or is not yours to manage. A divergence from Kestra, which imports the rest.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn import_flows(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<ImportFlowsQuery>,
+    mut multipart: axum::extract::Multipart,
+) -> std::result::Result<Json<ImportFlowsResponse>, BulkRouteError> {
+    bulk_gate(&st, &ctx, 0).await?;
+    let mut text = String::new();
+    let mut files = 0usize;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| Error::InvalidInput(format!("unreadable multipart upload: {e}")))?
+    {
+        let t = field
+            .text()
+            .await
+            .map_err(|e| Error::InvalidInput(format!("unreadable upload part: {e}")))?;
+        // Each part is its own YAML stream.
+        if files > 0 {
+            text.push_str("\n---\n");
+        }
+        text.push_str(&t);
+        files += 1;
+    }
+    let docs = split_yaml_documents(&text);
+    if docs.is_empty() {
+        return Err(Error::InvalidInput("the upload holds no flow document".into()).into());
+    }
+    bulk_gate(&st, &ctx, docs.len()).await?;
+
+    let mut ready = Vec::new();
+    let mut failed = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, source) in docs.into_iter().enumerate() {
+        let fallback = format!("document {}", i + 1);
+        match prepare_import_doc(&st, &ctx, source).await {
+            Ok(doc) => {
+                let name = format!("{}.{}", doc.namespace, doc.flow_id);
+                if seen.insert((doc.namespace.clone(), doc.flow_id.clone())) {
+                    ready.push(doc);
+                } else {
+                    failed.push(ImportFailedDto {
+                        name,
+                        reason: "duplicate: this namespace and id appear twice in the upload"
+                            .into(),
+                    });
+                }
+            }
+            Err(reason) => failed.push(ImportFailedDto {
+                name: fallback,
+                reason,
+            }),
+        }
+    }
+    if q.fail_on_error && !failed.is_empty() {
+        return Err(bulk::BulkError(bulk::BulkErrorResponse {
+            message: "nothing was imported: some documents are invalid".into(),
+            invalids: failed
+                .into_iter()
+                .map(|f| bulk::Invalid {
+                    id: f.name,
+                    reason: f.reason,
+                })
+                .collect(),
+        })
+        .into());
+    }
+    let mut imported = Vec::new();
+    for doc in ready {
+        let name = format!("{}.{}", doc.namespace, doc.flow_id);
+        match apply_import_doc(&st, &ctx, doc).await {
+            Ok(dto) => imported.push(dto),
+            // A save that landed between the check and the write, or a
+            // storage error: reported, the rest still go in.
+            Err(e) => failed.push(ImportFailedDto {
+                name,
+                reason: e.to_string(),
+            }),
+        }
+    }
+    Ok(Json(ImportFlowsResponse { imported, failed }))
+}
+
 // ---------- Bulk enable / disable / delete (#19 Task 3) ----------
 //
 // Kestra's `FlowController` `{enable,disable,delete}/by-{ids,query}`. egret's
@@ -9908,6 +10208,13 @@ pub fn management_router() -> Router<WorkflowState> {
             post(export_flows_by_ids),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/import",
+            post(axum::handler::Handler::layer(
+                import_flows,
+                axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024),
+            )),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/source",
             get(search_flow_sources),
         )
@@ -10369,6 +10676,7 @@ pub fn management_router() -> Router<WorkflowState> {
         search_flow_sources,
         preview_flow_source_replace,
         apply_flow_source_replace,
+        import_flows,
         enable_flows_by_ids,
         enable_flows_by_query,
         disable_flows_by_ids,
@@ -10473,6 +10781,10 @@ pub fn management_router() -> Router<WorkflowState> {
     components(schemas(
         bulk::BulkResponse,
         bulk::BulkErrorResponse,
+        ImportFlowsMultipart,
+        ImportFlowsResponse,
+        ImportedFlowDto,
+        ImportFailedDto,
         bulk::Invalid,
         BulkLabelsByIds,
         SourceMatchOptions,

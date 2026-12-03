@@ -53,6 +53,8 @@ import type {
   FlowListItemDto,
   FlowTriggersDto,
   FlowVersionDto,
+  ImportFlowsMultipart,
+  ImportFlowsResponse,
   KvDetailDto,
   KvEntryDto,
   KvInheritedDto,
@@ -111,6 +113,7 @@ import type {
   WorkflowGetFlowSchema200,
   WorkflowGetKvValueParams,
   WorkflowGraphUnsavedFlowParams,
+  WorkflowImportFlowsParams,
   WorkflowKillExecutionParams,
   WorkflowKillExecutionsByQueryParams,
   WorkflowLabelsExecutionsByQueryParams,
@@ -7767,6 +7770,116 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getWorkflowGraphUnsavedFlowMutationOptions(options), queryClient);
+    }
+    export type workflowImportFlowsResponse200 = {
+  data: ImportFlowsResponse
+  status: 200
+}
+
+export type workflowImportFlowsResponse400 = {
+  data: BulkErrorResponse
+  status: 400
+}
+
+export type workflowImportFlowsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowImportFlowsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowImportFlowsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowImportFlowsResponseSuccess = (workflowImportFlowsResponse200) & {
+  headers: Headers;
+};
+export type workflowImportFlowsResponseError = (workflowImportFlowsResponse400 | workflowImportFlowsResponse401 | workflowImportFlowsResponse403 | workflowImportFlowsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowImportFlowsResponse = (workflowImportFlowsResponseSuccess | workflowImportFlowsResponseError)
+
+export const getWorkflowImportFlowsUrl = (workspace: string,
+    params?: WorkflowImportFlowsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/import?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/import`
+}
+
+export const workflowImportFlows = async (workspace: string,
+    importFlowsMultipart: ImportFlowsMultipart,
+    params?: WorkflowImportFlowsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowImportFlowsResponse> => {
+    const formData = new FormData();
+formData.append(`fileUpload`, importFlowsMultipart.fileUpload);
+
+  return customInstance<workflowImportFlowsResponse>(getWorkflowImportFlowsUrl(workspace,params),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+);}
+
+
+
+
+
+export const getWorkflowImportFlowsMutationOptions = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowImportFlows>>, TError,{workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowImportFlows>>, TError,{workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams}, TContext> => {
+
+const mutationKey = ['workflowImportFlows'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowImportFlows>>, {workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams}> = (props) => {
+          const {workspace,data,params} = props ?? {};
+
+          return  workflowImportFlows(workspace,data,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowImportFlowsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowImportFlows>>>
+    export type WorkflowImportFlowsMutationBody = ImportFlowsMultipart
+    export type WorkflowImportFlowsMutationError = BulkErrorResponse | ErrorBody
+
+    export const useWorkflowImportFlows = <TError = BulkErrorResponse | ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowImportFlows>>, TError,{workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowImportFlows>>,
+        TError,
+        {workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams},
+        TContext
+      > => {
+      return useMutation(getWorkflowImportFlowsMutationOptions(options), queryClient);
     }
     export type workflowSearchFlowSourcesResponse200 = {
   data: SourceSearchResponse

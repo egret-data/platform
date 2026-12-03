@@ -42444,6 +42444,97 @@
         }
       }
     },
+    "/api/ws/{workspace}/workflows/flows/import": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "import_flows",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "failOnError",
+            "in": "query",
+            "description": "Default `true`: any invalid document refuses the whole upload (400,\nnothing written). `false`: import the valid documents and list the\nrest in `failed`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A `fileUpload` part holding a multi-document YAML (flows separated by `---`). At most 1000 documents and 8 MiB. Zip archives are not accepted (follow-up).",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportFlowsMultipart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Each valid document was created (new namespace + id) or its draft updated (existing). DRAFTS only: nothing is published. `failed` lists the documents refused when `failOnError=false`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportFlowsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash or is not yours to manage. A divergence from Kestra, which imports the rest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ws/{workspace}/workflows/flows/source": {
       "get": {
         "tags": [
@@ -59871,6 +59962,82 @@
           },
           "expires_at": {
             "type": "string"
+          }
+        }
+      },
+      "ImportFailedDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`namespace.id` when the document parsed, else `document N` (1-based)."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportFlowsMultipart": {
+        "type": "object",
+        "description": "`multipart/form-data` body of `POST /flows/import`.",
+        "required": [
+          "fileUpload"
+        ],
+        "properties": {
+          "fileUpload": {
+            "type": "string",
+            "format": "binary",
+            "description": "A YAML file of one or more flows separated by `---` lines."
+          }
+        }
+      },
+      "ImportFlowsResponse": {
+        "type": "object",
+        "required": [
+          "imported",
+          "failed"
+        ],
+        "properties": {
+          "imported": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportedFlowDto"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportFailedDto"
+            }
+          }
+        }
+      },
+      "ImportedFlowDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean",
+            "description": "`true` when the flow was new, `false` when an existing draft was updated."
           }
         }
       },

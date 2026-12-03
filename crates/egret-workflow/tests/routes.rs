@@ -3167,3 +3167,167 @@ async fn search_and_replace_are_scoped_to_the_workspace() {
         minimal_flow("scope.a")
     );
 }
+
+// ---------------------------------------------------------------------------
+// #19 Task 6: import flow sources (`POST /flows/import`, multi-doc YAML)
+// ---------------------------------------------------------------------------
+
+async fn import_post(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    query: &str,
+    yaml: &str,
+) -> axum::response::Response {
+    let body = format!(
+        "--XB\r\nContent-Disposition: form-data; name=\"fileUpload\"; filename=\"flows.yml\"\r\nContent-Type: application/x-yaml\r\n\r\n{yaml}\r\n--XB--\r\n"
+    );
+    common::send_raw(
+        app,
+        "POST",
+        &format!("/api/ws/{ws}/workflows/flows/import{query}"),
+        user,
+        "multipart/form-data; boundary=XB",
+        body.into_bytes(),
+    )
+    .await
+}
+
+async fn flow_ids_in(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    ns: &str,
+) -> Vec<String> {
+    common::json(
+        common::get(
+            app,
+            &format!("/api/ws/{ws}/workflows/flows?namespace={ns}"),
+            user,
+        )
+        .await,
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|f| f["id"].as_str().unwrap().to_string())
+    .collect()
+}
+
+#[tokio::test]
+async fn import_creates_each_document_as_an_unpublished_draft() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let yaml = format!(
+        "# a comment\n{}---\n{}",
+        minimal_flow("imp.one"),
+        minimal_flow("imp.two")
+    );
+    let res = import_post(&app, ws, user, "", &yaml).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    assert_eq!(v["imported"].as_array().unwrap().len(), 2);
+    assert!(v["failed"].as_array().unwrap().is_empty());
+    assert_eq!(v["imported"][0]["created"], true);
+    for ns in ["imp.one", "imp.two"] {
+        let ids = flow_ids_in(&app, ws, user, ns).await;
+        assert_eq!(ids.len(), 1, "{ns}");
+        let flow = common::json(
+            common::get(
+                &app,
+                &format!("/api/ws/{ws}/workflows/flows/{}", ids[0]),
+                user,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(flow["state"], "draft");
+        assert!(flow["live_version_id"].is_null());
+        assert_eq!(version_count(&app, ws, user, &ids[0]).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn import_updates_an_existing_flow_by_identity() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (id, _) = created_flow(&app, ws, user, "imp.upd").await;
+    let changed = minimal_flow("imp.upd").replace("- id: t", "- id: renamed");
+    let res = import_post(&app, ws, user, "", &changed).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    assert_eq!(v["imported"][0]["id"], id);
+    assert_eq!(v["imported"][0]["created"], false);
+    assert_eq!(flow_source(&app, ws, user, &id).await, changed);
+    assert_eq!(flow_ids_in(&app, ws, user, "imp.upd").await.len(), 1);
+    assert_eq!(version_count(&app, ws, user, &id).await, 0);
+}
+
+#[tokio::test]
+async fn import_is_all_or_nothing_by_default_and_lists_the_bad_documents() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let yaml = format!(
+        "{}---\nnot: [valid\n---\n{}",
+        minimal_flow("imp.good"),
+        minimal_flow("imp.good")
+    );
+    let res = import_post(&app, ws, user, "", &yaml).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let v = common::json(res).await;
+    let invalids = v["invalids"].as_array().unwrap();
+    assert_eq!(invalids.len(), 2, "{v}");
+    assert_eq!(invalids[0]["id"], "document 2");
+    assert!(invalids[1]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("duplicate"));
+    assert!(flow_ids_in(&app, ws, user, "imp.good").await.is_empty());
+}
+
+#[tokio::test]
+async fn import_with_fail_on_error_false_imports_the_good_documents() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let yaml = format!("{}---\nnot: [valid\n", minimal_flow("imp.part"));
+    let res = import_post(&app, ws, user, "?failOnError=false", &yaml).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    assert_eq!(v["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(v["failed"][0]["name"], "document 2");
+    assert_eq!(flow_ids_in(&app, ws, user, "imp.part").await.len(), 1);
+}
+
+#[tokio::test]
+async fn import_needs_manage_and_lands_in_the_path_workspace() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read"]).await;
+    let (other_ws, other) = common::seed_workspace(&db).await;
+    common::grant(&db, other_ws, other, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+
+    let res = import_post(&app, ws, user, "", &minimal_flow("imp.rbac")).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(flow_ids_in(&app, ws, user, "imp.rbac").await.is_empty());
+
+    let res = import_post(&app, other_ws, other, "", &minimal_flow("imp.rbac")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        flow_ids_in(&app, other_ws, other, "imp.rbac").await.len(),
+        1
+    );
+    assert!(flow_ids_in(&app, ws, user, "imp.rbac").await.is_empty());
+
+    let res = import_post(&app, other_ws, other, "", "# nothing\n").await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
