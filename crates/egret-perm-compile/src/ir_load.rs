@@ -752,6 +752,51 @@ pub(crate) struct LoadedInfra {
     pub inputs: egret_perm_ir::lower::infra::InfraInputs,
 }
 
+/// What the engines bound to one profile make of its infrastructure inputs.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EngineFlags {
+    pub delegating: bool,
+    pub delegator_impersonates: bool,
+    pub user_baseline: bool,
+    pub native_monitor: bool,
+    pub query_log: bool,
+}
+
+/// [`EngineFlags`] of `engines` (`(type, origin, spec)` rows). `opa`: the
+/// profile is served through the OPA surface, whose Trino plugin checks the
+/// per-query operations (impersonate self, execute query, query timeout) on
+/// EVERY session of EVERY bound Trino engine, an external one included; so on
+/// OPA any bound Trino engine takes the per-user baseline (KI-354). Ranger
+/// keeps `needs_user_baseline` (provisioned engines only).
+pub(crate) fn engine_flags(
+    engines: &[(String, String, serde_json::Value)],
+    opa: bool,
+) -> EngineFlags {
+    use egret_core::engine_delegation::{
+        delegator_impersonates, monitor_signs_in_as_service_user, needs_user_baseline,
+        qualifies_for_infra,
+    };
+    let qualifying: Vec<&(String, String, serde_json::Value)> = engines
+        .iter()
+        .filter(|(t, origin, spec)| qualifies_for_infra(t, origin, spec))
+        .collect();
+    EngineFlags {
+        delegating: !qualifying.is_empty(),
+        delegator_impersonates: qualifying
+            .iter()
+            .any(|(t, _, spec)| delegator_impersonates(t, spec)),
+        user_baseline: engines
+            .iter()
+            .any(|(t, origin, _)| needs_user_baseline(t, origin) || (opa && t == "trino")),
+        native_monitor: engines
+            .iter()
+            .any(|(t, origin, spec)| monitor_signs_in_as_service_user(t, origin, spec)),
+        query_log: engines
+            .iter()
+            .any(|(t, origin, _)| writes_query_log(t, origin)),
+    }
+}
+
 /// Whether a bound engine of `engine_type` and `origin` writes the StarRocks
 /// query log: a StarRocks engine egret provisioned (its AuditLoader runs as
 /// `QUERY_LOG_LOADER_PRINCIPAL`). An external engine is not egret's to guard.
@@ -772,12 +817,8 @@ pub(crate) async fn load_infra_inputs(
     conn: &mut sqlx::PgConnection,
     service_id: i64,
     missing: crate::members::MissingUsername,
+    opa: bool,
 ) -> Result<Option<LoadedInfra>, CompileError> {
-    use egret_core::engine_delegation::{
-        delegator_impersonates, monitor_signs_in_as_service_user, needs_user_baseline,
-        qualifies_for_infra,
-    };
-
     let svc: Option<(String, String)> =
         sqlx::query_as("SELECT name, type FROM policy.authz_services WHERE id = $1")
             .bind(service_id)
@@ -797,23 +838,14 @@ pub(crate) async fn load_infra_inputs(
     .fetch_all(&mut *conn)
     .await
     .map_err(CompileError::from_db)?;
-    let qualifying: Vec<&(String, String, serde_json::Value)> = engines
-        .iter()
-        .filter(|(t, origin, spec)| qualifies_for_infra(t, origin, spec))
-        .collect();
-    let delegating = !qualifying.is_empty();
-    let delegator_impersonates = qualifying
-        .iter()
-        .any(|(t, _, spec)| delegator_impersonates(t, spec));
-    let user_baseline = engines
-        .iter()
-        .any(|(t, origin, _)| needs_user_baseline(t, origin));
-    let native_monitor = engines
-        .iter()
-        .any(|(t, origin, spec)| monitor_signs_in_as_service_user(t, origin, spec));
-    let query_log = engines
-        .iter()
-        .any(|(t, origin, _)| writes_query_log(t, origin));
+    let flags = engine_flags(&engines, opa);
+    let EngineFlags {
+        delegating,
+        delegator_impersonates,
+        user_baseline,
+        native_monitor,
+        query_log,
+    } = flags;
     let admins = if delegating {
         crate::members::engine_admin_usernames_via(conn, missing).await?
     } else {
@@ -837,6 +869,36 @@ pub(crate) async fn load_infra_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eng(t: &str, origin: &str) -> (String, String, serde_json::Value) {
+        (t.into(), origin.into(), serde_json::json!({}))
+    }
+
+    /// KI-354: an external Trino engine on its own compiled OPA profile got no
+    /// baseline rows, so Trino's per-query checks refused every query.
+    #[test]
+    fn an_external_trino_engine_on_opa_takes_the_per_user_baseline() {
+        let engines = [eng("trino", "external")];
+        assert!(engine_flags(&engines, true).user_baseline);
+        // Ranger is unchanged: no baseline for an external engine.
+        assert!(!engine_flags(&engines, false).user_baseline);
+    }
+
+    #[test]
+    fn opa_widens_nothing_but_the_baseline_and_never_for_a_non_trino_engine() {
+        let engines = [eng("trino", "external")];
+        let on = engine_flags(&engines, true);
+        let off = engine_flags(&engines, false);
+        assert_eq!(
+            EngineFlags {
+                user_baseline: false,
+                ..on
+            },
+            off
+        );
+        assert!(!engine_flags(&[eng("starrocks", "external")], true).user_baseline);
+        assert!(!engine_flags(&[], true).user_baseline);
+    }
 
     #[test]
     fn only_a_provisioned_starrocks_engine_writes_the_query_log() {

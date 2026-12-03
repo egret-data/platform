@@ -659,3 +659,184 @@ async fn a_create_or_manage_grant_never_enters_the_opa_reach() {
     }
     tx.rollback().await.expect("rollback");
 }
+
+/// The shape `engines_external_shape` demands of an external engine.
+async fn make_external(tx: &mut Tx<'_>, engine: Uuid) {
+    sqlx::query(
+        "UPDATE engine_mgmt.engines SET origin = 'external', namespace = '', spec = '{}', \
+           external_host = 'trino.example.org', external_port = 8080, \
+           ranger_plugin_version = '2.5.0' WHERE id = $1",
+    )
+    .bind(engine)
+    .execute(&mut **tx)
+    .await
+    .expect("external shape");
+}
+
+/// A profile of one Trino engine with `spec`, `origin` as given, a catalog
+/// `lake`, `ann` granted nothing and `root` a platform admin.
+async fn engine_profile(
+    db: &Db,
+    prefix: &str,
+    origin: &str,
+    spec: serde_json::Value,
+    names: &mut Names,
+    tx: &mut Tx<'_>,
+) -> i64 {
+    let (profile, _, _) = fixtures::profile(db, prefix, "trino", true, names).await;
+    let wh = warehouse(tx, prefix, names).await;
+    let engine = engine_bound_spec(
+        tx,
+        &format!("{prefix}.engine"),
+        profile,
+        "trino",
+        spec,
+        names,
+    )
+    .await;
+    if origin == "external" {
+        make_external(tx, engine).await;
+    }
+    catalog(tx, &format!("{prefix}.lake"), wh, &[engine], names).await;
+    user(
+        tx,
+        &format!("{prefix}.ann"),
+        Some(&format!("{prefix}_ann")),
+        names,
+    )
+    .await;
+    let root = user(
+        tx,
+        &format!("{prefix}.root"),
+        Some(&format!("{prefix}_root")),
+        names,
+    )
+    .await;
+    role_held(tx, root, "platform_admin").await;
+    profile
+}
+
+/// KI-354: an external Trino 483 engine on its own compiled OPA profile ran no
+/// query, because the profile had no infrastructure rows and Trino checks
+/// ExecuteQuery / impersonate-self / the query-timeout property on every
+/// session. It takes the per-user baseline now, and nothing wider: no
+/// all-access for its admins, no delegator, no data.
+#[tokio::test]
+async fn an_external_trino_engine_runs_queries_on_opa_with_nothing_more() {
+    // Arrange
+    let db = db().await;
+    let mut names = Names::default();
+    let mut tx = db.pool.begin().await.expect("tx");
+    let profile = engine_profile(
+        &db,
+        "opa354",
+        "external",
+        json!({"trinoConfig": {"delegationMode": "impersonate"}}),
+        &mut names,
+        &mut tx,
+    )
+    .await;
+
+    // Act
+    let snap = build(&mut tx, profile).await;
+
+    // Assert: what a session needs.
+    let ann = "opa354_ann";
+    let user = |u: &str| Resource::User(u.to_string());
+    let d = snap.decide(ann, "ExecuteQuery", &Resource::None);
+    assert!(is_allow(&d), "{d:?}");
+    let d = snap.decide(ann, "ImpersonateUser", &user(ann));
+    assert!(is_allow(&d), "ann becomes herself: {d:?}");
+    let d = snap.decide(
+        ann,
+        "SetSystemSessionProperty",
+        &Resource::SystemProperty("query_max_run_time".into()),
+    );
+    assert!(is_allow(&d), "{d:?}");
+    // Assert: nothing wider than the baseline.
+    let d = snap.decide(ann, "ImpersonateUser", &user("opa354_bob"));
+    assert!(!is_allow(&d), "ann does not become bob: {d:?}");
+    let d = snap.decide(
+        ann,
+        "SelectFromColumns",
+        &table("gold_opa354_lake", "t", &["c"]),
+    );
+    assert!(!is_allow(&d), "no data without a grant: {d:?}");
+    let d = snap.decide("opa354_root", "KillQueryOwnedBy", &user("opa354_bob"));
+    assert!(
+        !is_allow(&d),
+        "an external engine's admins get no all-access (Ranger gives none either): {d:?}"
+    );
+    let d = snap.decide(
+        egret_core::engine_principals::DELEGATOR_PRINCIPAL,
+        "ImpersonateUser",
+        &user(ann),
+    );
+    assert!(!is_allow(&d), "no delegator on an external engine: {d:?}");
+    tx.rollback().await.expect("rollback");
+}
+
+/// KI-353: the lineage principal reads unmasked exactly where the Ranger
+/// download serves it the lineage transform: every bound engine provisioned
+/// Trino in JWT mode. An open, external or mixed profile is unchanged.
+#[tokio::test]
+async fn the_lineage_principal_reads_only_on_a_profile_the_lineage_transform_serves() {
+    // Arrange
+    let db = db().await;
+    let mut names = Names::default();
+    let mut tx = db.pool.begin().await.expect("tx");
+    let jwt = json!({"trinoConfig": {"delegationMode": "jwt"}});
+    let eligible = engine_profile(
+        &db,
+        "opa353a",
+        "provisioned",
+        jwt.clone(),
+        &mut names,
+        &mut tx,
+    )
+    .await;
+    let open = engine_profile(
+        &db,
+        "opa353b",
+        "provisioned",
+        json!({"trinoConfig": {"delegationMode": "open"}}),
+        &mut names,
+        &mut tx,
+    )
+    .await;
+    let external =
+        engine_profile(&db, "opa353c", "external", jwt.clone(), &mut names, &mut tx).await;
+    let mixed = engine_profile(
+        &db,
+        "opa353d",
+        "provisioned",
+        jwt.clone(),
+        &mut names,
+        &mut tx,
+    )
+    .await;
+    // A second, external engine on the same profile makes it ineligible.
+    let second =
+        engine_bound_spec(&mut tx, "opa353d.second", mixed, "trino", jwt, &mut names).await;
+    make_external(&mut tx, second).await;
+
+    // Act / Assert
+    let lineage = egret_core::engine_principals::LINEAGE_PRINCIPAL;
+    for (profile, prefix, reads) in [
+        (eligible, "opa353a", true),
+        (open, "opa353b", false),
+        (external, "opa353c", false),
+        (mixed, "opa353d", false),
+    ] {
+        let snap = build(&mut tx, profile).await;
+        let t = table(&format!("gold_{prefix}_lake"), "t", &["c"]);
+        let d = snap.decide(lineage, "SelectFromColumns", &t);
+        assert_eq!(is_allow(&d), reads, "{prefix}: {d:?}");
+        // Never anyone else, never a write.
+        let d = snap.decide(&format!("{prefix}_ann"), "SelectFromColumns", &t);
+        assert!(!is_allow(&d), "{prefix}: {d:?}");
+        let d = snap.decide(lineage, "TruncateTable", &t);
+        assert!(is_explicit_deny(&d), "{prefix}: {d:?}");
+    }
+    tx.rollback().await.expect("rollback");
+}

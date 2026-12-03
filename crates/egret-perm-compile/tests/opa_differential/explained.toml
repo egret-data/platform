@@ -15,29 +15,6 @@
 # anchor; the seeded corpus (seed 0x5b2b00000001) adds further cases.
 
 [[difference]]
-id = "egret-lineage-is-served-only-by-ranger"
-operations = ["AccessCatalog", "ShowSchemas", "ShowTables", "ShowColumns", "ShowFunctions", "FilterCatalogs", "FilterSchemas", "FilterTables", "FilterColumns", "SelectFromColumns", "CreateViewWithSelectFromColumns", "GetColumnMask", "GetRowFilters"]
-mechanism = """
-egret_policy::lineage_transform::apply_lineage_transform, called by
-routes::served_envelope_via when lineage_catalogs_for_poll_via finds the
-profile's first engine eligible (a JWT-mode Trino engine egret provisions),
-rewrites the Ranger download for the `egret-lineage` principal: it appends
-`egret-lineage-read-<catalog>` (use + select on catalog/*/*/*), puts a leading
-egret-lineage item (MASK_NONE, or an empty filter) in every data-mask and
-row-filter policy, and adds egret-lineage to every deny's denyExceptions for
-select and use. The OPA snapshot carries no statement for egret-lineage: the
-evaluator gives it reads and reach only through grants that name it (or
-everyone), and applies to it every mask and filter that applies to public.
-Measured: anchor lineage-jwt-read (a JWT engine, no grant): egret-lineage
-SelectFromColumns is allowed by `egret-lineage-read-lake` and refused by OPA."""
-right = "ranger"
-why = """
-The lineage principal exists for view-lineage EXPLAIN on JWT-mode Trino
-engines. The OPA target does not serve its reads or unmasking (carry 1): a
-lineage EXPLAIN on an OPA engine fails closed, so lineage capture is a gap on
-OPA (a follow-up for the Task 25 docs)."""
-
-[[difference]]
 id = "mask-none-is-no-mask"
 operations = ["GetColumnMask"]
 mechanism = """

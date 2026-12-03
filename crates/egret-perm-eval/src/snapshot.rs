@@ -139,6 +139,8 @@ pub struct Snapshot {
     pub(crate) statements: Vec<Statement>,
     classified: Vec<ClassifiedColumn>,
     pub(crate) lineage_principal: String,
+    /// See [`Snapshot::with_lineage_reads`].
+    pub(crate) lineage_reads: bool,
     pub(crate) index: Index,
 }
 
@@ -196,6 +198,7 @@ impl Snapshot {
             statements: input.statements,
             classified: input.classified,
             lineage_principal: input.lineage_principal,
+            lineage_reads: false,
             index,
         })
     }
@@ -210,13 +213,28 @@ impl Snapshot {
             .cloned()
             .chain(infra)
             .collect();
-        Snapshot::build(SnapshotInput {
+        Ok(Snapshot::build(SnapshotInput {
             service_id: self.service_id,
             key: self.key,
             statements,
             classified: self.classified.clone(),
             lineage_principal: self.lineage_principal.clone(),
-        })
+        })?
+        .with_lineage_reads(self.lineage_reads))
+    }
+
+    /// Whether the reserved lineage principal reads unmasked on this profile
+    /// (KI-353): `egret-perm-compile` sets it when every engine bound to the
+    /// profile is one the Ranger download serves the lineage transform to (a
+    /// Trino engine egret provisions in JWT delegation mode, where egret
+    /// signs every token and so controls who is `egret-lineage`). Then the
+    /// principal is allowed `select`/`use` everywhere, no deny, mask or row
+    /// filter applies to it, exactly what the transform writes. It is still
+    /// refused every access `egret_perm_ir::lineage` does not keep. Off: the
+    /// principal follows the grants like anyone (and EXPLAIN fails closed).
+    pub fn with_lineage_reads(mut self, on: bool) -> Snapshot {
+        self.lineage_reads = on;
+        self
     }
 
     /// The reserved lineage principal (see [`SnapshotInput`]).

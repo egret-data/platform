@@ -306,6 +306,9 @@ fn restricts(e: &Effect) -> bool {
     }
 }
 
+/// The `by` of a read the lineage principal is allowed (KI-353).
+const LINEAGE_READ_BY: &str = "lineage read (Ranger lineage transform)";
+
 impl Snapshot {
     pub fn decide(&self, user: &str, operation: &str, resource: &Resource) -> Decision {
         let Some(op) = row(operation) else {
@@ -570,6 +573,11 @@ impl Snapshot {
     /// D2's Data rule: deny wins; then the metadata-table rule; then some
     /// allow on the object, or the all-access statement.
     fn check_data(&self, user: &str, p: Privilege, o: &Obj) -> Decision {
+        if p == Privilege::Read && self.lineage_reads_unmasked(user) {
+            return Decision::Allow {
+                by: LINEAGE_READ_BY.into(),
+            };
+        }
         let classes = self.classes_of(o);
         let candidates = self.candidates(o.catalog, o.schema, o.table, &classes);
         let mut allow = None;
@@ -603,6 +611,11 @@ impl Snapshot {
     /// D2's conservative `_any`: some allow on the object or below it, and no
     /// deny or withhold carrying any privilege on the object or above it.
     fn check_reach(&self, user: &str, o: &Obj) -> Decision {
+        if self.lineage_reads_unmasked(user) {
+            return Decision::Allow {
+                by: LINEAGE_READ_BY.into(),
+            };
+        }
         // The lineage principal keeps only `select` and `use` on the data
         // chain (`egret_perm_ir::lineage::kept_accesses`), so only a Read
         // allow reaches for it, and no engine capability does.
@@ -783,6 +796,13 @@ impl Snapshot {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// KI-353: `user` is the reserved lineage principal on a profile whose
+    /// engines are served the Ranger lineage transform
+    /// ([`Snapshot::with_lineage_reads`]).
+    pub(crate) fn lineage_reads_unmasked(&self, user: &str) -> bool {
+        self.lineage_reads && self.lineage_principal == user
     }
 
     /// The first applying infrastructure statement whose object passes `f`.

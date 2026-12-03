@@ -95,6 +95,9 @@ impl Snapshot {
         schema: &str,
         table: &str,
     ) -> Result<Vec<String>, EvalError> {
+        if self.lineage_reads_unmasked(user) {
+            return Ok(Vec::new());
+        }
         let classes = self.table_classes(catalog, schema, table);
         let mut seen: Vec<&str> = Vec::new();
         for i in self.candidates(catalog, Some(schema), Some(table), &classes) {
@@ -165,6 +168,9 @@ impl Snapshot {
         table: &str,
         column: &str,
     ) -> Result<Option<(String, Option<String>)>, EvalError> {
+        if self.lineage_reads_unmasked(user) {
+            return Ok(None);
+        }
         let mut classes = self.table_classes(catalog, schema, table);
         classes.extend(self.column_classes(catalog, schema, table, column));
         let mut chosen: Option<MaskChoice> = None;
