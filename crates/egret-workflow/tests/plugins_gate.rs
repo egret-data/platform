@@ -126,7 +126,8 @@ fn a_bare_catalog_fqcn_is_refused_with_the_prefixed_hint() {
         f.message
     );
 
-    // A catalogued-as-excluded trigger is refused by name, pointing at #18d.
+    // A polling plugin trigger placed under `tasks:` is refused as misplaced,
+    // pointing the author at `triggers:` (where #18d-2b now serves it).
     let errs = errors_of(
         "id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n",
     );
@@ -134,7 +135,7 @@ fn a_bare_catalog_fqcn_is_refused_with_the_prefixed_hint() {
         .iter()
         .find(|f| f.code == "unsupported_plugin_trigger")
         .unwrap_or_else(|| panic!("{errs:?}"));
-    assert!(f.message.contains("roadmap #18d"), "{}", f.message);
+    assert!(f.message.contains("not a task"), "{}", f.message);
 
     // And a `kestra.` type that is in neither list is refused as unknown.
     let errs =
@@ -165,7 +166,9 @@ fn a_newly_admitted_mariadb_query_validates() {
 }
 
 #[test]
-fn the_mariadb_trigger_is_refused_naming_18d() {
+fn the_mariadb_trigger_under_tasks_is_refused_as_misplaced() {
+    // mariadb.Trigger is a polling trigger — served under `triggers:` since
+    // #18d-2b. Placed under `tasks:` it is refused as misplaced, not "naming 18d".
     let errs = errors_of(
         "id: f\nnamespace: a.b\ntasks:\n  - id: q\n    type: kestra.io.kestra.plugin.jdbc.mariadb.Trigger\n",
     );
@@ -173,7 +176,7 @@ fn the_mariadb_trigger_is_refused_naming_18d() {
         .iter()
         .find(|f| f.code == "unsupported_plugin_trigger")
         .unwrap_or_else(|| panic!("{errs:?}"));
-    assert!(f.message.contains("18d"), "{}", f.message);
+    assert!(f.message.contains("not a task"), "{}", f.message);
 }
 
 #[test]
