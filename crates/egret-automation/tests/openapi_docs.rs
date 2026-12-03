@@ -16,7 +16,10 @@ fn get_op(path: &str) -> utoipa::openapi::path::Operation {
 #[test]
 fn the_slack_get_route_is_described_as_the_slack_app() {
     let op = get_op("/api/ws/{workspace}/notifications/slack");
-    assert_eq!(op.summary.as_deref(), Some("Get the Slack notification settings"));
+    assert_eq!(
+        op.summary.as_deref(),
+        Some("Get the Slack notification settings")
+    );
     let description = op.description.unwrap_or_default();
     assert!(
         !description.contains("print page"),
@@ -27,5 +30,8 @@ fn the_slack_get_route_is_described_as_the_slack_app() {
 #[test]
 fn the_render_payload_route_keeps_its_own_comment() {
     let op = get_op("/api/render/payload");
-    assert_eq!(op.summary.as_deref(), Some("Get the data for a rendered page"));
+    assert_eq!(
+        op.summary.as_deref(),
+        Some("Get the data for a rendered page")
+    );
 }
