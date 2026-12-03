@@ -36030,7 +36030,7 @@
             }
           },
           "400": {
-            "description": "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended.",
+            "description": "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended (with `cascade=false`; by default an ended execution is accepted and its live descendants are killed).",
             "content": {
               "application/json": {
                 "schema": {

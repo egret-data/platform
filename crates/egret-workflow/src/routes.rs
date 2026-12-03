@@ -8575,13 +8575,17 @@ async fn kill_write(
 /// `workflow:manage` gate, then the worker's own refusal
 /// ([`worker::kill_would_refuse`](crate::worker::kill_would_refuse), the
 /// `kill_refusal` rule the write applies under the lock: ended with no
-/// `afterExecution:` run live). A kill that still cannot apply
-/// (`NotApplied`, a retryable race) is the apply's.
+/// `afterExecution:` run live). With `cascade` that refusal is accepted, as
+/// the single kill does (an ended execution is left as it is and its live
+/// descendants are killed); only `cascade=false` reports "already ended".
+/// A kill that still cannot apply (`NotApplied`, a retryable race) is the
+/// apply's.
 async fn kill_check(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
     ws: Uuid,
     id: Uuid,
+    cascade: bool,
 ) -> std::result::Result<(), bulk::Invalid> {
     if let Err(e) = require_exec(st, ctx, id, WF_MANAGE).await {
         return Err(invalid_id(id, gate_reason(&ExecOpError::Core(e))));
@@ -8594,6 +8598,7 @@ async fn kill_check(
         .map_err(|_| invalid_id(id, "could not be checked"))?;
     match crate::worker::kill_would_refuse(&mut conn, ws, id).await {
         Ok(None) => Ok(()),
+        Ok(Some(_)) if cascade => Ok(()),
         Ok(Some(_)) => Err(invalid_id(id, "already ended")),
         Err(Error::NotFound(_)) => Err(invalid_id(id, "not found")),
         Err(_) => Err(invalid_id(id, "could not be checked")),
@@ -8629,7 +8634,7 @@ async fn kill_bulk(
     let ws = ctx.workspace_id.0;
     Ok(bulk::bulk_apply(
         ids,
-        |id| kill_check(st, ctx, ws, id),
+        |id| kill_check(st, ctx, ws, id, cascade),
         |id| kill_apply(st, ctx, id, cascade),
     )
     .await?)
@@ -8652,7 +8657,7 @@ pub struct BulkKillByIds {
     request_body = BulkKillByIds,
     responses(
         (status = 200, description = "Every listed execution was killed (as the single route: `KILLING` while a worker still has to stop a task, else `KILLED`).", body = bulk::BulkResponse),
-        (status = 400, description = "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended.", body = bulk::BulkErrorResponse),
+        (status = 400, description = "Nothing was killed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, not yours to manage, or already ended (with `cascade=false`; by default an ended execution is accepted and its live descendants are killed).", body = bulk::BulkErrorResponse),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),

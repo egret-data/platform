@@ -325,25 +325,33 @@ async fn kill_in(
                 return Err(Error::NotFound("execution".into()));
             }
             if let Some(last) = from_wire(&state).filter(|s| s.is_terminal()) {
-                return Ok((KillOutcome::Terminated(last), false));
+                // As the loaded arm: Kestra answers 409 only without the
+                // cascade; with it the ended row is left as it is and its
+                // live descendants are killed (`descendants` needs only the
+                // root id, and force-closes unloadable children itself).
+                if !cascade {
+                    return Ok((KillOutcome::Terminated(last), false));
+                }
+                ended_cascade = Some(last);
+            } else {
+                let why = force_close::reason(&e);
+                let closed = force_close::close(
+                    conn,
+                    execution,
+                    &why,
+                    None,
+                    Stack::Fresh(gate.clone()).caller(),
+                )
+                .await?;
+                tracing::warn!(
+                    %execution,
+                    error = %why,
+                    outcome = closed.state.wire(),
+                    "a kill could not load this execution, so it was closed by force"
+                );
+                forced = true;
+                reported = closed.reported;
             }
-            let why = force_close::reason(&e);
-            let closed = force_close::close(
-                conn,
-                execution,
-                &why,
-                None,
-                Stack::Fresh(gate.clone()).caller(),
-            )
-            .await?;
-            tracing::warn!(
-                %execution,
-                error = %why,
-                outcome = closed.state.wire(),
-                "a kill could not load this execution, so it was closed by force"
-            );
-            forced = true;
-            reported = closed.reported;
         }
         Err(e) => return Err(e),
     }

@@ -1046,7 +1046,26 @@ async fn on_child_terminal_inner(
     // `load_with`'s unconditional `depth: 0` amounted to -- reset the counter
     // once per link of a completing chain. See `claim::Stack`.
     let (ctx, state, _now) =
-        claim::load(conn, parent_id, claim::Stack::Nested(caller.clone())).await?;
+        match claim::load(conn, parent_id, claim::Stack::Nested(caller.clone())).await {
+            Ok(loaded) => loaded,
+            // An ended parent whose row cannot be loaded (a kill with the
+            // cascade kills its live children, which report here): its runs
+            // are terminal, so there is nothing to report into -- the same
+            // `Ok(None)` the terminal-run guard below answers.
+            Err(e) if claim::row_content_fault(&e) => {
+                let parent_state: String =
+                    sqlx::query_scalar("SELECT state FROM workflow.executions WHERE id = $1")
+                        .bind(parent_id)
+                        .fetch_one(&mut *conn)
+                        .await
+                        .map_err(db_err)?;
+                if super::from_wire(&parent_state).is_some_and(|s| s.is_terminal()) {
+                    return Ok(None);
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
     let task = state.runs.get(run).map(|r| r.task).ok_or_else(|| {
         worker_err(WorkerError::Corrupt(
             parent_id,
