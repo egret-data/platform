@@ -137,6 +137,12 @@ pub enum KillOutcome {
     /// no run of its `afterExecution:` was live (spec D3: refused, nothing
     /// written).
     Terminated(RunState),
+    /// The execution had ended, in this state, with no run of its
+    /// `afterExecution:` live, and the kill had `cascade` (Kestra's
+    /// `isOnKillCascade`, item 12): accepted, the execution itself left
+    /// untouched, and every still-live `Subflow` / `Loop` descendant killed.
+    /// With `cascade=false` the same kill is [`KillOutcome::Terminated`].
+    EndedCascaded(RunState),
     /// The execution had ended, in `state`, and its `afterExecution:` was
     /// still running (end hooks #2b, the user's answer to Q3, 2026-10-27):
     /// the phase's live runs are killed and the execution's own state,
@@ -258,6 +264,9 @@ async fn kill_in(
     // The phase kill (Q3): the execution's terminal state, and the runs of
     // its `afterExecution:`, which bound the cascade and the outcome.
     let mut phase: Option<(RunState, Vec<i32>)> = None;
+    // A terminal execution with no live `afterExecution:` run, killed with
+    // `cascade` (item 12): left untouched, its descendants are killed.
+    let mut ended_cascade: Option<RunState> = None;
     match claim::load(conn, execution, Stack::Fresh(gate.clone())).await {
         Ok((ctx, state, now)) => {
             if ctx.workspace_id != workspace {
@@ -273,19 +282,29 @@ async fn kill_in(
                 // history and `ended_at` it ended with. With nothing of the
                 // phase live, the refusal is as before.
                 if let Some(ended) = kill_refusal(&ctx.plan, &state) {
-                    return Ok((KillOutcome::Terminated(ended), false));
+                    // Kestra answers 409 only for `isOnKillCascade=false`;
+                    // with the default cascade the kill is accepted and
+                    // reaches the still-live children (item 12). The
+                    // execution's own state is not written either way.
+                    if !cascade {
+                        return Ok((KillOutcome::Terminated(ended), false));
+                    }
+                    ended_cascade = Some(ended);
+                } else {
+                    if !phase_kill_applies(&ctx.plan, &state) {
+                        return Ok((KillOutcome::NotApplied(last), false));
+                    }
+                    let runs = (0..state.runs.len())
+                        .filter(|&ix| {
+                            crate::executor::after_execution::in_phase(&ctx.plan, &state, ix)
+                        })
+                        .map(|ix| i32::try_from(ix).expect("a run index fits the column"))
+                        .collect();
+                    phase = Some((last, runs));
+                    let (before, state) =
+                        kill_loaded(conn, &ctx, state, crate::executor::kill::kill_phase).await?;
+                    claim::settle(conn, &ctx, &before, state, now, None).await?;
                 }
-                if !phase_kill_applies(&ctx.plan, &state) {
-                    return Ok((KillOutcome::NotApplied(last), false));
-                }
-                let runs = (0..state.runs.len())
-                    .filter(|&ix| crate::executor::after_execution::in_phase(&ctx.plan, &state, ix))
-                    .map(|ix| i32::try_from(ix).expect("a run index fits the column"))
-                    .collect();
-                phase = Some((last, runs));
-                let (before, state) =
-                    kill_loaded(conn, &ctx, state, crate::executor::kill::kill_phase).await?;
-                claim::settle(conn, &ctx, &before, state, now, None).await?;
             } else {
                 let (before, state) =
                     kill_loaded(conn, &ctx, state, crate::executor::kill::kill_leaves).await?;
@@ -349,6 +368,9 @@ async fn kill_in(
     // The root's own report last: its parent is outside the tree.
     for job in reported {
         claim::run_job(conn, job).await?;
+    }
+    if let Some(ended) = ended_cascade {
+        return Ok((KillOutcome::EndedCascaded(ended), forced));
     }
     if let Some((state, runs)) = phase {
         let live: i64 = sqlx::query_scalar(

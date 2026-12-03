@@ -452,7 +452,8 @@ async fn a_killed_retrying_run_is_not_revived_by_the_waker(pool: sqlx::PgPool) {
 
 // ── Refusals ────────────────────────────────────────────────────────────────
 
-/// **409 `execution_terminated` for a terminal execution (D3); 404 for an
+/// **409 `execution_terminated` for a terminal execution killed with
+/// `cascade=false` (D3, item 12); 404 for an
 /// unknown id and for another workspace's; 403 without `workflow:manage`
 /// (D4)** -- and none of them writes anything.
 #[sqlx::test(migrations = "../../migrations")]
@@ -474,7 +475,7 @@ async fn the_refusals_write_nothing(pool: sqlx::PgPool) {
     finish_kills(&pool).await;
     assert_eq!(exec_state(&pool, done).await, "KILLED");
     let history = exec_history(&pool, done).await;
-    let res = kill(&app, ws, done, "", user).await;
+    let res = kill(&app, ws, done, "?cascade=false", user).await;
     assert_eq!(res.status(), 409);
     let body = common::json(res).await;
     assert_eq!(body["code"], "execution_terminated", "{body}");
@@ -521,7 +522,10 @@ async fn a_kill_writes_an_audit_record(pool: sqlx::PgPool) {
 
     // A refusal audits nothing.
     finish_kills(&pool).await;
-    assert_eq!(kill(&app, ws, ex, "", user).await.status(), 409);
+    assert_eq!(
+        kill(&app, ws, ex, "?cascade=false", user).await.status(),
+        409
+    );
     assert!(common::audit_mutations(&app).is_empty());
 }
 
@@ -1212,6 +1216,73 @@ async fn closing_a_killing_execution_does_not_cascade(pool: sqlx::PgPool) {
     assert_eq!(exec_state(&pool, parent).await, "KILLED");
     assert_eq!(exec_state(&pool, detached).await, "RUNNING");
     assert_eq!(run_row(&pool, detached, "a").await.0, "RUNNING");
+}
+
+// ── Item 12: kill of a terminal execution is cascade-aware (Kestra) ─────────
+
+/// A flow whose only task starts `detached` with `wait: false`: it ends
+/// `SUCCESS` at once while its child is still live.
+fn fire_and_forget(id: &str) -> String {
+    format!(
+        "id: {id}\nnamespace: t\ntasks:\n  - id: fire\n    type: io.kestra.plugin.core.flow.Subflow\n\
+         \x20   namespace: t\n    flowId: detached\n    wait: false\n"
+    )
+}
+
+/// **A terminal execution killed with `cascade` (the default) is accepted**:
+/// 202, its own state and history untouched, and its still-live `Subflow`
+/// child killed. With `cascade=false` it is a 409 and the child runs on.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_execution_kill_cascades_to_live_children(pool: sqlx::PgPool) {
+    let (db, ws, user, app) = setup(&pool).await;
+    file_flow(&db, ws, user, &one_pause("detached")).await;
+    let parent = start(&pool, ws, &fire_and_forget("ended_parent")).await;
+    let child = child_of_task(&pool, parent, "fire").await;
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+    assert_eq!(exec_state(&pool, child).await, "PAUSED");
+    let history = exec_history(&pool, parent).await;
+
+    // cascade=false: refused, nothing moves.
+    let res = kill(&app, ws, parent, "?cascade=false", user).await;
+    assert_eq!(res.status(), 409);
+    assert_eq!(common::json(res).await["code"], "execution_terminated");
+    assert_eq!(exec_state(&pool, child).await, "PAUSED");
+
+    // The default cascade: accepted, the parent untouched, the child killed.
+    common::audit_mutations(&app);
+    let res = kill(&app, ws, parent, "", user).await;
+    assert_eq!(res.status(), 202);
+    let body = common::json(res).await;
+    assert_eq!(body["state"], "SUCCESS", "{body}");
+    assert_eq!(exec_state(&pool, parent).await, "SUCCESS");
+    assert_eq!(exec_history(&pool, parent).await, history);
+    finish_kills(&pool).await;
+    assert_eq!(exec_state(&pool, child).await, "KILLED");
+    let audit = common::audit_mutations(&app);
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(
+        audit[0].2,
+        json!({"from_state": "SUCCESS", "cascade": true, "outcome": "SUCCESS"})
+    );
+}
+
+/// **A terminal execution with nothing live below it, killed with `cascade`,
+/// is still accepted**: nothing to kill, the execution untouched.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_terminal_execution_kill_with_no_live_child_is_accepted(pool: sqlx::PgPool) {
+    let (_db, ws, user, app) = setup(&pool).await;
+    let done = start(&pool, ws, &one_log("lonely")).await;
+    egret_workflow::worker::tick(&pool, 10, &StopsCleanly)
+        .await
+        .expect("finish the flow");
+    assert_eq!(exec_state(&pool, done).await, "SUCCESS");
+    let history = exec_history(&pool, done).await;
+
+    let res = kill(&app, ws, done, "", user).await;
+    assert_eq!(res.status(), 202);
+    assert_eq!(common::json(res).await["state"], "SUCCESS");
+    assert_eq!(exec_state(&pool, done).await, "SUCCESS");
+    assert_eq!(exec_history(&pool, done).await, history);
 }
 
 // ── Debt D4: force-close an execution a kill cannot load ────────────────────

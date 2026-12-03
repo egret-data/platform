@@ -346,6 +346,22 @@ async fn kill(
     .await
 }
 
+/// [`kill`] with `?cascade=false`: the only kill a terminal execution with no
+/// live `afterExecution:` run still refuses (item 12).
+async fn kill_no_cascade(
+    app: &common::App,
+    ws: Uuid,
+    id: Uuid,
+    user: egret_core::UserId,
+) -> axum::response::Response {
+    common::post_no_body(
+        app,
+        &format!("/api/ws/{ws}/workflows/executions/{id}/kill?cascade=false"),
+        user,
+    )
+    .await
+}
+
 /// A registry for the kill-only claims: a handler that is run answers
 /// `SUCCESS`, and each `cancel` is counted.
 #[derive(Default)]
@@ -418,7 +434,7 @@ async fn a_kill_stops_a_running_after_execution_task(pool: sqlx::PgPool) {
 }
 
 /// **A terminal execution with nothing of its phase live is still a 409**
-/// (spec D3, unchanged): once the after-run has ended, and for a flow with
+/// (spec D3; with `cascade=false`, item 12): once the after-run has ended, and for a flow with
 /// no `afterExecution:` at all. Nothing is written.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_kill_of_a_terminal_execution_without_after_runs_is_still_409(pool: sqlx::PgPool) {
@@ -436,7 +452,7 @@ async fn a_kill_of_a_terminal_execution_without_after_runs_is_still_409(pool: sq
     for ex in [with, without] {
         let row = exec_row(&pool, ex).await;
         assert_eq!(row.0, "SUCCESS");
-        let res = kill(&app, ws, ex, user).await;
+        let res = kill_no_cascade(&app, ws, ex, user).await;
         assert_eq!(res.status(), 409);
         assert_eq!(common::json(res).await["code"], "execution_terminated");
         assert_eq!(exec_row(&pool, ex).await, row);
@@ -476,7 +492,7 @@ async fn a_killed_after_execution_phase_creates_no_more_after_runs(pool: sqlx::P
         .unwrap()
         .is_empty());
     assert_eq!(exec_row(&pool, ex).await, ended);
-    assert_eq!(kill(&app, ws, ex, user).await.status(), 409);
+    assert_eq!(kill_no_cascade(&app, ws, ex, user).await.status(), 409);
 }
 
 /// **A parent hears a child whose `afterExecution:` was killed** (D10 and

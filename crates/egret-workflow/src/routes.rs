@@ -8464,12 +8464,12 @@ impl axum::response::IntoResponse for KillError {
         KillQuery,
     ),
     responses(
-        (status = 202, description = "The kill is recorded. The body is the execution afterwards: `KILLING` while a running task still has to be stopped by a worker (it then becomes `KILLED` on its own), or `KILLED` if nothing was running. Every run that was retrying, paused or not yet started is `KILLED` already. On an execution that has already ended but whose `afterExecution:` tasks still run, only those tasks are killed: the body keeps the execution's own final state (e.g. `SUCCESS`).", body = ExecutionDto),
+        (status = 202, description = "The kill is recorded. The body is the execution afterwards: `KILLING` while a running task still has to be stopped by a worker (it then becomes `KILLED` on its own), or `KILLED` if nothing was running. Every run that was retrying, paused or not yet started is `KILLED` already. On an execution that has already ended but whose `afterExecution:` tasks still run, only those tasks are killed: the body keeps the execution's own final state (e.g. `SUCCESS`). On an execution that has already ended with no `afterExecution:` task running, `cascade=true` (the default, as in Kestra) is accepted too: the execution is left as it is and only its still-live `Loop` iterations and `Subflow` children are killed.", body = ExecutionDto),
         (status = 400, description = "`cascade` is not `true` or `false`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough.**", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such execution in this workspace, indistinguishably from one that never existed", body = egret_core::http::ErrorBody),
-        (status = 409, description = "The execution has already ended and none of its `afterExecution:` tasks is running (code `execution_terminated`), or its `afterExecution:` kill cannot apply yet because a block is being prepared or finished (code `kill_not_applied`; retry). Nothing is written.", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The execution has already ended, none of its `afterExecution:` tasks is running and `cascade` is `false` (code `execution_terminated`; with `cascade` -- the default -- the same kill is accepted, see 202), or its `afterExecution:` kill cannot apply yet because a block is being prepared or finished (code `kill_not_applied`; retry). Nothing is written.", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -8539,6 +8539,9 @@ async fn kill_write(
                 RunState::Killing
             }),
         ),
+        // Item 12: an ended execution killed with `cascade` -- its own state
+        // is untouched and its live children were killed.
+        crate::worker::KillOutcome::EndedCascaded(s) => (s, None),
         crate::worker::KillOutcome::Terminated(s) => {
             return Err(KillError::Terminated(id, s.wire().to_string()));
         }
