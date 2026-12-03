@@ -966,7 +966,7 @@ fn anchors() -> Vec<Anchor> {
             spec: jwt_bare,
             questions: vec![(
                 ask(LP, "SelectFromColumns", table("s1", "t1", cols(&["id"]))),
-                Entry("egret-lineage-is-served-only-by-ranger"),
+                Agree,
             )],
         },
         Anchor {
@@ -1625,10 +1625,6 @@ type Predicate = fn(&Diff) -> bool;
 /// what the pairing must not have; [`every_explained_entry_has_a_predicate`]
 /// asserts the pairing both ways instead.
 const PREDICATES: &[(&str, Predicate)] = &[
-    (
-        "egret-lineage-is-served-only-by-ranger",
-        egret_lineage_is_served_only_by_ranger,
-    ),
     ("mask-none-is-no-mask", mask_none_is_no_mask),
     (
         "egret-lineage-is-refused-on-every-engine",
@@ -1714,13 +1710,6 @@ fn denied_around(spec: &StateSpec, r: &Resource) -> (bool, bool) {
         }
     }
     (above, below)
-}
-
-/// Carry 1. The lineage transform (`egret_policy::lineage_transform`) is
-/// applied to the Ranger download of a profile whose engine runs in JWT mode;
-/// the OPA snapshot names no `egret-lineage` statement at all.
-fn egret_lineage_is_served_only_by_ranger(d: &Diff) -> bool {
-    d.q.user == LINEAGE_PRINCIPAL && d.spec.spec == "jwt"
 }
 
 /// The ruling of SP2b Task 18: on OPA the lineage principal is refused what

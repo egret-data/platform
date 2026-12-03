@@ -80,7 +80,9 @@ use egret_perm_eval::{Snapshot, SnapshotInput};
 use egret_perm_ir::statement::Statement;
 use sqlx::PgPool;
 
-use super::build::{lower_infra_via, snapshot_parts_via, MissingUsername, SnapshotParts};
+use super::build::{
+    lineage_reads_via, lower_infra_via, snapshot_parts_via, MissingUsername, SnapshotParts,
+};
 
 /// What the decision path finds for one profile.
 pub enum Lookup {
@@ -508,7 +510,13 @@ pub(crate) async fn build_outcome_via(
         // would only fail too.
         Err(e) if is_transient(&e) => unread(id, Some(key), e.to_string()),
         Err(e) => {
-            let infra = lower_infra_via(&mut *conn, id, MissingUsername::Omit).await;
+            let infra = match lower_infra_via(&mut *conn, id, MissingUsername::Omit).await {
+                Ok(Some(i)) => lineage_reads_via(&mut *conn, id)
+                    .await
+                    .map(|reads| Some((i, reads))),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
             outcome_from_data_error(id, key, e, infra, previous)
         }
     }
@@ -524,7 +532,8 @@ fn outcome_from_parts(
     parts: SnapshotParts,
     previous: Option<Arc<Snapshot>>,
 ) -> Built {
-    let infra = parts.infra.clone();
+    let infra = (parts.infra.clone(), parts.lineage_reads);
+    let lineage_reads = parts.lineage_reads;
     let mut statements = parts.data;
     statements.extend(parts.infra);
     match Snapshot::build(SnapshotInput {
@@ -536,7 +545,7 @@ fn outcome_from_parts(
     }) {
         Ok(s) => Built {
             key: Some(key),
-            outcome: Outcome::Rebuilt(s),
+            outcome: Outcome::Rebuilt(s.with_lineage_reads(lineage_reads)),
             record: None,
         },
         Err(e) => spliced_or_failed(id, key, e.to_string(), "SnapshotRefused", infra, previous),
@@ -549,19 +558,19 @@ fn outcome_from_data_error(
     id: i64,
     key: (i64, i64),
     error: CompileError,
-    infra: Result<Option<Vec<Statement>>, CompileError>,
+    infra: Result<Option<(Vec<Statement>, bool)>, CompileError>,
     previous: Option<Arc<Snapshot>>,
 ) -> Built {
     if is_transient(&error) {
         return unread(id, Some(key), error.to_string());
     }
     match infra {
-        Ok(Some(infra)) => spliced_or_failed(
+        Ok(Some((infra, lineage_reads))) => spliced_or_failed(
             id,
             key,
             error.to_string(),
             compile_error_class(&error),
-            infra,
+            (infra, lineage_reads),
             previous,
         ),
         Ok(None) => failed(id, key, error.to_string(), compile_error_class(&error)),
@@ -582,13 +591,16 @@ fn spliced_or_failed(
     key: (i64, i64),
     error: String,
     class: &'static str,
-    infra: Vec<Statement>,
+    (infra, lineage_reads): (Vec<Statement>, bool),
     previous: Option<Arc<Snapshot>>,
 ) -> Built {
     let Some(previous) = previous else {
         return failed(id, key, error, class);
     };
-    match previous.with_infra(infra) {
+    match previous
+        .with_infra(infra)
+        .map(|s| s.with_lineage_reads(lineage_reads))
+    {
         Ok(snapshot) => {
             tracing::warn!(
                 service_id = id,
@@ -816,6 +828,7 @@ mod tests {
             key: KEY,
             data,
             infra,
+            lineage_reads: false,
             classified: vec![],
         }
     }
@@ -932,7 +945,13 @@ mod tests {
     #[test]
     fn a_data_lowering_failure_with_no_previous_snapshot_is_not_built() {
         // Act
-        let b = outcome_from_data_error(ID, KEY, user_ref_error(), Ok(Some(vec![root()])), None);
+        let b = outcome_from_data_error(
+            ID,
+            KEY,
+            user_ref_error(),
+            Ok(Some((vec![root()], false))),
+            None,
+        );
 
         // Assert
         assert_eq!(not_built(&b), user_ref_error().to_string());
@@ -945,7 +964,7 @@ mod tests {
             ID,
             KEY,
             user_ref_error(),
-            Ok(Some(vec![])),
+            Ok(Some((vec![], false))),
             Some(previous()),
         );
 
@@ -986,8 +1005,8 @@ mod tests {
         let db = || CompileError::Db("connection reset by peer".into());
         let lock = || CompileError::LockTimeout("lock timeout".into());
         for (data, infra) in [
-            (db(), Ok(Some(vec![]))),
-            (lock(), Ok(Some(vec![]))),
+            (db(), Ok(Some((vec![], false)))),
+            (lock(), Ok(Some((vec![], false)))),
             (user_ref_error(), Err(db())),
         ] {
             // Act

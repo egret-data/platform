@@ -66,9 +66,13 @@ pub async fn converge_infra_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     service_id: i64,
 ) -> Result<InfraSync, CompileError> {
-    let Some(loaded) =
-        crate::ir_load::load_infra_inputs(tx, service_id, crate::members::MissingUsername::Mint)
-            .await?
+    let Some(loaded) = crate::ir_load::load_infra_inputs(
+        tx,
+        service_id,
+        crate::members::MissingUsername::Mint,
+        false,
+    )
+    .await?
     else {
         return Ok(InfraSync::default());
     };

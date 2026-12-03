@@ -53,7 +53,27 @@ pub struct SnapshotParts {
     /// grants, engine privileges, rules, withholds — everything but infrastructure.
     pub data: Vec<Statement>,
     pub infra: Vec<Statement>,
+    /// KI-353: see [`lineage_reads_via`].
+    pub lineage_reads: bool,
     pub classified: Vec<ClassifiedColumn>,
+}
+
+/// KI-353: whether the reserved lineage principal reads unmasked on this
+/// profile (`Snapshot::with_lineage_reads`): exactly when the Ranger download
+/// serves it the lineage transform, i.e. at least one engine is bound and
+/// EVERY bound engine is a Trino engine egret provisions in JWT delegation
+/// mode ([`egret_policy::lineage_transform::eligible_bound_engines_via`]), the
+/// only engines whose `egret-lineage` name egret controls (every token is
+/// signed by egret). Any other bound engine (external, non-JWT) and the
+/// principal follows the grants, so lineage EXPLAIN fails closed as before.
+pub async fn lineage_reads_via(
+    conn: &mut sqlx::PgConnection,
+    service_id: i64,
+) -> Result<bool, CompileError> {
+    egret_policy::lineage_transform::eligible_bound_engines_via(conn, service_id)
+        .await
+        .map(|e| e.is_some())
+        .map_err(crate::db_error::from_store)
 }
 
 /// Every classification on a column or a whole table of the catalogs bound to
@@ -93,7 +113,8 @@ pub async fn lower_infra_via(
     service_id: i64,
     missing: MissingUsername,
 ) -> Result<Option<Vec<Statement>>, CompileError> {
-    let Some(loaded) = crate::ir_load::load_infra_inputs(conn, service_id, missing).await? else {
+    let Some(loaded) = crate::ir_load::load_infra_inputs(conn, service_id, missing, true).await?
+    else {
         return Ok(None);
     };
     Ok(Some(egret_perm_ir::lower::infra::lower_infra(
@@ -140,11 +161,13 @@ pub async fn snapshot_parts_via(
     let Some(infra) = lower_infra_via(conn, service_id, missing).await? else {
         return Ok(None);
     };
+    let lineage_reads = lineage_reads_via(conn, service_id).await?;
     let classified = load_classified_columns_via(conn, service_id).await?;
     Ok(Some(SnapshotParts {
         key,
         data,
         infra,
+        lineage_reads,
         classified,
     }))
 }
@@ -412,7 +435,7 @@ pub async fn build_snapshot_via(
         classified: parts.classified,
         lineage_principal: lineage_principal(),
     })
-    .map(Some)
+    .map(|s| Some(s.with_lineage_reads(parts.lineage_reads)))
     .map_err(|e| CompileError::Db(format!("OPA snapshot: {e}")))
 }
 
