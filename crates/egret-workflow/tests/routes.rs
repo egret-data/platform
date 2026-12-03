@@ -3331,3 +3331,119 @@ async fn import_needs_manage_and_lands_in_the_path_workspace() {
     let res = import_post(&app, other_ws, other, "", "# nothing\n").await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+// ---------------------------------------------------------------------------
+// Followups Task 3: `/flows/source/replace/line` (single-match replace)
+// ---------------------------------------------------------------------------
+
+fn line_req(ns: &str, line: usize, column: usize) -> serde_json::Value {
+    serde_json::json!({
+        "query": "id: \\w", "regex": true, "replacement": "id: z",
+        "namespace": ns, "id": "f", "line": line, "column": column,
+    })
+}
+
+#[tokio::test]
+async fn replace_line_rewrites_only_the_match_at_the_line_and_column() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "ln.a").await;
+    let versions = version_count(&app, ws, user, &a).await;
+
+    // Two matches: line 1 col 1 (`id: f`) and line 4 col 5 (`id: t`).
+    let res = replace_post(&app, ws, user, "/line", line_req("ln.a", 4, 5)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    assert_eq!(v["updated"][0]["id"], a, "{v}");
+    assert!(v["skipped"].as_array().unwrap().is_empty());
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        minimal_flow("ln.a").replace("- id: t", "- id: z"),
+        "only the task id changed; the flow id on line 1 is untouched"
+    );
+    assert_eq!(
+        version_count(&app, ws, user, &a).await,
+        versions,
+        "a draft write, not a publish"
+    );
+}
+
+#[tokio::test]
+async fn replace_line_skips_a_position_with_no_match() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "ln.n").await;
+
+    for (line, col) in [(4, 6), (3, 1), (99, 1)] {
+        let res = replace_post(&app, ws, user, "/line", line_req("ln.n", line, col)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = common::json(res).await;
+        assert!(v["updated"].as_array().unwrap().is_empty(), "{v}");
+        assert_eq!(v["skipped"][0]["reason"], "no match", "{v}");
+    }
+    // An unknown flow is skipped too; line 0 is a bad request.
+    let v =
+        common::json(replace_post(&app, ws, user, "/line", line_req("ln.nope", 1, 1)).await).await;
+    assert_eq!(v["skipped"][0]["reason"], "not found");
+    let res = replace_post(&app, ws, user, "/line", line_req("ln.n", 0, 1)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("ln.n"));
+}
+
+#[tokio::test]
+async fn replace_line_that_breaks_the_flow_is_skipped_and_not_saved() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "ln.b").await;
+
+    let res = replace_post(
+        &app,
+        ws,
+        user,
+        "/line",
+        serde_json::json!({
+            "query": "tasks:", "replacement": "tasks: [",
+            "namespace": "ln.b", "id": "f", "line": 3, "column": 1,
+        }),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    assert!(v["updated"].as_array().unwrap().is_empty(), "{v}");
+    assert!(
+        v["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid flow after replace"),
+        "{v}"
+    );
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("ln.b"));
+}
+
+#[tokio::test]
+async fn replace_line_needs_manage_and_is_workspace_scoped() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let (ws2, user2) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    common::grant(&db, ws2, user2, &["workflow:read", "workflow:manage"]).await;
+    let (ws3, user3) = common::seed_workspace(&db).await;
+    common::grant(&db, ws3, user3, &["workflow:read"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "ln.s").await;
+
+    // Read alone: 403.
+    let res = replace_post(&app, ws3, user3, "/line", line_req("ln.s", 4, 5)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // Another workspace cannot reach the flow: skipped, untouched.
+    let res = replace_post(&app, ws2, user2, "/line", line_req("ln.s", 4, 5)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["skipped"][0]["reason"], "not found");
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("ln.s"));
+}

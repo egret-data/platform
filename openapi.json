@@ -68309,6 +68309,70 @@
           }
         }
       },
+      "SourceReplaceLineRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SourceMatchOptions"
+          },
+          {
+            "type": "object",
+            "required": [
+              "replacement",
+              "namespace",
+              "id",
+              "line",
+              "column"
+            ],
+            "properties": {
+              "replacement": {
+                "type": "string",
+                "description": "What replaces the match (`$1`-style groups with `regex`)."
+              },
+              "namespace": {
+                "type": "string",
+                "description": "The flow's namespace."
+              },
+              "id": {
+                "type": "string",
+                "description": "The flow's id (its `id:` in the source, not the egret UUID)."
+              },
+              "line": {
+                "type": "integer",
+                "description": "1-based line of the match (min 1).",
+                "minimum": 0
+              },
+              "column": {
+                "type": "integer",
+                "description": "1-based column of the first character of the match, the same\nconvention as `SourceMatch.column`. Kestra's is 0-based.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "`POST /flows/source/replace/line` body: Kestra's `FlowController` shape."
+      },
+      "SourceReplaceLineResponse": {
+        "type": "object",
+        "required": [
+          "updated",
+          "skipped"
+        ],
+        "properties": {
+          "updated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplaceUpdated"
+            },
+            "description": "The flow rewritten (empty when skipped)."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplaceSkipped"
+            }
+          }
+        }
+      },
       "SourceReplacePreviewItem": {
         "type": "object",
         "required": [
@@ -68415,6 +68479,46 @@
           }
         ],
         "description": "`POST /flows/source/replace/{preview,apply}` body."
+      },
+      "SourceReplaceSkipped": {
+        "type": "object",
+        "description": "Why the single replace did not happen.",
+        "required": [
+          "namespace",
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "SourceReplaceUpdated": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          }
+        }
       },
       "SourceSearchResponse": {
         "type": "object",

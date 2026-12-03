@@ -1329,17 +1329,17 @@ async fn export_flows_by_ids(
 //   without a match refuses the whole call with a 400 naming each id. Kestra
 //   instead answers 200 with per-flow `skipped` reasons;
 // * ids are egret UUIDs, and the scope is either an id set or the list filter;
-// * no `/source/replace/line` (single-match replace) yet, and no paging: the
-//   search answers every matching flow of the filter.
+// * `/source/replace/line` (single-match replace) is below; there is no
+//   paging: the search answers every matching flow of the filter.
 
 /// How the search text is matched. Shared by both replace calls.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 pub struct SourceMatchOptions {
     /// The text (or, with `regex`, the pattern) to look for.
     pub query: String,
-    #[serde(default)]
+    #[serde(default, alias = "caseSensitive")]
     pub case_sensitive: bool,
-    #[serde(default)]
+    #[serde(default, alias = "wholeWord")]
     pub whole_word: bool,
     /// Treat `query` as a regular expression (and `$1`-style references in a
     /// replacement as capture groups).
@@ -1623,12 +1623,64 @@ async fn preview_flow_source_replace(
     Ok(Json(SourceReplacePreviewResponse { changes }))
 }
 
+/// How a replace call rewrites one flow's source: `None` when there is nothing
+/// to replace (no match, or none at the requested line/column).
+type Rewrite<'a> = dyn Fn(&str) -> Option<String> + Sync + 'a;
+
+/// Every match of the call.
+fn rewrite_all<'a>(
+    re: &'a regex::Regex,
+    body: &'a SourceReplaceRequest,
+) -> impl Fn(&str) -> Option<String> + Sync + 'a {
+    move |src| {
+        re.is_match(src)
+            .then(|| replace_source(re, &body.options, src, &body.replacement))
+    }
+}
+
+/// Only the match that starts at `line` (1-based) and `column` (1-based, in
+/// characters -- the `SourceMatch` convention), matched line by line like the
+/// search. Everything else, line endings included, is kept byte for byte.
+fn replace_source_at(
+    re: &regex::Regex,
+    opts: &SourceMatchOptions,
+    src: &str,
+    with: &str,
+    line: usize,
+    column: usize,
+) -> Option<String> {
+    let (start, raw) = src
+        .split_inclusive('\n')
+        .scan(0usize, |off, l| {
+            let at = *off;
+            *off += l.len();
+            Some((at, l))
+        })
+        .nth(line.checked_sub(1)?)?;
+    let text = raw.trim_end_matches(['\n', '\r']);
+    let caps = re.captures_iter(text).find(|c| {
+        let m = c.get(0).expect("group 0");
+        !m.as_str().is_empty() && text[..m.start()].chars().count() + 1 == column
+    })?;
+    let m = caps.get(0).expect("group 0");
+    let mut rep = String::new();
+    if opts.regex {
+        caps.expand(with, &mut rep);
+    } else {
+        rep.push_str(with);
+    }
+    let mut out = String::with_capacity(src.len() + rep.len());
+    out.push_str(&src[..start + m.start()]);
+    out.push_str(&rep);
+    out.push_str(&src[start + m.end()..]);
+    Some(out)
+}
+
 /// Read-only: may this flow be rewritten, and is the result a flow.
 async fn replace_check(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
-    re: &regex::Regex,
-    body: &SourceReplaceRequest,
+    rewrite: &Rewrite<'_>,
     id: Uuid,
 ) -> std::result::Result<(), bulk::Invalid> {
     let (obj, row) = match flow_ref(st, ctx, id, WF_MANAGE).await {
@@ -1642,10 +1694,9 @@ async fn replace_check(
     if row.deleted_at.is_some() {
         return Err(invalid_id(id, "in the trash"));
     }
-    if !re.is_match(&row.source) {
+    let Some(after) = rewrite(&row.source) else {
         return Err(invalid_id(id, "no match"));
-    }
-    let after = replace_source(re, &body.options, &row.source, &body.replacement);
+    };
     let (namespace, flow_id, _) = parse_draft(&after)
         .map_err(|e| invalid_id(id, &format!("invalid flow after replace: {e}")))?;
     if (namespace.as_str(), flow_id.as_str()) != (row.namespace.as_str(), row.flow_id.as_str()) {
@@ -1674,13 +1725,13 @@ async fn replace_check(
 async fn replace_apply(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
-    re: &regex::Regex,
-    body: &SourceReplaceRequest,
+    rewrite: &Rewrite<'_>,
     id: Uuid,
 ) -> EgretResult<()> {
     let ws = ctx.workspace_id.0;
     let row = st.repo.get(ws, id).await?;
-    let source = replace_source(re, &body.options, &row.source, &body.replacement);
+    let source = rewrite(&row.source)
+        .ok_or_else(|| Error::InvalidInput("the source no longer has the match".into()))?;
     let (namespace, flow_id, plan) = parse_draft(&source)?;
     // DRAFT only (no publish); refused with a 409 if the draft moved since read.
     let updated = st
@@ -1738,12 +1789,124 @@ async fn apply_flow_source_replace(
     let re = body.options.matcher()?;
     let ids = replace_scope(&st, &ctx, &re, &body).await?;
     bulk_gate(&st, &ctx, ids.len()).await?;
+    let rewrite = rewrite_all(&re, &body);
     Ok(bulk::bulk_apply(
         ids,
-        |id| replace_check(&st, &ctx, &re, &body, id),
-        |id| replace_apply(&st, &ctx, &re, &body, id),
+        |id| replace_check(&st, &ctx, &rewrite, id),
+        |id| replace_apply(&st, &ctx, &rewrite, id),
     )
     .await?)
+}
+
+/// `POST /flows/source/replace/line` body: Kestra's `FlowController` shape.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SourceReplaceLineRequest {
+    #[serde(flatten)]
+    pub options: SourceMatchOptions,
+    /// What replaces the match (`$1`-style groups with `regex`).
+    pub replacement: String,
+    /// The flow's namespace.
+    pub namespace: String,
+    /// The flow's id (its `id:` in the source, not the egret UUID).
+    pub id: String,
+    /// 1-based line of the match (min 1).
+    pub line: usize,
+    /// 1-based column of the first character of the match, the same
+    /// convention as `SourceMatch.column`. Kestra's is 0-based.
+    pub column: usize,
+}
+
+/// Why the single replace did not happen.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceSkipped {
+    pub namespace: String,
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceLineResponse {
+    /// The flow rewritten (empty when skipped).
+    pub updated: Vec<SourceReplaceUpdated>,
+    pub skipped: Vec<SourceReplaceSkipped>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplaceUpdated {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/source/replace/line",
+    tag = "workflow",
+    operation_id = "apply_flow_source_replace_line",
+    params(WorkspacePath),
+    request_body = SourceReplaceLineRequest,
+    responses(
+        (status = 200, description = "Replaces the ONE match that starts at `line`/`column` (1-based) of the flow's draft source. Always 200: when nothing is written the flow is listed in `skipped` with a reason (unknown flow, in the trash, not yours to manage, no match at that position, or the result is not a valid flow). DRAFT only: nothing is published.", body = SourceReplaceLineResponse),
+        (status = 400, description = "`query` is empty or not a valid pattern, or `line` is 0", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn apply_flow_source_replace_line(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<SourceReplaceLineRequest>,
+) -> EgretResult<Json<SourceReplaceLineResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    if body.line == 0 {
+        return Err(Error::InvalidInput("line must be at least 1".into()));
+    }
+    let re = body.options.matcher()?;
+    let skip = |reason: &str| {
+        Json(SourceReplaceLineResponse {
+            updated: vec![],
+            skipped: vec![SourceReplaceSkipped {
+                namespace: body.namespace.clone(),
+                id: body.id.clone(),
+                reason: reason.to_string(),
+            }],
+        })
+    };
+    let Some(uuid) = st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, &body.namespace, &body.id)
+        .await?
+    else {
+        return Ok(skip("not found"));
+    };
+    let rewrite = |src: &str| {
+        replace_source_at(
+            &re,
+            &body.options,
+            src,
+            &body.replacement,
+            body.line,
+            body.column,
+        )
+    };
+    if let Err(inv) = replace_check(&st, &ctx, &rewrite, uuid).await {
+        return Ok(skip(&inv.reason));
+    }
+    match replace_apply(&st, &ctx, &rewrite, uuid).await {
+        Ok(()) => {}
+        Err(Error::Conflict(_)) => return Ok(skip("the draft changed meanwhile")),
+        Err(e) => return Err(e),
+    }
+    let row = st.repo.get(ctx.workspace_id.0, uuid).await?;
+    Ok(Json(SourceReplaceLineResponse {
+        updated: vec![SourceReplaceUpdated {
+            id: uuid,
+            namespace: row.namespace,
+            flow_id: row.flow_id,
+        }],
+        skipped: vec![],
+    }))
 }
 
 // ---------- Import flow sources (#19 Task 6) ----------
@@ -10235,6 +10398,10 @@ pub fn management_router() -> Router<WorkflowState> {
             post(apply_flow_source_replace),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/source/replace/line",
+            post(apply_flow_source_replace_line),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/enable/by-ids",
             post(enable_flows_by_ids),
         )
@@ -10797,6 +10964,10 @@ pub fn management_router() -> Router<WorkflowState> {
         BulkLabelsByIds,
         SourceMatchOptions,
         SourceReplaceRequest,
+        SourceReplaceLineRequest,
+        SourceReplaceLineResponse,
+        SourceReplaceSkipped,
+        SourceReplaceUpdated,
         SourceReplacePreviewItem,
         SourceReplacePreviewResponse,
         SourceSearchResponse,
