@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { SourceMatchOptions } from './sourceMatchOptions';
+import type { SourceScope } from './sourceScope';
 
 /**
  * `POST /flows/source/replace/line` body: Kestra's `FlowController` shape.
@@ -28,4 +29,6 @@ export type SourceReplaceLineRequest = SourceMatchOptions & {
      * @minimum 0
      */
   column: number;
+  /** Only a match inside this top-level block counts (default `ALL`). */
+  scope?: SourceScope;
 };

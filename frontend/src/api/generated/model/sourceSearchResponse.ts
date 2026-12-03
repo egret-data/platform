@@ -8,5 +8,11 @@
 import type { SourceSearchResult } from './sourceSearchResult';
 
 export interface SourceSearchResponse {
+  /** The requested page of matching flows. */
   results: SourceSearchResult[];
+  /**
+     * Matching flows in all, before paging.
+     * @minimum 0
+     */
+  total: number;
 }

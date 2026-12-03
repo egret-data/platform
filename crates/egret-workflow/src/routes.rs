@@ -1345,8 +1345,85 @@ async fn export_flows_by_ids(
 //   without a match refuses the whole call with a 400 naming each id. Kestra
 //   instead answers 200 with per-flow `skipped` reasons;
 // * ids are egret UUIDs, and the scope is either an id set or the list filter;
-// * `/source/replace/line` (single-match replace) is below; there is no
-//   paging: the search answers every matching flow of the filter.
+// * `/source/replace/line` (single-match replace) is below;
+// * `scope` (`ALL | TASKS | TRIGGERS | INPUTS`) limits the search AND every
+//   replace to one top-level YAML block, and the search pages (`page` from 1,
+//   `size` default 10; `total` is the match count before paging), both as in
+//   Kestra's `SourceSearchMatcher`.
+
+/// The part of a flow's source a search or replace looks at (Kestra's
+/// `SourceSearchScope`): the top-level `tasks:` / `triggers:` / `inputs:`
+/// block, key line included, up to the next top-level key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SourceScope {
+    #[default]
+    All,
+    Tasks,
+    Triggers,
+    Inputs,
+}
+
+impl SourceScope {
+    fn key(self) -> Option<&'static str> {
+        match self {
+            SourceScope::All => None,
+            SourceScope::Tasks => Some("tasks"),
+            SourceScope::Triggers => Some("triggers"),
+            SourceScope::Inputs => Some("inputs"),
+        }
+    }
+
+    /// The scope's lines as a 0-based half-open range (`split('\n')` lines, as
+    /// Kestra counts them), `None` when the source has no such block.
+    fn line_range(self, src: &str) -> Option<(usize, usize)> {
+        let total = src.split('\n').count();
+        let Some(key) = self.key() else {
+            return Some((0, total));
+        };
+        let is_top_level_key = |l: &str| {
+            l.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && l.split_once(':').is_some_and(|(k, _)| {
+                    k.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+        };
+        let mut start = None;
+        for (i, l) in src.split('\n').enumerate() {
+            match start {
+                None if is_top_level_key(l) && l.starts_with(&format!("{key}:")) => {
+                    start = Some(i);
+                }
+                Some(s) if is_top_level_key(l) => return Some((s, i)),
+                _ => {}
+            }
+        }
+        start.map(|s| (s, total))
+    }
+
+    /// The scope as a byte range of `src` (the last line without its `\n`).
+    fn byte_range(self, src: &str) -> Option<std::ops::Range<usize>> {
+        let (s, e) = self.line_range(src)?;
+        if s >= e {
+            return None;
+        }
+        let mut offsets = Vec::new();
+        let mut at = 0;
+        for l in src.split('\n') {
+            offsets.push((at, at + l.len()));
+            at += l.len() + 1;
+        }
+        Some(offsets[s].0..offsets[e - 1].1)
+    }
+
+    /// Whether the 1-based `line` of `src` is inside the scope.
+    fn contains_line(self, src: &str, line: usize) -> bool {
+        self.line_range(src)
+            .is_some_and(|(s, e)| line > s && line <= e)
+    }
+}
 
 /// How the search text is matched. Shared by both replace calls.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -1397,7 +1474,27 @@ pub struct SourceSearchQuery {
     pub folder_id: Option<Uuid>,
     pub namespace: Option<String>,
     pub state: Option<String>,
+    /// Only look inside this top-level block (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
+    /// 1-based page of the matching flows (default 1).
+    #[serde(default = "search_page_default")]
+    pub page: usize,
+    /// Flows per page (default 10).
+    #[serde(default = "search_size_default")]
+    pub size: usize,
 }
+
+fn search_page_default() -> usize {
+    1
+}
+
+fn search_size_default() -> usize {
+    10
+}
+
+/// Most flows per search page.
+const MAX_SEARCH_PAGE_SIZE: usize = 500;
 
 /// One occurrence in a flow's source.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1418,19 +1515,30 @@ pub struct SourceSearchResult {
     pub namespace: String,
     pub flow_id: String,
     pub matches: Vec<SourceMatch>,
+    /// Whether the caller may edit this flow (`workflow:manage` on it).
+    pub editable: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SourceSearchResponse {
+    /// The requested page of matching flows.
     pub results: Vec<SourceSearchResult>,
+    /// Matching flows in all, before paging.
+    pub total: usize,
 }
 
 /// Most matches reported per flow.
 const MAX_MATCHES_PER_FLOW: usize = 100;
 
-fn source_matches(re: &regex::Regex, source: &str) -> Vec<SourceMatch> {
+fn source_matches(re: &regex::Regex, source: &str, scope: SourceScope) -> Vec<SourceMatch> {
     let mut out = Vec::new();
+    let Some((from, to)) = scope.line_range(source) else {
+        return out;
+    };
     for (i, line) in source.lines().enumerate() {
+        if i < from || i >= to {
+            continue;
+        }
         for m in re.find_iter(line) {
             if m.as_str().is_empty() {
                 continue;
@@ -1463,9 +1571,12 @@ fn source_matches(re: &regex::Regex, source: &str) -> Vec<SourceMatch> {
         ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
         ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
         ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+        ("scope" = Option<SourceScope>, Query, description = "Only look inside this top-level block: ALL (default), TASKS, TRIGGERS or INPUTS"),
+        ("page" = Option<usize>, Query, description = "1-based page (default 1)"),
+        ("size" = Option<usize>, Query, description = "Flows per page (default 10, at most 500)"),
     ),
     responses(
-        (status = 200, description = "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.", body = SourceSearchResponse),
+        (status = 200, description = "One page of the flows (outside the trash) whose draft source matches, each with its matching lines and whether the caller may edit it; `total` counts every matching flow. Read-only.", body = SourceSearchResponse),
         (status = 400, description = "`q` is empty, or not a valid pattern", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
@@ -1497,19 +1608,35 @@ async fn search_flow_sources(
             },
         )
         .await?;
-    let results = rows
+    if q.page == 0 || q.size == 0 || q.size > MAX_SEARCH_PAGE_SIZE {
+        return Err(Error::InvalidInput(format!(
+            "page must be at least 1 and size between 1 and {MAX_SEARCH_PAGE_SIZE}"
+        )));
+    }
+    let hits: Vec<_> = rows
         .into_iter()
         .filter_map(|r| {
-            let matches = source_matches(&re, &r.source);
-            (!matches.is_empty()).then_some(SourceSearchResult {
-                id: r.id,
-                namespace: r.namespace,
-                flow_id: r.flow_id,
-                matches,
-            })
+            let matches = source_matches(&re, &r.source, q.scope);
+            (!matches.is_empty()).then_some((r, matches))
         })
         .collect();
-    Ok(Json(SourceSearchResponse { results }))
+    let total = hits.len();
+    let mut results = Vec::new();
+    for (r, matches) in hits
+        .into_iter()
+        .skip((q.page - 1).saturating_mul(q.size))
+        .take(q.size)
+    {
+        let editable = flow_caller_may_manage(&st, &ctx, &r).await?;
+        results.push(SourceSearchResult {
+            id: r.id,
+            namespace: r.namespace,
+            flow_id: r.flow_id,
+            matches,
+            editable,
+        });
+    }
+    Ok(Json(SourceSearchResponse { results, total }))
 }
 
 /// `POST /flows/source/replace/{preview,apply}` body.
@@ -1525,14 +1652,37 @@ pub struct SourceReplaceRequest {
     pub folder_id: Option<Uuid>,
     pub namespace: Option<String>,
     pub state: Option<String>,
+    /// Only replace inside this top-level block (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
 }
 
-fn replace_source(re: &regex::Regex, opts: &SourceMatchOptions, src: &str, with: &str) -> String {
-    if opts.regex {
-        re.replace_all(src, with).into_owned()
+/// `src` with every match inside `scope` replaced; the rest is kept byte for
+/// byte. `src` unchanged when it has no such block.
+fn replace_source(
+    re: &regex::Regex,
+    opts: &SourceMatchOptions,
+    scope: SourceScope,
+    src: &str,
+    with: &str,
+) -> String {
+    let Some(range) = scope.byte_range(src) else {
+        return src.to_string();
+    };
+    let part = &src[range.clone()];
+    let new = if opts.regex {
+        re.replace_all(part, with)
     } else {
-        re.replace_all(src, regex::NoExpand(with)).into_owned()
-    }
+        re.replace_all(part, regex::NoExpand(with))
+    };
+    format!("{}{}{}", &src[..range.start], new, &src[range.end..])
+}
+
+/// Number of matches inside `scope`.
+fn scoped_match_count(re: &regex::Regex, scope: SourceScope, src: &str) -> usize {
+    scope
+        .byte_range(src)
+        .map_or(0, |r| re.find_iter(&src[r]).count())
 }
 
 /// The ids a replace call targets: the given set, or the matching flows of the
@@ -1561,7 +1711,7 @@ async fn replace_scope(
         .await?;
     Ok(rows
         .into_iter()
-        .filter(|r| re.is_match(&r.source))
+        .filter(|r| scoped_match_count(re, body.scope, &r.source) > 0)
         .map(|r| r.id)
         .collect())
 }
@@ -1620,11 +1770,17 @@ async fn preview_flow_source_replace(
     for id in ids {
         let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
         require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
-        let replacements = re.find_iter(&row.source).count();
+        let replacements = scoped_match_count(&re, body.scope, &row.source);
         if replacements == 0 {
             continue;
         }
-        let after = replace_source(&re, &body.options, &row.source, &body.replacement);
+        let after = replace_source(
+            &re,
+            &body.options,
+            body.scope,
+            &row.source,
+            &body.replacement,
+        );
         let error = parse_draft(&after).err().map(|e| e.to_string());
         changes.push(SourceReplacePreviewItem {
             id,
@@ -1649,8 +1805,8 @@ fn rewrite_all<'a>(
     body: &'a SourceReplaceRequest,
 ) -> impl Fn(&str) -> Option<String> + Sync + 'a {
     move |src| {
-        re.is_match(src)
-            .then(|| replace_source(re, &body.options, src, &body.replacement))
+        (scoped_match_count(re, body.scope, src) > 0)
+            .then(|| replace_source(re, &body.options, body.scope, src, &body.replacement))
     }
 }
 
@@ -1660,11 +1816,15 @@ fn rewrite_all<'a>(
 fn replace_source_at(
     re: &regex::Regex,
     opts: &SourceMatchOptions,
+    scope: SourceScope,
     src: &str,
     with: &str,
     line: usize,
     column: usize,
 ) -> Option<String> {
+    if !scope.contains_line(src, line) {
+        return None;
+    }
     let (start, raw) = src
         .split_inclusive('\n')
         .scan(0usize, |off, l| {
@@ -1830,6 +1990,9 @@ pub struct SourceReplaceLineRequest {
     /// 1-based column of the first character of the match, the same
     /// convention as `SourceMatch.column`. Kestra's is 0-based.
     pub column: usize,
+    /// Only a match inside this top-level block counts (default `ALL`).
+    #[serde(default)]
+    pub scope: SourceScope,
 }
 
 /// Why the single replace did not happen.
@@ -1900,6 +2063,7 @@ async fn apply_flow_source_replace_line(
         replace_source_at(
             &re,
             &body.options,
+            body.scope,
             src,
             &body.replacement,
             body.line,

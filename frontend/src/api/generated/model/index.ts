@@ -713,6 +713,7 @@ export * from './sourceReplacePreviewResponse';
 export * from './sourceReplaceRequest';
 export * from './sourceReplaceSkipped';
 export * from './sourceReplaceUpdated';
+export * from './sourceScope';
 export * from './sourceSearchResponse';
 export * from './sourceSearchResult';
 export * from './sourceState';

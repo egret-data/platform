@@ -42604,11 +42604,40 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "Only look inside this top-level block: ALL (default), TASKS, TRIGGERS or INPUTS",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SourceScope"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page (default 1)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Flows per page (default 10, at most 500)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.",
+            "description": "One page of the flows (outside the trash) whose draft source matches, each with its matching lines and whether the caller may edit it; `total` counts every matching flow. Read-only.",
             "content": {
               "application/json": {
                 "schema": {
@@ -68335,6 +68364,10 @@
                 "type": "integer",
                 "description": "1-based column of the first character of the match, the same\nconvention as `SourceMatch.column`. Kestra's is 0-based.",
                 "minimum": 0
+              },
+              "scope": {
+                "$ref": "#/components/schemas/SourceScope",
+                "description": "Only a match inside this top-level block counts (default `ALL`)."
               }
             }
           }
@@ -68464,6 +68497,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "scope": {
+                "$ref": "#/components/schemas/SourceScope",
+                "description": "Only replace inside this top-level block (default `ALL`)."
               }
             }
           }
@@ -68510,17 +68547,34 @@
           }
         }
       },
+      "SourceScope": {
+        "type": "string",
+        "description": "The part of a flow's source a search or replace looks at (Kestra's\n`SourceSearchScope`): the top-level `tasks:` / `triggers:` / `inputs:`\nblock, key line included, up to the next top-level key.",
+        "enum": [
+          "ALL",
+          "TASKS",
+          "TRIGGERS",
+          "INPUTS"
+        ]
+      },
       "SourceSearchResponse": {
         "type": "object",
         "required": [
-          "results"
+          "results",
+          "total"
         ],
         "properties": {
           "results": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SourceSearchResult"
-            }
+            },
+            "description": "The requested page of matching flows."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Matching flows in all, before paging.",
+            "minimum": 0
           }
         }
       },
@@ -68530,7 +68584,8 @@
           "id",
           "namespace",
           "flow_id",
-          "matches"
+          "matches",
+          "editable"
         ],
         "properties": {
           "id": {
@@ -68548,6 +68603,10 @@
             "items": {
               "$ref": "#/components/schemas/SourceMatch"
             }
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "Whether the caller may edit this flow (`workflow:manage` on it)."
           }
         }
       },
