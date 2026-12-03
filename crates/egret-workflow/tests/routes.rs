@@ -2337,3 +2337,164 @@ async fn validate_fragment_routes_need_workflow_manage() {
         assert_eq!(s, StatusCode::FORBIDDEN, "{which}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// #19 Task 2: flow source export (`/flows/export/by-query`, `/by-ids`)
+// ---------------------------------------------------------------------------
+
+/// `(name, body)` of every entry of a STORED zip, read from its central
+/// directory (no zip crate: the writer's archives are hand-rolled, so this
+/// reader is a second, independent parse of the format).
+fn zip_entries(z: &[u8]) -> Vec<(String, String)> {
+    let u16_at = |o: usize| u16::from_le_bytes([z[o], z[o + 1]]) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes([z[o], z[o + 1], z[o + 2], z[o + 3]]) as usize;
+    let eocd = z.len() - 22;
+    assert_eq!(u32_at(eocd), 0x0605_4b50, "end-of-central-directory record");
+    let count = u16_at(eocd + 10);
+    let mut p = u32_at(eocd + 16);
+    let mut out = Vec::new();
+    for _ in 0..count {
+        assert_eq!(u32_at(p), 0x0201_4b50, "central header");
+        let (size, n, m, k, local) = (
+            u32_at(p + 20),
+            u16_at(p + 28),
+            u16_at(p + 30),
+            u16_at(p + 32),
+            u32_at(p + 42),
+        );
+        let name = String::from_utf8(z[p + 46..p + 46 + n].to_vec()).unwrap();
+        let (ln, lm) = (u16_at(local + 26), u16_at(local + 28));
+        let start = local + 30 + ln + lm;
+        let body = String::from_utf8(z[start..start + size].to_vec()).unwrap();
+        out.push((name, body));
+        p += 46 + n + m + k;
+    }
+    out
+}
+
+async fn zip_of(res: axum::response::Response) -> (StatusCode, String, String, Vec<u8>) {
+    let status = res.status();
+    let header = |n: &str| {
+        res.headers()
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (ct, cd) = (header("content-type"), header("content-disposition"));
+    let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, ct, cd, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn export_by_ids_zips_the_flow_sources_named_like_kestra() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "exp.a").await;
+    let (b, _) = created_flow(&app, ws, user, "exp.b").await;
+    let _c = created_flow(&app, ws, user, "exp.c").await;
+
+    let res = common::post(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/export/by-ids"),
+        user,
+        serde_json::json!([a, b]),
+    )
+    .await;
+    let (s, ct, cd, bytes) = zip_of(res).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ct, "application/zip");
+    assert_eq!(cd, "attachment; filename=\"flows.zip\"");
+    let mut entries = zip_entries(&bytes);
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec![
+            ("exp.a.f.yaml".to_string(), minimal_flow("exp.a")),
+            ("exp.b.f.yaml".to_string(), minimal_flow("exp.b")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn export_by_query_zips_only_the_matching_flows() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    created_flow(&app, ws, user, "q.one").await;
+    created_flow(&app, ws, user, "q.two").await;
+
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/export/by-query?namespace=q.one"),
+        user,
+    )
+    .await;
+    let (s, ct, cd, bytes) = zip_of(res).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ct, "application/zip");
+    assert_eq!(cd, "attachment; filename=\"flows.zip\"");
+    assert_eq!(
+        zip_entries(&bytes),
+        vec![("q.one-f.yml".to_string(), minimal_flow("q.one"))]
+    );
+
+    // No match: a valid, empty archive.
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/export/by-query?namespace=nope"),
+        user,
+    )
+    .await;
+    let (s, _, _, bytes) = zip_of(res).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(zip_entries(&bytes).is_empty());
+}
+
+#[tokio::test]
+async fn export_needs_workflow_read() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let app = common::app(&db).await;
+    let id = Uuid::new_v4();
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/export/by-query"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = common::post(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/export/by-ids"),
+        user,
+        serde_json::json!([id]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn export_by_ids_never_exports_another_workspaces_flow() {
+    let Some(db) = common::db().await else { return };
+    let (owner_ws, owner) = common::seed_workspace(&db).await;
+    common::grant(&db, owner_ws, owner, &["workflow:read", "workflow:manage"]).await;
+    let (other_ws, other) = common::seed_workspace(&db).await;
+    common::grant(&db, other_ws, other, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (foreign, _) = created_flow(&app, owner_ws, owner, "exp.foreign").await;
+
+    let res = common::post(
+        &app,
+        &format!("/api/ws/{other_ws}/workflows/flows/export/by-ids"),
+        other,
+        serde_json::json!([foreign]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

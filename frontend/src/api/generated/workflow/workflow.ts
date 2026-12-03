@@ -96,6 +96,7 @@ import type {
   WorkflowDownloadNamespaceFileParams,
   WorkflowExecutionFileMetasParams,
   WorkflowExportExecutionsCsvParams,
+  WorkflowExportFlowsByQueryParams,
   WorkflowForceRunExecutionsByQueryParams,
   WorkflowGetExecutionGraphParams,
   WorkflowGetExecutionLogsParams,
@@ -6785,7 +6786,244 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       > => {
       return useMutation(getWorkflowCreateFlowMutationOptions(options), queryClient);
     }
-    export type workflowGraphUnsavedFlowResponse200 = {
+    export type workflowExportFlowsByIdsResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type workflowExportFlowsByIdsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowExportFlowsByIdsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowExportFlowsByIdsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type workflowExportFlowsByIdsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowExportFlowsByIdsResponseSuccess = (workflowExportFlowsByIdsResponse200) & {
+  headers: Headers;
+};
+export type workflowExportFlowsByIdsResponseError = (workflowExportFlowsByIdsResponse401 | workflowExportFlowsByIdsResponse403 | workflowExportFlowsByIdsResponse404 | workflowExportFlowsByIdsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowExportFlowsByIdsResponse = (workflowExportFlowsByIdsResponseSuccess | workflowExportFlowsByIdsResponseError)
+
+export const getWorkflowExportFlowsByIdsUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-ids`
+}
+
+export const workflowExportFlowsByIds = async (workspace: string,
+    workflowExportFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowExportFlowsByIdsResponse> => {
+
+  return customInstance<workflowExportFlowsByIdsResponse>(getWorkflowExportFlowsByIdsUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowExportFlowsByIdsBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowExportFlowsByIdsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowExportFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowExportFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext> => {
+
+const mutationKey = ['workflowExportFlowsByIds'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowExportFlowsByIds>>, {workspace: string;data: string[]}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowExportFlowsByIds(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowExportFlowsByIdsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowExportFlowsByIds>>>
+    export type WorkflowExportFlowsByIdsMutationBody = string[]
+    export type WorkflowExportFlowsByIdsMutationError = ErrorBody
+
+    export const useWorkflowExportFlowsByIds = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowExportFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowExportFlowsByIds>>,
+        TError,
+        {workspace: string;data: string[]},
+        TContext
+      > => {
+      return useMutation(getWorkflowExportFlowsByIdsMutationOptions(options), queryClient);
+    }
+    export type workflowExportFlowsByQueryResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type workflowExportFlowsByQueryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowExportFlowsByQueryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowExportFlowsByQueryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowExportFlowsByQueryResponseSuccess = (workflowExportFlowsByQueryResponse200) & {
+  headers: Headers;
+};
+export type workflowExportFlowsByQueryResponseError = (workflowExportFlowsByQueryResponse401 | workflowExportFlowsByQueryResponse403 | workflowExportFlowsByQueryResponse500) & {
+  headers: Headers;
+};
+
+export type workflowExportFlowsByQueryResponse = (workflowExportFlowsByQueryResponseSuccess | workflowExportFlowsByQueryResponseError)
+
+export const getWorkflowExportFlowsByQueryUrl = (workspace: string,
+    params?: WorkflowExportFlowsByQueryParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-query`
+}
+
+export const workflowExportFlowsByQuery = async (workspace: string,
+    params?: WorkflowExportFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowExportFlowsByQueryResponse> => {
+
+  return customInstance<workflowExportFlowsByQueryResponse>(getWorkflowExportFlowsByQueryUrl(workspace,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowExportFlowsByQueryQueryKey = (workspace: string,
+    params?: WorkflowExportFlowsByQueryParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-query`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getWorkflowExportFlowsByQueryQueryOptions = <TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(workspace: string,
+    params?: WorkflowExportFlowsByQueryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getWorkflowExportFlowsByQueryQueryKey(workspace,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>> = ({ signal }) => workflowExportFlowsByQuery(workspace,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type WorkflowExportFlowsByQueryQueryResult = NonNullable<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>>
+export type WorkflowExportFlowsByQueryQueryError = ErrorBody
+
+
+export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(
+ workspace: string,
+    params: undefined |  WorkflowExportFlowsByQueryParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowExportFlowsByQuery>>,
+          TError,
+          Awaited<ReturnType<typeof workflowExportFlowsByQuery>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(
+ workspace: string,
+    params?: WorkflowExportFlowsByQueryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof workflowExportFlowsByQuery>>,
+          TError,
+          Awaited<ReturnType<typeof workflowExportFlowsByQuery>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(
+ workspace: string,
+    params?: WorkflowExportFlowsByQueryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+
+export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(
+ workspace: string,
+    params?: WorkflowExportFlowsByQueryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getWorkflowExportFlowsByQueryQueryOptions(workspace,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type workflowGraphUnsavedFlowResponse200 = {
   data: FlowGraph
   status: 200
 }

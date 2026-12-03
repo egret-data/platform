@@ -859,6 +859,7 @@ export * from './workflowDownloadExecutionLogsParams';
 export * from './workflowDownloadNamespaceFileParams';
 export * from './workflowExecutionFileMetasParams';
 export * from './workflowExportExecutionsCsvParams';
+export * from './workflowExportFlowsByQueryParams';
 export * from './workflowForceRunExecutionsByQueryParams';
 export * from './workflowGetExecutionGraphParams';
 export * from './workflowGetExecutionLogsParams';

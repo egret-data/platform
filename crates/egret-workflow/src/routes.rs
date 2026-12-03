@@ -1206,6 +1206,116 @@ async fn validate_flow_trigger(
     Ok(Json(validate_fragment("triggers", &body)?))
 }
 
+/// A zip of flow sources, one STORED entry per `(name, source)`, as the
+/// `flows.zip` attachment Kestra's export answers with. The archive is built
+/// in memory (like Kestra's `byte[]`): a flow source is YAML text.
+async fn flows_zip(
+    entries: Vec<(String, String)>,
+) -> EgretResult<([(header::HeaderName, &'static str); 2], Vec<u8>)> {
+    use crate::storage::nsfiles::zip::ZipWriter;
+    let io = |e: std::io::Error| Error::Internal(anyhow::anyhow!("flow export zip: {e}"));
+    let mut w = ZipWriter::new(Vec::new());
+    let now = Utc::now();
+    for (name, source) in &entries {
+        let size = source.len() as u64;
+        let crc = w
+            .checksum(name, &mut source.as_bytes(), size)
+            .await
+            .map_err(io)?;
+        w.add(name, &mut source.as_bytes(), now, size, crc)
+            .await
+            .map_err(io)?;
+    }
+    let bytes = w.finish().await.map_err(io)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"flows.zip\"",
+            ),
+        ],
+        bytes,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/flows/export/by-query",
+    tag = "workflow",
+    operation_id = "export_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Export only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Export only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Export only flows in this state (draft, live, disabled)"),
+        ("trashed" = Option<bool>, Query, description = "`true` exports only the flows in the trash; absent or `false`, only the others"),
+    ),
+    responses(
+        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn export_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<ListFlowsQuery>,
+) -> EgretResult<impl axum::response::IntoResponse> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let filter = ListFilter {
+        folder_id: q.folder_id,
+        namespace: q.namespace,
+        state: q.state,
+        trashed: q.trashed,
+    };
+    let rows = st.repo.list(ctx.workspace_id.0, &filter).await?;
+    flows_zip(
+        rows.into_iter()
+            .map(|r| (format!("{}-{}.yml", r.namespace, r.flow_id), r.source))
+            .collect(),
+    )
+    .await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/export/by-ids",
+    tag = "workflow",
+    operation_id = "export_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to export (a repeated id is exported once)"),
+    responses(
+        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "An id names no flow in this workspace; nothing is exported", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn export_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> EgretResult<impl axum::response::IntoResponse> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
+        require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
+        entries.push((
+            format!("{}.{}.yaml", row.namespace, row.flow_id),
+            row.source,
+        ));
+    }
+    flows_zip(entries).await
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/schema",
@@ -8995,6 +9105,14 @@ pub fn management_router() -> Router<WorkflowState> {
             post(validate_flow_trigger),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/export/by-query",
+            get(export_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/export/by-ids",
+            post(export_flows_by_ids),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/{id}",
             get(get_flow).put(update_flow).delete(delete_flow),
         )
@@ -9411,6 +9529,8 @@ pub fn management_router() -> Router<WorkflowState> {
         validate_unsaved_flow,
         validate_flow_task,
         validate_flow_trigger,
+        export_flows_by_query,
+        export_flows_by_ids,
         get_flow_schema,
         publish_flow,
         list_flow_versions,
