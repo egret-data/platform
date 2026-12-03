@@ -42770,6 +42770,87 @@
         }
       }
     },
+    "/api/ws/{workspace}/workflows/flows/source/replace/line": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "apply_flow_source_replace_line",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceLineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replaces the ONE match that starts at `line`/`column` (1-based) of the flow's draft source. Always 200: when nothing is written the flow is listed in `skipped` with a reason (unknown flow, in the trash, not yours to manage, no match at that position, or the result is not a valid flow). DRAFT only: nothing is published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplaceLineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`query` is empty or not a valid pattern, or `line` is 0",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ws/{workspace}/workflows/flows/source/replace/preview": {
       "post": {
         "tags": [

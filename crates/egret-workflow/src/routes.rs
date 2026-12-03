@@ -11031,6 +11031,7 @@ pub fn management_router() -> Router<WorkflowState> {
         search_flow_sources,
         preview_flow_source_replace,
         apply_flow_source_replace,
+        apply_flow_source_replace_line,
         import_flows,
         enable_flows_by_ids,
         enable_flows_by_query,
