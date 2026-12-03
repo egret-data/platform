@@ -269,7 +269,87 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     // under `/api/ws/{workspace}/…` and the serving surface is a machine API
     // under `/data-api/v1/{ws}/…`, with different auth and a different audience.
     doc.merge(egret_dataapi::serving_openapi());
+    declare_session_security(&mut doc);
     doc
+}
+
+/// Pre-auth `/api/**` operations: no session, no CSRF (mounted without the
+/// auth/CSRF layers) — see `build_router`.
+fn is_public_api_path(path: &str) -> bool {
+    path == "/api/auth/config" || path == "/api/auth/login" || path.starts_with("/api/auth/oidc/")
+}
+
+/// Declare how browser-session routes authenticate, in the document only (no
+/// runtime effect): the session cookie (plain or `__Host-` prefixed, chosen at
+/// runtime by `secure_cookies()`), plus the double-submit CSRF header that
+/// `egret_auth::csrf::csrf_layer` enforces on POST/PUT/PATCH/DELETE.
+///
+/// Applied to every `/api/**` operation that is not pre-auth and does not
+/// already declare its own `security` (the Data API bearer, the render payload
+/// and the Ranger surface are Bearer/Basic and CSRF-exempt, so they keep their
+/// own declarations or none).
+fn declare_session_security(doc: &mut utoipa::openapi::OpenApi) {
+    use egret_auth::cookie::{CSRF_HEADER, HOST_SESSION_COOKIE, SESSION_COOKIE};
+    use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityRequirement, SecurityScheme};
+
+    let components = doc.components.get_or_insert_with(Default::default);
+    components.add_security_scheme(
+        "session_cookie",
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+            SESSION_COOKIE,
+            "Browser session cookie set by login. With secure cookies the server uses the \
+             `__Host-` prefixed variant instead (see `session_cookie_host`).",
+        ))),
+    );
+    components.add_security_scheme(
+        "session_cookie_host",
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+            HOST_SESSION_COOKIE,
+            "The `__Host-` prefixed session cookie, used when the server runs with secure cookies.",
+        ))),
+    );
+    components.add_security_scheme(
+        "csrf_header",
+        SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+            CSRF_HEADER,
+            "Double-submit CSRF token: must equal the `egret_csrf` cookie (`__Host-egret_csrf` \
+             with secure cookies). Required on POST, PUT, PATCH and DELETE; ignored on safe methods.",
+        ))),
+    );
+
+    let req = |names: &[&str]| {
+        let mut it = names.iter();
+        let mut r = SecurityRequirement::new(*it.next().unwrap(), Vec::<String>::new());
+        for n in it {
+            r = r.add(*n, Vec::<String>::new());
+        }
+        r
+    };
+    for (path, item) in doc.paths.paths.iter_mut() {
+        if !path.starts_with("/api/") || is_public_api_path(path) || path == "/api/render/payload" {
+            continue;
+        }
+        for (mutating, op) in [
+            (false, item.get.as_mut()),
+            (true, item.post.as_mut()),
+            (true, item.put.as_mut()),
+            (true, item.patch.as_mut()),
+            (true, item.delete.as_mut()),
+        ] {
+            let Some(op) = op else { continue };
+            if op.security.is_some() {
+                continue;
+            }
+            op.security = Some(if mutating {
+                vec![
+                    req(&["session_cookie", "csrf_header"]),
+                    req(&["session_cookie_host", "csrf_header"]),
+                ]
+            } else {
+                vec![req(&["session_cookie"]), req(&["session_cookie_host"])]
+            });
+        }
+    }
 }
 
 /// Serve the aggregated OpenAPI document as JSON. Mounted unauthenticated and
@@ -876,6 +956,111 @@ mod tests {
     use axum::http::Request;
     use http_body_util::BodyExt;
     use tower::ServiceExt; // for `oneshot`
+
+    /// Every `(path, method, operation)` of the emitted document, as JSON.
+    fn all_operations() -> Vec<(String, String, serde_json::Value)> {
+        let doc = serde_json::to_value(openapi_doc()).unwrap();
+        let mut out = vec![];
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, op) in item.as_object().unwrap() {
+                if ["get", "put", "post", "delete", "patch"].contains(&method.as_str()) {
+                    out.push((path.clone(), method.clone(), op.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// KI-153 guard: every operation carries a short, non-empty `summary` and a
+    /// `description` free of internal task/review references.
+    #[test]
+    fn every_operation_has_summary_and_clean_description() {
+        let internal = internal_ref_matcher();
+        let mut bad = vec![];
+        for (path, method, op) in all_operations() {
+            let summary = op["summary"].as_str().unwrap_or("").trim();
+            if summary.is_empty() || summary.len() > 80 {
+                bad.push(format!("{method} {path}: missing or >80-char summary"));
+            }
+            let desc = op["description"].as_str().unwrap_or("");
+            if internal(desc) {
+                bad.push(format!(
+                    "{method} {path}: description has an internal reference"
+                ));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "OpenAPI hygiene violations:\n{}",
+            bad.join("\n")
+        );
+    }
+
+    /// Cheap matcher for `KI-123`, `SP4d-2b`, `Task 7`, `F-3`, `.tsx` without a regex dep.
+    fn internal_ref_matcher() -> impl Fn(&str) -> bool {
+        |s: &str| {
+            let b = s.as_bytes();
+            let digit_after = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_digit());
+            s.contains(".tsx")
+                || s.contains("Task ") && s.match_indices("Task ").any(|(i, _)| digit_after(i + 5))
+                || ["KI-", "SP", "F-"].iter().any(|p| {
+                    s.match_indices(p).any(|(i, _)| {
+                        let before_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+                        before_ok && digit_after(i + p.len())
+                    })
+                })
+        }
+    }
+
+    /// The cookie + CSRF schemes match the middleware: session routes accept
+    /// either cookie name, and mutating ones also require the CSRF header.
+    #[test]
+    fn session_routes_declare_cookie_and_csrf_security() {
+        use egret_auth::cookie::{CSRF_HEADER, HOST_SESSION_COOKIE, SESSION_COOKIE};
+        let doc = serde_json::to_value(openapi_doc()).unwrap();
+        let s = &doc["components"]["securitySchemes"];
+        assert_eq!(s["session_cookie"]["in"], "cookie");
+        assert_eq!(s["session_cookie"]["name"], SESSION_COOKIE);
+        assert_eq!(s["session_cookie_host"]["name"], HOST_SESSION_COOKIE);
+        assert_eq!(s["csrf_header"]["in"], "header");
+        assert_eq!(s["csrf_header"]["name"], CSRF_HEADER);
+        assert_eq!(
+            s["data_api_bearer"]["scheme"], "bearer",
+            "Data API bearer kept"
+        );
+
+        let mut checked = 0;
+        for (path, method, op) in all_operations() {
+            if !path.starts_with("/api/ws/") && !path.starts_with("/api/control-plane/") {
+                continue;
+            }
+            let sec = op["security"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{method} {path}: session route without security"));
+            let mutating = method != "get";
+            for alt in sec {
+                assert_eq!(
+                    alt.get("csrf_header").is_some(),
+                    mutating,
+                    "{method} {path}: csrf_header must be required iff the method mutates"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 100);
+        // Pre-auth and bearer surfaces must not claim a session.
+        let ops = all_operations();
+        let find = |m: &str, p: &str| {
+            ops.iter()
+                .find(|(pp, mm, _)| pp == p && mm == m)
+                .unwrap()
+                .2
+                .clone()
+        };
+        assert!(find("post", "/api/auth/login")["security"].is_null());
+        assert!(find("get", "/api/auth/config")["security"].is_null());
+        assert!(find("post", "/oauth/token")["security"].is_null());
+    }
 
     /// Drift gate: the committed repo-root `openapi.json` must be byte-identical
     /// to a fresh emit. `preserve_order` makes the emit deterministic, so this

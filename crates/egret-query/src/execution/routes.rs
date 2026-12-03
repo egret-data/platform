@@ -95,6 +95,7 @@ async fn authorize(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/queries",
+    summary = "Submit a SQL query",
     tag = "queries",
     params(WorkspacePath),
     request_body = SubmitQuery,
@@ -175,6 +176,7 @@ async fn owned(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/queries/{id}",
+    summary = "Get a query's status",
     tag = "queries",
     params(
         WorkspacePath,
@@ -219,6 +221,7 @@ struct Page {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/queries/{id}/results",
+    summary = "Get a query's results",
     tag = "queries",
     params(
         WorkspacePath,
@@ -267,6 +270,7 @@ async fn results(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/queries/{id}/results.csv",
+    summary = "Download a query's results as CSV",
     tag = "queries",
     params(
         WorkspacePath,
@@ -373,6 +377,7 @@ fn csv_field(s: &str) -> String {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/queries/{id}/cancel",
+    summary = "Cancel a query",
     tag = "queries",
     params(
         WorkspacePath,
@@ -402,6 +407,7 @@ async fn cancel(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/queries",
+    summary = "List your query history",
     tag = "queries",
     params(WorkspacePath),
     responses(
@@ -440,6 +446,7 @@ async fn history(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/queries",
+    summary = "Clear your query history",
     tag = "queries",
     params(WorkspacePath),
     responses(

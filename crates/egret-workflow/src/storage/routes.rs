@@ -253,6 +253,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for NamedErrors<R> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/file",
+    summary = "Download execution file",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -320,6 +321,7 @@ pub(crate) fn download_headers(res: &mut Response, name: &str) -> Result<(), Res
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/file/metas",
+    summary = "Get an execution file's metadata",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -348,6 +350,7 @@ pub(crate) async fn execution_file_metas(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/file/preview",
+    summary = "Preview execution file",
     tag = "workflow",
     params(
         WorkspacePath,

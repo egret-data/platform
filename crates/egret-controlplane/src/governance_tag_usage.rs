@@ -213,6 +213,7 @@ async fn table_states(
 #[utoipa::path(
     get,
     path = "/api/control-plane/classifications/{id}/usage",
+    summary = "Show where a classification is used", description = "Lists the policies and resources that reference this classification.",
     tag = "control-plane-governance",
     params(("id" = Uuid, Path, description = "Tag id")),
     description = "The tables and columns of egret catalogs carrying the classification (grouped by \

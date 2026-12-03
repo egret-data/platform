@@ -429,6 +429,7 @@ fn audit(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files",
+    summary = "Download namespace file",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -499,6 +500,7 @@ pub(crate) async fn download_namespace_file(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/stats",
+    summary = "Get a namespace file's stats",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -546,6 +548,7 @@ pub(crate) async fn namespace_file_stats(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/revisions",
+    summary = "List a namespace file's revisions",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -606,6 +609,7 @@ pub(crate) async fn namespace_file_revisions(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/search",
+    summary = "Search namespace files",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -650,6 +654,7 @@ pub(crate) async fn search_namespace_files(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/directory",
+    summary = "List namespace directory",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -829,6 +834,7 @@ fn export_body(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/export",
+    summary = "Export namespace files",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1010,6 +1016,7 @@ fn body_refusal(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files",
+    summary = "Upload namespace file",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1173,6 +1180,7 @@ pub(crate) async fn upload_namespace_file(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files/directory",
+    summary = "Create namespace directory",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1221,6 +1229,7 @@ pub(crate) async fn create_namespace_directory(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files",
+    summary = "Move namespace file",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1287,6 +1296,7 @@ pub(crate) async fn move_namespace_file(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/files",
+    summary = "Delete namespace file",
     tag = "workflow",
     params(
         WorkspacePath,

@@ -130,6 +130,7 @@ pub fn router() -> Router<CpState> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/secrets",
+    summary = "List secrets",
     tag = "control-plane-secrets",
     responses(
         (status = 200, description = "Global named secrets (plaintext never exposed)", body = Vec<SecretDto>),
@@ -150,6 +151,7 @@ async fn list(
 #[utoipa::path(
     post,
     path = "/api/control-plane/secrets",
+    summary = "Create a secret",
     tag = "control-plane-secrets",
     request_body = CreateSecretInput,
     responses(
@@ -185,6 +187,7 @@ async fn create(
 #[utoipa::path(
     put,
     path = "/api/control-plane/secrets/{id}",
+    summary = "Update a secret",
     tag = "control-plane-secrets",
     params(("id" = Uuid, Path, description = "Secret id")),
     request_body = UpdateSecretInput,
@@ -222,6 +225,7 @@ async fn update(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/secrets/{id}",
+    summary = "Delete a secret",
     tag = "control-plane-secrets",
     params(("id" = Uuid, Path, description = "Secret id")),
     responses(

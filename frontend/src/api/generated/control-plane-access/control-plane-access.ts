@@ -135,11 +135,7 @@ export const getControlPlaneAccessGetEffectiveAccessUrl = (params: ControlPlaneA
 }
 
 /**
- * @summary `GET /access/effective` — the effective-access resolver (AX-3): for a
-principal, enumerate the platform roles, permissions (with provenance),
-workspace memberships, object grants, and denies that feed them. Read-only,
-so it gates on `role:read`. `principal_id` accepts a raw UUID or a
-user email / group name (resolved to a UUID; 404 if unknown).
+ * @summary Get a principal's effective access
  */
 export const controlPlaneAccessGetEffectiveAccess = async (params: ControlPlaneAccessGetEffectiveAccessParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessGetEffectiveAccessResponse> => {
 
@@ -210,11 +206,7 @@ export function useControlPlaneAccessGetEffectiveAccess<TData = Awaited<ReturnTy
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /access/effective` — the effective-access resolver (AX-3): for a
-principal, enumerate the platform roles, permissions (with provenance),
-workspace memberships, object grants, and denies that feed them. Read-only,
-so it gates on `role:read`. `principal_id` accepts a raw UUID or a
-user email / group name (resolved to a UUID; 404 if unknown).
+ * @summary Get a principal's effective access
  */
 
 export function useControlPlaneAccessGetEffectiveAccess<TData = Awaited<ReturnType<typeof controlPlaneAccessGetEffectiveAccess>>, TError = ErrorBody>(
@@ -271,6 +263,9 @@ export const getControlPlaneAccessListRolesUrl = () => {
   return `/api/control-plane/access/roles`
 }
 
+/**
+ * @summary List platform roles
+ */
 export const controlPlaneAccessListRoles = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListRolesResponse> => {
 
   return customInstance<controlPlaneAccessListRolesResponse>(getControlPlaneAccessListRolesUrl(),
@@ -339,6 +334,9 @@ export function useControlPlaneAccessListRoles<TData = Awaited<ReturnType<typeof
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListRoles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List platform roles
+ */
 
 export function useControlPlaneAccessListRoles<TData = Awaited<ReturnType<typeof controlPlaneAccessListRoles>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListRoles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -404,6 +402,9 @@ export const getControlPlaneAccessCreateRoleUrl = () => {
   return `/api/control-plane/access/roles`
 }
 
+/**
+ * @summary Create a platform role
+ */
 export const controlPlaneAccessCreateRole = async (createRoleInput: CreateRoleInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessCreateRoleResponse> => {
 
   return customInstance<controlPlaneAccessCreateRoleResponse>(getControlPlaneAccessCreateRoleUrl(),
@@ -450,7 +451,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessCreateRoleMutationBody = CreateRoleInput
     export type ControlPlaneAccessCreateRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessCreateRole = <TError = ErrorBody,
+    /**
+ * @summary Create a platform role
+ */
+export const useControlPlaneAccessCreateRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessCreateRole>>, TError,{data: CreateRoleInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessCreateRole>>,
@@ -502,6 +506,9 @@ export const getControlPlaneAccessGetRoleUrl = (id: string,) => {
   return `/api/control-plane/access/roles/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a platform role
+ */
 export const controlPlaneAccessGetRole = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessGetRoleResponse> => {
 
   return customInstance<controlPlaneAccessGetRoleResponse>(getControlPlaneAccessGetRoleUrl(id),
@@ -570,6 +577,9 @@ export function useControlPlaneAccessGetRole<TData = Awaited<ReturnType<typeof c
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessGetRole>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a platform role
+ */
 
 export function useControlPlaneAccessGetRole<TData = Awaited<ReturnType<typeof controlPlaneAccessGetRole>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessGetRole>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -635,6 +645,9 @@ export const getControlPlaneAccessDeleteRoleUrl = (id: string,) => {
   return `/api/control-plane/access/roles/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a platform role
+ */
 export const controlPlaneAccessDeleteRole = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessDeleteRoleResponse> => {
 
   return customInstance<controlPlaneAccessDeleteRoleResponse>(getControlPlaneAccessDeleteRoleUrl(id),
@@ -681,7 +694,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessDeleteRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessDeleteRole = <TError = ErrorBody,
+    /**
+ * @summary Delete a platform role
+ */
+export const useControlPlaneAccessDeleteRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessDeleteRole>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessDeleteRole>>,
@@ -733,6 +749,9 @@ export const getControlPlaneAccessUpdateRoleUrl = (id: string,) => {
   return `/api/control-plane/access/roles/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a platform role
+ */
 export const controlPlaneAccessUpdateRole = async (id: string,
     updateRoleInput: UpdateRoleInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessUpdateRoleResponse> => {
 
@@ -780,7 +799,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessUpdateRoleMutationBody = UpdateRoleInput
     export type ControlPlaneAccessUpdateRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessUpdateRole = <TError = ErrorBody,
+    /**
+ * @summary Update a platform role
+ */
+export const useControlPlaneAccessUpdateRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessUpdateRole>>, TError,{id: string;data: UpdateRoleInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessUpdateRole>>,
@@ -828,9 +850,7 @@ export const getControlPlaneAccessListRoleAssigneesUrl = (id: string,) => {
 }
 
 /**
- * @summary `GET /access/roles/{id}/assignees` — the role's current assignees (users
-by email, groups by name), so the admin console can drill into who holds
-a role. Read-only, so it gates on `role:read`.
+ * @summary List a role's assignees
  */
 export const controlPlaneAccessListRoleAssignees = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListRoleAssigneesResponse> => {
 
@@ -901,9 +921,7 @@ export function useControlPlaneAccessListRoleAssignees<TData = Awaited<ReturnTyp
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /access/roles/{id}/assignees` — the role's current assignees (users
-by email, groups by name), so the admin console can drill into who holds
-a role. Read-only, so it gates on `role:read`.
+ * @summary List a role's assignees
  */
 
 export function useControlPlaneAccessListRoleAssignees<TData = Awaited<ReturnType<typeof controlPlaneAccessListRoleAssignees>>, TError = ErrorBody>(
@@ -965,6 +983,9 @@ export const getControlPlaneAccessSetRolePermissionsUrl = (id: string,) => {
   return `/api/control-plane/access/roles/${encodeURIComponent(id)}/permissions`
 }
 
+/**
+ * @summary Set a role's permissions
+ */
 export const controlPlaneAccessSetRolePermissions = async (id: string,
     setPermissionsInput: SetPermissionsInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessSetRolePermissionsResponse> => {
 
@@ -1012,7 +1033,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessSetRolePermissionsMutationBody = SetPermissionsInput
     export type ControlPlaneAccessSetRolePermissionsMutationError = ErrorBody
 
-    export const useControlPlaneAccessSetRolePermissions = <TError = ErrorBody,
+    /**
+ * @summary Set a role's permissions
+ */
+export const useControlPlaneAccessSetRolePermissions = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessSetRolePermissions>>, TError,{id: string;data: SetPermissionsInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessSetRolePermissions>>,
@@ -1072,11 +1096,7 @@ export const getControlPlaneAccessWhoCanAccessUrl = (params: ControlPlaneAccessW
 }
 
 /**
- * @summary `GET /access/who-can-access` — the reverse of `/access/effective` (AX-3):
-for one object (`kind` + `id`), enumerate every principal who can reach it
-and why (direct object grants, the object's workspace-role holders, and
-platform admins). Read-only, so it gates on `role:read`. An unknown `kind`
-or a missing object surfaces `egret_core::Error::NotFound` → 404.
+ * @summary List who can access an object
  */
 export const controlPlaneAccessWhoCanAccess = async (params: ControlPlaneAccessWhoCanAccessParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessWhoCanAccessResponse> => {
 
@@ -1147,11 +1167,7 @@ export function useControlPlaneAccessWhoCanAccess<TData = Awaited<ReturnType<typ
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /access/who-can-access` — the reverse of `/access/effective` (AX-3):
-for one object (`kind` + `id`), enumerate every principal who can reach it
-and why (direct object grants, the object's workspace-role holders, and
-platform admins). Read-only, so it gates on `role:read`. An unknown `kind`
-or a missing object surfaces `egret_core::Error::NotFound` → 404.
+ * @summary List who can access an object
  */
 
 export function useControlPlaneAccessWhoCanAccess<TData = Awaited<ReturnType<typeof controlPlaneAccessWhoCanAccess>>, TError = ErrorBody>(
@@ -1208,6 +1224,9 @@ export const getControlPlaneAccessListGroupsUrl = () => {
   return `/api/control-plane/groups`
 }
 
+/**
+ * @summary List groups
+ */
 export const controlPlaneAccessListGroups = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListGroupsResponse> => {
 
   return customInstance<controlPlaneAccessListGroupsResponse>(getControlPlaneAccessListGroupsUrl(),
@@ -1276,6 +1295,9 @@ export function useControlPlaneAccessListGroups<TData = Awaited<ReturnType<typeo
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListGroups>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List groups
+ */
 
 export function useControlPlaneAccessListGroups<TData = Awaited<ReturnType<typeof controlPlaneAccessListGroups>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListGroups>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1341,6 +1363,9 @@ export const getControlPlaneAccessCreateGroupUrl = () => {
   return `/api/control-plane/groups`
 }
 
+/**
+ * @summary Create group
+ */
 export const controlPlaneAccessCreateGroup = async (createGroupInput: CreateGroupInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessCreateGroupResponse> => {
 
   return customInstance<controlPlaneAccessCreateGroupResponse>(getControlPlaneAccessCreateGroupUrl(),
@@ -1387,7 +1412,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessCreateGroupMutationBody = CreateGroupInput
     export type ControlPlaneAccessCreateGroupMutationError = ErrorBody
 
-    export const useControlPlaneAccessCreateGroup = <TError = ErrorBody,
+    /**
+ * @summary Create group
+ */
+export const useControlPlaneAccessCreateGroup = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessCreateGroup>>, TError,{data: CreateGroupInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessCreateGroup>>,
@@ -1439,6 +1467,9 @@ export const getControlPlaneAccessDeleteGroupUrl = (id: string,) => {
   return `/api/control-plane/groups/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete group
+ */
 export const controlPlaneAccessDeleteGroup = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessDeleteGroupResponse> => {
 
   return customInstance<controlPlaneAccessDeleteGroupResponse>(getControlPlaneAccessDeleteGroupUrl(id),
@@ -1485,7 +1516,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessDeleteGroupMutationError = ErrorBody
 
-    export const useControlPlaneAccessDeleteGroup = <TError = ErrorBody,
+    /**
+ * @summary Delete group
+ */
+export const useControlPlaneAccessDeleteGroup = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessDeleteGroup>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessDeleteGroup>>,
@@ -1537,6 +1571,9 @@ export const getControlPlaneAccessRenameGroupUrl = (id: string,) => {
   return `/api/control-plane/groups/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Rename group
+ */
 export const controlPlaneAccessRenameGroup = async (id: string,
     renameGroupInput: RenameGroupInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRenameGroupResponse> => {
 
@@ -1584,7 +1621,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessRenameGroupMutationBody = RenameGroupInput
     export type ControlPlaneAccessRenameGroupMutationError = ErrorBody
 
-    export const useControlPlaneAccessRenameGroup = <TError = ErrorBody,
+    /**
+ * @summary Rename group
+ */
+export const useControlPlaneAccessRenameGroup = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRenameGroup>>, TError,{id: string;data: RenameGroupInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRenameGroup>>,
@@ -1632,9 +1672,7 @@ export const getControlPlaneAccessListGroupMembersUrl = (id: string,) => {
 }
 
 /**
- * @summary `GET /groups/{id}/members` — the group's current members, so the admin
-console can prefill and diff its manage-members dialog. Read-only, so it
-gates on `group:read` rather than `group:manage_members`.
+ * @summary List group members
  */
 export const controlPlaneAccessListGroupMembers = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListGroupMembersResponse> => {
 
@@ -1705,9 +1743,7 @@ export function useControlPlaneAccessListGroupMembers<TData = Awaited<ReturnType
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /groups/{id}/members` — the group's current members, so the admin
-console can prefill and diff its manage-members dialog. Read-only, so it
-gates on `group:read` rather than `group:manage_members`.
+ * @summary List group members
  */
 
 export function useControlPlaneAccessListGroupMembers<TData = Awaited<ReturnType<typeof controlPlaneAccessListGroupMembers>>, TError = ErrorBody>(
@@ -1774,6 +1810,9 @@ export const getControlPlaneAccessAddGroupMemberUrl = (id: string,) => {
   return `/api/control-plane/groups/${encodeURIComponent(id)}/members`
 }
 
+/**
+ * @summary Add group member
+ */
 export const controlPlaneAccessAddGroupMember = async (id: string,
     addMemberInput: AddMemberInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessAddGroupMemberResponse> => {
 
@@ -1821,7 +1860,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessAddGroupMemberMutationBody = AddMemberInput
     export type ControlPlaneAccessAddGroupMemberMutationError = ErrorBody
 
-    export const useControlPlaneAccessAddGroupMember = <TError = ErrorBody,
+    /**
+ * @summary Add group member
+ */
+export const useControlPlaneAccessAddGroupMember = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessAddGroupMember>>, TError,{id: string;data: AddMemberInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessAddGroupMember>>,
@@ -1874,6 +1916,9 @@ export const getControlPlaneAccessRemoveGroupMemberUrl = (id: string,
   return `/api/control-plane/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`
 }
 
+/**
+ * @summary Remove group member
+ */
 export const controlPlaneAccessRemoveGroupMember = async (id: string,
     userId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRemoveGroupMemberResponse> => {
 
@@ -1921,7 +1966,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessRemoveGroupMemberMutationError = ErrorBody
 
-    export const useControlPlaneAccessRemoveGroupMember = <TError = ErrorBody,
+    /**
+ * @summary Remove group member
+ */
+export const useControlPlaneAccessRemoveGroupMember = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRemoveGroupMember>>, TError,{id: string;userId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRemoveGroupMember>>,
@@ -1973,6 +2021,9 @@ export const getControlPlaneAccessAssignGroupRoleUrl = (id: string,) => {
   return `/api/control-plane/groups/${encodeURIComponent(id)}/roles`
 }
 
+/**
+ * @summary Assign group role
+ */
 export const controlPlaneAccessAssignGroupRole = async (id: string,
     assignRoleInput: AssignRoleInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessAssignGroupRoleResponse> => {
 
@@ -2020,7 +2071,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessAssignGroupRoleMutationBody = AssignRoleInput
     export type ControlPlaneAccessAssignGroupRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessAssignGroupRole = <TError = ErrorBody,
+    /**
+ * @summary Assign group role
+ */
+export const useControlPlaneAccessAssignGroupRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessAssignGroupRole>>, TError,{id: string;data: AssignRoleInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessAssignGroupRole>>,
@@ -2078,6 +2132,9 @@ export const getControlPlaneAccessUnassignGroupRoleUrl = (id: string,
   return `/api/control-plane/groups/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}`
 }
 
+/**
+ * @summary Unassign group role
+ */
 export const controlPlaneAccessUnassignGroupRole = async (id: string,
     roleId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessUnassignGroupRoleResponse> => {
 
@@ -2125,7 +2182,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessUnassignGroupRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessUnassignGroupRole = <TError = ErrorBody,
+    /**
+ * @summary Unassign group role
+ */
+export const useControlPlaneAccessUnassignGroupRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessUnassignGroupRole>>, TError,{id: string;roleId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessUnassignGroupRole>>,
@@ -2173,8 +2233,7 @@ export const getControlPlaneAccessListPermissionsUrl = () => {
 }
 
 /**
- * @summary `GET /permissions` — the code-defined catalog (`egret_core::rbac`), each
-permission annotated with the role names that currently grant it.
+ * @summary List permissions
  */
 export const controlPlaneAccessListPermissions = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListPermissionsResponse> => {
 
@@ -2245,8 +2304,7 @@ export function useControlPlaneAccessListPermissions<TData = Awaited<ReturnType<
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /permissions` — the code-defined catalog (`egret_core::rbac`), each
-permission annotated with the role names that currently grant it.
+ * @summary List permissions
  */
 
 export function useControlPlaneAccessListPermissions<TData = Awaited<ReturnType<typeof controlPlaneAccessListPermissions>>, TError = ErrorBody>(
@@ -2310,6 +2368,9 @@ export const getControlPlaneAccessListServiceAccountsUrl = (params?: ControlPlan
   return stringifiedParams.length > 0 ? `/api/control-plane/service-accounts?${stringifiedParams}` : `/api/control-plane/service-accounts`
 }
 
+/**
+ * @summary List service accounts
+ */
 export const controlPlaneAccessListServiceAccounts = async (params?: ControlPlaneAccessListServiceAccountsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListServiceAccountsResponse> => {
 
   return customInstance<controlPlaneAccessListServiceAccountsResponse>(getControlPlaneAccessListServiceAccountsUrl(params),
@@ -2378,6 +2439,9 @@ export function useControlPlaneAccessListServiceAccounts<TData = Awaited<ReturnT
  params?: ControlPlaneAccessListServiceAccountsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListServiceAccounts>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List service accounts
+ */
 
 export function useControlPlaneAccessListServiceAccounts<TData = Awaited<ReturnType<typeof controlPlaneAccessListServiceAccounts>>, TError = ErrorBody>(
  params?: ControlPlaneAccessListServiceAccountsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListServiceAccounts>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2448,6 +2512,9 @@ export const getControlPlaneAccessCreateServiceAccountUrl = () => {
   return `/api/control-plane/service-accounts`
 }
 
+/**
+ * @summary Create service account
+ */
 export const controlPlaneAccessCreateServiceAccount = async (createServiceAccountBody: CreateServiceAccountBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessCreateServiceAccountResponse> => {
 
   return customInstance<controlPlaneAccessCreateServiceAccountResponse>(getControlPlaneAccessCreateServiceAccountUrl(),
@@ -2494,7 +2561,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessCreateServiceAccountMutationBody = CreateServiceAccountBody
     export type ControlPlaneAccessCreateServiceAccountMutationError = ErrorBody
 
-    export const useControlPlaneAccessCreateServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Create service account
+ */
+export const useControlPlaneAccessCreateServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessCreateServiceAccount>>, TError,{data: CreateServiceAccountBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessCreateServiceAccount>>,
@@ -2546,6 +2616,9 @@ export const getControlPlaneAccessGetServiceAccountUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get service account
+ */
 export const controlPlaneAccessGetServiceAccount = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessGetServiceAccountResponse> => {
 
   return customInstance<controlPlaneAccessGetServiceAccountResponse>(getControlPlaneAccessGetServiceAccountUrl(id),
@@ -2614,6 +2687,9 @@ export function useControlPlaneAccessGetServiceAccount<TData = Awaited<ReturnTyp
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessGetServiceAccount>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get service account
+ */
 
 export function useControlPlaneAccessGetServiceAccount<TData = Awaited<ReturnType<typeof controlPlaneAccessGetServiceAccount>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessGetServiceAccount>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2679,6 +2755,9 @@ export const getControlPlaneAccessDeleteServiceAccountUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete service account
+ */
 export const controlPlaneAccessDeleteServiceAccount = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessDeleteServiceAccountResponse> => {
 
   return customInstance<controlPlaneAccessDeleteServiceAccountResponse>(getControlPlaneAccessDeleteServiceAccountUrl(id),
@@ -2725,7 +2804,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessDeleteServiceAccountMutationError = ErrorBody
 
-    export const useControlPlaneAccessDeleteServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Delete service account
+ */
+export const useControlPlaneAccessDeleteServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessDeleteServiceAccount>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessDeleteServiceAccount>>,
@@ -2777,6 +2859,9 @@ export const getControlPlaneAccessListCredentialsUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/credentials`
 }
 
+/**
+ * @summary List credentials
+ */
 export const controlPlaneAccessListCredentials = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListCredentialsResponse> => {
 
   return customInstance<controlPlaneAccessListCredentialsResponse>(getControlPlaneAccessListCredentialsUrl(id),
@@ -2845,6 +2930,9 @@ export function useControlPlaneAccessListCredentials<TData = Awaited<ReturnType<
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListCredentials>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List credentials
+ */
 
 export function useControlPlaneAccessListCredentials<TData = Awaited<ReturnType<typeof controlPlaneAccessListCredentials>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListCredentials>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2910,6 +2998,9 @@ export const getControlPlaneAccessCreateCredentialUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/credentials`
 }
 
+/**
+ * @summary Create credential
+ */
 export const controlPlaneAccessCreateCredential = async (id: string,
     createCredentialBody: CreateCredentialBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessCreateCredentialResponse> => {
 
@@ -2957,7 +3048,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessCreateCredentialMutationBody = CreateCredentialBody
     export type ControlPlaneAccessCreateCredentialMutationError = ErrorBody
 
-    export const useControlPlaneAccessCreateCredential = <TError = ErrorBody,
+    /**
+ * @summary Create credential
+ */
+export const useControlPlaneAccessCreateCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessCreateCredential>>, TError,{id: string;data: CreateCredentialBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessCreateCredential>>,
@@ -3010,6 +3104,9 @@ export const getControlPlaneAccessSetCredentialExpiryUrl = (id: string,
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/credentials/${encodeURIComponent(cid)}/expiry`
 }
 
+/**
+ * @summary Set a credential's expiry
+ */
 export const controlPlaneAccessSetCredentialExpiry = async (id: string,
     cid: string,
     setExpiryBody: SetExpiryBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessSetCredentialExpiryResponse> => {
@@ -3058,7 +3155,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessSetCredentialExpiryMutationBody = SetExpiryBody
     export type ControlPlaneAccessSetCredentialExpiryMutationError = ErrorBody
 
-    export const useControlPlaneAccessSetCredentialExpiry = <TError = ErrorBody,
+    /**
+ * @summary Set a credential's expiry
+ */
+export const useControlPlaneAccessSetCredentialExpiry = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessSetCredentialExpiry>>, TError,{id: string;cid: string;data: SetExpiryBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessSetCredentialExpiry>>,
@@ -3111,6 +3211,9 @@ export const getControlPlaneAccessRevokeCredentialUrl = (id: string,
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/credentials/${encodeURIComponent(cid)}/revoke`
 }
 
+/**
+ * @summary Revoke credential
+ */
 export const controlPlaneAccessRevokeCredential = async (id: string,
     cid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRevokeCredentialResponse> => {
 
@@ -3158,7 +3261,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessRevokeCredentialMutationError = ErrorBody
 
-    export const useControlPlaneAccessRevokeCredential = <TError = ErrorBody,
+    /**
+ * @summary Revoke credential
+ */
+export const useControlPlaneAccessRevokeCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRevokeCredential>>, TError,{id: string;cid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRevokeCredential>>,
@@ -3216,6 +3322,9 @@ export const getControlPlaneAccessRotateCredentialUrl = (id: string,
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/credentials/${encodeURIComponent(cid)}/rotate`
 }
 
+/**
+ * @summary Rotate credential
+ */
 export const controlPlaneAccessRotateCredential = async (id: string,
     cid: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRotateCredentialResponse> => {
 
@@ -3263,7 +3372,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessRotateCredentialMutationError = ErrorBody
 
-    export const useControlPlaneAccessRotateCredential = <TError = ErrorBody,
+    /**
+ * @summary Rotate credential
+ */
+export const useControlPlaneAccessRotateCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRotateCredential>>, TError,{id: string;cid: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRotateCredential>>,
@@ -3320,6 +3432,9 @@ export const getControlPlaneAccessDisableServiceAccountUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/disable`
 }
 
+/**
+ * @summary Disable service account
+ */
 export const controlPlaneAccessDisableServiceAccount = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessDisableServiceAccountResponse> => {
 
   return customInstance<controlPlaneAccessDisableServiceAccountResponse>(getControlPlaneAccessDisableServiceAccountUrl(id),
@@ -3366,7 +3481,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessDisableServiceAccountMutationError = ErrorBody
 
-    export const useControlPlaneAccessDisableServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Disable service account
+ */
+export const useControlPlaneAccessDisableServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessDisableServiceAccount>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessDisableServiceAccount>>,
@@ -3418,6 +3536,9 @@ export const getControlPlaneAccessEnableServiceAccountUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/enable`
 }
 
+/**
+ * @summary Enable service account
+ */
 export const controlPlaneAccessEnableServiceAccount = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessEnableServiceAccountResponse> => {
 
   return customInstance<controlPlaneAccessEnableServiceAccountResponse>(getControlPlaneAccessEnableServiceAccountUrl(id),
@@ -3464,7 +3585,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessEnableServiceAccountMutationError = ErrorBody
 
-    export const useControlPlaneAccessEnableServiceAccount = <TError = ErrorBody,
+    /**
+ * @summary Enable service account
+ */
+export const useControlPlaneAccessEnableServiceAccount = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessEnableServiceAccount>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessEnableServiceAccount>>,
@@ -3521,6 +3645,9 @@ export const getControlPlaneAccessAddServiceAccountGroupUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/groups`
 }
 
+/**
+ * @summary Add service account group
+ */
 export const controlPlaneAccessAddServiceAccountGroup = async (id: string,
     addGroupBody: AddGroupBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessAddServiceAccountGroupResponse> => {
 
@@ -3568,7 +3695,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessAddServiceAccountGroupMutationBody = AddGroupBody
     export type ControlPlaneAccessAddServiceAccountGroupMutationError = ErrorBody
 
-    export const useControlPlaneAccessAddServiceAccountGroup = <TError = ErrorBody,
+    /**
+ * @summary Add service account group
+ */
+export const useControlPlaneAccessAddServiceAccountGroup = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessAddServiceAccountGroup>>, TError,{id: string;data: AddGroupBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessAddServiceAccountGroup>>,
@@ -3626,6 +3756,9 @@ export const getControlPlaneAccessRemoveServiceAccountGroupUrl = (id: string,
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/groups/${encodeURIComponent(groupId)}`
 }
 
+/**
+ * @summary Remove service account group
+ */
 export const controlPlaneAccessRemoveServiceAccountGroup = async (id: string,
     groupId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRemoveServiceAccountGroupResponse> => {
 
@@ -3673,7 +3806,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessRemoveServiceAccountGroupMutationError = ErrorBody
 
-    export const useControlPlaneAccessRemoveServiceAccountGroup = <TError = ErrorBody,
+    /**
+ * @summary Remove service account group
+ */
+export const useControlPlaneAccessRemoveServiceAccountGroup = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRemoveServiceAccountGroup>>, TError,{id: string;groupId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRemoveServiceAccountGroup>>,
@@ -3730,6 +3866,9 @@ export const getControlPlaneAccessAddServiceAccountRoleUrl = (id: string,) => {
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/roles`
 }
 
+/**
+ * @summary Add service account role
+ */
 export const controlPlaneAccessAddServiceAccountRole = async (id: string,
     addRoleBody: AddRoleBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessAddServiceAccountRoleResponse> => {
 
@@ -3777,7 +3916,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessAddServiceAccountRoleMutationBody = AddRoleBody
     export type ControlPlaneAccessAddServiceAccountRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessAddServiceAccountRole = <TError = ErrorBody,
+    /**
+ * @summary Add service account role
+ */
+export const useControlPlaneAccessAddServiceAccountRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessAddServiceAccountRole>>, TError,{id: string;data: AddRoleBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessAddServiceAccountRole>>,
@@ -3835,6 +3977,9 @@ export const getControlPlaneAccessRemoveServiceAccountRoleUrl = (id: string,
   return `/api/control-plane/service-accounts/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}`
 }
 
+/**
+ * @summary Remove service account role
+ */
 export const controlPlaneAccessRemoveServiceAccountRole = async (id: string,
     roleId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessRemoveServiceAccountRoleResponse> => {
 
@@ -3882,7 +4027,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessRemoveServiceAccountRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessRemoveServiceAccountRole = <TError = ErrorBody,
+    /**
+ * @summary Remove service account role
+ */
+export const useControlPlaneAccessRemoveServiceAccountRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessRemoveServiceAccountRole>>, TError,{id: string;roleId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessRemoveServiceAccountRole>>,
@@ -3929,6 +4077,9 @@ export const getControlPlaneAccessListUsersUrl = () => {
   return `/api/control-plane/users`
 }
 
+/**
+ * @summary List users
+ */
 export const controlPlaneAccessListUsers = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessListUsersResponse> => {
 
   return customInstance<controlPlaneAccessListUsersResponse>(getControlPlaneAccessListUsersUrl(),
@@ -3997,6 +4148,9 @@ export function useControlPlaneAccessListUsers<TData = Awaited<ReturnType<typeof
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListUsers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List users
+ */
 
 export function useControlPlaneAccessListUsers<TData = Awaited<ReturnType<typeof controlPlaneAccessListUsers>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAccessListUsers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -4062,6 +4216,9 @@ export const getControlPlaneAccessCreateUserUrl = () => {
   return `/api/control-plane/users`
 }
 
+/**
+ * @summary Create user
+ */
 export const controlPlaneAccessCreateUser = async (createUserInput: CreateUserInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessCreateUserResponse> => {
 
   return customInstance<controlPlaneAccessCreateUserResponse>(getControlPlaneAccessCreateUserUrl(),
@@ -4108,7 +4265,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessCreateUserMutationBody = CreateUserInput
     export type ControlPlaneAccessCreateUserMutationError = ErrorBody
 
-    export const useControlPlaneAccessCreateUser = <TError = ErrorBody,
+    /**
+ * @summary Create user
+ */
+export const useControlPlaneAccessCreateUser = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessCreateUser>>, TError,{data: CreateUserInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessCreateUser>>,
@@ -4171,11 +4331,7 @@ export const getControlPlaneAccessDeleteUserUrl = (id: string,) => {
 }
 
 /**
- * @summary `DELETE /users/{id}` — hard-delete a user (Task 4). Guards: not yourself,
-not the last active platform admin (the last-admin guard inside
-`UserRepo::hard_delete`, KI-284). Cleans up the user's sessions, group
-memberships, and platform role/permission grants, then removes the row
-itself, in one transaction (`UserRepo::hard_delete`).
+ * @summary Delete user
  */
 export const controlPlaneAccessDeleteUser = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessDeleteUserResponse> => {
 
@@ -4224,11 +4380,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessDeleteUserMutationError = ErrorBody
 
     /**
- * @summary `DELETE /users/{id}` — hard-delete a user (Task 4). Guards: not yourself,
-not the last active platform admin (the last-admin guard inside
-`UserRepo::hard_delete`, KI-284). Cleans up the user's sessions, group
-memberships, and platform role/permission grants, then removes the row
-itself, in one transaction (`UserRepo::hard_delete`).
+ * @summary Delete user
  */
 export const useControlPlaneAccessDeleteUser = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessDeleteUser>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4292,6 +4444,9 @@ export const getControlPlaneAccessUpdateUserUrl = (id: string,) => {
   return `/api/control-plane/users/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update user
+ */
 export const controlPlaneAccessUpdateUser = async (id: string,
     updateUserInput: UpdateUserInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessUpdateUserResponse> => {
 
@@ -4339,7 +4494,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessUpdateUserMutationBody = UpdateUserInput
     export type ControlPlaneAccessUpdateUserMutationError = ErrorBody
 
-    export const useControlPlaneAccessUpdateUser = <TError = ErrorBody,
+    /**
+ * @summary Update user
+ */
+export const useControlPlaneAccessUpdateUser = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessUpdateUser>>, TError,{id: string;data: UpdateUserInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessUpdateUser>>,
@@ -4397,10 +4555,7 @@ export const getControlPlaneAccessResetPasswordUrl = (id: string,) => {
 }
 
 /**
- * @summary `POST /users/{id}/password` — admin reset of a LOCAL user's password.
-Rehashes the new plaintext, then revokes the user's live sessions (mirrors
-the disable branch of `update_user`) so a session issued under the old
-password can't linger.
+ * @summary Reset a local user's password
  */
 export const controlPlaneAccessResetPassword = async (id: string,
     resetPasswordInput: ResetPasswordInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessResetPasswordResponse> => {
@@ -4450,10 +4605,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessResetPasswordMutationError = ErrorBody
 
     /**
- * @summary `POST /users/{id}/password` — admin reset of a LOCAL user's password.
-Rehashes the new plaintext, then revokes the user's live sessions (mirrors
-the disable branch of `update_user`) so a session issued under the old
-password can't linger.
+ * @summary Reset a local user's password
  */
 export const useControlPlaneAccessResetPassword = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessResetPassword>>, TError,{id: string;data: ResetPasswordInput}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4507,6 +4659,9 @@ export const getControlPlaneAccessAssignUserRoleUrl = (id: string,) => {
   return `/api/control-plane/users/${encodeURIComponent(id)}/roles`
 }
 
+/**
+ * @summary Assign user role
+ */
 export const controlPlaneAccessAssignUserRole = async (id: string,
     assignRoleInput: AssignRoleInput, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessAssignUserRoleResponse> => {
 
@@ -4554,7 +4709,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneAccessAssignUserRoleMutationBody = AssignRoleInput
     export type ControlPlaneAccessAssignUserRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessAssignUserRole = <TError = ErrorBody,
+    /**
+ * @summary Assign user role
+ */
+export const useControlPlaneAccessAssignUserRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessAssignUserRole>>, TError,{id: string;data: AssignRoleInput}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessAssignUserRole>>,
@@ -4612,6 +4770,9 @@ export const getControlPlaneAccessUnassignUserRoleUrl = (id: string,
   return `/api/control-plane/users/${encodeURIComponent(id)}/roles/${encodeURIComponent(roleId)}`
 }
 
+/**
+ * @summary Unassign user role
+ */
 export const controlPlaneAccessUnassignUserRole = async (id: string,
     roleId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAccessUnassignUserRoleResponse> => {
 
@@ -4659,7 +4820,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneAccessUnassignUserRoleMutationError = ErrorBody
 
-    export const useControlPlaneAccessUnassignUserRole = <TError = ErrorBody,
+    /**
+ * @summary Unassign user role
+ */
+export const useControlPlaneAccessUnassignUserRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneAccessUnassignUserRole>>, TError,{id: string;roleId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneAccessUnassignUserRole>>,

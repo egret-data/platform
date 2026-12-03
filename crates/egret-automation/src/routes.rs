@@ -252,7 +252,7 @@ struct WorkspacePath {
 }
 
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/alerts", tag = "alerts",
+    get, path = "/api/ws/{workspace}/alerts", summary = "List alerts", tag = "alerts",
     params(WorkspacePath, ListQuery),
     responses((status = 200, description = "Schedules in this workspace", body = Vec<ScheduleSummaryDto>)),
 )]
@@ -541,7 +541,7 @@ async fn require_dataapi_endpoint_read(
 }
 
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/alerts", tag = "alerts", params(WorkspacePath),
+    post, path = "/api/ws/{workspace}/alerts", summary = "Create an alert", tag = "alerts", params(WorkspacePath),
     request_body = CreateSchedule,
     responses(
         (status = 200, description = "Created", body = ScheduleDetailDto),
@@ -586,7 +586,7 @@ async fn create(
 }
 
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/alerts/{id}", tag = "alerts",
+    get, path = "/api/ws/{workspace}/alerts/{id}", summary = "Get an alert", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Schedule", body = ScheduleDetailDto),
@@ -620,7 +620,7 @@ async fn detail(
 }
 
 #[utoipa::path(
-    put, path = "/api/ws/{workspace}/alerts/{id}", tag = "alerts",
+    put, path = "/api/ws/{workspace}/alerts/{id}", summary = "Update an alert", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     request_body = UpdateSchedule,
     responses(
@@ -738,7 +738,7 @@ async fn update(
 }
 
 #[utoipa::path(
-    delete, path = "/api/ws/{workspace}/alerts/{id}", tag = "alerts",
+    delete, path = "/api/ws/{workspace}/alerts/{id}", summary = "Delete an alert", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Deleted"),
@@ -765,7 +765,7 @@ async fn remove(
 }
 
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/alerts/{id}/runs", tag = "alerts",
+    get, path = "/api/ws/{workspace}/alerts/{id}/runs", summary = "List an alert's runs", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses((status = 200, description = "Recent runs, newest first", body = Vec<RunDto>)),
 )]
@@ -806,7 +806,7 @@ async fn runs(
 /// period. Returns the run-log row it just wrote, so the caller can show the
 /// result without a second request.
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/alerts/{id}/run", tag = "alerts",
+    post, path = "/api/ws/{workspace}/alerts/{id}/run", summary = "Run an alert now", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Ran once; the run-log row it wrote", body = RunDto),
@@ -871,7 +871,7 @@ pub struct SetActiveBody {
 }
 
 #[utoipa::path(
-    put, path = "/api/ws/{workspace}/alerts/{id}/active", tag = "alerts",
+    put, path = "/api/ws/{workspace}/alerts/{id}/active", summary = "Activate or pause an alert", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     request_body = SetActiveBody,
     responses(
@@ -911,7 +911,7 @@ async fn set_active(
 /// scheduler stops claiming it — `deleted_at IS NULL` is part of the claim
 /// predicate, not merely a display filter.
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/alerts/{id}/trash", tag = "alerts",
+    post, path = "/api/ws/{workspace}/alerts/{id}/trash", summary = "Move an alert to the trash", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Moved to the trash", body = egret_core::Ack),
@@ -931,7 +931,7 @@ async fn trash(
 }
 
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/alerts/{id}/restore", tag = "alerts",
+    post, path = "/api/ws/{workspace}/alerts/{id}/restore", summary = "Restore an alert from the trash", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Restored from the trash", body = egret_core::Ack),
@@ -970,7 +970,7 @@ struct SetFolderBody {
 }
 
 #[utoipa::path(
-    patch, path = "/api/ws/{workspace}/alerts/{id}/folder", tag = "alerts",
+    patch, path = "/api/ws/{workspace}/alerts/{id}/folder", summary = "Move an alert to a folder", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     request_body = SetFolderBody,
     responses(
@@ -1025,7 +1025,7 @@ async fn set_folder(
 /// may star what they can READ, which is now a permission that exists and is
 /// therefore checked rather than described.
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/alerts/{id}/bookmark", tag = "alerts",
+    post, path = "/api/ws/{workspace}/alerts/{id}/bookmark", summary = "Bookmark an alert", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Bookmarked for the caller", body = egret_core::Ack),
@@ -1047,7 +1047,7 @@ async fn bookmark_add(
 }
 
 #[utoipa::path(
-    delete, path = "/api/ws/{workspace}/alerts/{id}/bookmark", tag = "alerts",
+    delete, path = "/api/ws/{workspace}/alerts/{id}/bookmark", summary = "Remove an alert bookmark", tag = "alerts",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Schedule id")),
     responses(
         (status = 200, description = "Bookmark removed for the caller", body = egret_core::Ack),
@@ -1189,7 +1189,7 @@ pub struct SmtpTestBody {
 }
 
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/notifications/smtp", tag = "alerts",
+    get, path = "/api/ws/{workspace}/notifications/smtp", summary = "Get the email (SMTP) notification settings", tag = "alerts",
     params(WorkspacePath),
     responses(
         (status = 200, description = "The workspace's SMTP settings, without the password",
@@ -1220,7 +1220,7 @@ async fn smtp_get(
 }
 
 #[utoipa::path(
-    put, path = "/api/ws/{workspace}/notifications/smtp", tag = "alerts",
+    put, path = "/api/ws/{workspace}/notifications/smtp", summary = "Save the email (SMTP) notification settings", tag = "alerts",
     params(WorkspacePath), request_body = SmtpConfigBody,
     responses((status = 200, description = "Saved", body = SmtpConfigDto)),
 )]
@@ -1251,7 +1251,7 @@ async fn smtp_put(
 }
 
 #[utoipa::path(
-    delete, path = "/api/ws/{workspace}/notifications/smtp", tag = "alerts",
+    delete, path = "/api/ws/{workspace}/notifications/smtp", summary = "Remove the email (SMTP) notification settings", tag = "alerts",
     params(WorkspacePath),
     responses((status = 200, description = "Removed")),
 )]
@@ -1277,7 +1277,7 @@ async fn smtp_delete(
 /// error text is returned verbatim, because "authentication failed" and
 /// "connection refused" send the operator to different places.
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/notifications/smtp/test", tag = "alerts",
+    post, path = "/api/ws/{workspace}/notifications/smtp/test", summary = "Send a test email", tag = "alerts",
     params(WorkspacePath), request_body = SmtpTestBody,
     responses(
         (status = 200, description = "The probe was accepted by the relay"),
@@ -1330,7 +1330,7 @@ async fn smtp_test(
 /// editor who may write a schedule still may not swap the credential every
 /// schedule posts with.
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/notifications/slack", tag = "alerts",
+    get, path = "/api/ws/{workspace}/notifications/slack", summary = "Get the Slack notification settings", tag = "alerts",
     params(WorkspacePath),
     responses(
         (status = 200, description = "The workspace's Slack app", body = crate::deliver::slack_config::SlackConfigDto),
@@ -1358,7 +1358,7 @@ async fn slack_get(
 }
 
 #[utoipa::path(
-    put, path = "/api/ws/{workspace}/notifications/slack", tag = "alerts",
+    put, path = "/api/ws/{workspace}/notifications/slack", summary = "Save the Slack notification settings", tag = "alerts",
     params(WorkspacePath), request_body = crate::deliver::slack_config::SlackConfigBody,
     responses((status = 200, description = "Saved", body = crate::deliver::slack_config::SlackConfigDto)),
 )]
@@ -1379,7 +1379,7 @@ async fn slack_put(
 }
 
 #[utoipa::path(
-    delete, path = "/api/ws/{workspace}/notifications/slack", tag = "alerts",
+    delete, path = "/api/ws/{workspace}/notifications/slack", summary = "Remove the Slack notification settings", tag = "alerts",
     params(WorkspacePath),
     responses((status = 200, description = "Removed", body = egret_core::Ack)),
 )]
@@ -1406,7 +1406,7 @@ async fn slack_delete(
 /// to sessions would make it a second, unaudited read path for any chart or
 /// dashboard.
 #[utoipa::path(
-    get, path = "/api/render/payload", tag = "alerts",
+    get, path = "/api/render/payload", summary = "Get the data for a rendered page", tag = "alerts",
     responses(
         (status = 200, description = "What is being rendered: the object's title, each card's saved spec and param mappings, and the dashboard's parameters. No rows — see POST /render/data", body = crate::render::payload::RenderPayload),
         (status = 401, description = "No render token"),

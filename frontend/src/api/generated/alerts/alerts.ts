@@ -102,7 +102,7 @@ export const getAlertsRenderPayloadUrl = () => {
  * ordinary session cookie authenticates nothing on this route — widening it
  * to sessions would make it a second, unaudited read path for any chart or
  * dashboard.
- * @summary The print page's ONE request.
+ * @summary Get the data for a rendered page
  */
 export const alertsRenderPayload = async ( options?: Parameters<typeof customInstance>[1]): Promise<alertsRenderPayloadResponse> => {
 
@@ -173,7 +173,7 @@ export function useAlertsRenderPayload<TData = Awaited<ReturnType<typeof alertsR
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary The print page's ONE request.
+ * @summary Get the data for a rendered page
  */
 
 export function useAlertsRenderPayload<TData = Awaited<ReturnType<typeof alertsRenderPayload>>, TError = void>(
@@ -221,6 +221,9 @@ export const getAlertsListUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/alerts?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/alerts`
 }
 
+/**
+ * @summary List alerts
+ */
 export const alertsList = async (workspace: string,
     params?: AlertsListParams, options?: Parameters<typeof customInstance>[1]): Promise<alertsListResponse> => {
 
@@ -295,6 +298,9 @@ export function useAlertsList<TData = Awaited<ReturnType<typeof alertsList>>, TE
     params?: AlertsListParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof alertsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List alerts
+ */
 
 export function useAlertsList<TData = Awaited<ReturnType<typeof alertsList>>, TError = unknown>(
  workspace: string,
@@ -346,6 +352,9 @@ export const getAlertsCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/alerts`
 }
 
+/**
+ * @summary Create an alert
+ */
 export const alertsCreate = async (workspace: string,
     createSchedule: CreateSchedule, options?: Parameters<typeof customInstance>[1]): Promise<alertsCreateResponse> => {
 
@@ -393,7 +402,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsCreateMutationBody = CreateSchedule
     export type AlertsCreateMutationError = void
 
-    export const useAlertsCreate = <TError = void,
+    /**
+ * @summary Create an alert
+ */
+export const useAlertsCreate = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsCreate>>, TError,{workspace: string;data: CreateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsCreate>>,
@@ -431,6 +443,9 @@ export const getAlertsDetailUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get an alert
+ */
 export const alertsDetail = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsDetailResponse> => {
 
@@ -505,6 +520,9 @@ export function useAlertsDetail<TData = Awaited<ReturnType<typeof alertsDetail>>
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof alertsDetail>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get an alert
+ */
 
 export function useAlertsDetail<TData = Awaited<ReturnType<typeof alertsDetail>>, TError = void>(
  workspace: string,
@@ -557,6 +575,9 @@ export const getAlertsUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update an alert
+ */
 export const alertsUpdate = async (workspace: string,
     id: string,
     updateSchedule: UpdateSchedule, options?: Parameters<typeof customInstance>[1]): Promise<alertsUpdateResponse> => {
@@ -605,7 +626,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsUpdateMutationBody = UpdateSchedule
     export type AlertsUpdateMutationError = void
 
-    export const useAlertsUpdate = <TError = void,
+    /**
+ * @summary Update an alert
+ */
+export const useAlertsUpdate = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsUpdate>>, TError,{workspace: string;id: string;data: UpdateSchedule}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsUpdate>>,
@@ -643,6 +667,9 @@ export const getAlertsRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete an alert
+ */
 export const alertsRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsRemoveResponse> => {
 
@@ -690,7 +717,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsRemoveMutationError = void
 
-    export const useAlertsRemove = <TError = void,
+    /**
+ * @summary Delete an alert
+ */
+export const useAlertsRemove = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsRemove>>,
@@ -728,6 +758,9 @@ export const getAlertsSetActiveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}/active`
 }
 
+/**
+ * @summary Activate or pause an alert
+ */
 export const alertsSetActive = async (workspace: string,
     id: string,
     setActiveBody: SetActiveBody, options?: Parameters<typeof customInstance>[1]): Promise<alertsSetActiveResponse> => {
@@ -776,7 +809,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsSetActiveMutationBody = SetActiveBody
     export type AlertsSetActiveMutationError = void
 
-    export const useAlertsSetActive = <TError = void,
+    /**
+ * @summary Activate or pause an alert
+ */
+export const useAlertsSetActive = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSetActive>>, TError,{workspace: string;id: string;data: SetActiveBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSetActive>>,
@@ -820,9 +856,7 @@ export const getAlertsBookmarkAddUrl = (workspace: string,
 }
 
 /**
- * @summary A bookmark is the CALLER's own, so it needs no `alert:manage` — a viewer
-may star what they can READ, which is now a permission that exists and is
-therefore checked rather than described.
+ * @summary Bookmark an alert
  */
 export const alertsBookmarkAdd = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsBookmarkAddResponse> => {
@@ -872,9 +906,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsBookmarkAddMutationError = ErrorBody
 
     /**
- * @summary A bookmark is the CALLER's own, so it needs no `alert:manage` — a viewer
-may star what they can READ, which is now a permission that exists and is
-therefore checked rather than described.
+ * @summary Bookmark an alert
  */
 export const useAlertsBookmarkAdd = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsBookmarkAdd>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -919,6 +951,9 @@ export const getAlertsBookmarkRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove an alert bookmark
+ */
 export const alertsBookmarkRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsBookmarkRemoveResponse> => {
 
@@ -966,7 +1001,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsBookmarkRemoveMutationError = ErrorBody
 
-    export const useAlertsBookmarkRemove = <TError = ErrorBody,
+    /**
+ * @summary Remove an alert bookmark
+ */
+export const useAlertsBookmarkRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsBookmarkRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsBookmarkRemove>>,
@@ -1019,6 +1057,9 @@ export const getAlertsSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move an alert to a folder
+ */
 export const alertsSetFolder = async (workspace: string,
     id: string,
     setFolderBody: SetFolderBody, options?: Parameters<typeof customInstance>[1]): Promise<alertsSetFolderResponse> => {
@@ -1067,7 +1108,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsSetFolderMutationBody = SetFolderBody
     export type AlertsSetFolderMutationError = ErrorBody
 
-    export const useAlertsSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move an alert to a folder
+ */
+export const useAlertsSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSetFolder>>, TError,{workspace: string;id: string;data: SetFolderBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSetFolder>>,
@@ -1120,6 +1164,9 @@ export const getAlertsRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore an alert from the trash
+ */
 export const alertsRestore = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsRestoreResponse> => {
 
@@ -1167,7 +1214,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsRestoreMutationError = ErrorBody
 
-    export const useAlertsRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore an alert from the trash
+ */
+export const useAlertsRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsRestore>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsRestore>>,
@@ -1206,12 +1256,7 @@ export const getAlertsRunNowUrl = (workspace: string,
 }
 
 /**
- * @summary Run one schedule immediately (P5's "Run now"). Goes through the exact
-same `AutomationRunner::run_now` the tick's own claim loop calls
-`evaluate_and_deliver` through — see that function's doc comment for why
-a manual run is not a second evaluator and does not bypass the grace
-period. Returns the run-log row it just wrote, so the caller can show the
-result without a second request.
+ * @summary Run an alert now
  */
 export const alertsRunNow = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsRunNowResponse> => {
@@ -1261,12 +1306,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsRunNowMutationError = void
 
     /**
- * @summary Run one schedule immediately (P5's "Run now"). Goes through the exact
-same `AutomationRunner::run_now` the tick's own claim loop calls
-`evaluate_and_deliver` through — see that function's doc comment for why
-a manual run is not a second evaluator and does not bypass the grace
-period. Returns the run-log row it just wrote, so the caller can show the
-result without a second request.
+ * @summary Run an alert now
  */
 export const useAlertsRunNow = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsRunNow>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1299,6 +1339,9 @@ export const getAlertsRunsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/alerts/${encodeURIComponent(id)}/runs`
 }
 
+/**
+ * @summary List an alert's runs
+ */
 export const alertsRuns = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsRunsResponse> => {
 
@@ -1373,6 +1416,9 @@ export function useAlertsRuns<TData = Awaited<ReturnType<typeof alertsRuns>>, TE
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof alertsRuns>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List an alert's runs
+ */
 
 export function useAlertsRuns<TData = Awaited<ReturnType<typeof alertsRuns>>, TError = unknown>(
  workspace: string,
@@ -1436,9 +1482,7 @@ export const getAlertsTrashUrl = (workspace: string,
 }
 
 /**
- * @summary Move to the trash (soft delete), so the list keeps a Restore path and the
-scheduler stops claiming it — `deleted_at IS NULL` is part of the claim
-predicate, not merely a display filter.
+ * @summary Move an alert to the trash
  */
 export const alertsTrash = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsTrashResponse> => {
@@ -1488,9 +1532,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsTrashMutationError = ErrorBody
 
     /**
- * @summary Move to the trash (soft delete), so the list keeps a Restore path and the
-scheduler stops claiming it — `deleted_at IS NULL` is part of the claim
-predicate, not merely a display filter.
+ * @summary Move an alert to the trash
  */
 export const useAlertsTrash = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsTrash>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1532,7 +1574,7 @@ export const getAlertsSlackGetUrl = (workspace: string,) => {
  * reason: a bot token is workspace administration, not alert authoring. An
  * editor who may write a schedule still may not swap the credential every
  * schedule posts with.
- * @summary The workspace's Slack app.
+ * @summary Get the Slack notification settings
  */
 export const alertsSlackGet = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsSlackGetResponse> => {
 
@@ -1603,7 +1645,7 @@ export function useAlertsSlackGet<TData = Awaited<ReturnType<typeof alertsSlackG
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary The workspace's Slack app.
+ * @summary Get the Slack notification settings
  */
 
 export function useAlertsSlackGet<TData = Awaited<ReturnType<typeof alertsSlackGet>>, TError = unknown>(
@@ -1643,6 +1685,9 @@ export const getAlertsSlackPutUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/notifications/slack`
 }
 
+/**
+ * @summary Save the Slack notification settings
+ */
 export const alertsSlackPut = async (workspace: string,
     slackConfigBody: SlackConfigBody, options?: Parameters<typeof customInstance>[1]): Promise<alertsSlackPutResponse> => {
 
@@ -1690,7 +1735,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsSlackPutMutationBody = SlackConfigBody
     export type AlertsSlackPutMutationError = unknown
 
-    export const useAlertsSlackPut = <TError = unknown,
+    /**
+ * @summary Save the Slack notification settings
+ */
+export const useAlertsSlackPut = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSlackPut>>, TError,{workspace: string;data: SlackConfigBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSlackPut>>,
@@ -1720,6 +1768,9 @@ export const getAlertsSlackDeleteUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/notifications/slack`
 }
 
+/**
+ * @summary Remove the Slack notification settings
+ */
 export const alertsSlackDelete = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsSlackDeleteResponse> => {
 
   return customInstance<alertsSlackDeleteResponse>(getAlertsSlackDeleteUrl(workspace),
@@ -1766,7 +1817,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsSlackDeleteMutationError = unknown
 
-    export const useAlertsSlackDelete = <TError = unknown,
+    /**
+ * @summary Remove the Slack notification settings
+ */
+export const useAlertsSlackDelete = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSlackDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSlackDelete>>,
@@ -1801,6 +1855,9 @@ export const getAlertsSmtpGetUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/notifications/smtp`
 }
 
+/**
+ * @summary Get the email (SMTP) notification settings
+ */
 export const alertsSmtpGet = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsSmtpGetResponse> => {
 
   return customInstance<alertsSmtpGetResponse>(getAlertsSmtpGetUrl(workspace),
@@ -1869,6 +1926,9 @@ export function useAlertsSmtpGet<TData = Awaited<ReturnType<typeof alertsSmtpGet
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof alertsSmtpGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the email (SMTP) notification settings
+ */
 
 export function useAlertsSmtpGet<TData = Awaited<ReturnType<typeof alertsSmtpGet>>, TError = unknown>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof alertsSmtpGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1907,6 +1967,9 @@ export const getAlertsSmtpPutUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/notifications/smtp`
 }
 
+/**
+ * @summary Save the email (SMTP) notification settings
+ */
 export const alertsSmtpPut = async (workspace: string,
     smtpConfigBody: SmtpConfigBody, options?: Parameters<typeof customInstance>[1]): Promise<alertsSmtpPutResponse> => {
 
@@ -1954,7 +2017,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsSmtpPutMutationBody = SmtpConfigBody
     export type AlertsSmtpPutMutationError = unknown
 
-    export const useAlertsSmtpPut = <TError = unknown,
+    /**
+ * @summary Save the email (SMTP) notification settings
+ */
+export const useAlertsSmtpPut = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpPut>>, TError,{workspace: string;data: SmtpConfigBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSmtpPut>>,
@@ -1984,6 +2050,9 @@ export const getAlertsSmtpDeleteUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/notifications/smtp`
 }
 
+/**
+ * @summary Remove the email (SMTP) notification settings
+ */
 export const alertsSmtpDelete = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<alertsSmtpDeleteResponse> => {
 
   return customInstance<alertsSmtpDeleteResponse>(getAlertsSmtpDeleteUrl(workspace),
@@ -2030,7 +2099,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AlertsSmtpDeleteMutationError = unknown
 
-    export const useAlertsSmtpDelete = <TError = unknown,
+    /**
+ * @summary Remove the email (SMTP) notification settings
+ */
+export const useAlertsSmtpDelete = <TError = unknown,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpDelete>>, TError,{workspace: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof alertsSmtpDelete>>,
@@ -2073,7 +2145,7 @@ export const getAlertsSmtpTestUrl = (workspace: string,) => {
  * until an alert fires at 3am and silently does not arrive. The relay's own
  * error text is returned verbatim, because "authentication failed" and
  * "connection refused" send the operator to different places.
- * @summary Send a probe message.
+ * @summary Send a test email
  */
 export const alertsSmtpTest = async (workspace: string,
     smtpTestBody: SmtpTestBody, options?: Parameters<typeof customInstance>[1]): Promise<alertsSmtpTestResponse> => {
@@ -2123,7 +2195,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AlertsSmtpTestMutationError = void
 
     /**
- * @summary Send a probe message.
+ * @summary Send a test email
  */
 export const useAlertsSmtpTest = <TError = void,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof alertsSmtpTest>>, TError,{workspace: string;data: SmtpTestBody}, TContext>, request?: SecondParameter<typeof customInstance>}

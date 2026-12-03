@@ -590,6 +590,7 @@ pub fn resource_tags_router() -> Router<BiState> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{warehouse_id}/resource-tags",
+    summary = "List tags on a warehouse's objects",
     tag = "control-plane-catalog",
     params(
         ("warehouse_id" = Uuid, Path, description = "Warehouse id"),
@@ -658,6 +659,7 @@ async fn require_warehouse_and_tag(
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{warehouse_id}/resource-tags",
+    summary = "Assign a tag to a warehouse object",
     tag = "control-plane-catalog",
     params(("warehouse_id" = Uuid, Path, description = "Warehouse id")),
     request_body = ResourceTagBody,
@@ -707,6 +709,7 @@ async fn assign_resource_tag(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/warehouses/{warehouse_id}/resource-tags",
+    summary = "Remove a tag from a warehouse object",
     tag = "control-plane-catalog",
     params(("warehouse_id" = Uuid, Path, description = "Warehouse id")),
     request_body = ResourceTagBody,

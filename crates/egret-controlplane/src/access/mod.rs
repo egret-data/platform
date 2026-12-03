@@ -231,6 +231,7 @@ struct AssignRoleInput {
 #[utoipa::path(
     get,
     path = "/api/control-plane/users",
+    summary = "List users",
     tag = "control-plane-access",
     responses(
         (status = 200, description = "Platform users with their roles and groups", body = Vec<UserDto>),
@@ -276,6 +277,7 @@ async fn list_users(
 #[utoipa::path(
     post,
     path = "/api/control-plane/users",
+    summary = "Create user",
     tag = "control-plane-access",
     request_body = CreateUserInput,
     responses(
@@ -319,6 +321,7 @@ async fn create_user(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/users/{id}",
+    summary = "Update user",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "User id")),
     request_body = UpdateUserInput,
@@ -417,6 +420,7 @@ async fn update_user(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/users/{id}",
+    summary = "Delete user",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "User id")),
     responses(
@@ -463,6 +467,7 @@ struct ResetPasswordInput {
 #[utoipa::path(
     post,
     path = "/api/control-plane/users/{id}/password",
+    summary = "Reset a local user's password",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "User id")),
     request_body = ResetPasswordInput,
@@ -506,6 +511,7 @@ async fn reset_password(
 #[utoipa::path(
     post,
     path = "/api/control-plane/users/{id}/roles",
+    summary = "Assign user role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "User id")),
     request_body = AssignRoleInput,
@@ -557,6 +563,7 @@ async fn assign_user_role(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/users/{id}/roles/{role_id}",
+    summary = "Unassign user role",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "User id"),
@@ -629,6 +636,7 @@ struct AddMemberInput {
 #[utoipa::path(
     get,
     path = "/api/control-plane/groups",
+    summary = "List groups",
     tag = "control-plane-access",
     responses(
         (status = 200, description = "Platform groups with member counts and roles", body = Vec<GroupDto>),
@@ -666,6 +674,7 @@ async fn list_groups(
 #[utoipa::path(
     post,
     path = "/api/control-plane/groups",
+    summary = "Create group",
     tag = "control-plane-access",
     request_body = CreateGroupInput,
     responses(
@@ -702,6 +711,7 @@ async fn create_group(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/groups/{id}",
+    summary = "Rename group",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Group id")),
     request_body = RenameGroupInput,
@@ -742,6 +752,7 @@ async fn rename_group(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/groups/{id}",
+    summary = "Delete group",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Group id")),
     responses(
@@ -815,6 +826,7 @@ pub struct GroupMemberDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/groups/{id}/members",
+    summary = "List group members",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Group id")),
     responses(
@@ -842,6 +854,7 @@ async fn list_group_members(
 #[utoipa::path(
     post,
     path = "/api/control-plane/groups/{id}/members",
+    summary = "Add group member",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Group id")),
     request_body = AddMemberInput,
@@ -879,6 +892,7 @@ async fn add_group_member(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/groups/{id}/members/{user_id}",
+    summary = "Remove group member",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Group id"),
@@ -914,6 +928,7 @@ async fn remove_group_member(
 #[utoipa::path(
     post,
     path = "/api/control-plane/groups/{id}/roles",
+    summary = "Assign group role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Group id")),
     request_body = AssignRoleInput,
@@ -962,6 +977,7 @@ async fn assign_group_role(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/groups/{id}/roles/{role_id}",
+    summary = "Unassign group role",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Group id"),
@@ -1074,6 +1090,7 @@ async fn inherited_perms(
 #[utoipa::path(
     get,
     path = "/api/control-plane/access/roles",
+    summary = "List platform roles",
     tag = "control-plane-access",
     responses(
         (status = 200, description = "RBAC roles with permission and assignee counts", body = Vec<RoleDto>),
@@ -1111,6 +1128,7 @@ async fn list_roles(
 #[utoipa::path(
     get,
     path = "/api/control-plane/access/roles/{id}",
+    summary = "Get a platform role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Role id")),
     responses(
@@ -1146,6 +1164,7 @@ async fn get_role(
 #[utoipa::path(
     post,
     path = "/api/control-plane/access/roles",
+    summary = "Create a platform role",
     tag = "control-plane-access",
     request_body = CreateRoleInput,
     responses(
@@ -1207,6 +1226,7 @@ async fn create_role(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/access/roles/{id}",
+    summary = "Update a platform role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Role id")),
     request_body = UpdateRoleInput,
@@ -1249,6 +1269,7 @@ async fn update_role(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/access/roles/{id}",
+    summary = "Delete a platform role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Role id")),
     responses(
@@ -1291,6 +1312,7 @@ async fn delete_role(
 #[utoipa::path(
     put,
     path = "/api/control-plane/access/roles/{id}/permissions",
+    summary = "Set a role's permissions",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Role id")),
     request_body = SetPermissionsInput,
@@ -1330,6 +1352,7 @@ pub struct RoleAssigneeDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/access/roles/{id}/assignees",
+    summary = "List a role's assignees",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Role id")),
     responses(
@@ -1380,6 +1403,7 @@ pub struct PermissionGroupDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/permissions",
+    summary = "List permissions",
     tag = "control-plane-access",
     responses(
         (status = 200, description = "The code-defined permission catalog, grouped, annotated with granting roles", body = Vec<PermissionGroupDto>),
@@ -1438,6 +1462,7 @@ struct EffectiveQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/access/effective",
+    summary = "Get a principal's effective access",
     tag = "control-plane-access",
     params(
         ("principal_type" = String, Query, description = "user | group"),
@@ -1481,6 +1506,7 @@ struct WhoCanAccessQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/access/who-can-access",
+    summary = "List who can access an object",
     tag = "control-plane-access",
     params(
         ("kind" = String, Query, description = "Object kind: chart | dashboard | dataset | notebook | saved_query | folder | app"),

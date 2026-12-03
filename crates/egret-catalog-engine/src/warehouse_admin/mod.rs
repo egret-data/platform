@@ -381,6 +381,7 @@ struct CreateWarehouseBody {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses",
+    summary = "List warehouses",
     tag = "control-plane-catalog",
     responses(
         (status = 200, description = "Embedded-catalog warehouses (egret rows)", body = Vec<WarehouseDto>),
@@ -407,6 +408,7 @@ async fn list_warehouses(
 #[utoipa::path(
     post,
     path = "/api/control-plane/warehouses",
+    summary = "Create warehouse",
     tag = "control-plane-catalog",
     request_body = CreateWarehouseBody,
     responses(
@@ -509,6 +511,7 @@ async fn provision_lakekeeper(
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}",
+    summary = "Get warehouse",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -536,6 +539,7 @@ async fn get_warehouse(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/warehouses/{id}",
+    summary = "Delete warehouse",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -615,6 +619,7 @@ struct CreateRoleBody {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/roles",
+    summary = "List a warehouse's roles",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -643,6 +648,7 @@ async fn list_roles(
 #[utoipa::path(
     post,
     path = "/api/control-plane/warehouses/{id}/roles",
+    summary = "Create a warehouse role",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = CreateRoleBody,
@@ -674,6 +680,7 @@ async fn create_role(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/roles/{role_id}",
+    summary = "Delete a warehouse role",
     tag = "control-plane-catalog",
     params(("role_id" = Uuid, Path, description = "Catalog role id")),
     responses(
@@ -715,6 +722,7 @@ struct AddGrantBody {
 #[utoipa::path(
     get,
     path = "/api/control-plane/roles/{role_id}/grants",
+    summary = "List a warehouse role's grants",
     tag = "control-plane-catalog",
     params(("role_id" = Uuid, Path, description = "Catalog role id")),
     responses(
@@ -749,6 +757,7 @@ async fn list_grants(
 #[utoipa::path(
     post,
     path = "/api/control-plane/roles/{role_id}/grants",
+    summary = "Add a grant to a warehouse role",
     tag = "control-plane-catalog",
     params(("role_id" = Uuid, Path, description = "Catalog role id")),
     request_body = AddGrantBody,
@@ -784,6 +793,7 @@ async fn add_grant(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/grants/{grant_id}",
+    summary = "Revoke a warehouse grant",
     tag = "control-plane-catalog",
     params(("grant_id" = Uuid, Path, description = "Grant id")),
     responses(
@@ -832,6 +842,7 @@ struct CreateClientBody {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/clients",
+    summary = "List a warehouse's clients",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -866,6 +877,7 @@ async fn list_clients(
 #[utoipa::path(
     post,
     path = "/api/control-plane/warehouses/{id}/clients",
+    summary = "Create a warehouse client",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = CreateClientBody,
@@ -924,6 +936,7 @@ async fn create_client(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/clients/{id}",
+    summary = "Revoke a warehouse client",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Catalog Client id")),
     responses(
@@ -1041,6 +1054,7 @@ async fn lk_id(st: &CatalogAdminState, id: Uuid) -> Result<Option<String>, Catal
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/namespaces",
+    summary = "List a warehouse's namespaces",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -1075,6 +1089,7 @@ async fn browse_namespaces(
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/namespaces/{ns}/tables",
+    summary = "List tables in a namespace",
     tag = "control-plane-catalog",
     params(
         ("id" = Uuid, Path, description = "Warehouse id"),
@@ -1114,6 +1129,7 @@ async fn browse_tables(
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/namespaces/{ns}/tables/{table}",
+    summary = "Get a table's schema",
     tag = "control-plane-catalog",
     params(
         ("id" = Uuid, Path, description = "Warehouse id"),
@@ -1190,6 +1206,7 @@ async fn browse_schema(
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/namespaces/{ns}/views/{view}",
+    summary = "Get a view's definition",
     tag = "control-plane-catalog",
     params(
         ("id" = Uuid, Path, description = "Warehouse id"),
@@ -1228,6 +1245,7 @@ async fn browse_view(
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/deleted-tabulars",
+    summary = "List deleted tables and views",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -1273,6 +1291,7 @@ struct UndropBody {
 #[utoipa::path(
     post,
     path = "/api/control-plane/warehouses/{id}/undrop",
+    summary = "Restore a deleted table or view",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = UndropBody,
@@ -1350,6 +1369,7 @@ struct ProtectionDto {
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{id}/protection",
+    summary = "Set a warehouse's protection",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = ProtectionBody,
@@ -1390,6 +1410,7 @@ struct WarehouseConfigDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/config",
+    summary = "Get a warehouse's configuration",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -1427,6 +1448,7 @@ struct StatusBody {
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{id}/status",
+    summary = "Set a warehouse's status",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = StatusBody,
@@ -1461,6 +1483,7 @@ struct DeleteProfileBody {
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{id}/delete-profile",
+    summary = "Set a warehouse's soft-delete profile",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = DeleteProfileBody,
@@ -1494,6 +1517,7 @@ struct FormatPolicyBody {
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{id}/format-policy",
+    summary = "Set a warehouse's table format policy",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = FormatPolicyBody,
@@ -1535,6 +1559,7 @@ struct RotateCredBody {
 #[utoipa::path(
     put,
     path = "/api/control-plane/warehouses/{id}/storage-credential",
+    summary = "Rotate a warehouse's storage credential",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     request_body = RotateCredBody,
@@ -1579,6 +1604,7 @@ struct SearchQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/search",
+    summary = "Search a warehouse's tables and views",
     tag = "control-plane-catalog",
     params(
         ("id" = Uuid, Path, description = "Warehouse id"),
@@ -1629,6 +1655,7 @@ struct TaskDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/warehouses/{id}/tasks",
+    summary = "List a warehouse's background tasks",
     tag = "control-plane-catalog",
     params(("id" = Uuid, Path, description = "Warehouse id")),
     responses(
@@ -1677,6 +1704,7 @@ use crate::catalog_migrate_gate::{self, EquivalenceReport, FinalizeSummary};
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/catalog-migrate/{catalog}/plan",
+    summary = "Plan a catalog's move to the unified permission store",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1703,6 +1731,7 @@ async fn catalog_migrate_plan(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/catalog-migrate/{catalog}/switch",
+    summary = "Switch a catalog to the unified permission store",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1729,6 +1758,7 @@ async fn catalog_migrate_switch(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/catalog-migrate/{catalog}/undo",
+    summary = "Undo a catalog's move to the unified permission store",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1756,6 +1786,7 @@ async fn catalog_migrate_undo(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/catalog-migrate/{catalog}/finalize",
+    summary = "Finalize a catalog's move to the unified permission store",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1785,6 +1816,7 @@ use crate::iceberg_rest_gate::{self, IcebergRestPlan};
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/iceberg-rest/{catalog}/plan",
+    summary = "Preview rule enforcement on a catalog",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1811,6 +1843,7 @@ async fn iceberg_rest_plan(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/iceberg-rest/{catalog}/switch",
+    summary = "Enable rule enforcement on a catalog",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -1837,6 +1870,7 @@ async fn iceberg_rest_switch(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/iceberg-rest/{catalog}/undo",
+    summary = "Disable rule enforcement on a catalog",
     tag = "control-plane-catalog",
     params(("catalog" = Uuid, Path, description = "Registry catalog id")),
     responses(

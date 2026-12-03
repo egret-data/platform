@@ -106,7 +106,7 @@ export const getControlPlaneGovernanceTagHandwrittenUrl = (id: string,) => {
 
 /**
  * Every hand-written (operator) policy of every usable tag service whose tag resource matches this classification's NAME through the tag service-def's matcher (wildcards yes, case folding no), with the Trino profiles and engines that download it. Classification names are unique ignoring case (migration 0207), so no other classification shares the name. `no_tag_service` when no Trino profile has a tag service. Requires policy:read.
- * @summary Hand-written tag policies of a classification.
+ * @summary List hand-written tag policies of a classification
  */
 export const controlPlaneGovernanceTagHandwritten = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceTagHandwrittenResponse> => {
 
@@ -177,7 +177,7 @@ export function useControlPlaneGovernanceTagHandwritten<TData = Awaited<ReturnTy
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Hand-written tag policies of a classification.
+ * @summary List hand-written tag policies of a classification
  */
 
 export function useControlPlaneGovernanceTagHandwritten<TData = Awaited<ReturnType<typeof controlPlaneGovernanceTagHandwritten>>, TError = ErrorBody>(
@@ -241,7 +241,7 @@ export const getControlPlaneGovernanceTagUsageUrl = (id: string,) => {
 
 /**
  * The tables and columns of egret catalogs carrying the classification (grouped by table; assignments in a warehouse no catalog names are counted as `orphaned`), and the BI objects carrying it: each is checked with the caller's read permission, in workspace, kind, id order, up to 500 per request; readable ones are listed, unreadable ones only counted (no name, no workspace), the rest reported as `remaining`, and assignments to deleted objects counted. Each table of an embedded catalog says whether the catalog has it (`state`: live, dropped or missing) and which of its tagged columns it lacks, with the column's likely new name (`missingColumns`). Requires tag:read or policy:read.
- * @summary Where a classification is used.
+ * @summary Show where a classification is used
  */
 export const controlPlaneGovernanceTagUsage = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceTagUsageResponse> => {
 
@@ -312,7 +312,7 @@ export function useControlPlaneGovernanceTagUsage<TData = Awaited<ReturnType<typ
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Where a classification is used.
+ * @summary Show where a classification is used
  */
 
 export function useControlPlaneGovernanceTagUsage<TData = Awaited<ReturnType<typeof controlPlaneGovernanceTagUsage>>, TError = ErrorBody>(
@@ -371,7 +371,7 @@ export const getControlPlaneGovernanceAttentionUrl = () => {
 
 /**
  * Findings computed from egret's own records, each only for a reader holding its source's permissions; the rest are listed in `notChecked`. A source that fails is reported as a `source_unavailable` finding and the others still answer. Counts the reader may not read are `null`.
- * @summary What needs attention in governance, per the reader's permissions.
+ * @summary List what needs attention in governance
  */
 export const controlPlaneGovernanceAttention = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceAttentionResponse> => {
 
@@ -442,7 +442,7 @@ export function useControlPlaneGovernanceAttention<TData = Awaited<ReturnType<ty
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary What needs attention in governance, per the reader's permissions.
+ * @summary List what needs attention in governance
  */
 
 export function useControlPlaneGovernanceAttention<TData = Awaited<ReturnType<typeof controlPlaneGovernanceAttention>>, TError = ErrorBody>(
@@ -517,6 +517,9 @@ export const getControlPlaneGovernanceBrowseUrl = (catalogId: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/governance/browse/${encodeURIComponent(catalogId)}?${stringifiedParams}` : `/api/control-plane/governance/browse/${encodeURIComponent(catalogId)}`
 }
 
+/**
+ * @summary Browse a catalog in the governance tree
+ */
 export const controlPlaneGovernanceBrowse = async (catalogId: string,
     params?: ControlPlaneGovernanceBrowseParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceBrowseResponse> => {
 
@@ -591,6 +594,9 @@ export function useControlPlaneGovernanceBrowse<TData = Awaited<ReturnType<typeo
     params?: ControlPlaneGovernanceBrowseParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneGovernanceBrowse>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Browse a catalog in the governance tree
+ */
 
 export function useControlPlaneGovernanceBrowse<TData = Awaited<ReturnType<typeof controlPlaneGovernanceBrowse>>, TError = ErrorBody>(
  catalogId: string,
@@ -648,10 +654,7 @@ export const getControlPlaneGovernanceListCatalogsUrl = () => {
 }
 
 /**
- * @summary `GET /governance/catalogs`: every registry catalog, by name, for the
-Governance Data tree. Gated like browse, on `policy:read` OR `tag:read`,
-so a steward who cannot read the catalog registry
-(`catalog_registry:read`) can still pick a catalog to browse.
+ * @summary List catalogs for the governance tree
  */
 export const controlPlaneGovernanceListCatalogs = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceListCatalogsResponse> => {
 
@@ -722,10 +725,7 @@ export function useControlPlaneGovernanceListCatalogs<TData = Awaited<ReturnType
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary `GET /governance/catalogs`: every registry catalog, by name, for the
-Governance Data tree. Gated like browse, on `policy:read` OR `tag:read`,
-so a steward who cannot read the catalog registry
-(`catalog_registry:read`) can still pick a catalog to browse.
+ * @summary List catalogs for the governance tree
  */
 
 export function useControlPlaneGovernanceListCatalogs<TData = Awaited<ReturnType<typeof controlPlaneGovernanceListCatalogs>>, TError = ErrorBody>(
@@ -796,7 +796,7 @@ export const getControlPlaneGovernanceChangesUrl = (params?: ControlPlaneGoverna
 
 /**
  * Governance events, newest first: grant, rule, hand-written policy, migration and compile changes and role assignments for a `policy:read` reader; clearance changes and catalog-column tags for a `tag:read` reader; user deletes for a reader who also holds `user:read`; catalog-grant moves and removals for a reader who also holds `catalog_registry:read`. Recorded from the version that introduced this feed on; role assignments and catalog tags are best-effort (recorded after commit).
- * @summary Recent governance changes, newest first.
+ * @summary List recent governance changes
  */
 export const controlPlaneGovernanceChanges = async (params?: ControlPlaneGovernanceChangesParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceChangesResponse> => {
 
@@ -867,7 +867,7 @@ export function useControlPlaneGovernanceChanges<TData = Awaited<ReturnType<type
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Recent governance changes, newest first.
+ * @summary List recent governance changes
  */
 
 export function useControlPlaneGovernanceChanges<TData = Awaited<ReturnType<typeof controlPlaneGovernanceChanges>>, TError = ErrorBody>(
@@ -931,7 +931,7 @@ export const getControlPlaneGovernanceEnginePluginUrl = (id: string,) => {
 
 /**
  * The plugin download ledger of the engine's enforcement point, judged by the same rules as the Governance Overview's plugin findings. Records what plugins report holding. Requires policy:read and engine:read.
- * @summary What the Ranger plugins of an engine's profile report downloading.
+ * @summary Show what an engine's Ranger plugins report
  */
 export const controlPlaneGovernanceEnginePlugin = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceEnginePluginResponse> => {
 
@@ -1002,7 +1002,7 @@ export function useControlPlaneGovernanceEnginePlugin<TData = Awaited<ReturnType
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary What the Ranger plugins of an engine's profile report downloading.
+ * @summary Show what an engine's Ranger plugins report
  */
 
 export function useControlPlaneGovernanceEnginePlugin<TData = Awaited<ReturnType<typeof controlPlaneGovernanceEnginePlugin>>, TError = ErrorBody>(
@@ -1087,6 +1087,9 @@ export const getControlPlaneGovernanceObjectLineageUrl = (catalogId: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/governance/lineage/${encodeURIComponent(catalogId)}?${stringifiedParams}` : `/api/control-plane/governance/lineage/${encodeURIComponent(catalogId)}`
 }
 
+/**
+ * @summary Get lineage of a catalog object
+ */
 export const controlPlaneGovernanceObjectLineage = async (catalogId: string,
     params: ControlPlaneGovernanceObjectLineageParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceObjectLineageResponse> => {
 
@@ -1161,6 +1164,9 @@ export function useControlPlaneGovernanceObjectLineage<TData = Awaited<ReturnTyp
     params: ControlPlaneGovernanceObjectLineageParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneGovernanceObjectLineage>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get lineage of a catalog object
+ */
 
 export function useControlPlaneGovernanceObjectLineage<TData = Awaited<ReturnType<typeof controlPlaneGovernanceObjectLineage>>, TError = ErrorBody>(
  catalogId: string,
@@ -1237,7 +1243,7 @@ export const getControlPlaneGovernanceObjectHandwrittenUrl = (catalogId: string,
 
 /**
  * Every hand-written (operator) Ranger policy of the enforcement points whose engines reach the catalog, and of their tag services, that reaches the object: `applies` (the policy names this object, or it and everything below it), `part` (it names something below), `parent` (it names a parent only, which engines do not apply to this object's data) or `unknown` (the body cannot be read). A resource match, not an access decision. egret-seeded policies are counted per profile. External engines are read from the database only. Requires policy:read.
- * @summary Hand-written policies that reach a Data object.
+ * @summary List hand-written policies that reach an object
  */
 export const controlPlaneGovernanceObjectHandwritten = async (catalogId: string,
     params?: ControlPlaneGovernanceObjectHandwrittenParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceObjectHandwrittenResponse> => {
@@ -1314,7 +1320,7 @@ export function useControlPlaneGovernanceObjectHandwritten<TData = Awaited<Retur
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Hand-written policies that reach a Data object.
+ * @summary List hand-written policies that reach an object
  */
 
 export function useControlPlaneGovernanceObjectHandwritten<TData = Awaited<ReturnType<typeof controlPlaneGovernanceObjectHandwritten>>, TError = ErrorBody>(
@@ -1385,7 +1391,7 @@ export const getControlPlaneGovernancePrincipalHandwrittenUrl = (kind: string,
 
 /**
  * Every hand-written (operator) Ranger policy, in every enforcement point and tag service, with an item naming the principal: a user's username (`direct`), or a group or role the user holds (`group` / `role`, with `onEngines: false`: engines resolve no groups or roles, so such an item reaches nobody there). Items naming `public` or `{USER}` are reported under `everyone`, never attributed. A user with no username is `no_username` with only the `everyone` policies. Requires policy:read.
- * @summary Hand-written policies that name a principal.
+ * @summary List hand-written policies that name a principal
  */
 export const controlPlaneGovernancePrincipalHandwritten = async (kind: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernancePrincipalHandwrittenResponse> => {
@@ -1462,7 +1468,7 @@ export function useControlPlaneGovernancePrincipalHandwritten<TData = Awaited<Re
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Hand-written policies that name a principal.
+ * @summary List hand-written policies that name a principal
  */
 
 export function useControlPlaneGovernancePrincipalHandwritten<TData = Awaited<ReturnType<typeof controlPlaneGovernancePrincipalHandwritten>>, TError = ErrorBody>(
@@ -1538,6 +1544,9 @@ export const getControlPlaneGovernanceObjectTagsUrl = (catalogId: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/governance/tags/${encodeURIComponent(catalogId)}?${stringifiedParams}` : `/api/control-plane/governance/tags/${encodeURIComponent(catalogId)}`
 }
 
+/**
+ * @summary List tags on a catalog object
+ */
 export const controlPlaneGovernanceObjectTags = async (catalogId: string,
     params: ControlPlaneGovernanceObjectTagsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneGovernanceObjectTagsResponse> => {
 
@@ -1612,6 +1621,9 @@ export function useControlPlaneGovernanceObjectTags<TData = Awaited<ReturnType<t
     params: ControlPlaneGovernanceObjectTagsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneGovernanceObjectTags>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tags on a catalog object
+ */
 
 export function useControlPlaneGovernanceObjectTags<TData = Awaited<ReturnType<typeof controlPlaneGovernanceObjectTags>>, TError = ErrorBody>(
  catalogId: string,

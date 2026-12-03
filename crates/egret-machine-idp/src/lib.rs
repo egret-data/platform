@@ -158,6 +158,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 #[utoipa::path(
     get,
     path = "/.well-known/openid-configuration",
+    summary = "Get the OpenID discovery document",
     tag = "idp",
     responses(
         (status = 200, description = "OIDC discovery metadata for the egret machine-IdP", body = DiscoveryDoc),
@@ -177,6 +178,7 @@ async fn discovery(State(st): State<IdpState>) -> Json<serde_json::Value> {
 #[utoipa::path(
     get,
     path = "/.well-known/jwks.json",
+    summary = "Get the public signing keys (JWKS)",
     tag = "idp",
     responses(
         (status = 200, description = "The IdP's active public JWKs (for JWT verification)", body = JwksDoc),
@@ -246,6 +248,7 @@ struct JwksDoc {
 #[utoipa::path(
     post,
     path = "/oauth/token",
+    summary = "Get an access token",
     tag = "idp",
     request_body(content = TokenForm, content_type = "application/x-www-form-urlencoded"),
     responses(

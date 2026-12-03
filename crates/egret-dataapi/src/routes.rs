@@ -488,6 +488,7 @@ fn dto_row(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/service-accounts",
+    summary = "List service accounts",
     tag = "data-api",
     params(WorkspacePath),
     responses(
@@ -517,6 +518,7 @@ async fn list_service_accounts(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/service-accounts",
+    summary = "Create service account",
     tag = "data-api",
     params(WorkspacePath),
     request_body = CreateServiceAccountInput,
@@ -643,6 +645,7 @@ async fn create_service_account(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/data-api/service-accounts/{id}",
+    summary = "Delete a Data API service account",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -716,6 +719,7 @@ async fn delete_service_account(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/service-accounts/{id}/clients",
+    summary = "List a service account's clients",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -777,6 +781,7 @@ async fn list_clients(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/service-accounts/{id}/clients",
+    summary = "Issue a client for a service account",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -846,6 +851,7 @@ async fn issue_client(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/data-api/clients/{id}",
+    summary = "Revoke a Data API client",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -904,6 +910,7 @@ struct ListEndpointsQuery {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/endpoints",
+    summary = "List endpoints",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -934,6 +941,7 @@ async fn list_endpoints(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}",
+    summary = "Get endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -961,6 +969,7 @@ async fn get_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints",
+    summary = "Create endpoint",
     tag = "data-api",
     params(WorkspacePath),
     request_body = CreateEndpointInput,
@@ -1034,6 +1043,7 @@ async fn create_endpoint(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}",
+    summary = "Update endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1113,6 +1123,7 @@ async fn update_endpoint(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}",
+    summary = "Delete endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1182,6 +1193,7 @@ async fn delete_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/trash",
+    summary = "Move a Data API endpoint to the trash",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1238,6 +1250,7 @@ async fn trash_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/restore",
+    summary = "Restore a Data API endpoint from the trash",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1301,6 +1314,7 @@ async fn restore_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/bookmark",
+    summary = "Bookmark a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1330,6 +1344,7 @@ async fn bookmark_endpoint(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/bookmark",
+    summary = "Remove an endpoint bookmark",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1475,6 +1490,7 @@ pub struct DataApiValidationDto {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/validate",
+    summary = "Validate a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1537,6 +1553,7 @@ async fn validate_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/preview",
+    summary = "Preview a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1581,6 +1598,7 @@ async fn preview_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/publish",
+    summary = "Publish a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1656,6 +1674,7 @@ async fn publish_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/rollback",
+    summary = "Roll a Data API endpoint back to an earlier version",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1721,6 +1740,7 @@ async fn rollback_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/disable",
+    summary = "Disable a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1761,6 +1781,7 @@ async fn disable_endpoint(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/enable",
+    summary = "Enable a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1805,6 +1826,7 @@ async fn enable_endpoint(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/versions",
+    summary = "List a Data API endpoint's versions",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1905,6 +1927,7 @@ async fn invoke_role_id(st: &DataApiState) -> Result<Uuid, DataApiError> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/grants",
+    summary = "List who may invoke an endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -1967,6 +1990,7 @@ async fn list_endpoint_grants(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/grants",
+    summary = "Let a service account invoke an endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -2078,6 +2102,7 @@ async fn grant_endpoint_invoke(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/grants/{service_account_id}",
+    summary = "Stop a service account invoking an endpoint",
     tag = "data-api",
     params(
         WorkspacePath,
@@ -2135,6 +2160,7 @@ pub struct ActivityQuery {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/activity/summary",
+    summary = "Summarize Data API activity",
     tag = "data-api",
     params(WorkspacePath, ActivityQuery),
     responses(
@@ -2202,6 +2228,7 @@ fn default_call_limit() -> i64 {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/activity/calls",
+    summary = "List recent Data API calls",
     tag = "data-api",
     params(WorkspacePath, ActivityCallsQuery),
     responses(
@@ -2281,6 +2308,7 @@ fn openapi_gen_err(e: crate::openapi_gen::OpenApiGenError) -> DataApiError {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/data-api/openapi",
+    summary = "Get the workspace's Data API contract",
     tag = "data-api",
     params(WorkspacePath, OpenApiQuery),
     responses(

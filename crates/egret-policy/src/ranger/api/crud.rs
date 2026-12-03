@@ -30,6 +30,7 @@ pub fn crud_routes() -> Router<RangerState> {
 #[utoipa::path(
     get,
     path = "/ranger/service/plugins/definitions",
+    summary = "List Ranger service definitions",
     tag = "ranger",
     responses(
         (status = 200, description = "All stored Ranger service-definitions", body = RangerServiceDefs),
@@ -52,6 +53,7 @@ pub async fn list_defs(State(s): State<RangerState>) -> Result<Json<Value>, Rang
 #[utoipa::path(
     get,
     path = "/ranger/service/plugins/definitions/name/{name}",
+    summary = "Get a Ranger service definition",
     tag = "ranger",
     params(("name" = String, Path, description = "Service-definition name (e.g. `trino`)")),
     responses(
@@ -72,6 +74,7 @@ pub async fn get_def(
 #[utoipa::path(
     get,
     path = "/ranger/service/plugins/services",
+    summary = "List Ranger services",
     tag = "ranger",
     responses(
         (status = 200, description = "All enforcement points (Ranger services)", body = Vec<RangerServiceRef>),
@@ -103,6 +106,7 @@ pub async fn list_services(State(s): State<RangerState>) -> Result<Json<Value>, 
 #[utoipa::path(
     get,
     path = "/ranger/service/plugins/policies/{id}",
+    summary = "Get a Ranger policy",
     tag = "ranger",
     params(("id" = i64, Path, description = "Policy id")),
     responses(

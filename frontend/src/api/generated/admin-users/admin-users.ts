@@ -98,6 +98,9 @@ export const getAdminUsersListUsersUrl = (params?: AdminUsersListUsersParams,) =
   return stringifiedParams.length > 0 ? `/api/admin/users?${stringifiedParams}` : `/api/admin/users`
 }
 
+/**
+ * @summary List users
+ */
 export const adminUsersListUsers = async (params?: AdminUsersListUsersParams, options?: Parameters<typeof customInstance>[1]): Promise<adminUsersListUsersResponse> => {
 
   return customInstance<adminUsersListUsersResponse>(getAdminUsersListUsersUrl(params),
@@ -166,6 +169,9 @@ export function useAdminUsersListUsers<TData = Awaited<ReturnType<typeof adminUs
  params?: AdminUsersListUsersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminUsersListUsers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List users
+ */
 
 export function useAdminUsersListUsers<TData = Awaited<ReturnType<typeof adminUsersListUsers>>, TError = ErrorBody>(
  params?: AdminUsersListUsersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminUsersListUsers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -226,6 +232,9 @@ export const getAdminUsersGetUserUrl = (id: string,) => {
   return `/api/admin/users/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get user
+ */
 export const adminUsersGetUser = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminUsersGetUserResponse> => {
 
   return customInstance<adminUsersGetUserResponse>(getAdminUsersGetUserUrl(id),
@@ -294,6 +303,9 @@ export function useAdminUsersGetUser<TData = Awaited<ReturnType<typeof adminUser
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminUsersGetUser>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get user
+ */
 
 export function useAdminUsersGetUser<TData = Awaited<ReturnType<typeof adminUsersGetUser>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminUsersGetUser>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -354,6 +366,9 @@ export const getAdminUsersSetPlatformRolesUrl = (id: string,) => {
   return `/api/admin/users/${encodeURIComponent(id)}/platform-roles`
 }
 
+/**
+ * @summary Set platform roles
+ */
 export const adminUsersSetPlatformRoles = async (id: string,
     setPlatformRoles: SetPlatformRoles, options?: Parameters<typeof customInstance>[1]): Promise<adminUsersSetPlatformRolesResponse> => {
 
@@ -401,7 +416,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AdminUsersSetPlatformRolesMutationBody = SetPlatformRoles
     export type AdminUsersSetPlatformRolesMutationError = ErrorBody
 
-    export const useAdminUsersSetPlatformRoles = <TError = ErrorBody,
+    /**
+ * @summary Set platform roles
+ */
+export const useAdminUsersSetPlatformRoles = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminUsersSetPlatformRoles>>, TError,{id: string;data: SetPlatformRoles}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminUsersSetPlatformRoles>>,

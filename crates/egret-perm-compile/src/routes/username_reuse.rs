@@ -15,6 +15,7 @@ use crate::username_reuse::{findings_via, UsernameReuseReport};
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/username-reuse",
+    summary = "List evidence of reused usernames",
     tag = "perm",
     description = "Evidence of past username takeovers (before migration 0209 a deleted user's \
                    username could be minted for the next person): user refs and policy bodies \

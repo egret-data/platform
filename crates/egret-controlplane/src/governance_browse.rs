@@ -113,6 +113,7 @@ struct CatalogListRow {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/catalogs",
+    summary = "List catalogs for the governance tree",
     tag = "control-plane-governance",
     responses(
         (status = 200, description = "Every registry catalog, by name", body = [GovernanceCatalog]),
@@ -350,6 +351,7 @@ pub(crate) async fn require_governance_read(
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/browse/{catalog_id}",
+    summary = "Browse a catalog in the governance tree",
     tag = "control-plane-governance",
     params(
         ("catalog_id" = Uuid, Path, description = "Registry catalog id"),

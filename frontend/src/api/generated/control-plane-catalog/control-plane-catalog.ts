@@ -120,6 +120,9 @@ export const getControlPlaneCatalogRevokeClientUrl = (id: string,) => {
   return `/api/control-plane/clients/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Revoke a warehouse client
+ */
 export const controlPlaneCatalogRevokeClient = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRevokeClientResponse> => {
 
   return customInstance<controlPlaneCatalogRevokeClientResponse>(getControlPlaneCatalogRevokeClientUrl(id),
@@ -166,7 +169,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRevokeClientMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRevokeClient = <TError = ErrorBody,
+    /**
+ * @summary Revoke a warehouse client
+ */
+export const useControlPlaneCatalogRevokeClient = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRevokeClient>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRevokeClient>>,
@@ -213,6 +219,9 @@ export const getControlPlaneCatalogRevokeGrantUrl = (grantId: string,) => {
   return `/api/control-plane/grants/${encodeURIComponent(grantId)}`
 }
 
+/**
+ * @summary Revoke a warehouse grant
+ */
 export const controlPlaneCatalogRevokeGrant = async (grantId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRevokeGrantResponse> => {
 
   return customInstance<controlPlaneCatalogRevokeGrantResponse>(getControlPlaneCatalogRevokeGrantUrl(grantId),
@@ -259,7 +268,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogRevokeGrantMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRevokeGrant = <TError = ErrorBody,
+    /**
+ * @summary Revoke a warehouse grant
+ */
+export const useControlPlaneCatalogRevokeGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRevokeGrant>>, TError,{grantId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRevokeGrant>>,
@@ -317,11 +329,7 @@ export const getControlPlaneCatalogCatalogMigrateFinalizeUrl = (catalog: string,
 }
 
 /**
- * @summary **finalize**: close the catalog onto the unified store, irreversibly — refused
-(409, unchanged) unless it is switched to `unified`, and refused for any
-non-ASCII folded name (where unified would under-grant). NULLs the clients'
-role (keeping the clients), drops the warehouse's `catalog_grants` +
-`catalog_roles`, and so makes a later `undo` impossible.
+ * @summary Finalize a catalog's move to the unified permission store
  */
 export const controlPlaneCatalogCatalogMigrateFinalize = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCatalogMigrateFinalizeResponse> => {
 
@@ -370,11 +378,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCatalogMigrateFinalizeMutationError = ErrorBody
 
     /**
- * @summary **finalize**: close the catalog onto the unified store, irreversibly — refused
-(409, unchanged) unless it is switched to `unified`, and refused for any
-non-ASCII folded name (where unified would under-grant). NULLs the clients'
-role (keeping the clients), drops the warehouse's `catalog_grants` +
-`catalog_roles`, and so makes a later `undo` impossible.
+ * @summary Finalize a catalog's move to the unified permission store
  */
 export const useControlPlaneCatalogCatalogMigrateFinalize = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCatalogMigrateFinalize>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -434,11 +438,7 @@ export const getControlPlaneCatalogCatalogMigratePlanUrl = (catalog: string,) =>
 }
 
 /**
- * @summary **plan**: fold the catalog's RBAC into the unified `perm.grants` store WITHOUT
-switching (idempotent), and return the equivalence report comparing the legacy
-and unified stores over a sample of the catalog's authenticatable principals ×
-its named objects × read/write. A clean report (no divergences) is what
-`switch` requires. Changes nothing a caller may do.
+ * @summary Plan a catalog's move to the unified permission store
  */
 export const controlPlaneCatalogCatalogMigratePlan = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCatalogMigratePlanResponse> => {
 
@@ -487,11 +487,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCatalogMigratePlanMutationError = ErrorBody
 
     /**
- * @summary **plan**: fold the catalog's RBAC into the unified `perm.grants` store WITHOUT
-switching (idempotent), and return the equivalence report comparing the legacy
-and unified stores over a sample of the catalog's authenticatable principals ×
-its named objects × read/write. A clean report (no divergences) is what
-`switch` requires. Changes nothing a caller may do.
+ * @summary Plan a catalog's move to the unified permission store
  */
 export const useControlPlaneCatalogCatalogMigratePlan = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCatalogMigratePlan>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -551,9 +547,7 @@ export const getControlPlaneCatalogCatalogMigrateSwitchUrl = (catalog: string,) 
 }
 
 /**
- * @summary **switch**: flip the catalog to the unified store — refused (409, unchanged)
-unless it was folded (`plan`) and the two stores are, at this instant,
-equivalent. Returns the clean report it switched on.
+ * @summary Switch a catalog to the unified permission store
  */
 export const controlPlaneCatalogCatalogMigrateSwitch = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCatalogMigrateSwitchResponse> => {
 
@@ -602,9 +596,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCatalogMigrateSwitchMutationError = ErrorBody
 
     /**
- * @summary **switch**: flip the catalog to the unified store — refused (409, unchanged)
-unless it was folded (`plan`) and the two stores are, at this instant,
-equivalent. Returns the clean report it switched on.
+ * @summary Switch a catalog to the unified permission store
  */
 export const useControlPlaneCatalogCatalogMigrateSwitch = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCatalogMigrateSwitch>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -659,9 +651,7 @@ export const getControlPlaneCatalogCatalogMigrateUndoUrl = (catalog: string,) =>
 }
 
 /**
- * @summary **undo**: return the catalog to the legacy store and remove the folded rows,
-atomically — refused (409, unchanged) if the legacy RBAC changed since the
-fold or was finalized. Reversible only while the migration is open.
+ * @summary Undo a catalog's move to the unified permission store
  */
 export const controlPlaneCatalogCatalogMigrateUndo = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCatalogMigrateUndoResponse> => {
 
@@ -710,9 +700,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCatalogMigrateUndoMutationError = ErrorBody
 
     /**
- * @summary **undo**: return the catalog to the legacy store and remove the folded rows,
-atomically — refused (409, unchanged) if the legacy RBAC changed since the
-fold or was finalized. Reversible only while the migration is open.
+ * @summary Undo a catalog's move to the unified permission store
  */
 export const useControlPlaneCatalogCatalogMigrateUndo = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCatalogMigrateUndo>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -767,9 +755,7 @@ export const getControlPlaneCatalogIcebergRestPlanUrl = (catalog: string,) => {
 }
 
 /**
- * @summary **plan**: preview rule enforcement on a catalog — the `(principal, table)`
-reads that would flip allow→deny, and whether the grant decision is provably
-unchanged. Changes nothing.
+ * @summary Preview rule enforcement on a catalog
  */
 export const controlPlaneCatalogIcebergRestPlan = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogIcebergRestPlanResponse> => {
 
@@ -818,9 +804,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogIcebergRestPlanMutationError = ErrorBody
 
     /**
- * @summary **plan**: preview rule enforcement on a catalog — the `(principal, table)`
-reads that would flip allow→deny, and whether the grant decision is provably
-unchanged. Changes nothing.
+ * @summary Preview rule enforcement on a catalog
  */
 export const useControlPlaneCatalogIcebergRestPlan = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogIcebergRestPlan>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -880,8 +864,7 @@ export const getControlPlaneCatalogIcebergRestSwitchUrl = (catalog: string,) => 
 }
 
 /**
- * @summary **switch**: enable rule enforcement — refused (409, unchanged) unless the
-catalog's grants are on the unified store and the grant check is clean.
+ * @summary Enable rule enforcement on a catalog
  */
 export const controlPlaneCatalogIcebergRestSwitch = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogIcebergRestSwitchResponse> => {
 
@@ -930,8 +913,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogIcebergRestSwitchMutationError = ErrorBody
 
     /**
- * @summary **switch**: enable rule enforcement — refused (409, unchanged) unless the
-catalog's grants are on the unified store and the grant check is clean.
+ * @summary Enable rule enforcement on a catalog
  */
 export const useControlPlaneCatalogIcebergRestSwitch = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogIcebergRestSwitch>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -981,7 +963,7 @@ export const getControlPlaneCatalogIcebergRestUndoUrl = (catalog: string,) => {
 }
 
 /**
- * @summary **undo**: disable rule enforcement. Reversible; drops nothing.
+ * @summary Disable rule enforcement on a catalog
  */
 export const controlPlaneCatalogIcebergRestUndo = async (catalog: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogIcebergRestUndoResponse> => {
 
@@ -1030,7 +1012,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogIcebergRestUndoMutationError = ErrorBody
 
     /**
- * @summary **undo**: disable rule enforcement. Reversible; drops nothing.
+ * @summary Disable rule enforcement on a catalog
  */
 export const useControlPlaneCatalogIcebergRestUndo = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogIcebergRestUndo>>, TError,{catalog: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1084,6 +1066,9 @@ export const getControlPlaneCatalogDeleteRoleUrl = (roleId: string,) => {
   return `/api/control-plane/roles/${encodeURIComponent(roleId)}`
 }
 
+/**
+ * @summary Delete a warehouse role
+ */
 export const controlPlaneCatalogDeleteRole = async (roleId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogDeleteRoleResponse> => {
 
   return customInstance<controlPlaneCatalogDeleteRoleResponse>(getControlPlaneCatalogDeleteRoleUrl(roleId),
@@ -1130,7 +1115,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogDeleteRoleMutationError = ErrorBody
 
-    export const useControlPlaneCatalogDeleteRole = <TError = ErrorBody,
+    /**
+ * @summary Delete a warehouse role
+ */
+export const useControlPlaneCatalogDeleteRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogDeleteRole>>, TError,{roleId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogDeleteRole>>,
@@ -1177,6 +1165,9 @@ export const getControlPlaneCatalogListGrantsUrl = (roleId: string,) => {
   return `/api/control-plane/roles/${encodeURIComponent(roleId)}/grants`
 }
 
+/**
+ * @summary List a warehouse role's grants
+ */
 export const controlPlaneCatalogListGrants = async (roleId: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListGrantsResponse> => {
 
   return customInstance<controlPlaneCatalogListGrantsResponse>(getControlPlaneCatalogListGrantsUrl(roleId),
@@ -1245,6 +1236,9 @@ export function useControlPlaneCatalogListGrants<TData = Awaited<ReturnType<type
  roleId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a warehouse role's grants
+ */
 
 export function useControlPlaneCatalogListGrants<TData = Awaited<ReturnType<typeof controlPlaneCatalogListGrants>>, TError = ErrorBody>(
  roleId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListGrants>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1305,6 +1299,9 @@ export const getControlPlaneCatalogAddGrantUrl = (roleId: string,) => {
   return `/api/control-plane/roles/${encodeURIComponent(roleId)}/grants`
 }
 
+/**
+ * @summary Add a grant to a warehouse role
+ */
 export const controlPlaneCatalogAddGrant = async (roleId: string,
     addGrantBody: AddGrantBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogAddGrantResponse> => {
 
@@ -1352,7 +1349,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogAddGrantMutationBody = AddGrantBody
     export type ControlPlaneCatalogAddGrantMutationError = ErrorBody
 
-    export const useControlPlaneCatalogAddGrant = <TError = ErrorBody,
+    /**
+ * @summary Add a grant to a warehouse role
+ */
+export const useControlPlaneCatalogAddGrant = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogAddGrant>>, TError,{roleId: string;data: AddGrantBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogAddGrant>>,
@@ -1399,6 +1399,9 @@ export const getControlPlaneCatalogListWarehousesUrl = () => {
   return `/api/control-plane/warehouses`
 }
 
+/**
+ * @summary List warehouses
+ */
 export const controlPlaneCatalogListWarehouses = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListWarehousesResponse> => {
 
   return customInstance<controlPlaneCatalogListWarehousesResponse>(getControlPlaneCatalogListWarehousesUrl(),
@@ -1467,6 +1470,9 @@ export function useControlPlaneCatalogListWarehouses<TData = Awaited<ReturnType<
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListWarehouses>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List warehouses
+ */
 
 export function useControlPlaneCatalogListWarehouses<TData = Awaited<ReturnType<typeof controlPlaneCatalogListWarehouses>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListWarehouses>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1537,6 +1543,9 @@ export const getControlPlaneCatalogCreateWarehouseUrl = () => {
   return `/api/control-plane/warehouses`
 }
 
+/**
+ * @summary Create warehouse
+ */
 export const controlPlaneCatalogCreateWarehouse = async (createWarehouseBody: CreateWarehouseBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCreateWarehouseResponse> => {
 
   return customInstance<controlPlaneCatalogCreateWarehouseResponse>(getControlPlaneCatalogCreateWarehouseUrl(),
@@ -1583,7 +1592,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCreateWarehouseMutationBody = CreateWarehouseBody
     export type ControlPlaneCatalogCreateWarehouseMutationError = ErrorBody
 
-    export const useControlPlaneCatalogCreateWarehouse = <TError = ErrorBody,
+    /**
+ * @summary Create warehouse
+ */
+export const useControlPlaneCatalogCreateWarehouse = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCreateWarehouse>>, TError,{data: CreateWarehouseBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogCreateWarehouse>>,
@@ -1635,6 +1647,9 @@ export const getControlPlaneCatalogGetWarehouseUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get warehouse
+ */
 export const controlPlaneCatalogGetWarehouse = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogGetWarehouseResponse> => {
 
   return customInstance<controlPlaneCatalogGetWarehouseResponse>(getControlPlaneCatalogGetWarehouseUrl(id),
@@ -1703,6 +1718,9 @@ export function useControlPlaneCatalogGetWarehouse<TData = Awaited<ReturnType<ty
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogGetWarehouse>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get warehouse
+ */
 
 export function useControlPlaneCatalogGetWarehouse<TData = Awaited<ReturnType<typeof controlPlaneCatalogGetWarehouse>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogGetWarehouse>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1763,6 +1781,9 @@ export const getControlPlaneCatalogDeleteWarehouseUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete warehouse
+ */
 export const controlPlaneCatalogDeleteWarehouse = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogDeleteWarehouseResponse> => {
 
   return customInstance<controlPlaneCatalogDeleteWarehouseResponse>(getControlPlaneCatalogDeleteWarehouseUrl(id),
@@ -1809,7 +1830,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneCatalogDeleteWarehouseMutationError = ErrorBody
 
-    export const useControlPlaneCatalogDeleteWarehouse = <TError = ErrorBody,
+    /**
+ * @summary Delete warehouse
+ */
+export const useControlPlaneCatalogDeleteWarehouse = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogDeleteWarehouse>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogDeleteWarehouse>>,
@@ -1856,6 +1880,9 @@ export const getControlPlaneCatalogListClientsUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/clients`
 }
 
+/**
+ * @summary List a warehouse's clients
+ */
 export const controlPlaneCatalogListClients = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListClientsResponse> => {
 
   return customInstance<controlPlaneCatalogListClientsResponse>(getControlPlaneCatalogListClientsUrl(id),
@@ -1924,6 +1951,9 @@ export function useControlPlaneCatalogListClients<TData = Awaited<ReturnType<typ
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListClients>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a warehouse's clients
+ */
 
 export function useControlPlaneCatalogListClients<TData = Awaited<ReturnType<typeof controlPlaneCatalogListClients>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListClients>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1989,6 +2019,9 @@ export const getControlPlaneCatalogCreateClientUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/clients`
 }
 
+/**
+ * @summary Create a warehouse client
+ */
 export const controlPlaneCatalogCreateClient = async (id: string,
     createClientBody: CreateClientBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCreateClientResponse> => {
 
@@ -2036,7 +2069,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCreateClientMutationBody = CreateClientBody
     export type ControlPlaneCatalogCreateClientMutationError = ErrorBody
 
-    export const useControlPlaneCatalogCreateClient = <TError = ErrorBody,
+    /**
+ * @summary Create a warehouse client
+ */
+export const useControlPlaneCatalogCreateClient = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCreateClient>>, TError,{id: string;data: CreateClientBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogCreateClient>>,
@@ -2093,6 +2129,9 @@ export const getControlPlaneCatalogWarehouseConfigUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/config`
 }
 
+/**
+ * @summary Get a warehouse's configuration
+ */
 export const controlPlaneCatalogWarehouseConfig = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogWarehouseConfigResponse> => {
 
   return customInstance<controlPlaneCatalogWarehouseConfigResponse>(getControlPlaneCatalogWarehouseConfigUrl(id),
@@ -2161,6 +2200,9 @@ export function useControlPlaneCatalogWarehouseConfig<TData = Awaited<ReturnType
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogWarehouseConfig>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a warehouse's configuration
+ */
 
 export function useControlPlaneCatalogWarehouseConfig<TData = Awaited<ReturnType<typeof controlPlaneCatalogWarehouseConfig>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogWarehouseConfig>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2226,6 +2268,9 @@ export const getControlPlaneCatalogSetDeleteProfileRouteUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/delete-profile`
 }
 
+/**
+ * @summary Set a warehouse's soft-delete profile
+ */
 export const controlPlaneCatalogSetDeleteProfileRoute = async (id: string,
     deleteProfileBody: DeleteProfileBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogSetDeleteProfileRouteResponse> => {
 
@@ -2273,7 +2318,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogSetDeleteProfileRouteMutationBody = DeleteProfileBody
     export type ControlPlaneCatalogSetDeleteProfileRouteMutationError = ErrorBody
 
-    export const useControlPlaneCatalogSetDeleteProfileRoute = <TError = ErrorBody,
+    /**
+ * @summary Set a warehouse's soft-delete profile
+ */
+export const useControlPlaneCatalogSetDeleteProfileRoute = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogSetDeleteProfileRoute>>, TError,{id: string;data: DeleteProfileBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogSetDeleteProfileRoute>>,
@@ -2325,6 +2373,9 @@ export const getControlPlaneCatalogBrowseDeletedUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/deleted-tabulars`
 }
 
+/**
+ * @summary List deleted tables and views
+ */
 export const controlPlaneCatalogBrowseDeleted = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogBrowseDeletedResponse> => {
 
   return customInstance<controlPlaneCatalogBrowseDeletedResponse>(getControlPlaneCatalogBrowseDeletedUrl(id),
@@ -2393,6 +2444,9 @@ export function useControlPlaneCatalogBrowseDeleted<TData = Awaited<ReturnType<t
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseDeleted>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List deleted tables and views
+ */
 
 export function useControlPlaneCatalogBrowseDeleted<TData = Awaited<ReturnType<typeof controlPlaneCatalogBrowseDeleted>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseDeleted>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2463,6 +2517,9 @@ export const getControlPlaneCatalogSetFormatPolicyUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/format-policy`
 }
 
+/**
+ * @summary Set a warehouse's table format policy
+ */
 export const controlPlaneCatalogSetFormatPolicy = async (id: string,
     formatPolicyBody: FormatPolicyBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogSetFormatPolicyResponse> => {
 
@@ -2510,7 +2567,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogSetFormatPolicyMutationBody = FormatPolicyBody
     export type ControlPlaneCatalogSetFormatPolicyMutationError = ErrorBody
 
-    export const useControlPlaneCatalogSetFormatPolicy = <TError = ErrorBody,
+    /**
+ * @summary Set a warehouse's table format policy
+ */
+export const useControlPlaneCatalogSetFormatPolicy = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogSetFormatPolicy>>, TError,{id: string;data: FormatPolicyBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogSetFormatPolicy>>,
@@ -2562,6 +2622,9 @@ export const getControlPlaneCatalogBrowseNamespacesUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/namespaces`
 }
 
+/**
+ * @summary List a warehouse's namespaces
+ */
 export const controlPlaneCatalogBrowseNamespaces = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogBrowseNamespacesResponse> => {
 
   return customInstance<controlPlaneCatalogBrowseNamespacesResponse>(getControlPlaneCatalogBrowseNamespacesUrl(id),
@@ -2630,6 +2693,9 @@ export function useControlPlaneCatalogBrowseNamespaces<TData = Awaited<ReturnTyp
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseNamespaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a warehouse's namespaces
+ */
 
 export function useControlPlaneCatalogBrowseNamespaces<TData = Awaited<ReturnType<typeof controlPlaneCatalogBrowseNamespaces>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseNamespaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -2691,6 +2757,9 @@ export const getControlPlaneCatalogBrowseTablesUrl = (id: string,
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/namespaces/${encodeURIComponent(ns)}/tables`
 }
 
+/**
+ * @summary List tables in a namespace
+ */
 export const controlPlaneCatalogBrowseTables = async (id: string,
     ns: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogBrowseTablesResponse> => {
 
@@ -2765,6 +2834,9 @@ export function useControlPlaneCatalogBrowseTables<TData = Awaited<ReturnType<ty
     ns: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseTables>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tables in a namespace
+ */
 
 export function useControlPlaneCatalogBrowseTables<TData = Awaited<ReturnType<typeof controlPlaneCatalogBrowseTables>>, TError = ErrorBody>(
  id: string,
@@ -2833,6 +2905,9 @@ export const getControlPlaneCatalogBrowseSchemaUrl = (id: string,
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/namespaces/${encodeURIComponent(ns)}/tables/${encodeURIComponent(table)}`
 }
 
+/**
+ * @summary Get a table's schema
+ */
 export const controlPlaneCatalogBrowseSchema = async (id: string,
     ns: string,
     table: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogBrowseSchemaResponse> => {
@@ -2913,6 +2988,9 @@ export function useControlPlaneCatalogBrowseSchema<TData = Awaited<ReturnType<ty
     table: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseSchema>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a table's schema
+ */
 
 export function useControlPlaneCatalogBrowseSchema<TData = Awaited<ReturnType<typeof controlPlaneCatalogBrowseSchema>>, TError = ErrorBody>(
  id: string,
@@ -2982,6 +3060,9 @@ export const getControlPlaneCatalogBrowseViewUrl = (id: string,
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/namespaces/${encodeURIComponent(ns)}/views/${encodeURIComponent(view)}`
 }
 
+/**
+ * @summary Get a view's definition
+ */
 export const controlPlaneCatalogBrowseView = async (id: string,
     ns: string,
     view: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogBrowseViewResponse> => {
@@ -3062,6 +3143,9 @@ export function useControlPlaneCatalogBrowseView<TData = Awaited<ReturnType<type
     view: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogBrowseView>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a view's definition
+ */
 
 export function useControlPlaneCatalogBrowseView<TData = Awaited<ReturnType<typeof controlPlaneCatalogBrowseView>>, TError = ErrorBody>(
  id: string,
@@ -3129,6 +3213,9 @@ export const getControlPlaneCatalogSetProtectionUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/protection`
 }
 
+/**
+ * @summary Set a warehouse's protection
+ */
 export const controlPlaneCatalogSetProtection = async (id: string,
     protectionBody: ProtectionBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogSetProtectionResponse> => {
 
@@ -3176,7 +3263,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogSetProtectionMutationBody = ProtectionBody
     export type ControlPlaneCatalogSetProtectionMutationError = ErrorBody
 
-    export const useControlPlaneCatalogSetProtection = <TError = ErrorBody,
+    /**
+ * @summary Set a warehouse's protection
+ */
+export const useControlPlaneCatalogSetProtection = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogSetProtection>>, TError,{id: string;data: ProtectionBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogSetProtection>>,
@@ -3223,6 +3313,9 @@ export const getControlPlaneCatalogListRolesUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/roles`
 }
 
+/**
+ * @summary List a warehouse's roles
+ */
 export const controlPlaneCatalogListRoles = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListRolesResponse> => {
 
   return customInstance<controlPlaneCatalogListRolesResponse>(getControlPlaneCatalogListRolesUrl(id),
@@ -3291,6 +3384,9 @@ export function useControlPlaneCatalogListRoles<TData = Awaited<ReturnType<typeo
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListRoles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a warehouse's roles
+ */
 
 export function useControlPlaneCatalogListRoles<TData = Awaited<ReturnType<typeof controlPlaneCatalogListRoles>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListRoles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3356,6 +3452,9 @@ export const getControlPlaneCatalogCreateRoleUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/roles`
 }
 
+/**
+ * @summary Create a warehouse role
+ */
 export const controlPlaneCatalogCreateRole = async (id: string,
     createRoleBody: CreateRoleBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogCreateRoleResponse> => {
 
@@ -3403,7 +3502,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogCreateRoleMutationBody = CreateRoleBody
     export type ControlPlaneCatalogCreateRoleMutationError = ErrorBody
 
-    export const useControlPlaneCatalogCreateRole = <TError = ErrorBody,
+    /**
+ * @summary Create a warehouse role
+ */
+export const useControlPlaneCatalogCreateRole = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogCreateRole>>, TError,{id: string;data: CreateRoleBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogCreateRole>>,
@@ -3463,6 +3565,9 @@ export const getControlPlaneCatalogSearchTabularsUrl = (id: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/warehouses/${encodeURIComponent(id)}/search?${stringifiedParams}` : `/api/control-plane/warehouses/${encodeURIComponent(id)}/search`
 }
 
+/**
+ * @summary Search a warehouse's tables and views
+ */
 export const controlPlaneCatalogSearchTabulars = async (id: string,
     params?: ControlPlaneCatalogSearchTabularsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogSearchTabularsResponse> => {
 
@@ -3537,6 +3642,9 @@ export function useControlPlaneCatalogSearchTabulars<TData = Awaited<ReturnType<
     params?: ControlPlaneCatalogSearchTabularsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogSearchTabulars>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Search a warehouse's tables and views
+ */
 
 export function useControlPlaneCatalogSearchTabulars<TData = Awaited<ReturnType<typeof controlPlaneCatalogSearchTabulars>>, TError = ErrorBody>(
  id: string,
@@ -3603,6 +3711,9 @@ export const getControlPlaneCatalogSetWarehouseStatusUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/status`
 }
 
+/**
+ * @summary Set a warehouse's status
+ */
 export const controlPlaneCatalogSetWarehouseStatus = async (id: string,
     statusBody: StatusBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogSetWarehouseStatusResponse> => {
 
@@ -3650,7 +3761,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogSetWarehouseStatusMutationBody = StatusBody
     export type ControlPlaneCatalogSetWarehouseStatusMutationError = ErrorBody
 
-    export const useControlPlaneCatalogSetWarehouseStatus = <TError = ErrorBody,
+    /**
+ * @summary Set a warehouse's status
+ */
+export const useControlPlaneCatalogSetWarehouseStatus = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogSetWarehouseStatus>>, TError,{id: string;data: StatusBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogSetWarehouseStatus>>,
@@ -3707,6 +3821,9 @@ export const getControlPlaneCatalogRotateCredentialUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/storage-credential`
 }
 
+/**
+ * @summary Rotate a warehouse's storage credential
+ */
 export const controlPlaneCatalogRotateCredential = async (id: string,
     rotateCredBody: RotateCredBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogRotateCredentialResponse> => {
 
@@ -3754,7 +3871,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogRotateCredentialMutationBody = RotateCredBody
     export type ControlPlaneCatalogRotateCredentialMutationError = ErrorBody
 
-    export const useControlPlaneCatalogRotateCredential = <TError = ErrorBody,
+    /**
+ * @summary Rotate a warehouse's storage credential
+ */
+export const useControlPlaneCatalogRotateCredential = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogRotateCredential>>, TError,{id: string;data: RotateCredBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogRotateCredential>>,
@@ -3806,6 +3926,9 @@ export const getControlPlaneCatalogListTasksUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/tasks`
 }
 
+/**
+ * @summary List a warehouse's background tasks
+ */
 export const controlPlaneCatalogListTasks = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListTasksResponse> => {
 
   return customInstance<controlPlaneCatalogListTasksResponse>(getControlPlaneCatalogListTasksUrl(id),
@@ -3874,6 +3997,9 @@ export function useControlPlaneCatalogListTasks<TData = Awaited<ReturnType<typeo
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListTasks>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a warehouse's background tasks
+ */
 
 export function useControlPlaneCatalogListTasks<TData = Awaited<ReturnType<typeof controlPlaneCatalogListTasks>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListTasks>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -3944,6 +4070,9 @@ export const getControlPlaneCatalogUndropTabularUrl = (id: string,) => {
   return `/api/control-plane/warehouses/${encodeURIComponent(id)}/undrop`
 }
 
+/**
+ * @summary Restore a deleted table or view
+ */
 export const controlPlaneCatalogUndropTabular = async (id: string,
     undropBody: UndropBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogUndropTabularResponse> => {
 
@@ -3991,7 +4120,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogUndropTabularMutationBody = UndropBody
     export type ControlPlaneCatalogUndropTabularMutationError = ErrorBody
 
-    export const useControlPlaneCatalogUndropTabular = <TError = ErrorBody,
+    /**
+ * @summary Restore a deleted table or view
+ */
+export const useControlPlaneCatalogUndropTabular = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogUndropTabular>>, TError,{id: string;data: UndropBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogUndropTabular>>,
@@ -4046,6 +4178,9 @@ export const getControlPlaneCatalogListResourceTagsUrl = (warehouseId: string,
   return stringifiedParams.length > 0 ? `/api/control-plane/warehouses/${encodeURIComponent(warehouseId)}/resource-tags?${stringifiedParams}` : `/api/control-plane/warehouses/${encodeURIComponent(warehouseId)}/resource-tags`
 }
 
+/**
+ * @summary List tags on a warehouse's objects
+ */
 export const controlPlaneCatalogListResourceTags = async (warehouseId: string,
     params: ControlPlaneCatalogListResourceTagsParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogListResourceTagsResponse> => {
 
@@ -4120,6 +4255,9 @@ export function useControlPlaneCatalogListResourceTags<TData = Awaited<ReturnTyp
     params: ControlPlaneCatalogListResourceTagsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneCatalogListResourceTags>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tags on a warehouse's objects
+ */
 
 export function useControlPlaneCatalogListResourceTags<TData = Awaited<ReturnType<typeof controlPlaneCatalogListResourceTags>>, TError = ErrorBody>(
  warehouseId: string,
@@ -4191,6 +4329,9 @@ export const getControlPlaneCatalogAssignResourceTagUrl = (warehouseId: string,)
   return `/api/control-plane/warehouses/${encodeURIComponent(warehouseId)}/resource-tags`
 }
 
+/**
+ * @summary Assign a tag to a warehouse object
+ */
 export const controlPlaneCatalogAssignResourceTag = async (warehouseId: string,
     resourceTagBody: ResourceTagBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogAssignResourceTagResponse> => {
 
@@ -4238,7 +4379,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogAssignResourceTagMutationBody = ResourceTagBody
     export type ControlPlaneCatalogAssignResourceTagMutationError = ErrorBody
 
-    export const useControlPlaneCatalogAssignResourceTag = <TError = ErrorBody,
+    /**
+ * @summary Assign a tag to a warehouse object
+ */
+export const useControlPlaneCatalogAssignResourceTag = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogAssignResourceTag>>, TError,{warehouseId: string;data: ResourceTagBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogAssignResourceTag>>,
@@ -4295,6 +4439,9 @@ export const getControlPlaneCatalogUnassignResourceTagUrl = (warehouseId: string
   return `/api/control-plane/warehouses/${encodeURIComponent(warehouseId)}/resource-tags`
 }
 
+/**
+ * @summary Remove a tag from a warehouse object
+ */
 export const controlPlaneCatalogUnassignResourceTag = async (warehouseId: string,
     resourceTagBody: ResourceTagBody, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneCatalogUnassignResourceTagResponse> => {
 
@@ -4342,7 +4489,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneCatalogUnassignResourceTagMutationBody = ResourceTagBody
     export type ControlPlaneCatalogUnassignResourceTagMutationError = ErrorBody
 
-    export const useControlPlaneCatalogUnassignResourceTag = <TError = ErrorBody,
+    /**
+ * @summary Remove a tag from a warehouse object
+ */
+export const useControlPlaneCatalogUnassignResourceTag = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneCatalogUnassignResourceTag>>, TError,{warehouseId: string;data: ResourceTagBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneCatalogUnassignResourceTag>>,

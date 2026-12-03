@@ -369,6 +369,7 @@ pub(crate) async fn mint_trial_token(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/data-api/endpoints/{id}/try",
+    summary = "Try a Data API endpoint",
     tag = "data-api",
     params(
         WorkspacePath,

@@ -173,6 +173,7 @@ async fn detail(st: &CpState, id: Uuid) -> Result<ServiceAccountDetailDto, CpErr
 #[utoipa::path(
     get,
     path = "/api/control-plane/service-accounts",
+    summary = "List service accounts",
     tag = "control-plane-access",
     params(
         ("scope" = Option<String>, Query, description = "Filter by `platform` or `workspace`"),
@@ -198,6 +199,7 @@ pub(super) async fn list_service_accounts(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts",
+    summary = "Create service account",
     tag = "control-plane-access",
     request_body = CreateServiceAccountBody,
     responses(
@@ -239,6 +241,7 @@ pub(super) async fn create_service_account(
 #[utoipa::path(
     get,
     path = "/api/control-plane/service-accounts/{id}",
+    summary = "Get service account",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     responses(
@@ -261,6 +264,7 @@ pub(super) async fn get_service_account(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/disable",
+    summary = "Disable service account",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     responses(
@@ -296,6 +300,7 @@ pub(super) async fn disable_service_account(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/enable",
+    summary = "Enable service account",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     responses(
@@ -330,6 +335,7 @@ pub(super) async fn enable_service_account(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/service-accounts/{id}",
+    summary = "Delete service account",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     responses(
@@ -368,6 +374,7 @@ pub(super) async fn delete_service_account(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/groups",
+    summary = "Add service account group",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     request_body = AddGroupBody,
@@ -416,6 +423,7 @@ pub(super) async fn add_service_account_group(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/service-accounts/{id}/groups/{group_id}",
+    summary = "Remove service account group",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Service account user id"),
@@ -450,6 +458,7 @@ pub(super) async fn remove_service_account_group(
 #[utoipa::path(
     post,
     path = "/api/control-plane/service-accounts/{id}/roles",
+    summary = "Add service account role",
     tag = "control-plane-access",
     params(("id" = Uuid, Path, description = "Service account user id")),
     request_body = AddRoleBody,
@@ -507,6 +516,7 @@ pub(super) async fn add_service_account_role(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/service-accounts/{id}/roles/{role_id}",
+    summary = "Remove service account role",
     tag = "control-plane-access",
     params(
         ("id" = Uuid, Path, description = "Service account user id"),

@@ -275,6 +275,7 @@ fn audit(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv",
+    summary = "List a namespace's key-value entries",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -306,6 +307,7 @@ pub(crate) async fn list_kv(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/inheritance",
+    summary = "List key-value entries inherited from parent namespaces",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -361,6 +363,7 @@ pub(crate) async fn list_inherited_kv(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/{key}",
+    summary = "Get a key-value entry",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -420,6 +423,7 @@ pub(crate) async fn get_kv_value(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/{key}/revisions",
+    summary = "List a key-value entry's revisions",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -609,6 +613,7 @@ fn body_refusal(e: ApiBodyError) -> Response {
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/{key}",
+    summary = "Set a key-value entry",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -725,6 +730,7 @@ async fn put_value(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv/{key}",
+    summary = "Delete a key-value entry",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -789,6 +795,7 @@ async fn delete_value(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/kv",
+    summary = "Delete several key-value entries",
     tag = "workflow",
     params(
         WorkspacePath,

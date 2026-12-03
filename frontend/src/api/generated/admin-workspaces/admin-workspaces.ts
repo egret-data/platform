@@ -103,6 +103,9 @@ export const getAdminWorkspacesListWsUrl = (params?: AdminWorkspacesListWsParams
   return stringifiedParams.length > 0 ? `/api/admin/workspaces?${stringifiedParams}` : `/api/admin/workspaces`
 }
 
+/**
+ * @summary List workspaces
+ */
 export const adminWorkspacesListWs = async (params?: AdminWorkspacesListWsParams, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesListWsResponse> => {
 
   return customInstance<adminWorkspacesListWsResponse>(getAdminWorkspacesListWsUrl(params),
@@ -171,6 +174,9 @@ export function useAdminWorkspacesListWs<TData = Awaited<ReturnType<typeof admin
  params?: AdminWorkspacesListWsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesListWs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List workspaces
+ */
 
 export function useAdminWorkspacesListWs<TData = Awaited<ReturnType<typeof adminWorkspacesListWs>>, TError = ErrorBody>(
  params?: AdminWorkspacesListWsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesListWs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -226,6 +232,9 @@ export const getAdminWorkspacesCreateWsUrl = () => {
   return `/api/admin/workspaces`
 }
 
+/**
+ * @summary Create workspace
+ */
 export const adminWorkspacesCreateWs = async (createWorkspace: CreateWorkspace, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesCreateWsResponse> => {
 
   return customInstance<adminWorkspacesCreateWsResponse>(getAdminWorkspacesCreateWsUrl(),
@@ -272,7 +281,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AdminWorkspacesCreateWsMutationBody = CreateWorkspace
     export type AdminWorkspacesCreateWsMutationError = ErrorBody
 
-    export const useAdminWorkspacesCreateWs = <TError = ErrorBody,
+    /**
+ * @summary Create workspace
+ */
+export const useAdminWorkspacesCreateWs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesCreateWs>>, TError,{data: CreateWorkspace}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesCreateWs>>,
@@ -324,6 +336,9 @@ export const getAdminWorkspacesGetWsUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get workspace
+ */
 export const adminWorkspacesGetWs = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesGetWsResponse> => {
 
   return customInstance<adminWorkspacesGetWsResponse>(getAdminWorkspacesGetWsUrl(id),
@@ -392,6 +407,9 @@ export function useAdminWorkspacesGetWs<TData = Awaited<ReturnType<typeof adminW
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesGetWs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get workspace
+ */
 
 export function useAdminWorkspacesGetWs<TData = Awaited<ReturnType<typeof adminWorkspacesGetWs>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesGetWs>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -447,6 +465,9 @@ export const getAdminWorkspacesUpdateWsUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update workspace
+ */
 export const adminWorkspacesUpdateWs = async (id: string,
     updateWorkspace: UpdateWorkspace, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesUpdateWsResponse> => {
 
@@ -494,7 +515,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AdminWorkspacesUpdateWsMutationBody = UpdateWorkspace
     export type AdminWorkspacesUpdateWsMutationError = ErrorBody
 
-    export const useAdminWorkspacesUpdateWs = <TError = ErrorBody,
+    /**
+ * @summary Update workspace
+ */
+export const useAdminWorkspacesUpdateWs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesUpdateWs>>, TError,{id: string;data: UpdateWorkspace}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesUpdateWs>>,
@@ -541,6 +565,9 @@ export const getAdminWorkspacesArchiveWsUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Archive workspace
+ */
 export const adminWorkspacesArchiveWs = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesArchiveWsResponse> => {
 
   return customInstance<adminWorkspacesArchiveWsResponse>(getAdminWorkspacesArchiveWsUrl(id),
@@ -587,7 +614,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AdminWorkspacesArchiveWsMutationError = ErrorBody
 
-    export const useAdminWorkspacesArchiveWs = <TError = ErrorBody,
+    /**
+ * @summary Archive workspace
+ */
+export const useAdminWorkspacesArchiveWs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesArchiveWs>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesArchiveWs>>,
@@ -634,6 +664,9 @@ export const getAdminWorkspacesWsFeaturesUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/features`
 }
 
+/**
+ * @summary Get a workspace's feature switches
+ */
 export const adminWorkspacesWsFeatures = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesWsFeaturesResponse> => {
 
   return customInstance<adminWorkspacesWsFeaturesResponse>(getAdminWorkspacesWsFeaturesUrl(id),
@@ -702,6 +735,9 @@ export function useAdminWorkspacesWsFeatures<TData = Awaited<ReturnType<typeof a
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesWsFeatures>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a workspace's feature switches
+ */
 
 export function useAdminWorkspacesWsFeatures<TData = Awaited<ReturnType<typeof adminWorkspacesWsFeatures>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesWsFeatures>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -762,6 +798,9 @@ export const getAdminWorkspacesSetWsFeaturesUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/features`
 }
 
+/**
+ * @summary Set workspace features
+ */
 export const adminWorkspacesSetWsFeatures = async (id: string,
     setFeatures: SetFeatures, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesSetWsFeaturesResponse> => {
 
@@ -809,7 +848,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AdminWorkspacesSetWsFeaturesMutationBody = SetFeatures
     export type AdminWorkspacesSetWsFeaturesMutationError = ErrorBody
 
-    export const useAdminWorkspacesSetWsFeatures = <TError = ErrorBody,
+    /**
+ * @summary Set workspace features
+ */
+export const useAdminWorkspacesSetWsFeatures = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesSetWsFeatures>>, TError,{id: string;data: SetFeatures}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesSetWsFeatures>>,
@@ -856,6 +898,9 @@ export const getAdminWorkspacesRestoreWsUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore workspace
+ */
 export const adminWorkspacesRestoreWs = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesRestoreWsResponse> => {
 
   return customInstance<adminWorkspacesRestoreWsResponse>(getAdminWorkspacesRestoreWsUrl(id),
@@ -902,7 +947,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type AdminWorkspacesRestoreWsMutationError = ErrorBody
 
-    export const useAdminWorkspacesRestoreWs = <TError = ErrorBody,
+    /**
+ * @summary Restore workspace
+ */
+export const useAdminWorkspacesRestoreWs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesRestoreWs>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesRestoreWs>>,
@@ -949,6 +997,9 @@ export const getAdminWorkspacesWorkspaceStatsUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/stats`
 }
 
+/**
+ * @summary Get workspace statistics
+ */
 export const adminWorkspacesWorkspaceStats = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesWorkspaceStatsResponse> => {
 
   return customInstance<adminWorkspacesWorkspaceStatsResponse>(getAdminWorkspacesWorkspaceStatsUrl(id),
@@ -1017,6 +1068,9 @@ export function useAdminWorkspacesWorkspaceStats<TData = Awaited<ReturnType<type
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesWorkspaceStats>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get workspace statistics
+ */
 
 export function useAdminWorkspacesWorkspaceStats<TData = Awaited<ReturnType<typeof adminWorkspacesWorkspaceStats>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof adminWorkspacesWorkspaceStats>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1082,6 +1136,9 @@ export const getAdminWorkspacesTransferOwnerUrl = (id: string,) => {
   return `/api/admin/workspaces/${encodeURIComponent(id)}/transfer`
 }
 
+/**
+ * @summary Transfer workspace ownership
+ */
 export const adminWorkspacesTransferOwner = async (id: string,
     transferOwner: TransferOwner, options?: Parameters<typeof customInstance>[1]): Promise<adminWorkspacesTransferOwnerResponse> => {
 
@@ -1129,7 +1186,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type AdminWorkspacesTransferOwnerMutationBody = TransferOwner
     export type AdminWorkspacesTransferOwnerMutationError = ErrorBody
 
-    export const useAdminWorkspacesTransferOwner = <TError = ErrorBody,
+    /**
+ * @summary Transfer workspace ownership
+ */
+export const useAdminWorkspacesTransferOwner = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adminWorkspacesTransferOwner>>, TError,{id: string;data: TransferOwner}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof adminWorkspacesTransferOwner>>,

@@ -145,6 +145,7 @@ fn dto(q: crate::saved::SavedQuery) -> SavedQueryDto {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/sqllab/queries",
+    summary = "Save a query",
     tag = "sqllab",
     params(WorkspacePath),
     request_body = SaveQuery,
@@ -180,6 +181,7 @@ async fn save(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/queries",
+    summary = "List saved queries",
     tag = "sqllab",
     params(WorkspacePath),
     responses(
@@ -206,6 +208,7 @@ async fn list(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/queries/{id}",
+    summary = "Get a saved query",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -239,6 +242,7 @@ async fn load(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/sqllab/queries/{id}",
+    summary = "Update a saved query",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -273,6 +277,7 @@ async fn update(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/sqllab/queries/{id}",
+    summary = "Delete a saved query",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -302,6 +307,7 @@ async fn remove(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/sqllab/queries/{id}/folder",
+    summary = "Move a saved query to a folder",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -420,6 +426,7 @@ struct ColQ {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/databases/{db}/catalogs",
+    summary = "List a database's catalogs",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -446,6 +453,7 @@ async fn catalogs(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/databases/{db}/schemas",
+    summary = "List a database's schemas",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -477,6 +485,7 @@ async fn schemas(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/databases/{db}/tables",
+    summary = "List a schema's tables",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -513,6 +522,7 @@ async fn tables(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/databases/{db}/columns",
+    summary = "List a table's columns",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -556,6 +566,7 @@ struct SearchQ {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/sqllab/databases/{db}/search",
+    summary = "Search a database's tables and columns",
     tag = "sqllab",
     params(
         WorkspacePath,
@@ -593,7 +604,7 @@ fn snippet_repo(st: &BiState) -> crate::snippet::SnippetRepo {
 }
 
 #[utoipa::path(
-    get, path = "/api/ws/{workspace}/sqllab/snippets", tag = "sqllab", params(WorkspacePath),
+    get, path = "/api/ws/{workspace}/sqllab/snippets", summary = "List SQL snippets", tag = "sqllab", params(WorkspacePath),
     responses((status = 200, description = "Workspace SQL snippets", body = Vec<crate::model::SnippetDto>)),
 )]
 async fn snippets_list(
@@ -611,7 +622,7 @@ async fn snippets_list(
 }
 
 #[utoipa::path(
-    post, path = "/api/ws/{workspace}/sqllab/snippets", tag = "sqllab", params(WorkspacePath),
+    post, path = "/api/ws/{workspace}/sqllab/snippets", summary = "Create a SQL snippet", tag = "sqllab", params(WorkspacePath),
     request_body = crate::model::SnippetBody,
     responses((status = 200, description = "Created snippet", body = crate::model::SnippetDto)),
 )]
@@ -637,7 +648,7 @@ async fn snippets_create(
 }
 
 #[utoipa::path(
-    put, path = "/api/ws/{workspace}/sqllab/snippets/{id}", tag = "sqllab",
+    put, path = "/api/ws/{workspace}/sqllab/snippets/{id}", summary = "Update a SQL snippet", tag = "sqllab",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Snippet id")),
     request_body = crate::model::SnippetBody,
     responses(
@@ -663,7 +674,7 @@ async fn snippets_update(
 }
 
 #[utoipa::path(
-    delete, path = "/api/ws/{workspace}/sqllab/snippets/{id}", tag = "sqllab",
+    delete, path = "/api/ws/{workspace}/sqllab/snippets/{id}", summary = "Delete a SQL snippet", tag = "sqllab",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Snippet id")),
     responses((status = 200, description = "Deleted", body = Ack)),
 )]
@@ -734,6 +745,7 @@ pub fn dataset_router() -> Router<BiState> {
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/datasets/{id}/folder",
+    summary = "Move a dataset to a folder",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -830,6 +842,7 @@ async fn introspect(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets",
+    summary = "Create a dataset",
     tag = "datasets",
     params(WorkspacePath),
     request_body = CreateDataset,
@@ -884,6 +897,7 @@ async fn ds_create(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/datasets",
+    summary = "List datasets",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -919,6 +933,7 @@ async fn ds_list(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/trash",
+    summary = "Move a dataset to the trash",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -951,6 +966,7 @@ async fn ds_trash(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/restore",
+    summary = "Restore a dataset from the trash",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -983,6 +999,7 @@ async fn ds_restore(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/bookmark",
+    summary = "Bookmark a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1015,6 +1032,7 @@ async fn ds_bookmark_add(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/datasets/{id}/bookmark",
+    summary = "Remove a dataset bookmark",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1047,6 +1065,7 @@ async fn ds_bookmark_remove(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/datasets/{id}",
+    summary = "Get a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1075,6 +1094,7 @@ async fn ds_get(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/datasets/{id}",
+    summary = "Update a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1084,7 +1104,7 @@ async fn ds_get(
     responses(
         (status = 200, description = "Dataset updated", body = DatasetDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1109,6 +1129,7 @@ async fn ds_update(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/refresh",
+    summary = "Refresh a dataset's columns from its source",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1117,7 +1138,7 @@ async fn ds_update(
     responses(
         (status = 200, description = "Physical columns reconciled from the source; names the columns added and removed. A column that kept its engine type keeps its Time switch.", body = DatasetRefreshDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1155,6 +1176,7 @@ async fn ds_refresh(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/duplicate",
+    summary = "Duplicate a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1205,6 +1227,7 @@ async fn ds_duplicate(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/datasets/{id}",
+    summary = "Delete a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1214,7 +1237,7 @@ async fn ds_duplicate(
     responses(
         (status = 200, description = "Dataset deleted", body = Ack),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 409, description = "Charts are built on this dataset (live or in the trash) and `confirm` is not its name. Body: `{error, code: \"in_use\", charts: [{id, name, viz_type, trashed}]}`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1296,6 +1319,7 @@ pub struct DatasetDataBody {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/data",
+    summary = "Preview a dataset's data",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1403,6 +1427,7 @@ async fn require_metric_in_dataset(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/metrics",
+    summary = "Add a metric to a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1413,7 +1438,7 @@ async fn require_metric_in_dataset(
         (status = 200, description = "Metric added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1457,6 +1482,7 @@ async fn ds_add_metric(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/datasets/{id}/metrics/{metric_id}",
+    summary = "Update a dataset metric",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1468,7 +1494,7 @@ async fn ds_add_metric(
         (status = 200, description = "Metric updated (expression validated). A rename rewrites the charts that use the metric in the same transaction.", body = DatasetDetailDto),
         (status = 400, description = "Invalid metric expression, or not an aggregate", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset, or metric not in this dataset", body = ErrorBody),
         (status = 409, description = "Name taken, or a rename of a used metric whose old or new name is also a column name (the charts could not be rewritten unambiguously). Body of the latter: `{error, code: \"in_use\", charts}`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1593,6 +1619,7 @@ async fn require_dataset_certify(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/datasets/{id}/certification",
+    summary = "Set a dataset certification",
     tag = "datasets",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Dataset id")),
     request_body = SetDatasetCertification,
@@ -1624,6 +1651,7 @@ async fn ds_set_certification(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/datasets/{id}/metrics/{metric_id}/certification",
+    summary = "Set a metric's certification",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1660,6 +1688,7 @@ async fn ds_set_metric_certification(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/datasets/{id}/metrics/{metric_id}",
+    summary = "Delete a dataset metric",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1671,7 +1700,7 @@ async fn ds_set_metric_certification(
         (status = 200, description = "Metric deleted", body = DatasetDetailDto),
         (status = 409, description = "Charts use this metric and `confirm` is not its name. Body: `{error, code: \"in_use\", charts}`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset, or metric not in this dataset", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1722,6 +1751,7 @@ async fn ds_delete_metric(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/datasets/{id}/columns",
+    summary = "Add a calculated column to a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1732,7 +1762,7 @@ async fn ds_delete_metric(
         (status = 200, description = "Calculated column added (expression validated)", body = DatasetDetailDto),
         (status = 400, description = "Empty column name, or invalid column expression", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1781,6 +1811,7 @@ async fn ds_add_column(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/datasets/{id}/columns/{column_name}",
+    summary = "Update a dataset column",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1792,7 +1823,7 @@ async fn ds_add_column(
         (status = 200, description = "Column updated", body = DatasetDetailDto),
         (status = 400, description = "Cannot set an expression on a physical column, or invalid expression", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset or column in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1880,6 +1911,7 @@ async fn ds_update_column(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/datasets/{id}/usage",
+    summary = "List the charts that use a dataset",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1924,6 +1956,7 @@ async fn ds_usage(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/datasets/{id}/columns/{column_name}",
+    summary = "Delete a calculated column",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1933,7 +1966,7 @@ async fn ds_usage(
     responses(
         (status = 200, description = "Calculated column deleted", body = DatasetDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1971,6 +2004,7 @@ struct DeleteColumnByNameQuery {
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/datasets/{id}/columns",
+    summary = "Delete a calculated column named in the query string",
     tag = "datasets",
     params(
         WorkspacePath,
@@ -1981,7 +2015,7 @@ struct DeleteColumnByNameQuery {
         (status = 200, description = "Calculated column deleted", body = DatasetDetailDto),
         (status = 400, description = "No calculated column with that name", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dataset:manage permission, or not the dataset owner", body = ErrorBody),
+        (status = 403, description = "No `dataset:manage` on this dataset (workspace-wide or granted on this dataset itself)", body = ErrorBody),
         (status = 404, description = "No such dataset in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -2028,6 +2062,7 @@ pub fn chart_router() -> Router<BiState> {
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/charts/{id}/folder",
+    summary = "Move a chart to a folder",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2065,6 +2100,7 @@ async fn ch_set_folder(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/{id}/duplicate",
+    summary = "Duplicate a chart",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2102,6 +2138,7 @@ async fn ch_duplicate(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/charts",
+    summary = "List charts",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2137,6 +2174,7 @@ async fn ch_list(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts",
+    summary = "Create a chart",
     tag = "charts",
     params(WorkspacePath),
     request_body = CreateChart,
@@ -2188,6 +2226,7 @@ async fn ch_create(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/charts/{id}",
+    summary = "Get a chart",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2222,6 +2261,7 @@ async fn ch_get(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/charts/{id}",
+    summary = "Update a chart",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2281,6 +2321,7 @@ async fn ch_update(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/charts/{id}",
+    summary = "Delete a chart",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2310,6 +2351,7 @@ async fn ch_remove(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/data",
+    summary = "Run a chart query without saving",
     tag = "charts",
     params(WorkspacePath),
     request_body = ChartDataBody,
@@ -2436,6 +2478,7 @@ pub async fn resolve_delegation(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/{id}/data",
+    summary = "Run a saved chart's query",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2516,6 +2559,7 @@ async fn ch_run(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/run",
+    summary = "Run a chart query spec", description = "Runs a chart query and returns its result rows.",
     tag = "charts",
     params(WorkspacePath),
     request_body = ChartDataBody,
@@ -2583,6 +2627,7 @@ async fn ch_run_spec(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/{id}/trash",
+    summary = "Move a chart to the trash",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2615,6 +2660,7 @@ async fn ch_trash(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/{id}/restore",
+    summary = "Restore a chart from the trash",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2647,6 +2693,7 @@ async fn ch_restore(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/charts/{id}/bookmark",
+    summary = "Bookmark a chart",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2679,6 +2726,7 @@ async fn ch_bookmark_add(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/charts/{id}/bookmark",
+    summary = "Remove a chart bookmark",
     tag = "charts",
     params(
         WorkspacePath,
@@ -2773,6 +2821,7 @@ pub struct CardRunBody {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/cards/{card_id}/data",
+    summary = "Run a dashboard card's query",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -2903,6 +2952,7 @@ async fn db_card_run(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/dashboards/{id}/folder",
+    summary = "Move a dashboard to a folder",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -2975,6 +3025,7 @@ struct ListQuery {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dashboards",
+    summary = "List dashboards",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3017,6 +3068,7 @@ async fn db_list(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards",
+    summary = "Create a dashboard",
     tag = "dashboards",
     params(WorkspacePath),
     request_body = CreateDashboard,
@@ -3051,6 +3103,7 @@ async fn db_create(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dashboards/{id}",
+    summary = "Get a dashboard",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3079,6 +3132,7 @@ async fn db_get(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/dashboards/{id}/certification",
+    summary = "Set a dashboard certification",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3249,6 +3303,7 @@ async fn apply_dashboard_update(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/dashboards/{id}",
+    summary = "Update a dashboard",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3282,6 +3337,7 @@ async fn db_update(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dashboards/{id}/revisions",
+    summary = "List a dashboard's revisions",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3343,6 +3399,7 @@ async fn db_revisions(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/revisions/{revision_id}/revert",
+    summary = "Revert a dashboard to an earlier revision", description = "Reverts a dashboard to an earlier revision. The revert is recorded as a new revision.",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3404,6 +3461,7 @@ async fn db_revision_revert(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/dashboards/{id}",
+    summary = "Delete a dashboard",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3433,6 +3491,7 @@ async fn db_remove(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/trash",
+    summary = "Move a dashboard to the trash",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3465,6 +3524,7 @@ async fn db_trash(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/restore",
+    summary = "Restore a dashboard from the trash",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3497,6 +3557,7 @@ async fn db_restore(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/duplicate",
+    summary = "Duplicate a dashboard",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3534,6 +3595,7 @@ async fn db_duplicate(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dashboards/{id}/bookmark",
+    summary = "Bookmark a dashboard",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3566,6 +3628,7 @@ async fn db_bookmark_add(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/dashboards/{id}/bookmark",
+    summary = "Remove a dashboard bookmark",
     tag = "dashboards",
     params(
         WorkspacePath,
@@ -3686,6 +3749,7 @@ pub fn folder_router() -> Router<BiState> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/folders/{kind}",
+    summary = "List folders",
     tag = "folders",
     params(
         WorkspacePath,
@@ -3721,6 +3785,7 @@ async fn folders_list(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/folders/{kind}",
+    summary = "Create a folder",
     tag = "folders",
     params(
         WorkspacePath,
@@ -3761,6 +3826,7 @@ async fn folders_create(
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/folders/{kind}/{id}",
+    summary = "Rename a folder",
     tag = "folders",
     params(
         WorkspacePath,
@@ -3799,6 +3865,7 @@ async fn folders_rename(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/folders/{kind}/{id}",
+    summary = "Delete a folder",
     tag = "folders",
     params(
         WorkspacePath,

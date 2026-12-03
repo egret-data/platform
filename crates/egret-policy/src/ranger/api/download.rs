@@ -103,6 +103,7 @@ async fn authorize_service(
 #[utoipa::path(
     get,
     path = "/ranger/service/plugins/policies/download/{service}",
+    summary = "Download a service's policies (Ranger plugin)",
     tag = "ranger",
     params(
         ("service" = String, Path, description = "Enforcement point (Ranger service) name"),
@@ -259,6 +260,7 @@ pub async fn download_policies(
 #[utoipa::path(
     get,
     path = "/ranger/service/tags/download/{service}",
+    summary = "Download a service's tags (Ranger plugin)",
     tag = "ranger",
     params(
         ("service" = String, Path, description = "Enforcement point (Ranger service) name"),

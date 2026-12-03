@@ -122,7 +122,7 @@ export const getPolicyAdminListPoliciesUrl = (params: PolicyAdminListPoliciesPar
 }
 
 /**
- * @summary GET /policies?service=&type=&q= — policy summaries for one profile, filtered.
+ * @summary List policies
  */
 export const policyAdminListPolicies = async (params: PolicyAdminListPoliciesParams, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminListPoliciesResponse> => {
 
@@ -193,7 +193,7 @@ export function usePolicyAdminListPolicies<TData = Awaited<ReturnType<typeof pol
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies?service=&type=&q= — policy summaries for one profile, filtered.
+ * @summary List policies
  */
 
 export function usePolicyAdminListPolicies<TData = Awaited<ReturnType<typeof policyAdminListPolicies>>, TError = ErrorBody>(
@@ -273,7 +273,7 @@ export const getPolicyAdminCreatePolicyUrl = () => {
  * (the default when `kind` is absent), `MaskingPolicyInput`, or
  * `RowFilterPolicyInput` — dispatched on `kind`; documented as a free-form
  * object since the handler accepts any of the three shapes.
- * @summary POST /policies — create an Access/Masking/Row-filter policy (by `kind`).
+ * @summary Create policy
  */
 export const policyAdminCreatePolicy = async (policyAdminCreatePolicyBody: PolicyAdminCreatePolicyBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminCreatePolicyResponse> => {
 
@@ -322,7 +322,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminCreatePolicyMutationError = ErrorBody
 
     /**
- * @summary POST /policies — create an Access/Masking/Row-filter policy (by `kind`).
+ * @summary Create policy
  */
 export const usePolicyAdminCreatePolicy = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminCreatePolicy>>, TError,{data: PolicyAdminCreatePolicyBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -384,10 +384,7 @@ export const getPolicyAdminResourceLookupUrl = (params: PolicyAdminResourceLooku
 }
 
 /**
- * @summary GET /policies/resource-lookup — suggestions for one resource level.
-catalog: engine-catalog names of engines bound to the profile + values used
-in the service's existing policies. schema/table/column: distinct values used
-in the service's policies, filtered so parent levels match.
+ * @summary Look up resource suggestions for a policy
  */
 export const policyAdminResourceLookup = async (params: PolicyAdminResourceLookupParams, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminResourceLookupResponse> => {
 
@@ -458,10 +455,7 @@ export function usePolicyAdminResourceLookup<TData = Awaited<ReturnType<typeof p
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies/resource-lookup — suggestions for one resource level.
-catalog: engine-catalog names of engines bound to the profile + values used
-in the service's existing policies. schema/table/column: distinct values used
-in the service's policies, filtered so parent levels match.
+ * @summary Look up resource suggestions for a policy
  */
 
 export function usePolicyAdminResourceLookup<TData = Awaited<ReturnType<typeof policyAdminResourceLookup>>, TError = ErrorBody>(
@@ -524,10 +518,7 @@ export const getPolicyAdminGetServiceDefUrl = (name: string,) => {
 }
 
 /**
- * @summary GET /policies/service-def/{name} — the def slices the editor renders from.
-The frontend passes a SERVICE name; resolve it to its service-def (by the
-service's `type`). Falls back to treating `name` as a def name directly
-(back-compat) when no such service exists.
+ * @summary Get a service definition
  */
 export const policyAdminGetServiceDef = async (name: string, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminGetServiceDefResponse> => {
 
@@ -598,10 +589,7 @@ export function usePolicyAdminGetServiceDef<TData = Awaited<ReturnType<typeof po
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies/service-def/{name} — the def slices the editor renders from.
-The frontend passes a SERVICE name; resolve it to its service-def (by the
-service's `type`). Falls back to treating `name` as a def name directly
-(back-compat) when no such service exists.
+ * @summary Get a service definition
  */
 
 export function usePolicyAdminGetServiceDef<TData = Awaited<ReturnType<typeof policyAdminGetServiceDef>>, TError = ErrorBody>(
@@ -659,7 +647,7 @@ export const getPolicyAdminListProfilesUrl = () => {
 }
 
 /**
- * @summary GET /policies/services — profiles + the engine(s) that link to each.
+ * @summary List policy profiles
  */
 export const policyAdminListProfiles = async ( options?: Parameters<typeof customInstance>[1]): Promise<policyAdminListProfilesResponse> => {
 
@@ -730,7 +718,7 @@ export function usePolicyAdminListProfiles<TData = Awaited<ReturnType<typeof pol
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies/services — profiles + the engine(s) that link to each.
+ * @summary List policy profiles
  */
 
 export function usePolicyAdminListProfiles<TData = Awaited<ReturnType<typeof policyAdminListProfiles>>, TError = ErrorBody>(
@@ -798,24 +786,8 @@ export const getPolicyAdminCreateProfileUrl = () => {
 }
 
 /**
- * `config` is stored VERBATIM except for two refusals — the type rule below,
- * and SP4d debt Task 9's value-shape rule: a `tagService` whose value is not a
- * non-empty string names no profile, and four of the five readers of that field
- * go through `as_str()` while the fifth reads `->>`, so the shape produces four
- * different behaviours. See `egret_policy::store`'s
- * `refuse_unnameable_tag_service`.
- *
- * This makes it the one reachable surface that
- * could pair a non-Trino `type` with a `tagService` — a state in which every tag
- * policy under the profile is silently inert, because the tag download writes the
- * resource level `schema` and only Trino's service-def has one. `create_service`
- * refuses it (400); see `egret_policy::store`'s
- * `refuse_tag_service_on_non_trino_profile` for the measurement and for the
- * enumeration of every write path that can reach the state.
- * @summary POST /policies/services — create a policy profile (a Ranger service
-instance) of the given type. The manual analogue of Trino provisioning's
-auto-bind, so a StarRocks profile can exist without an egret-provisioned
-engine.
+ * Creates a policy service for an engine.
+ * @summary Create a policy profile
  */
 export const policyAdminCreateProfile = async (createProfileBody: CreateProfileBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminCreateProfileResponse> => {
 
@@ -864,10 +836,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminCreateProfileMutationError = ErrorBody
 
     /**
- * @summary POST /policies/services — create a policy profile (a Ranger service
-instance) of the given type. The manual analogue of Trino provisioning's
-auto-bind, so a StarRocks profile can exist without an egret-provisioned
-engine.
+ * @summary Create a policy profile
  */
 export const usePolicyAdminCreateProfile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminCreateProfile>>, TError,{data: CreateProfileBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -932,8 +901,7 @@ export const getPolicyAdminDeleteProfileUrl = (service: string,) => {
  * control. The admin must unbind (or delete) the engine first. A paired tag
  * service (`<name>_tag`), if any, is a separate profile and is deleted on its
  * own.
- * @summary DELETE /policies/services/{service} — delete a policy profile (Ranger
-service) and, via `ON DELETE CASCADE`, every policy under it.
+ * @summary Delete a policy profile
  */
 export const policyAdminDeleteProfile = async (service: string, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminDeleteProfileResponse> => {
 
@@ -982,8 +950,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminDeleteProfileMutationError = ErrorBody
 
     /**
- * @summary DELETE /policies/services/{service} — delete a policy profile (Ranger
-service) and, via `ON DELETE CASCADE`, every policy under it.
+ * @summary Delete a policy profile
  */
 export const usePolicyAdminDeleteProfile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminDeleteProfile>>, TError,{service: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1048,24 +1015,8 @@ export const getPolicyAdminSetMechanismUrl = (service: string,) => {
 }
 
 /**
- * Under the row locks of the profile **and** its tag service, taken in the
- * order a recompile takes them, the switch to OPA re-checks every condition
- * (the profile is a generated Trino profile, OPA is enabled, every bound
- * egret-provisioned engine runs an image with the OPA plugin, no `all - …`
- * defaults, no hand-written policies, no stored mask/row-filter pairs) in
- * the same transaction that writes, so an operator insert into the tag
- * service cannot slip between the check and the write. Switching to Ranger
- * has no condition and skips the check (the gate included). A change writes
- * `mechanism`, recompiles the profile's Ranger artifact (which every profile
- * keeps, whatever its mechanism) and records `profile:mechanism`. It bumps
- * `policy_version` at least once, plus once more if the Ranger recompile
- * writes. The same mechanism again writes nothing.
- *
- * After the commit the bound engines are always reconfigured, also when
- * nothing was written: re-sending the PATCH is how a failed reconfigure is
- * retried.
- * @summary PATCH /policies/services/{service} — switch a profile between Ranger and
-OPA (`policy.authz_services.mechanism`).
+ * Updates a policy service.
+ * @summary Switch a profile between Ranger and OPA
  */
 export const policyAdminSetMechanism = async (service: string,
     setMechanismBody: SetMechanismBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminSetMechanismResponse> => {
@@ -1115,8 +1066,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminSetMechanismMutationError = ErrorBody | PolicyAdminSetMechanism409 | PolicyAdminSetMechanism502
 
     /**
- * @summary PATCH /policies/services/{service} — switch a profile between Ranger and
-OPA (`policy.authz_services.mechanism`).
+ * @summary Switch a profile between Ranger and OPA
  */
 export const usePolicyAdminSetMechanism = <TError = ErrorBody | PolicyAdminSetMechanism409 | PolicyAdminSetMechanism502,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminSetMechanism>>, TError,{service: string;data: SetMechanismBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1181,10 +1131,7 @@ export const getPolicyAdminSeedDefaultsUrl = (service: string,) => {
 }
 
 /**
- * @summary POST /policies/services/{service}/seed-defaults — seed default "admin has
-all access" policies (one per Trino resource hierarchy) for a profile,
-mirroring Ranger's default-policy-on-service-create behavior. Idempotent:
-a no-op (created: 0) if the service already has any policy.
+ * @summary Seed a profile's default policies
  */
 export const policyAdminSeedDefaults = async (service: string, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminSeedDefaultsResponse> => {
 
@@ -1233,10 +1180,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminSeedDefaultsMutationError = ErrorBody
 
     /**
- * @summary POST /policies/services/{service}/seed-defaults — seed default "admin has
-all access" policies (one per Trino resource hierarchy) for a profile,
-mirroring Ranger's default-policy-on-service-create behavior. Idempotent:
-a no-op (created: 0) if the service already has any policy.
+ * @summary Seed a profile's default policies
  */
 export const usePolicyAdminSeedDefaults = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminSeedDefaults>>, TError,{service: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1301,21 +1245,8 @@ export const getPolicyAdminSetTagServiceUrl = (service: string,) => {
 }
 
 /**
- * A Trino profile made by the console (name and type) had no way to acquire a
- * tag service, so no engine could ever be bound to it ("has no usable tag
- * service"). This is that way, with every guard the create path has (only a
- * `trino` profile may carry one, the value is a non-empty string, it names an
- * existing `tag` profile; see `egret_policy::store::set_tag_service_via`).
- *
- * **Conservative ruling: refuse rather than recompile.** A profile an engine
- * downloads is refused (409): changing its tag service swaps the tag policies
- * that engine enforces, and the tag service is checked against an engine at
- * bind time. A profile the permission model compiles (`generated`) is refused
- * too: the compiler files its tag rules into the tag service it reads, and this
- * route does not recompile. Unbind, change, bind again. Recorded as the
- * governance event `profile:tag_service`.
- * @summary PUT /policies/services/{service}/tag-service — set, change or remove the
-`config.tagService` of an existing profile (#786).
+ * Links or unlinks the tag service of a policy service.
+ * @summary Set a profile's tag service
  */
 export const policyAdminSetTagService = async (service: string,
     setTagServiceBody: SetTagServiceBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminSetTagServiceResponse> => {
@@ -1365,8 +1296,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminSetTagServiceMutationError = ErrorBody
 
     /**
- * @summary PUT /policies/services/{service}/tag-service — set, change or remove the
-`config.tagService` of an existing profile (#786).
+ * @summary Set a profile's tag service
  */
 export const usePolicyAdminSetTagService = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminSetTagService>>, TError,{service: string;data: SetTagServiceBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1423,8 +1353,7 @@ export const getPolicyAdminTrinoConfigUrl = (service: string,) => {
 /**
  * Rendered by `egret_engine_mgmt_api::ranger_config::ranger_plugin_files`, the
  * same code that writes the files egret mounts into its own engines.
- * @summary GET /policies/services/{service}/trino-config — the two files a Trino
-coordinator needs to enforce this profile via the native ranger plugin.
+ * @summary Get the Trino plugin files for a profile
  */
 export const policyAdminTrinoConfig = async (service: string, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminTrinoConfigResponse> => {
 
@@ -1495,8 +1424,7 @@ export function usePolicyAdminTrinoConfig<TData = Awaited<ReturnType<typeof poli
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies/services/{service}/trino-config — the two files a Trino
-coordinator needs to enforce this profile via the native ranger plugin.
+ * @summary Get the Trino plugin files for a profile
  */
 
 export function usePolicyAdminTrinoConfig<TData = Awaited<ReturnType<typeof policyAdminTrinoConfig>>, TError = ErrorBody>(
@@ -1559,7 +1487,7 @@ export const getPolicyAdminGetPolicyUrl = (id: number,) => {
 }
 
 /**
- * @summary GET /policies/{id} — the raw stored Ranger body (with id + isEnabled), for detail.
+ * @summary Get policy
  */
 export const policyAdminGetPolicy = async (id: number, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminGetPolicyResponse> => {
 
@@ -1630,7 +1558,7 @@ export function usePolicyAdminGetPolicy<TData = Awaited<ReturnType<typeof policy
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /policies/{id} — the raw stored Ranger body (with id + isEnabled), for detail.
+ * @summary Get policy
  */
 
 export function usePolicyAdminGetPolicy<TData = Awaited<ReturnType<typeof policyAdminGetPolicy>>, TError = ErrorBody>(
@@ -1703,27 +1631,8 @@ export const getPolicyAdminUpdatePolicyUrl = (id: number,) => {
 }
 
 /**
- * # SP4d debt Task 16: the tag branch
- *
- * Until Task 16 this handler had no `is_tag_kind` branch, so a `tag-*` form
- * reached `editor_to_ranger_json` and came back `"unknown policy kind:
- * tag-masking"`. `create_policy` had the branch and `delete_policy_handler`
- * needs none, so an editor-authored tag mask or tag row filter could be
- * **created and deleted but never edited** — reachable straight from the UI,
- * which sends `updatePolicy(id, {kind: "tag-masking", service: <trino
- * profile>, …})` whenever the Tags tab's row link is followed
- * (`frontend/src/routes/governance/PolicyEditorPage.tsx`, `buildPayload`).
- *
- * That gap is why `crate::unreadable_table_mask`'s refusal named only two
- * remedies: "edit the policy to address it by path" was not available, so the
- * real remedy for an editor-origin pair was delete-and-recreate — a workflow
- * nobody would write down. The branch and that third remedy land together.
- *
- * Both authoring verbs run the same guards through
- * [`guard_tag_policy_authoring`]; the one argument that differs is
- * `replacing: Some(id)`, so the arbitration guard does not pair the new body
- * against the row it is replacing.
- * @summary PUT /policies/{id} — replace a policy's body (any kind).
+ * Replaces a policy.
+ * @summary Update policy
  */
 export const policyAdminUpdatePolicy = async (id: number,
     policyAdminUpdatePolicyBody: PolicyAdminUpdatePolicyBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminUpdatePolicyResponse> => {
@@ -1773,7 +1682,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminUpdatePolicyMutationError = ErrorBody
 
     /**
- * @summary PUT /policies/{id} — replace a policy's body (any kind).
+ * @summary Update policy
  */
 export const usePolicyAdminUpdatePolicy = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminUpdatePolicy>>, TError,{id: number;data: PolicyAdminUpdatePolicyBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1833,7 +1742,7 @@ export const getPolicyAdminDeletePolicyHandlerUrl = (id: number,) => {
 }
 
 /**
- * @summary DELETE /policies/{id}
+ * @summary Delete a policy
  */
 export const policyAdminDeletePolicyHandler = async (id: number, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminDeletePolicyHandlerResponse> => {
 
@@ -1882,7 +1791,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminDeletePolicyHandlerMutationError = ErrorBody
 
     /**
- * @summary DELETE /policies/{id}
+ * @summary Delete a policy
  */
 export const usePolicyAdminDeletePolicyHandler = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminDeletePolicyHandler>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1942,7 +1851,7 @@ export const getPolicyAdminSetPolicyEnabledUrl = (id: number,) => {
 }
 
 /**
- * @summary PUT /policies/{id}/enabled — toggle a policy's enabled flag.
+ * @summary Enable or disable a policy
  */
 export const policyAdminSetPolicyEnabled = async (id: number,
     enabledBody: EnabledBody, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminSetPolicyEnabledResponse> => {
@@ -1992,7 +1901,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PolicyAdminSetPolicyEnabledMutationError = ErrorBody
 
     /**
- * @summary PUT /policies/{id}/enabled — toggle a policy's enabled flag.
+ * @summary Enable or disable a policy
  */
 export const usePolicyAdminSetPolicyEnabled = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof policyAdminSetPolicyEnabled>>, TError,{id: number;data: EnabledBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2057,7 +1966,7 @@ export const getPolicyAdminListPrincipalsUrl = (params?: PolicyAdminListPrincipa
  * read `username`, not derive one from `name`. If a deployment's
  * Trino/Ranger group-mapping keys identities on something else entirely, an
  * admin can still free-type a value directly in the raw-JSON editor.
- * @summary GET /principals?q=&kind= — egret users + groups for the policy picker.
+ * @summary List users and groups for the policy picker
  */
 export const policyAdminListPrincipals = async (params?: PolicyAdminListPrincipalsParams, options?: Parameters<typeof customInstance>[1]): Promise<policyAdminListPrincipalsResponse> => {
 
@@ -2128,7 +2037,7 @@ export function usePolicyAdminListPrincipals<TData = Awaited<ReturnType<typeof p
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary GET /principals?q=&kind= — egret users + groups for the policy picker.
+ * @summary List users and groups for the policy picker
  */
 
 export function usePolicyAdminListPrincipals<TData = Awaited<ReturnType<typeof policyAdminListPrincipals>>, TError = ErrorBody>(

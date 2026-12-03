@@ -70,6 +70,7 @@ pub(crate) struct SecurityUpgradeDto {
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/security-upgrade",
+    summary = "Upgrade a legacy engine to the security baseline",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(

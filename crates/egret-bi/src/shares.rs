@@ -339,6 +339,7 @@ pub(crate) async fn resolve(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/grants",
+    summary = "Grant access to an object",
     tag = "shares",
     params(
         WorkspacePath,
@@ -452,6 +453,7 @@ async fn grant_put(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/grants/{grant_id}",
+    summary = "Revoke a grant on an object",
     tag = "shares",
     params(
         WorkspacePath,
@@ -506,6 +508,7 @@ async fn grant_delete(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/grants",
+    summary = "List grants on an object",
     tag = "shares",
     params(
         WorkspacePath,
@@ -590,6 +593,7 @@ async fn grant_list(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/tags",
+    summary = "List tags on an object",
     tag = "shares",
     params(
         WorkspacePath,
@@ -624,6 +628,7 @@ async fn object_tags_list(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/tags/{tag_id}",
+    summary = "Tag an object",
     tag = "shares",
     params(
         WorkspacePath,
@@ -672,6 +677,7 @@ async fn object_tag_assign(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/objects/{kind}/{id}/tags/{tag_id}",
+    summary = "Remove a tag from an object",
     tag = "shares",
     params(
         WorkspacePath,

@@ -1936,6 +1936,7 @@ async fn catalog_names(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/grants",
+    summary = "List grants",
     tag = "perm",
     responses(
         (status = 200, description = "Every grant in the model, with its principal subtract and its catalog's resolved name", body = Vec<GrantView>),
@@ -1966,6 +1967,7 @@ async fn list_grants(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/grants",
+    summary = "Create grant",
     tag = "perm",
     request_body = NewGrant,
     responses(
@@ -2007,6 +2009,7 @@ async fn create_grant(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/perm/grants/{id}",
+    summary = "Update a grant",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Grant id")),
     request_body = NewGrant,
@@ -2047,6 +2050,7 @@ async fn patch_grant(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/perm/grants/{id}",
+    summary = "Delete grant",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Grant id")),
     responses(
@@ -2102,6 +2106,7 @@ async fn delete_grant(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/overlaps",
+    summary = "List overlapping mask and row-filter policies",
     tag = "perm",
     responses(
         (status = 200, description = "Every overlapping mask or row-filter pair stored in an enforcement point's download, compiled or hand-written, with the enforcement point that serves it", body = Vec<crate::overlap::StoredOverlap>),
@@ -2133,6 +2138,7 @@ async fn list_overlaps(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/unresolved-principals",
+    summary = "List principals that match nobody",
     tag = "perm",
     responses(
         (status = 200, description = "Every stored grant principal and rule exemption whose ref matches nobody, ordered by source, id, position, kind and ref. `failsOpen` marks the ones where matching nobody makes the compiled policy allow more than the model states (a deny grant's include, an allow grant's exclude, a rule exemption's exclude; a deny grant's exclude is a deny exception, and naming nobody denies more); an existing group with no members is listed with status `empty` and never fails open", body = Vec<crate::principal_refs::UnresolvedPrincipal>),
@@ -2160,6 +2166,7 @@ async fn list_unresolved_principals(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/rules",
+    summary = "List rules",
     tag = "perm",
     responses(
         (status = 200, description = "Every named rule in the model, with its exemption set and its selector's resolved display name", body = Vec<RuleView>),
@@ -2218,6 +2225,7 @@ async fn list_rules(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/rules/{id}/effect",
+    summary = "Show what a rule does",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Rule id")),
     responses(
@@ -2271,6 +2279,7 @@ pub struct RuleIdsQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/rules/enforcement",
+    summary = "Show whether rules are enforced",
     tag = "perm",
     params(RuleIdsQuery),
     responses(
@@ -2329,6 +2338,7 @@ async fn rules_enforcement(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/rules",
+    summary = "Create rule",
     tag = "perm",
     description = "Create a named mask or row-filter rule and recompile the enforcement points it affects, \
                    in one transaction. A tag-selected rule is installation-wide: it recompiles \
@@ -2368,6 +2378,7 @@ async fn create_rule(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/perm/rules/{id}",
+    summary = "Update a rule",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Rule id")),
     request_body = NewRule,
@@ -2407,6 +2418,7 @@ async fn patch_rule(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/perm/rules/{id}",
+    summary = "Delete rule",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Rule id")),
     responses(
@@ -2500,6 +2512,7 @@ async fn name_profiles(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/preview",
+    summary = "Dry-run a grant or rule write",
     tag = "perm",
     request_body = PreviewRequest,
     description = "Dry-run a grant or rule write: report the enforcement points it would recompile, \
@@ -2599,6 +2612,7 @@ async fn preview(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/explain",
+    summary = "Explain an access decision", description = "Explains why a subject is or is not allowed an action on a resource. Evaluates the same policy artifact the engine receives. For `write`, one verdict is returned per Ranger access type the action maps to on that engine.",
     tag = "perm",
     request_body = ExplainRequest,
     responses(
@@ -4997,6 +5011,7 @@ fn clearing_roles(tag: Option<&str>, gates: &[(String, Vec<String>)]) -> Option<
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/compile/{service_id}",
+    summary = "Recompile a policy profile",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     responses(
@@ -5099,6 +5114,7 @@ async fn record_failed_compile(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/policies/services/{service_id}/classify",
+    summary = "Classify a profile's policies for migration",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     responses(
@@ -5130,6 +5146,7 @@ async fn classify_service_policies(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/policies/services/{service_id}/warnings",
+    summary = "List a profile's policy warnings",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     responses(
@@ -5159,6 +5176,7 @@ async fn service_policy_warnings(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/policies/services/{service_id}/migration-status",
+    summary = "Get a profile's migration status",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     responses(
@@ -5183,6 +5201,7 @@ async fn service_migration_status(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/policies/services/{service_id}/migration-gate",
+    summary = "Get a profile's migration gate",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     responses(
@@ -5218,6 +5237,7 @@ async fn service_migration_gate(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/policies/services/{service_id}/migrate",
+    summary = "Migrate a profile's policies to the permission model",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     request_body = crate::migrate::MigrateRequest,
@@ -5285,6 +5305,7 @@ async fn migrate_service_policies(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/policies/services/{service_id}/migrate/undo",
+    summary = "Undo a profile's policy migration",
     tag = "perm",
     params(("service_id" = i64, Path, description = "policy.authz_services id")),
     request_body = crate::migrate::UndoRequest,
@@ -6756,6 +6777,7 @@ pub struct UndoRolePrincipalsRequest {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/role-principals",
+    summary = "Migrate role principals to managed groups",
     tag = "perm",
     responses(
         (status = 200, description = "Every role principal rewritten; the compiled output of each affected profile is byte-identical", body = crate::role_principal_migrate::RolePrincipalMigration),
@@ -6783,6 +6805,7 @@ async fn migrate_role_principals(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/role-principals/undo",
+    summary = "Undo a role-principal migration",
     tag = "perm",
     request_body = UndoRolePrincipalsRequest,
     responses(
@@ -6820,6 +6843,7 @@ pub struct UndoClearancesRequest {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/clearances",
+    summary = "Migrate clearances to rules",
     tag = "perm",
     responses(
         (status = 200, description = "Every gated clearance migrated into a withhold rule; the compiled output of each affected profile is byte-identical", body = crate::clearance_migrate::ClearanceMigration),
@@ -6848,6 +6872,7 @@ async fn migrate_clearances(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/clearances/undo",
+    summary = "Undo a clearance migration",
     tag = "perm",
     request_body = UndoClearancesRequest,
     responses(
@@ -6878,6 +6903,7 @@ async fn undo_clearances(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/finalize",
+    summary = "Finalize the move to the permission model",
     tag = "perm",
     responses(
         (status = 200, description = "The switch is closed; what was removed (all zeros when already finalized)", body = crate::finalize::FinalizeSummary),
@@ -6913,6 +6939,7 @@ pub struct UndoWsAssignmentsRequest {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/ws-assignments",
+    summary = "Migrate workspace assignments to explicit grants",
     tag = "perm",
     responses(
         (status = 200, description = "Every implicit workspace grant rewritten; the compiled output of each affected profile is byte-identical", body = crate::ws_assignment_migrate::WsAssignmentMigration),
@@ -6940,6 +6967,7 @@ async fn migrate_ws_assignments(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/migrate/ws-assignments/undo",
+    summary = "Undo a workspace-assignment migration",
     tag = "perm",
     request_body = UndoWsAssignmentsRequest,
     responses(

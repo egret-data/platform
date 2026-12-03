@@ -103,6 +103,9 @@ export const getSharesGrantListUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/grants`
 }
 
+/**
+ * @summary List grants on an object
+ */
 export const sharesGrantList = async (workspace: string,
     kind: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<sharesGrantListResponse> => {
@@ -183,6 +186,9 @@ export function useSharesGrantList<TData = Awaited<ReturnType<typeof sharesGrant
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sharesGrantList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List grants on an object
+ */
 
 export function useSharesGrantList<TData = Awaited<ReturnType<typeof sharesGrantList>>, TError = ErrorBody>(
  workspace: string,
@@ -252,6 +258,9 @@ export const getSharesGrantPutUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/grants`
 }
 
+/**
+ * @summary Grant access to an object
+ */
 export const sharesGrantPut = async (workspace: string,
     kind: string,
     id: string,
@@ -301,7 +310,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SharesGrantPutMutationBody = ObjectGrantBody
     export type SharesGrantPutMutationError = ErrorBody
 
-    export const useSharesGrantPut = <TError = ErrorBody,
+    /**
+ * @summary Grant access to an object
+ */
+export const useSharesGrantPut = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sharesGrantPut>>, TError,{workspace: string;kind: string;id: string;data: ObjectGrantBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sharesGrantPut>>,
@@ -361,6 +373,9 @@ export const getSharesGrantDeleteUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/grants/${encodeURIComponent(grantId)}`
 }
 
+/**
+ * @summary Revoke a grant on an object
+ */
 export const sharesGrantDelete = async (workspace: string,
     kind: string,
     id: string,
@@ -410,7 +425,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type SharesGrantDeleteMutationError = ErrorBody
 
-    export const useSharesGrantDelete = <TError = ErrorBody,
+    /**
+ * @summary Revoke a grant on an object
+ */
+export const useSharesGrantDelete = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sharesGrantDelete>>, TError,{workspace: string;kind: string;id: string;grantId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sharesGrantDelete>>,
@@ -469,6 +487,9 @@ export const getSharesObjectTagsListUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tags`
 }
 
+/**
+ * @summary List tags on an object
+ */
 export const sharesObjectTagsList = async (workspace: string,
     kind: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<sharesObjectTagsListResponse> => {
@@ -549,6 +570,9 @@ export function useSharesObjectTagsList<TData = Awaited<ReturnType<typeof shares
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sharesObjectTagsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tags on an object
+ */
 
 export function useSharesObjectTagsList<TData = Awaited<ReturnType<typeof sharesObjectTagsList>>, TError = ErrorBody>(
  workspace: string,
@@ -619,6 +643,9 @@ export const getSharesObjectTagAssignUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tags/${encodeURIComponent(tagId)}`
 }
 
+/**
+ * @summary Tag an object
+ */
 export const sharesObjectTagAssign = async (workspace: string,
     kind: string,
     id: string,
@@ -668,7 +695,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type SharesObjectTagAssignMutationError = ErrorBody
 
-    export const useSharesObjectTagAssign = <TError = ErrorBody,
+    /**
+ * @summary Tag an object
+ */
+export const useSharesObjectTagAssign = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sharesObjectTagAssign>>, TError,{workspace: string;kind: string;id: string;tagId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sharesObjectTagAssign>>,
@@ -728,6 +758,9 @@ export const getSharesObjectTagUnassignUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/objects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/tags/${encodeURIComponent(tagId)}`
 }
 
+/**
+ * @summary Remove a tag from an object
+ */
 export const sharesObjectTagUnassign = async (workspace: string,
     kind: string,
     id: string,
@@ -777,7 +810,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type SharesObjectTagUnassignMutationError = ErrorBody
 
-    export const useSharesObjectTagUnassign = <TError = ErrorBody,
+    /**
+ * @summary Remove a tag from an object
+ */
+export const useSharesObjectTagUnassign = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sharesObjectTagUnassign>>, TError,{workspace: string;kind: string;id: string;tagId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof sharesObjectTagUnassign>>,

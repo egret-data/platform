@@ -136,6 +136,7 @@ pub fn admin_impersonation_router() -> Router<AuthState> {
 #[utoipa::path(
     get,
     path = "/api/auth/config",
+    summary = "Get the sign-in options",
     tag = "auth",
     responses(
         (status = 200, description = "Pre-login capability probe (is OIDC enabled?)", body = AuthConfig),
@@ -149,6 +150,7 @@ async fn auth_config(State(st): State<AuthState>) -> Json<serde_json::Value> {
 #[utoipa::path(
     post,
     path = "/api/auth/login",
+    summary = "Sign in with email and password",
     tag = "auth",
     request_body = LoginRequest,
     responses(
@@ -275,6 +277,7 @@ pub struct RateLimited {
 #[utoipa::path(
     post,
     path = "/api/auth/logout",
+    summary = "Sign out",
     tag = "auth",
     responses(
         (status = 200, description = "Session revoked; clears session + CSRF cookies", body = Ack),
@@ -301,6 +304,7 @@ async fn logout(
 #[utoipa::path(
     get,
     path = "/api/auth/me",
+    summary = "Get the signed-in user",
     tag = "auth",
     responses(
         (status = 200, description = "The authenticated caller's identity + permissions", body = MeResponse),
@@ -346,6 +350,7 @@ async fn session_id_from_jar(st: &AuthState, jar: &CookieJar) -> Result<uuid::Uu
 #[utoipa::path(
     post,
     path = "/api/admin/impersonate",
+    summary = "Start impersonating a user (platform admin)",
     tag = "auth",
     request_body = StartImpersonation,
     responses(
@@ -521,6 +526,7 @@ pub fn build_impersonation_step_up(
 #[utoipa::path(
     post,
     path = "/api/auth/impersonation/exit",
+    summary = "Stop impersonating",
     tag = "auth",
     responses(
         (status = 200, description = "Impersonation ended; the session returns to the admin", body = Ack),

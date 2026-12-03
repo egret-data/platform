@@ -286,6 +286,7 @@ impl MechanismName {
 #[utoipa::path(
     patch,
     path = "/api/control-plane/policies/services/{service}",
+    summary = "Switch a profile between Ranger and OPA", description = "Updates a policy service.",
     tag = "policy-admin",
     params(("service" = String, Path, description = "Enforcement point (Ranger service) name")),
     request_body = SetMechanismBody,

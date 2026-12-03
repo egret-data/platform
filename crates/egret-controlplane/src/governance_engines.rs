@@ -186,6 +186,7 @@ pub struct LedgerRowDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/engines/{id}/plugin",
+    summary = "Show what an engine's Ranger plugins report",
     tag = "control-plane-governance",
     params(("id" = Uuid, Path, description = "Engine id")),
     description = "The plugin download ledger of the engine's enforcement point, judged by the same \

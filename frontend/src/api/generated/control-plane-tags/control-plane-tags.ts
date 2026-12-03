@@ -99,6 +99,9 @@ export const getControlPlaneTagsRunLineageSweepUrl = () => {
   return `/api/control-plane/classifications/lineage-sweep`
 }
 
+/**
+ * @summary Run a classification lineage sweep
+ */
 export const controlPlaneTagsRunLineageSweep = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsRunLineageSweepResponse> => {
 
   return customInstance<controlPlaneTagsRunLineageSweepResponse>(getControlPlaneTagsRunLineageSweepUrl(),
@@ -145,7 +148,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneTagsRunLineageSweepMutationError = ErrorBody
 
-    export const useControlPlaneTagsRunLineageSweep = <TError = ErrorBody,
+    /**
+ * @summary Run a classification lineage sweep
+ */
+export const useControlPlaneTagsRunLineageSweep = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsRunLineageSweep>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsRunLineageSweep>>,
@@ -197,6 +203,9 @@ export const getControlPlaneTagsGetViewExposureUrl = (id: string,) => {
   return `/api/control-plane/classifications/${encodeURIComponent(id)}/view-exposure`
 }
 
+/**
+ * @summary Show view exposure of a classification
+ */
 export const controlPlaneTagsGetViewExposure = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsGetViewExposureResponse> => {
 
   return customInstance<controlPlaneTagsGetViewExposureResponse>(getControlPlaneTagsGetViewExposureUrl(id),
@@ -265,6 +274,9 @@ export function useControlPlaneTagsGetViewExposure<TData = Awaited<ReturnType<ty
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneTagsGetViewExposure>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Show view exposure of a classification
+ */
 
 export function useControlPlaneTagsGetViewExposure<TData = Awaited<ReturnType<typeof controlPlaneTagsGetViewExposure>>, TError = ErrorBody>(
  id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneTagsGetViewExposure>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -320,6 +332,9 @@ export const getControlPlaneTagsListTagsUrl = () => {
   return `/api/control-plane/tags`
 }
 
+/**
+ * @summary List tags
+ */
 export const controlPlaneTagsListTags = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsListTagsResponse> => {
 
   return customInstance<controlPlaneTagsListTagsResponse>(getControlPlaneTagsListTagsUrl(),
@@ -388,6 +403,9 @@ export function useControlPlaneTagsListTags<TData = Awaited<ReturnType<typeof co
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneTagsListTags>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tags
+ */
 
 export function useControlPlaneTagsListTags<TData = Awaited<ReturnType<typeof controlPlaneTagsListTags>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneTagsListTags>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -453,6 +471,9 @@ export const getControlPlaneTagsCreateTagUrl = () => {
   return `/api/control-plane/tags`
 }
 
+/**
+ * @summary Create tag
+ */
 export const controlPlaneTagsCreateTag = async (createTag: CreateTag, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsCreateTagResponse> => {
 
   return customInstance<controlPlaneTagsCreateTagResponse>(getControlPlaneTagsCreateTagUrl(),
@@ -499,7 +520,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneTagsCreateTagMutationBody = CreateTag
     export type ControlPlaneTagsCreateTagMutationError = ErrorBody
 
-    export const useControlPlaneTagsCreateTag = <TError = ErrorBody,
+    /**
+ * @summary Create tag
+ */
+export const useControlPlaneTagsCreateTag = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsCreateTag>>, TError,{data: CreateTag}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsCreateTag>>,
@@ -551,6 +575,9 @@ export const getControlPlaneTagsDeleteTagUrl = (id: string,) => {
   return `/api/control-plane/tags/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete tag
+ */
 export const controlPlaneTagsDeleteTag = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsDeleteTagResponse> => {
 
   return customInstance<controlPlaneTagsDeleteTagResponse>(getControlPlaneTagsDeleteTagUrl(id),
@@ -597,7 +624,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneTagsDeleteTagMutationError = ErrorBody
 
-    export const useControlPlaneTagsDeleteTag = <TError = ErrorBody,
+    /**
+ * @summary Delete tag
+ */
+export const useControlPlaneTagsDeleteTag = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsDeleteTag>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsDeleteTag>>,
@@ -659,6 +689,9 @@ export const getControlPlaneTagsUpdateTagUrl = (id: string,) => {
   return `/api/control-plane/tags/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update tag
+ */
 export const controlPlaneTagsUpdateTag = async (id: string,
     updateTag: UpdateTag, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsUpdateTagResponse> => {
 
@@ -706,7 +739,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneTagsUpdateTagMutationBody = UpdateTag
     export type ControlPlaneTagsUpdateTagMutationError = ErrorBody
 
-    export const useControlPlaneTagsUpdateTag = <TError = ErrorBody,
+    /**
+ * @summary Update tag
+ */
+export const useControlPlaneTagsUpdateTag = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsUpdateTag>>, TError,{id: string;data: UpdateTag}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsUpdateTag>>,
@@ -758,6 +794,9 @@ export const getControlPlaneTagsSetAccessPolicyUrl = (id: string,) => {
   return `/api/control-plane/tags/${encodeURIComponent(id)}/access-policy`
 }
 
+/**
+ * @summary Set a tag's access policy
+ */
 export const controlPlaneTagsSetAccessPolicy = async (id: string,
     setAccessPolicy: SetAccessPolicy, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsSetAccessPolicyResponse> => {
 
@@ -805,7 +844,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ControlPlaneTagsSetAccessPolicyMutationBody = SetAccessPolicy
     export type ControlPlaneTagsSetAccessPolicyMutationError = ErrorBody
 
-    export const useControlPlaneTagsSetAccessPolicy = <TError = ErrorBody,
+    /**
+ * @summary Set a tag's access policy
+ */
+export const useControlPlaneTagsSetAccessPolicy = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsSetAccessPolicy>>, TError,{id: string;data: SetAccessPolicy}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsSetAccessPolicy>>,
@@ -852,6 +894,9 @@ export const getControlPlaneTagsClearAccessPolicyUrl = (id: string,) => {
   return `/api/control-plane/tags/${encodeURIComponent(id)}/access-policy`
 }
 
+/**
+ * @summary Clear a tag's access policy
+ */
 export const controlPlaneTagsClearAccessPolicy = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneTagsClearAccessPolicyResponse> => {
 
   return customInstance<controlPlaneTagsClearAccessPolicyResponse>(getControlPlaneTagsClearAccessPolicyUrl(id),
@@ -898,7 +943,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlaneTagsClearAccessPolicyMutationError = ErrorBody
 
-    export const useControlPlaneTagsClearAccessPolicy = <TError = ErrorBody,
+    /**
+ * @summary Clear a tag's access policy
+ */
+export const useControlPlaneTagsClearAccessPolicy = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlaneTagsClearAccessPolicy>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlaneTagsClearAccessPolicy>>,

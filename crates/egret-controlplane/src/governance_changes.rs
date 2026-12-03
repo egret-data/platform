@@ -113,6 +113,7 @@ fn db(what: &'static str) -> impl FnOnce(sqlx::Error) -> CpError {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/changes",
+    summary = "List recent governance changes",
     tag = "control-plane-governance",
     params(ChangesQuery),
     description = "Governance events, newest first: grant, rule, hand-written policy, \

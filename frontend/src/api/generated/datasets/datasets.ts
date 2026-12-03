@@ -115,6 +115,9 @@ export const getDatasetsDsListUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/datasets?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/datasets`
 }
 
+/**
+ * @summary List datasets
+ */
 export const datasetsDsList = async (workspace: string,
     params?: DatasetsDsListParams, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsListResponse> => {
 
@@ -189,6 +192,9 @@ export function useDatasetsDsList<TData = Awaited<ReturnType<typeof datasetsDsLi
     params?: DatasetsDsListParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof datasetsDsList>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List datasets
+ */
 
 export function useDatasetsDsList<TData = Awaited<ReturnType<typeof datasetsDsList>>, TError = ErrorBody>(
  workspace: string,
@@ -250,6 +256,9 @@ export const getDatasetsDsCreateUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/datasets`
 }
 
+/**
+ * @summary Create a dataset
+ */
 export const datasetsDsCreate = async (workspace: string,
     createDataset: CreateDataset, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsCreateResponse> => {
 
@@ -297,7 +306,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsCreateMutationBody = CreateDataset
     export type DatasetsDsCreateMutationError = ErrorBody
 
-    export const useDatasetsDsCreate = <TError = ErrorBody,
+    /**
+ * @summary Create a dataset
+ */
+export const useDatasetsDsCreate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsCreate>>, TError,{workspace: string;data: CreateDataset}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsCreate>>,
@@ -350,6 +362,9 @@ export const getDatasetsDsGetUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get a dataset
+ */
 export const datasetsDsGet = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsGetResponse> => {
 
@@ -424,6 +439,9 @@ export function useDatasetsDsGet<TData = Awaited<ReturnType<typeof datasetsDsGet
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof datasetsDsGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a dataset
+ */
 
 export function useDatasetsDsGet<TData = Awaited<ReturnType<typeof datasetsDsGet>>, TError = ErrorBody>(
  workspace: string,
@@ -486,6 +504,9 @@ export const getDatasetsDsUpdateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Update a dataset
+ */
 export const datasetsDsUpdate = async (workspace: string,
     id: string,
     updateDataset: UpdateDataset, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsUpdateResponse> => {
@@ -534,7 +555,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsUpdateMutationBody = UpdateDataset
     export type DatasetsDsUpdateMutationError = ErrorBody
 
-    export const useDatasetsDsUpdate = <TError = ErrorBody,
+    /**
+ * @summary Update a dataset
+ */
+export const useDatasetsDsUpdate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsUpdate>>, TError,{workspace: string;id: string;data: UpdateDataset}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsUpdate>>,
@@ -600,6 +624,9 @@ export const getDatasetsDsRemoveUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete a dataset
+ */
 export const datasetsDsRemove = async (workspace: string,
     id: string,
     params?: DatasetsDsRemoveParams, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsRemoveResponse> => {
@@ -648,7 +675,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsRemoveMutationError = ErrorBody
 
-    export const useDatasetsDsRemove = <TError = ErrorBody,
+    /**
+ * @summary Delete a dataset
+ */
+export const useDatasetsDsRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsRemove>>, TError,{workspace: string;id: string;params?: DatasetsDsRemoveParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsRemove>>,
@@ -701,6 +731,9 @@ export const getDatasetsDsBookmarkAddUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Bookmark a dataset
+ */
 export const datasetsDsBookmarkAdd = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsBookmarkAddResponse> => {
 
@@ -748,7 +781,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsBookmarkAddMutationError = ErrorBody
 
-    export const useDatasetsDsBookmarkAdd = <TError = ErrorBody,
+    /**
+ * @summary Bookmark a dataset
+ */
+export const useDatasetsDsBookmarkAdd = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsBookmarkAdd>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsBookmarkAdd>>,
@@ -801,6 +837,9 @@ export const getDatasetsDsBookmarkRemoveUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/bookmark`
 }
 
+/**
+ * @summary Remove a dataset bookmark
+ */
 export const datasetsDsBookmarkRemove = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsBookmarkRemoveResponse> => {
 
@@ -848,7 +887,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsBookmarkRemoveMutationError = ErrorBody
 
-    export const useDatasetsDsBookmarkRemove = <TError = ErrorBody,
+    /**
+ * @summary Remove a dataset bookmark
+ */
+export const useDatasetsDsBookmarkRemove = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsBookmarkRemove>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsBookmarkRemove>>,
@@ -901,6 +943,9 @@ export const getDatasetsDsSetCertificationUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/certification`
 }
 
+/**
+ * @summary Set a dataset certification
+ */
 export const datasetsDsSetCertification = async (workspace: string,
     id: string,
     setDatasetCertification: SetDatasetCertification, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsSetCertificationResponse> => {
@@ -949,7 +994,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsSetCertificationMutationBody = SetDatasetCertification
     export type DatasetsDsSetCertificationMutationError = ErrorBody
 
-    export const useDatasetsDsSetCertification = <TError = ErrorBody,
+    /**
+ * @summary Set a dataset certification
+ */
+export const useDatasetsDsSetCertification = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsSetCertification>>, TError,{workspace: string;id: string;data: SetDatasetCertification}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsSetCertification>>,
@@ -1007,6 +1055,9 @@ export const getDatasetsDsAddColumnUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/columns`
 }
 
+/**
+ * @summary Add a calculated column to a dataset
+ */
 export const datasetsDsAddColumn = async (workspace: string,
     id: string,
     addColumnBody: AddColumnBody, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsAddColumnResponse> => {
@@ -1055,7 +1106,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsAddColumnMutationBody = AddColumnBody
     export type DatasetsDsAddColumnMutationError = ErrorBody
 
-    export const useDatasetsDsAddColumn = <TError = ErrorBody,
+    /**
+ * @summary Add a calculated column to a dataset
+ */
+export const useDatasetsDsAddColumn = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsAddColumn>>, TError,{workspace: string;id: string;data: AddColumnBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsAddColumn>>,
@@ -1122,10 +1176,7 @@ export const getDatasetsDsDeleteColumnByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Delete a calculated column named in the query string. This exists only so a
-calculated column with a blank name — not creatable since #725, but possible
-in older datasets — can be removed; `/columns/{column_name}` cannot carry an
-empty name (KI-101). For any non-empty name the path form is equivalent.
+ * @summary Delete a calculated column named in the query string
  */
 export const datasetsDsDeleteColumnByQuery = async (workspace: string,
     id: string,
@@ -1176,10 +1227,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsDeleteColumnByQueryMutationError = ErrorBody
 
     /**
- * @summary Delete a calculated column named in the query string. This exists only so a
-calculated column with a blank name — not creatable since #725, but possible
-in older datasets — can be removed; `/columns/{column_name}` cannot carry an
-empty name (KI-101). For any non-empty name the path form is equivalent.
+ * @summary Delete a calculated column named in the query string
  */
 export const useDatasetsDsDeleteColumnByQuery = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsDeleteColumnByQuery>>, TError,{workspace: string;id: string;params?: DatasetsDsDeleteColumnByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1240,6 +1288,9 @@ export const getDatasetsDsUpdateColumnUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/columns/${encodeURIComponent(columnName)}`
 }
 
+/**
+ * @summary Update a dataset column
+ */
 export const datasetsDsUpdateColumn = async (workspace: string,
     id: string,
     columnName: string,
@@ -1289,7 +1340,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsUpdateColumnMutationBody = UpdateColumnBody
     export type DatasetsDsUpdateColumnMutationError = ErrorBody
 
-    export const useDatasetsDsUpdateColumn = <TError = ErrorBody,
+    /**
+ * @summary Update a dataset column
+ */
+export const useDatasetsDsUpdateColumn = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsUpdateColumn>>, TError,{workspace: string;id: string;columnName: string;data: UpdateColumnBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsUpdateColumn>>,
@@ -1343,6 +1397,9 @@ export const getDatasetsDsDeleteColumnUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/columns/${encodeURIComponent(columnName)}`
 }
 
+/**
+ * @summary Delete a calculated column
+ */
 export const datasetsDsDeleteColumn = async (workspace: string,
     id: string,
     columnName: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsDeleteColumnResponse> => {
@@ -1391,7 +1448,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsDeleteColumnMutationError = ErrorBody
 
-    export const useDatasetsDsDeleteColumn = <TError = ErrorBody,
+    /**
+ * @summary Delete a calculated column
+ */
+export const useDatasetsDsDeleteColumn = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsDeleteColumn>>, TError,{workspace: string;id: string;columnName: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsDeleteColumn>>,
@@ -1455,11 +1515,7 @@ export const getDatasetsDsDataUrl = (workspace: string,
 }
 
 /**
- * @summary Object-scoped dataset data-preview: runs ONLY a bounded
-`SELECT * FROM <the dataset's own source> LIMIT n` (n from the optional body,
-clamped to [100, 1000]). Accepts NO client SQL, so an object guest with a
-`dataset:read` grant can preview only the shared dataset — no `query:run`
-workspace permission required.
+ * @summary Preview a dataset's data
  */
 export const datasetsDsData = async (workspace: string,
     id: string,
@@ -1510,11 +1566,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsDataMutationError = ErrorBody
 
     /**
- * @summary Object-scoped dataset data-preview: runs ONLY a bounded
-`SELECT * FROM <the dataset's own source> LIMIT n` (n from the optional body,
-clamped to [100, 1000]). Accepts NO client SQL, so an object guest with a
-`dataset:read` grant can preview only the shared dataset — no `query:run`
-workspace permission required.
+ * @summary Preview a dataset's data
  */
 export const useDatasetsDsData = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsData>>, TError,{workspace: string;id: string;data: DatasetDataBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1579,6 +1631,9 @@ export const getDatasetsDsDuplicateUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/duplicate`
 }
 
+/**
+ * @summary Duplicate a dataset
+ */
 export const datasetsDsDuplicate = async (workspace: string,
     id: string,
     duplicateDataset: DuplicateDataset, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsDuplicateResponse> => {
@@ -1627,7 +1682,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsDuplicateMutationBody = DuplicateDataset
     export type DatasetsDsDuplicateMutationError = ErrorBody
 
-    export const useDatasetsDsDuplicate = <TError = ErrorBody,
+    /**
+ * @summary Duplicate a dataset
+ */
+export const useDatasetsDsDuplicate = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsDuplicate>>, TError,{workspace: string;id: string;data: DuplicateDataset}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsDuplicate>>,
@@ -1680,6 +1738,9 @@ export const getDatasetsDsSetFolderUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/folder`
 }
 
+/**
+ * @summary Move a dataset to a folder
+ */
 export const datasetsDsSetFolder = async (workspace: string,
     id: string,
     setFolder: SetFolder, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsSetFolderResponse> => {
@@ -1728,7 +1789,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsSetFolderMutationBody = SetFolder
     export type DatasetsDsSetFolderMutationError = ErrorBody
 
-    export const useDatasetsDsSetFolder = <TError = ErrorBody,
+    /**
+ * @summary Move a dataset to a folder
+ */
+export const useDatasetsDsSetFolder = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsSetFolder>>, TError,{workspace: string;id: string;data: SetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsSetFolder>>,
@@ -1786,6 +1850,9 @@ export const getDatasetsDsAddMetricUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/metrics`
 }
 
+/**
+ * @summary Add a metric to a dataset
+ */
 export const datasetsDsAddMetric = async (workspace: string,
     id: string,
     metricBody: MetricBody, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsAddMetricResponse> => {
@@ -1834,7 +1901,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsAddMetricMutationBody = MetricBody
     export type DatasetsDsAddMetricMutationError = ErrorBody
 
-    export const useDatasetsDsAddMetric = <TError = ErrorBody,
+    /**
+ * @summary Add a metric to a dataset
+ */
+export const useDatasetsDsAddMetric = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsAddMetric>>, TError,{workspace: string;id: string;data: MetricBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsAddMetric>>,
@@ -1898,6 +1968,9 @@ export const getDatasetsDsUpdateMetricUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/metrics/${encodeURIComponent(metricId)}`
 }
 
+/**
+ * @summary Update a dataset metric
+ */
 export const datasetsDsUpdateMetric = async (workspace: string,
     id: string,
     metricId: string,
@@ -1947,7 +2020,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsUpdateMetricMutationBody = MetricBody
     export type DatasetsDsUpdateMetricMutationError = ErrorBody
 
-    export const useDatasetsDsUpdateMetric = <TError = ErrorBody,
+    /**
+ * @summary Update a dataset metric
+ */
+export const useDatasetsDsUpdateMetric = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsUpdateMetric>>, TError,{workspace: string;id: string;metricId: string;data: MetricBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsUpdateMetric>>,
@@ -2014,6 +2090,9 @@ export const getDatasetsDsDeleteMetricUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/metrics/${encodeURIComponent(metricId)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/metrics/${encodeURIComponent(metricId)}`
 }
 
+/**
+ * @summary Delete a dataset metric
+ */
 export const datasetsDsDeleteMetric = async (workspace: string,
     id: string,
     metricId: string,
@@ -2063,7 +2142,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsDeleteMetricMutationError = ErrorBody
 
-    export const useDatasetsDsDeleteMetric = <TError = ErrorBody,
+    /**
+ * @summary Delete a dataset metric
+ */
+export const useDatasetsDsDeleteMetric = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsDeleteMetric>>, TError,{workspace: string;id: string;metricId: string;params?: DatasetsDsDeleteMetricParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsDeleteMetric>>,
@@ -2117,6 +2199,9 @@ export const getDatasetsDsSetMetricCertificationUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/metrics/${encodeURIComponent(metricId)}/certification`
 }
 
+/**
+ * @summary Set a metric's certification
+ */
 export const datasetsDsSetMetricCertification = async (workspace: string,
     id: string,
     metricId: string,
@@ -2166,7 +2251,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DatasetsDsSetMetricCertificationMutationBody = SetDatasetCertification
     export type DatasetsDsSetMetricCertificationMutationError = ErrorBody
 
-    export const useDatasetsDsSetMetricCertification = <TError = ErrorBody,
+    /**
+ * @summary Set a metric's certification
+ */
+export const useDatasetsDsSetMetricCertification = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsSetMetricCertification>>, TError,{workspace: string;id: string;metricId: string;data: SetDatasetCertification}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsSetMetricCertification>>,
@@ -2219,6 +2307,9 @@ export const getDatasetsDsRefreshUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/refresh`
 }
 
+/**
+ * @summary Refresh a dataset's columns from its source
+ */
 export const datasetsDsRefresh = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsRefreshResponse> => {
 
@@ -2266,7 +2357,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsRefreshMutationError = ErrorBody
 
-    export const useDatasetsDsRefresh = <TError = ErrorBody,
+    /**
+ * @summary Refresh a dataset's columns from its source
+ */
+export const useDatasetsDsRefresh = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsRefresh>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsRefresh>>,
@@ -2319,6 +2413,9 @@ export const getDatasetsDsRestoreUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore a dataset from the trash
+ */
 export const datasetsDsRestore = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsRestoreResponse> => {
 
@@ -2366,7 +2463,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsRestoreMutationError = ErrorBody
 
-    export const useDatasetsDsRestore = <TError = ErrorBody,
+    /**
+ * @summary Restore a dataset from the trash
+ */
+export const useDatasetsDsRestore = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsRestore>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsRestore>>,
@@ -2419,6 +2519,9 @@ export const getDatasetsDsTrashUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/trash`
 }
 
+/**
+ * @summary Move a dataset to the trash
+ */
 export const datasetsDsTrash = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsTrashResponse> => {
 
@@ -2466,7 +2569,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type DatasetsDsTrashMutationError = ErrorBody
 
-    export const useDatasetsDsTrash = <TError = ErrorBody,
+    /**
+ * @summary Move a dataset to the trash
+ */
+export const useDatasetsDsTrash = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof datasetsDsTrash>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof datasetsDsTrash>>,
@@ -2517,6 +2623,9 @@ export const getDatasetsDsUsageUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/usage?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/datasets/${encodeURIComponent(id)}/usage`
 }
 
+/**
+ * @summary List the charts that use a dataset
+ */
 export const datasetsDsUsage = async (workspace: string,
     id: string,
     params?: DatasetsDsUsageParams, options?: Parameters<typeof customInstance>[1]): Promise<datasetsDsUsageResponse> => {
@@ -2597,6 +2706,9 @@ export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsU
     params?: DatasetsDsUsageParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof datasetsDsUsage>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List the charts that use a dataset
+ */
 
 export function useDatasetsDsUsage<TData = Awaited<ReturnType<typeof datasetsDsUsage>>, TError = ErrorBody>(
  workspace: string,

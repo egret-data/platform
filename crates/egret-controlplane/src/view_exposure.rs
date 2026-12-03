@@ -209,6 +209,7 @@ pub struct TrinoViewItem {
 #[utoipa::path(
     get,
     path = "/api/control-plane/classifications/{id}/view-exposure",
+    summary = "Show view exposure of a classification",
     tag = "control-plane-tags",
     params(("id" = Uuid, Path, description = "Classification (tag) id")),
     responses(

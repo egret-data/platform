@@ -288,6 +288,7 @@ async fn load(st: &CpState, id: Uuid) -> Result<CatalogRow, CpError> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/catalogs",
+    summary = "List registry catalogs",
     tag = "control-plane-catalog-registry",
     params(ListCatalogsQuery),
     responses(
@@ -321,6 +322,7 @@ async fn list_registry_catalogs(
 #[utoipa::path(
     post,
     path = "/api/control-plane/catalogs",
+    summary = "Create registry catalog",
     tag = "control-plane-catalog-registry",
     request_body = CreateRegistryCatalogBody,
     responses(
@@ -357,6 +359,7 @@ async fn create_registry_catalog(
 #[utoipa::path(
     get,
     path = "/api/control-plane/catalogs/{id}",
+    summary = "Get registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -380,6 +383,7 @@ async fn get_registry_catalog(
 #[utoipa::path(
     put,
     path = "/api/control-plane/catalogs/{id}",
+    summary = "Update registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     request_body = UpdateRegistryCatalogBody,
@@ -424,6 +428,7 @@ async fn update_registry_catalog(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/catalogs/{id}",
+    summary = "Delete registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -483,6 +488,7 @@ async fn delete_registry_catalog(
 #[utoipa::path(
     get,
     path = "/api/control-plane/catalogs/{id}/impact",
+    summary = "Preview the impact of changing a registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -524,6 +530,7 @@ async fn catalog_impact(
 #[utoipa::path(
     post,
     path = "/api/control-plane/catalogs/{id}/reapply",
+    summary = "Reapply registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -624,6 +631,7 @@ fn why_no_query(reason: Option<String>) -> String {
 #[utoipa::path(
     post,
     path = "/api/control-plane/catalogs/{id}/test",
+    summary = "Test registry catalog",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -784,6 +792,7 @@ async fn attachment_dto(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/catalogs/{cid}",
+    summary = "Attach a catalog to an engine",
     tag = "control-plane-catalog-registry",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -820,6 +829,7 @@ pub(crate) async fn attach_catalog(
 #[utoipa::path(
     post,
     path = "/api/control-plane/catalogs/{id}/engines/{engine_id}",
+    summary = "Attach a registry catalog to an engine",
     tag = "control-plane-catalog-registry",
     params(
         ("id" = Uuid, Path, description = "Registry catalog id"),
@@ -856,6 +866,7 @@ async fn registry_attach_catalog(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/catalogs/{id}/engines/{engine_id}",
+    summary = "Detach a registry catalog from an engine",
     tag = "control-plane-catalog-registry",
     params(
         ("id" = Uuid, Path, description = "Registry catalog id"),
@@ -889,6 +900,7 @@ async fn detach_catalog(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/catalogs/{cid}/apply",
+    summary = "Retry applying a catalog to an engine",
     tag = "control-plane-catalog-registry",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -947,6 +959,7 @@ async fn workspace_dtos(st: &CpState, id: Uuid) -> Result<Vec<CatalogWorkspaceDt
 #[utoipa::path(
     get,
     path = "/api/control-plane/catalogs/{id}/workspaces",
+    summary = "List catalog workspaces",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     responses(
@@ -970,6 +983,7 @@ async fn list_catalog_workspaces(
 #[utoipa::path(
     put,
     path = "/api/control-plane/catalogs/{id}/workspaces",
+    summary = "Set catalog workspaces",
     tag = "control-plane-catalog-registry",
     params(("id" = Uuid, Path, description = "Registry catalog id")),
     request_body = SetCatalogWorkspacesBody,

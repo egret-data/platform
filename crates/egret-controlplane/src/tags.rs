@@ -110,6 +110,7 @@ struct UpdateTag {
 #[utoipa::path(
     get,
     path = "/api/control-plane/tags",
+    summary = "List tags",
     tag = "control-plane-tags",
     responses(
         (status = 200, description = "The platform tag catalog, each with its live assignment count", body = Vec<TagDto>),
@@ -153,6 +154,7 @@ async fn list_tags(State(st): State<CpState>, Auth(p): Auth) -> Result<Json<Vec<
 #[utoipa::path(
     post,
     path = "/api/control-plane/tags",
+    summary = "Create tag",
     tag = "control-plane-tags",
     request_body = CreateTag,
     responses(
@@ -191,6 +193,7 @@ async fn create_tag(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/tags/{id}",
+    summary = "Update tag",
     tag = "control-plane-tags",
     params(("id" = Uuid, Path, description = "Tag id")),
     request_body = UpdateTag,
@@ -235,6 +238,7 @@ async fn update_tag(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/tags/{id}",
+    summary = "Delete tag",
     tag = "control-plane-tags",
     params(("id" = Uuid, Path, description = "Tag id")),
     responses(
@@ -303,6 +307,7 @@ impl AccessPolicyWritten {
 #[utoipa::path(
     put,
     path = "/api/control-plane/tags/{id}/access-policy",
+    summary = "Set a tag's access policy",
     tag = "control-plane-tags",
     params(("id" = Uuid, Path, description = "Tag id")),
     request_body = SetAccessPolicy,
@@ -349,6 +354,7 @@ async fn set_access_policy(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/tags/{id}/access-policy",
+    summary = "Clear a tag's access policy",
     tag = "control-plane-tags",
     params(("id" = Uuid, Path, description = "Tag id")),
     responses(

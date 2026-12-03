@@ -87,6 +87,9 @@ export const getControlPlaneAuditListAuditUrl = (params?: ControlPlaneAuditListA
   return stringifiedParams.length > 0 ? `/api/control-plane/audit?${stringifiedParams}` : `/api/control-plane/audit`
 }
 
+/**
+ * @summary List audit log entries
+ */
 export const controlPlaneAuditListAudit = async (params?: ControlPlaneAuditListAuditParams, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneAuditListAuditResponse> => {
 
   return customInstance<controlPlaneAuditListAuditResponse>(getControlPlaneAuditListAuditUrl(params),
@@ -155,6 +158,9 @@ export function useControlPlaneAuditListAudit<TData = Awaited<ReturnType<typeof 
  params?: ControlPlaneAuditListAuditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAuditListAudit>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List audit log entries
+ */
 
 export function useControlPlaneAuditListAudit<TData = Awaited<ReturnType<typeof controlPlaneAuditListAudit>>, TError = ErrorBody>(
  params?: ControlPlaneAuditListAuditParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneAuditListAudit>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}

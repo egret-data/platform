@@ -224,6 +224,9 @@ export const getWorkflowListExecutionsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions`
 }
 
+/**
+ * @summary List executions
+ */
 export const workflowListExecutions = async (workspace: string,
     params?: WorkflowListExecutionsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListExecutionsResponse> => {
 
@@ -298,6 +301,9 @@ export function useWorkflowListExecutions<TData = Awaited<ReturnType<typeof work
     params?: WorkflowListExecutionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List executions
+ */
 
 export function useWorkflowListExecutions<TData = Awaited<ReturnType<typeof workflowListExecutions>>, TError = ErrorBody>(
  workspace: string,
@@ -368,7 +374,7 @@ export const getWorkflowDeleteExecutionsByIdsUrl = (workspace: string,
 }
 
 /**
- * @summary Delete several executions, all or none (package 7f; Kestra `DELETE /by-ids`).
+ * @summary Delete executions by IDs
  */
 export const workflowDeleteExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds,
@@ -419,7 +425,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Delete several executions, all or none (package 7f; Kestra `DELETE /by-ids`).
+ * @summary Delete executions by IDs
  */
 export const useWorkflowDeleteExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteExecutionsByIds>>, TError,{workspace: string;data: BulkIds;params?: WorkflowDeleteExecutionsByIdsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -482,7 +488,7 @@ export const getWorkflowDeleteExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Delete every execution a filter matches, all or none (package 7f).
+ * @summary Delete executions matching a filter
  */
 export const workflowDeleteExecutionsByQuery = async (workspace: string,
     params?: WorkflowDeleteExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteExecutionsByQueryResponse> => {
@@ -532,7 +538,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Delete every execution a filter matches, all or none (package 7f).
+ * @summary Delete executions matching a filter
  */
 export const useWorkflowDeleteExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowDeleteExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -587,7 +593,7 @@ export const getWorkflowChangeStatusExecutionsByIdsUrl = (workspace: string,) =>
 }
 
 /**
- * @summary Change the status of several finished executions, all or none (package 7f).
+ * @summary Change the status of executions by IDs
  */
 export const workflowChangeStatusExecutionsByIds = async (workspace: string,
     bulkStatusByIds: BulkStatusByIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowChangeStatusExecutionsByIdsResponse> => {
@@ -637,7 +643,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowChangeStatusExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Change the status of several finished executions, all or none (package 7f).
+ * @summary Change the status of executions by IDs
  */
 export const useWorkflowChangeStatusExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowChangeStatusExecutionsByIds>>, TError,{workspace: string;data: BulkStatusByIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -700,7 +706,7 @@ export const getWorkflowChangeStatusExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Change the status of every execution a filter matches, all or none (package 7f).
+ * @summary Change the status of executions matching a filter
  */
 export const workflowChangeStatusExecutionsByQuery = async (workspace: string,
     stateChangeBody: StateChangeBody,
@@ -751,7 +757,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowChangeStatusExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Change the status of every execution a filter matches, all or none (package 7f).
+ * @summary Change the status of executions matching a filter
  */
 export const useWorkflowChangeStatusExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowChangeStatusExecutionsByQuery>>, TError,{workspace: string;data: StateChangeBody;params?: WorkflowChangeStatusExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -818,6 +824,9 @@ export const getWorkflowExportExecutionsCsvUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/export.csv?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/export.csv`
 }
 
+/**
+ * @summary Export executions as CSV
+ */
 export const workflowExportExecutionsCsv = async (workspace: string,
     params?: WorkflowExportExecutionsCsvParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowExportExecutionsCsvResponse> => {
 
@@ -892,6 +901,9 @@ export function useWorkflowExportExecutionsCsv<TData = Awaited<ReturnType<typeof
     params?: WorkflowExportExecutionsCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportExecutionsCsv>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Export executions as CSV
+ */
 
 export function useWorkflowExportExecutionsCsv<TData = Awaited<ReturnType<typeof workflowExportExecutionsCsv>>, TError = ErrorBody>(
  workspace: string,
@@ -954,7 +966,7 @@ export const getWorkflowForceRunExecutionsByIdsUrl = (workspace: string,) => {
 }
 
 /**
- * @summary Force-run several `QUEUED` executions, all or none (package 8b).
+ * @summary Force run executions by IDs
  */
 export const workflowForceRunExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowForceRunExecutionsByIdsResponse> => {
@@ -1004,7 +1016,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowForceRunExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Force-run several `QUEUED` executions, all or none (package 8b).
+ * @summary Force run executions by IDs
  */
 export const useWorkflowForceRunExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowForceRunExecutionsByIds>>, TError,{workspace: string;data: BulkIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1067,7 +1079,7 @@ export const getWorkflowForceRunExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Force-run every execution a filter matches, all or none (package 8b).
+ * @summary Force run executions matching a filter
  */
 export const workflowForceRunExecutionsByQuery = async (workspace: string,
     params?: WorkflowForceRunExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowForceRunExecutionsByQueryResponse> => {
@@ -1117,7 +1129,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowForceRunExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Force-run every execution a filter matches, all or none (package 8b).
+ * @summary Force run executions matching a filter
  */
 export const useWorkflowForceRunExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowForceRunExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowForceRunExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1172,7 +1184,7 @@ export const getWorkflowKillExecutionsByIdsUrl = (workspace: string,) => {
 }
 
 /**
- * @summary Kill several executions, all or none (package 7f; Kestra `DELETE /kill/by-ids`).
+ * @summary Kill executions by IDs
  */
 export const workflowKillExecutionsByIds = async (workspace: string,
     bulkKillByIds: BulkKillByIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowKillExecutionsByIdsResponse> => {
@@ -1222,7 +1234,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowKillExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Kill several executions, all or none (package 7f; Kestra `DELETE /kill/by-ids`).
+ * @summary Kill executions by IDs
  */
 export const useWorkflowKillExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowKillExecutionsByIds>>, TError,{workspace: string;data: BulkKillByIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1285,7 +1297,7 @@ export const getWorkflowKillExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Kill every execution a filter matches, all or none (package 7f).
+ * @summary Kill executions matching a filter
  */
 export const workflowKillExecutionsByQuery = async (workspace: string,
     params?: WorkflowKillExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowKillExecutionsByQueryResponse> => {
@@ -1335,7 +1347,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowKillExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Kill every execution a filter matches, all or none (package 7f).
+ * @summary Kill executions matching a filter
  */
 export const useWorkflowKillExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowKillExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowKillExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1390,7 +1402,7 @@ export const getWorkflowLabelsExecutionsByIdsUrl = (workspace: string,) => {
 }
 
 /**
- * @summary Replace the labels of several executions, all or none (package 7f).
+ * @summary Set labels on executions by IDs
  */
 export const workflowLabelsExecutionsByIds = async (workspace: string,
     bulkLabelsByIds: BulkLabelsByIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowLabelsExecutionsByIdsResponse> => {
@@ -1440,7 +1452,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowLabelsExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Replace the labels of several executions, all or none (package 7f).
+ * @summary Set labels on executions by IDs
  */
 export const useWorkflowLabelsExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowLabelsExecutionsByIds>>, TError,{workspace: string;data: BulkLabelsByIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1503,7 +1515,7 @@ export const getWorkflowLabelsExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Replace the labels of every execution a filter matches, all or none (package 7f).
+ * @summary Set labels on executions matching a filter
  */
 export const workflowLabelsExecutionsByQuery = async (workspace: string,
     labelDto: LabelDto[],
@@ -1554,7 +1566,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowLabelsExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Replace the labels of every execution a filter matches, all or none (package 7f).
+ * @summary Set labels on executions matching a filter
  */
 export const useWorkflowLabelsExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowLabelsExecutionsByQuery>>, TError,{workspace: string;data: LabelDto[];params?: WorkflowLabelsExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -1608,6 +1620,9 @@ export const getWorkflowLatestExecutionsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/latest`
 }
 
+/**
+ * @summary Get the latest executions of flows
+ */
 export const workflowLatestExecutions = async (workspace: string,
     flowFilterDto: FlowFilterDto[], options?: Parameters<typeof customInstance>[1]): Promise<workflowLatestExecutionsResponse> => {
 
@@ -1655,7 +1670,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowLatestExecutionsMutationBody = FlowFilterDto[]
     export type WorkflowLatestExecutionsMutationError = ErrorBody
 
-    export const useWorkflowLatestExecutions = <TError = ErrorBody,
+    /**
+ * @summary Get the latest executions of flows
+ */
+export const useWorkflowLatestExecutions = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowLatestExecutions>>, TError,{workspace: string;data: FlowFilterDto[]}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowLatestExecutions>>,
@@ -1707,6 +1725,9 @@ export const getWorkflowListExecutionNamespacesUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/namespaces`
 }
 
+/**
+ * @summary List execution namespaces
+ */
 export const workflowListExecutionNamespaces = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListExecutionNamespacesResponse> => {
 
   return customInstance<workflowListExecutionNamespacesResponse>(getWorkflowListExecutionNamespacesUrl(workspace),
@@ -1775,6 +1796,9 @@ export function useWorkflowListExecutionNamespaces<TData = Awaited<ReturnType<ty
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionNamespaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List execution namespaces
+ */
 
 export function useWorkflowListExecutionNamespaces<TData = Awaited<ReturnType<typeof workflowListExecutionNamespaces>>, TError = ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionNamespaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -1836,6 +1860,9 @@ export const getWorkflowListExecutionNamespaceFlowsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/namespaces/${encodeURIComponent(namespace)}/flows`
 }
 
+/**
+ * @summary List execution namespace flows
+ */
 export const workflowListExecutionNamespaceFlows = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListExecutionNamespaceFlowsResponse> => {
 
@@ -1910,6 +1937,9 @@ export function useWorkflowListExecutionNamespaceFlows<TData = Awaited<ReturnTyp
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionNamespaceFlows>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List execution namespace flows
+ */
 
 export function useWorkflowListExecutionNamespaceFlows<TData = Awaited<ReturnType<typeof workflowListExecutionNamespaceFlows>>, TError = ErrorBody>(
  workspace: string,
@@ -1973,6 +2003,9 @@ export const getWorkflowExecutionAverageDurationUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/namespaces/${encodeURIComponent(namespace)}/flows/${encodeURIComponent(flowId)}/average-duration`
 }
 
+/**
+ * @summary Get a flow's average execution duration
+ */
 export const workflowExecutionAverageDuration = async (workspace: string,
     namespace: string,
     flowId: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowExecutionAverageDurationResponse> => {
@@ -2053,6 +2086,9 @@ export function useWorkflowExecutionAverageDuration<TData = Awaited<ReturnType<t
     flowId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExecutionAverageDuration>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a flow's average execution duration
+ */
 
 export function useWorkflowExecutionAverageDuration<TData = Awaited<ReturnType<typeof workflowExecutionAverageDuration>>, TError = ErrorBody>(
  workspace: string,
@@ -2116,7 +2152,7 @@ export const getWorkflowPauseExecutionsByIdsUrl = (workspace: string,) => {
 }
 
 /**
- * @summary Pause several running executions by hand, all or none (package 7f).
+ * @summary Pause executions by IDs
  */
 export const workflowPauseExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowPauseExecutionsByIdsResponse> => {
@@ -2166,7 +2202,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPauseExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Pause several running executions by hand, all or none (package 7f).
+ * @summary Pause executions by IDs
  */
 export const useWorkflowPauseExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPauseExecutionsByIds>>, TError,{workspace: string;data: BulkIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2229,7 +2265,7 @@ export const getWorkflowPauseExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Pause every execution a filter matches, all or none (package 7f).
+ * @summary Pause executions matching a filter
  */
 export const workflowPauseExecutionsByQuery = async (workspace: string,
     params?: WorkflowPauseExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowPauseExecutionsByQueryResponse> => {
@@ -2279,7 +2315,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPauseExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Pause every execution a filter matches, all or none (package 7f).
+ * @summary Pause executions matching a filter
  */
 export const useWorkflowPauseExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPauseExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowPauseExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2342,7 +2378,7 @@ export const getWorkflowReplayExecutionsByIdsUrl = (workspace: string,
 }
 
 /**
- * @summary Replay several executions, all or none (package 7f; Kestra `POST /replay/by-ids`).
+ * @summary Replay executions by IDs
  */
 export const workflowReplayExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds,
@@ -2393,7 +2429,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowReplayExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Replay several executions, all or none (package 7f; Kestra `POST /replay/by-ids`).
+ * @summary Replay executions by IDs
  */
 export const useWorkflowReplayExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowReplayExecutionsByIds>>, TError,{workspace: string;data: BulkIds;params?: WorkflowReplayExecutionsByIdsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2456,7 +2492,7 @@ export const getWorkflowReplayExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Replay every execution a filter matches, all or none (package 7f).
+ * @summary Replay executions matching a filter
  */
 export const workflowReplayExecutionsByQuery = async (workspace: string,
     params?: WorkflowReplayExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowReplayExecutionsByQueryResponse> => {
@@ -2506,7 +2542,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowReplayExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Replay every execution a filter matches, all or none (package 7f).
+ * @summary Replay executions matching a filter
  */
 export const useWorkflowReplayExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowReplayExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowReplayExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2569,7 +2605,7 @@ export const getWorkflowRestartExecutionsByIdsUrl = (workspace: string,
 }
 
 /**
- * @summary Restart several executions, all or none (package 7f; Kestra `POST /restart/by-ids`).
+ * @summary Restart executions by IDs
  */
 export const workflowRestartExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds,
@@ -2620,7 +2656,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowRestartExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Restart several executions, all or none (package 7f; Kestra `POST /restart/by-ids`).
+ * @summary Restart executions by IDs
  */
 export const useWorkflowRestartExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowRestartExecutionsByIds>>, TError,{workspace: string;data: BulkIds;params?: WorkflowRestartExecutionsByIdsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2683,7 +2719,7 @@ export const getWorkflowRestartExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Restart every execution a filter matches, all or none (package 7f).
+ * @summary Restart executions matching a filter
  */
 export const workflowRestartExecutionsByQuery = async (workspace: string,
     params?: WorkflowRestartExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowRestartExecutionsByQueryResponse> => {
@@ -2733,7 +2769,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowRestartExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Restart every execution a filter matches, all or none (package 7f).
+ * @summary Restart executions matching a filter
  */
 export const useWorkflowRestartExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowRestartExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowRestartExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2788,7 +2824,7 @@ export const getWorkflowResumeExecutionsByIdsUrl = (workspace: string,) => {
 }
 
 /**
- * @summary Resume several paused executions, all or none (package 7f).
+ * @summary Resume executions by IDs
  */
 export const workflowResumeExecutionsByIds = async (workspace: string,
     bulkResumeByIds: BulkResumeByIds, options?: Parameters<typeof customInstance>[1]): Promise<workflowResumeExecutionsByIdsResponse> => {
@@ -2838,7 +2874,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowResumeExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Resume several paused executions, all or none (package 7f).
+ * @summary Resume executions by IDs
  */
 export const useWorkflowResumeExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowResumeExecutionsByIds>>, TError,{workspace: string;data: BulkResumeByIds}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -2901,7 +2937,7 @@ export const getWorkflowResumeExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Resume every execution a filter matches, all or none (package 7f).
+ * @summary Resume executions matching a filter
  */
 export const workflowResumeExecutionsByQuery = async (workspace: string,
     startExecutionRequest: StartExecutionRequest,
@@ -2952,7 +2988,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowResumeExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Resume every execution a filter matches, all or none (package 7f).
+ * @summary Resume executions matching a filter
  */
 export const useWorkflowResumeExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowResumeExecutionsByQuery>>, TError,{workspace: string;data: StartExecutionRequest;params?: WorkflowResumeExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3015,8 +3051,7 @@ export const getWorkflowUnqueueExecutionsByIdsUrl = (workspace: string,
 }
 
 /**
- * @summary Unqueue several `QUEUED` executions to one terminal state, all or none
-(package 8b).
+ * @summary Unqueue executions by IDs
  */
 export const workflowUnqueueExecutionsByIds = async (workspace: string,
     bulkIds: BulkIds,
@@ -3067,8 +3102,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowUnqueueExecutionsByIdsMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Unqueue several `QUEUED` executions to one terminal state, all or none
-(package 8b).
+ * @summary Unqueue executions by IDs
  */
 export const useWorkflowUnqueueExecutionsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowUnqueueExecutionsByIds>>, TError,{workspace: string;data: BulkIds;params?: WorkflowUnqueueExecutionsByIdsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3131,9 +3165,7 @@ export const getWorkflowUnqueueExecutionsByQueryUrl = (workspace: string,
 }
 
 /**
- * @summary Unqueue every execution a filter matches to one terminal state, all or
-none (package 8b). The filter's `state` picks WHICH executions; the target
-is `target_state`.
+ * @summary Unqueue executions matching a filter
  */
 export const workflowUnqueueExecutionsByQuery = async (workspace: string,
     params?: WorkflowUnqueueExecutionsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowUnqueueExecutionsByQueryResponse> => {
@@ -3183,9 +3215,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowUnqueueExecutionsByQueryMutationError = BulkErrorResponse | ErrorBody
 
     /**
- * @summary Unqueue every execution a filter matches to one terminal state, all or
-none (package 8b). The filter's `state` picks WHICH executions; the target
-is `target_state`.
+ * @summary Unqueue executions matching a filter
  */
 export const useWorkflowUnqueueExecutionsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowUnqueueExecutionsByQuery>>, TError,{workspace: string;params?: WorkflowUnqueueExecutionsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3245,6 +3275,9 @@ export const getWorkflowGetExecutionUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get execution
+ */
 export const workflowGetExecution = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetExecutionResponse> => {
 
@@ -3319,6 +3352,9 @@ export function useWorkflowGetExecution<TData = Awaited<ReturnType<typeof workfl
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetExecution>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get execution
+ */
 
 export function useWorkflowGetExecution<TData = Awaited<ReturnType<typeof workflowGetExecution>>, TError = ErrorBody>(
  workspace: string,
@@ -3403,8 +3439,7 @@ export const getWorkflowDeleteExecutionUrl = (workspace: string,
  * Every check is the worker's, under the execution's lock
  * ([`worker::delete_execution`](crate::worker::delete_execution), plan S5):
  * the route reads nothing but the permission and the query.
- * @summary Delete an ended execution and its family (package 7d D1-D4, D9; Kestra
-`ExecutionController.delete`).
+ * @summary Delete execution
  */
 export const workflowDeleteExecution = async (workspace: string,
     id: string,
@@ -3455,8 +3490,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteExecutionMutationError = ErrorBody | DetailedErrorBody
 
     /**
- * @summary Delete an ended execution and its family (package 7d D1-D4, D9; Kestra
-`ExecutionController.delete`).
+ * @summary Delete execution
  */
 export const useWorkflowDeleteExecution = <TError = ErrorBody | DetailedErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteExecution>>, TError,{workspace: string;id: string;params?: WorkflowDeleteExecutionParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3517,7 +3551,7 @@ export const getWorkflowEvalExecutionExpressionUrl = (workspace: string,
 }
 
 /**
- * @summary Evaluate one Pebble expression against an execution's stored context (#1a).
+ * @summary Evaluate an expression against an execution
  */
 export const workflowEvalExecutionExpression = async (workspace: string,
     id: string,
@@ -3568,7 +3602,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowEvalExecutionExpressionMutationError = ErrorBody
 
     /**
- * @summary Evaluate one Pebble expression against an execution's stored context (#1a).
+ * @summary Evaluate an expression against an execution
  */
 export const useWorkflowEvalExecutionExpression = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEvalExecutionExpression>>, TError,{workspace: string;id: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -3636,6 +3670,9 @@ export const getWorkflowDownloadExecutionFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file`
 }
 
+/**
+ * @summary Download execution file
+ */
 export const workflowDownloadExecutionFile = async (workspace: string,
     id: string,
     params: WorkflowDownloadExecutionFileParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDownloadExecutionFileResponse> => {
@@ -3716,6 +3753,9 @@ export function useWorkflowDownloadExecutionFile<TData = Awaited<ReturnType<type
     params: WorkflowDownloadExecutionFileParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowDownloadExecutionFile>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Download execution file
+ */
 
 export function useWorkflowDownloadExecutionFile<TData = Awaited<ReturnType<typeof workflowDownloadExecutionFile>>, TError = ErrorBody>(
  workspace: string,
@@ -3787,6 +3827,9 @@ export const getWorkflowExecutionFileMetasUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file/metas?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file/metas`
 }
 
+/**
+ * @summary Get an execution file's metadata
+ */
 export const workflowExecutionFileMetas = async (workspace: string,
     id: string,
     params: WorkflowExecutionFileMetasParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowExecutionFileMetasResponse> => {
@@ -3867,6 +3910,9 @@ export function useWorkflowExecutionFileMetas<TData = Awaited<ReturnType<typeof 
     params: WorkflowExecutionFileMetasParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExecutionFileMetas>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get an execution file's metadata
+ */
 
 export function useWorkflowExecutionFileMetas<TData = Awaited<ReturnType<typeof workflowExecutionFileMetas>>, TError = ErrorBody>(
  workspace: string,
@@ -3943,6 +3989,9 @@ export const getWorkflowPreviewExecutionFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file/preview?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/file/preview`
 }
 
+/**
+ * @summary Preview execution file
+ */
 export const workflowPreviewExecutionFile = async (workspace: string,
     id: string,
     params: WorkflowPreviewExecutionFileParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowPreviewExecutionFileResponse> => {
@@ -4023,6 +4072,9 @@ export function useWorkflowPreviewExecutionFile<TData = Awaited<ReturnType<typeo
     params: WorkflowPreviewExecutionFileParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowPreviewExecutionFile>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Preview execution file
+ */
 
 export function useWorkflowPreviewExecutionFile<TData = Awaited<ReturnType<typeof workflowPreviewExecutionFile>>, TError = ErrorBody>(
  workspace: string,
@@ -4092,7 +4144,7 @@ export const getWorkflowFollowExecutionUrl = (workspace: string,
 }
 
 /**
- * @summary Follow one execution as Server-Sent Events (#2).
+ * @summary Stream an execution's updates
  */
 export const workflowFollowExecution = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowFollowExecutionResponse> => {
@@ -4169,7 +4221,7 @@ export function useWorkflowFollowExecution<TData = Awaited<ReturnType<typeof wor
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Follow one execution as Server-Sent Events (#2).
+ * @summary Stream an execution's updates
  */
 
 export function useWorkflowFollowExecution<TData = Awaited<ReturnType<typeof workflowFollowExecution>>, TError = ErrorBody>(
@@ -4239,8 +4291,7 @@ export const getWorkflowForceRunExecutionUrl = (workspace: string,
 }
 
 /**
- * @summary Start a `QUEUED` execution now, bypassing its flow's concurrency limit
-(package 8b).
+ * @summary Force run execution
  */
 export const workflowForceRunExecution = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowForceRunExecutionResponse> => {
@@ -4290,8 +4341,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowForceRunExecutionMutationError = ErrorBody
 
     /**
- * @summary Start a `QUEUED` execution now, bypassing its flow's concurrency limit
-(package 8b).
+ * @summary Force run execution
  */
 export const useWorkflowForceRunExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowForceRunExecution>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4370,6 +4420,9 @@ export const getWorkflowGetExecutionGraphUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/graph?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/executions/${encodeURIComponent(id)}/graph`
 }
 
+/**
+ * @summary Get execution graph
+ */
 export const workflowGetExecutionGraph = async (workspace: string,
     id: string,
     params?: WorkflowGetExecutionGraphParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetExecutionGraphResponse> => {
@@ -4450,6 +4503,9 @@ export function useWorkflowGetExecutionGraph<TData = Awaited<ReturnType<typeof w
     params?: WorkflowGetExecutionGraphParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetExecutionGraph>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get execution graph
+ */
 
 export function useWorkflowGetExecutionGraph<TData = Awaited<ReturnType<typeof workflowGetExecutionGraph>>, TError = ErrorBody>(
  workspace: string,
@@ -4539,7 +4595,7 @@ export const getWorkflowKillExecutionUrl = (workspace: string,
  * execution whose `afterExecution:` tasks still run, only those are killed
  * and the execution's state is not changed; the audit `outcome` is then that
  * state, with `after_execution` saying what happened to the tasks.
- * @summary Kill an execution, or the `afterExecution:` tasks of one that has ended.
+ * @summary Kill execution
  */
 export const workflowKillExecution = async (workspace: string,
     id: string,
@@ -4590,7 +4646,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowKillExecutionMutationError = ErrorBody
 
     /**
- * @summary Kill an execution, or the `afterExecution:` tasks of one that has ended.
+ * @summary Kill execution
  */
 export const useWorkflowKillExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowKillExecution>>, TError,{workspace: string;id: string;params?: WorkflowKillExecutionParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4656,8 +4712,7 @@ export const getWorkflowSetExecutionLabelsUrl = (workspace: string,
 }
 
 /**
- * @summary Replace an ended execution's labels (package 7d D5; Kestra
-`ExecutionController.setLabelsOnTerminatedExecution`).
+ * @summary Set execution labels
  */
 export const workflowSetExecutionLabels = async (workspace: string,
     id: string,
@@ -4708,8 +4763,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetExecutionLabelsMutationError = ErrorBody
 
     /**
- * @summary Replace an ended execution's labels (package 7d D5; Kestra
-`ExecutionController.setLabelsOnTerminatedExecution`).
+ * @summary Set execution labels
  */
 export const useWorkflowSetExecutionLabels = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetExecutionLabels>>, TError,{workspace: string;id: string;data: LabelDto[]}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -4778,36 +4832,8 @@ export const getWorkflowGetExecutionLogsUrl = (workspace: string,
 }
 
 /**
- * **Lines appear about 2 seconds after they are written (the settle lag,
- * [`crate::logs::SETTLE_LAG`]).** A page stops before the first line whose
- * `inserted_at` is less than 2 s old, and serves nothing above it. The reason
- * is out-of-order commits: `bigserial` ids are allocated at insert and
- * committed later, so with two writers (two egret replicas) id 100 can
- * commit after id 101. A client that had read 101 and moved its cursor past
- * it would never see 100. Holding lines back until the lowest unserved one
- * has settled lets the lower id commit first, provided a log write lasts less
- * than half the lag (a log batch is one short `INSERT`).
- *
- * **When to stop polling: on `complete && items.is_empty()`, never on a
- * terminal `execution_state` alone.** A run's lines are inserted before its
- * outcome commits (`RunLog::finish` waits on the log writer's flush barrier),
- * so once the execution has been idle (terminal AND every task run terminal,
- * `afterExecution:` runs included; `workflow.execution_is_idle`) for longer
- * than the settle lag (counted from the later of the execution's last update
- * and its last run's end), every line it will ever have is visible;
- * `complete` says exactly that. A terminal state seen earlier can still have
- * its last lines inside the lag. `complete` does NOT mean every
- * line the run printed was stored: see spec §11 for the cases (the process
- * dying, a dropped batch, a log-write fault during which the barrier does not
- * wait, a run executed twice).
- *
- * Authorisation is exactly `GET …/executions/{id}`'s: `WsContext` (session,
- * membership, the `workflows` feature gate), then `workflow:read`, then
- * [`ExecutionRepo::log_status`] for existence and ownership (the same
- * contract as `ExecutionRepo::get`, one row, no source or task runs) -- **an
- * execution in another workspace is a 404, never a 403** -- and only then the
- * page, which filters on the workspace AND the execution again.
- * @summary An execution's log lines after a cursor, in `id` order.
+ * Returns the logs of a workflow execution, optionally filtered by node.
+ * @summary Get execution logs
  */
 export const workflowGetExecutionLogs = async (workspace: string,
     id: string,
@@ -4890,7 +4916,7 @@ export function useWorkflowGetExecutionLogs<TData = Awaited<ReturnType<typeof wo
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary An execution's log lines after a cursor, in `id` order.
+ * @summary Get execution logs
  */
 
 export function useWorkflowGetExecutionLogs<TData = Awaited<ReturnType<typeof workflowGetExecutionLogs>>, TError = ErrorBody>(
@@ -4969,8 +4995,7 @@ export const getWorkflowDeleteExecutionLogsUrl = (workspace: string,
 }
 
 /**
- * @summary Delete an execution's log lines by filter (package 7d D8, Q6; Kestra
-`LogController.deleteFromExecution`).
+ * @summary Delete execution logs
  */
 export const workflowDeleteExecutionLogs = async (workspace: string,
     id: string,
@@ -5021,8 +5046,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteExecutionLogsMutationError = ErrorBody
 
     /**
- * @summary Delete an execution's log lines by filter (package 7d D8, Q6; Kestra
-`LogController.deleteFromExecution`).
+ * @summary Delete execution logs
  */
 export const useWorkflowDeleteExecutionLogs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteExecutionLogs>>, TError,{workspace: string;id: string;params?: WorkflowDeleteExecutionLogsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -5091,8 +5115,7 @@ export const getWorkflowDownloadExecutionLogsUrl = (workspace: string,
 }
 
 /**
- * @summary An execution's log as one text file (package 7d D7; Kestra
-`LogController.download`). Authorisation is exactly `GET …/logs`'.
+ * @summary Download execution logs
  */
 export const workflowDownloadExecutionLogs = async (workspace: string,
     id: string,
@@ -5175,8 +5198,7 @@ export function useWorkflowDownloadExecutionLogs<TData = Awaited<ReturnType<type
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary An execution's log as one text file (package 7d D7; Kestra
-`LogController.download`). Authorisation is exactly `GET …/logs`'.
+ * @summary Download execution logs
  */
 
 export function useWorkflowDownloadExecutionLogs<TData = Awaited<ReturnType<typeof workflowDownloadExecutionLogs>>, TError = ErrorBody>(
@@ -5247,14 +5269,8 @@ export const getWorkflowFollowExecutionLogsUrl = (workspace: string,
 }
 
 /**
- * A watermark poll loop: each tick pages the lines after the last served `id`
- * (reusing `get_execution_logs`' settle-watermark `LogRepo::page`) and, when
- * there are any, emits one [`LogPageDto`] -- the SAME shape the paged route
- * returns -- advancing the watermark. The stream ends on the 7d settle rule:
- * `complete` (terminal AND the tail drained past the settle lag) with no new
- * lines, never on a terminal state alone. Authorisation and the 404-before-the-
- * stream guarantee are `get_execution_logs`'; see the follow section's note.
- * @summary Follow an execution's log as Server-Sent Events (#3).
+ * Streams new log lines of a running workflow execution as server-sent events.
+ * @summary Stream an execution's logs
  */
 export const workflowFollowExecutionLogs = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowFollowExecutionLogsResponse> => {
@@ -5331,7 +5347,7 @@ export function useWorkflowFollowExecutionLogs<TData = Awaited<ReturnType<typeof
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Follow an execution's log as Server-Sent Events (#3).
+ * @summary Stream an execution's logs
  */
 
 export function useWorkflowFollowExecutionLogs<TData = Awaited<ReturnType<typeof workflowFollowExecutionLogs>>, TError = ErrorBody>(
@@ -5409,8 +5425,7 @@ export const getWorkflowPauseExecutionUrl = (workspace: string,
  * One `SetExecutionState { PAUSED }` under the execution's lock
  * ([`worker::pause_by_hand`](crate::worker::pause_by_hand)), which re-checks
  * the state and the runs there. A disabled flow does not block it (D9).
- * @summary Pause a running execution by hand (package 7c D3; Kestra
-`ExecutionService.pause`, `ES:907-916`).
+ * @summary Pause execution
  */
 export const workflowPauseExecution = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowPauseExecutionResponse> => {
@@ -5460,8 +5475,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPauseExecutionMutationError = ErrorBody
 
     /**
- * @summary Pause a running execution by hand (package 7c D3; Kestra
-`ExecutionService.pause`, `ES:907-916`).
+ * @summary Pause execution
  */
 export const useWorkflowPauseExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPauseExecution>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -5550,54 +5564,8 @@ export const getWorkflowReplayExecutionUrl = (workspace: string,
 }
 
 /**
- * # Which source runs
- *
- * `source=frozen`, the default, is the replayed execution's own copy
- * (`workflow.executions.source`), not a re-read of the draft:
- * `worker::replay::spawn_due` takes the same decision for the
- * `CREATE_NEW_EXECUTION` replacement -- *"a replay that picked up an edit
- * made since would be a different flow with the same trace."*
- * `source=current` is the flow's draft and `source=version:N` (Kestra's
- * `revision=N`) a published version: chosen by the caller, never by
- * default. The source is read once, here, before any transaction (a
- * multipart body is stored against its inputs, S6); the worker judges
- * that same text inside its transaction: the `egret.sql` gate with the
- * caller, the input check, the plan and the copy's match (D5, D8).
- *
- * # The link is `replayed_from_execution_id`, not a parent
- *
- * `replay::spawn_due` links its replacement with `parent_execution_id` set and
- * `parent_run_ix` NULL. That slot is **one per execution and already spoken
- * for**: migration 0138's `workflow_executions_loop_run_idx` is
- * `UNIQUE (parent_execution_id, parent_run_ix, loop_index) NULLS NOT DISTINCT
- * WHERE parent_execution_id IS NOT NULL`, so `(X, NULL, NULL)` can exist once,
- * and `spawn_due` reads exactly that to answer "it already exists". A manual
- * replay that took the slot would make a later retry-replay of the same
- * execution fail a unique constraint, and a second manual replay fail one too.
- *
- * So the replacement has no parent, and the link has a column of its own:
- * `replayed_from_execution_id` (migration 0166, W9a spec §4.4 item 3),
- * written by the worker in one transaction with the row. It is what lets a
- * replay read its source's files. The audit record carries both ids.
- *
- * # Not a loop iteration
- *
- * An iteration (`parent_execution_id` with a `loop_index`) is refused (400)
- * naming its loop root: it is a part of the root's run, `replay::spawn_due`
- * never replays one, and a replay of it would be a top-level run of the
- * loop's body alone. A `taskRunId` inside an iteration is refused naming
- * the `Loop` run to replay from (D9).
- *
- * # Terminal only
- *
- * A non-terminal execution is refused (409) rather than replayed: two RUNNING
- * executions of one flow, a replay and its original, would be in flight at
- * once. `RunState::is_terminal` is the predicate -- read through
- * `worker::from_wire`, which is derived from `RunState::ALL`, so a state added
- * to the enum is classified here without anyone remembering to come back.
- * The worker checks it again under the execution's lock.
- * @summary Run a finished execution again, whole or from one of its task runs, on a
-chosen source, with its own inputs or new ones (package 7b).
+ * Replays a finished execution with the same input, creating a new execution.
+ * @summary Replay execution
  */
 export const workflowReplayExecution = async (workspace: string,
     id: string,
@@ -5649,8 +5617,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowReplayExecutionMutationError = ErrorBody
 
     /**
- * @summary Run a finished execution again, whole or from one of its task runs, on a
-chosen source, with its own inputs or new ones (package 7b).
+ * @summary Replay execution
  */
 export const useWorkflowReplayExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowReplayExecution>>, TError,{workspace: string;id: string;data: StartExecutionRequest | StartExecutionMultipart;params?: WorkflowReplayExecutionParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -5735,9 +5702,7 @@ export const getWorkflowRestartExecutionUrl = (workspace: string,
  * [`worker::replay_execution`](crate::worker::replay_execution) into a new
  * execution), made under the execution's lock, and its answer is
  * authoritative.
- * @summary Restart a `FAILED` or `PAUSED` execution (Kestra's restart): in place on
-its frozen source (the default), or into a new execution on another
-source (package 7b, spec D3).
+ * @summary Restart execution
  */
 export const workflowRestartExecution = async (workspace: string,
     id: string,
@@ -5788,9 +5753,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowRestartExecutionMutationError = ErrorBody
 
     /**
- * @summary Restart a `FAILED` or `PAUSED` execution (Kestra's restart): in place on
-its frozen source (the default), or into a new execution on another
-source (package 7b, spec D3).
+ * @summary Restart execution
  */
 export const useWorkflowRestartExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowRestartExecution>>, TError,{workspace: string;id: string;params?: WorkflowRestartExecutionParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -5878,9 +5841,7 @@ export const getWorkflowResumeExecutionUrl = (workspace: string,
  * resume. The `egret.sql` gate (D7) and the trash gate (D9) come before the
  * body is read, so a refused resume stores nothing; once files are stored
  * under the `Pause` run (S2), every answer but a success deletes them.
- * @summary Resume a `PAUSED` execution by hand, with `onResume` inputs when the
-waiting `Pause` declares them (package 7c D5-D7, D9; Kestra
-`ExecutionService.resume`, `ES:880-897`).
+ * @summary Resume execution
  */
 export const workflowResumeExecution = async (workspace: string,
     id: string,
@@ -5931,9 +5892,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowResumeExecutionMutationError = ErrorBody
 
     /**
- * @summary Resume a `PAUSED` execution by hand, with `onResume` inputs when the
-waiting `Pause` declares them (package 7c D5-D7, D9; Kestra
-`ExecutionService.resume`, `ES:880-897`).
+ * @summary Resume execution
  */
 export const useWorkflowResumeExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowResumeExecution>>, TError,{workspace: string;id: string;data: StartExecutionRequest | StartExecutionMultipart}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6009,9 +5968,7 @@ export const getWorkflowValidateResumeInputsUrl = (workspace: string,
 }
 
 /**
- * @summary Check the inputs a resume would be given, without resuming (package 7c
-D8; Kestra's `validateResume` with `uploadFiles=false`): the start's
-validate answer for the first waiting `Pause`'s `onResume`.
+ * @summary Validate resume inputs
  */
 export const workflowValidateResumeInputs = async (workspace: string,
     id: string,
@@ -6062,9 +6019,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateResumeInputsMutationError = ErrorBody
 
     /**
- * @summary Check the inputs a resume would be given, without resuming (package 7c
-D8; Kestra's `validateResume` with `uploadFiles=false`): the start's
-validate answer for the first waiting `Pause`'s `onResume`.
+ * @summary Validate resume inputs
  */
 export const useWorkflowValidateResumeInputs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateResumeInputs>>, TError,{workspace: string;id: string;data: StartExecutionRequest | StartExecutionMultipart}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6130,7 +6085,7 @@ export const getWorkflowSetExecutionStatusUrl = (workspace: string,
 }
 
 /**
- * @summary Change a finished execution's status (Kestra's change-state).
+ * @summary Change an execution's status
  */
 export const workflowSetExecutionStatus = async (workspace: string,
     id: string,
@@ -6181,7 +6136,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetExecutionStatusMutationError = ErrorBody
 
     /**
- * @summary Change a finished execution's status (Kestra's change-state).
+ * @summary Change an execution's status
  */
 export const useWorkflowSetExecutionStatus = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetExecutionStatus>>, TError,{workspace: string;id: string;data: StateChangeBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6243,7 +6198,7 @@ export const getWorkflowEvalTaskRunExpressionUrl = (workspace: string,
 }
 
 /**
- * @summary Evaluate one Pebble expression against a task-run's stored context (#1b).
+ * @summary Evaluate an expression against a task run
  */
 export const workflowEvalTaskRunExpression = async (workspace: string,
     id: string,
@@ -6295,7 +6250,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowEvalTaskRunExpressionMutationError = ErrorBody
 
     /**
- * @summary Evaluate one Pebble expression against a task-run's stored context (#1b).
+ * @summary Evaluate an expression against a task run
  */
 export const useWorkflowEvalTaskRunExpression = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEvalTaskRunExpression>>, TError,{workspace: string;id: string;taskRunId: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6366,7 +6321,7 @@ export const getWorkflowSetTaskRunStateUrl = (workspace: string,
  * execution's, from reaching the worker. The worker decides the rest under
  * the execution's lock. The audit record's `from_state` is the RUN's state
  * before the change.
- * @summary Set one task run's state (Kestra's mark-as).
+ * @summary Set a task run's state
  */
 export const workflowSetTaskRunState = async (workspace: string,
     id: string,
@@ -6418,7 +6373,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetTaskRunStateMutationError = ErrorBody
 
     /**
- * @summary Set one task run's state (Kestra's mark-as).
+ * @summary Set a task run's state
  */
 export const useWorkflowSetTaskRunState = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetTaskRunState>>, TError,{workspace: string;id: string;taskRunId: string;data: StateChangeBody}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6492,8 +6447,7 @@ export const getWorkflowUnqueueExecutionUrl = (workspace: string,
 }
 
 /**
- * @summary Take a `QUEUED` execution out of its flow's queue by moving it to a
-terminal state (package 8b).
+ * @summary Unqueue execution
  */
 export const workflowUnqueueExecution = async (workspace: string,
     id: string,
@@ -6544,8 +6498,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowUnqueueExecutionMutationError = ErrorBody
 
     /**
- * @summary Take a `QUEUED` execution out of its flow's queue by moving it to a
-terminal state (package 8b).
+ * @summary Unqueue execution
  */
 export const useWorkflowUnqueueExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowUnqueueExecution>>, TError,{workspace: string;id: string;params?: WorkflowUnqueueExecutionParams}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -6602,6 +6555,9 @@ export const getWorkflowListFlowsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows`
 }
 
+/**
+ * @summary List flows
+ */
 export const workflowListFlows = async (workspace: string,
     params?: WorkflowListFlowsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListFlowsResponse> => {
 
@@ -6676,6 +6632,9 @@ export function useWorkflowListFlows<TData = Awaited<ReturnType<typeof workflowL
     params?: WorkflowListFlowsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlows>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List flows
+ */
 
 export function useWorkflowListFlows<TData = Awaited<ReturnType<typeof workflowListFlows>>, TError = ErrorBody>(
  workspace: string,
@@ -6742,6 +6701,9 @@ export const getWorkflowCreateFlowUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows`
 }
 
+/**
+ * @summary Create flow
+ */
 export const workflowCreateFlow = async (workspace: string,
     createFlowRequest: CreateFlowRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowCreateFlowResponse> => {
 
@@ -6789,7 +6751,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowCreateFlowMutationBody = CreateFlowRequest
     export type WorkflowCreateFlowMutationError = ErrorBody
 
-    export const useWorkflowCreateFlow = <TError = ErrorBody,
+    /**
+ * @summary Create flow
+ */
+export const useWorkflowCreateFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowCreateFlow>>, TError,{workspace: string;data: CreateFlowRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowCreateFlow>>,
@@ -6841,6 +6806,9 @@ export const getWorkflowDeleteFlowsByIdsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-ids`
 }
 
+/**
+ * @summary Delete flows by IDs
+ */
 export const workflowDeleteFlowsByIds = async (workspace: string,
     workflowDeleteFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowsByIdsResponse> => {
 
@@ -6888,7 +6856,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteFlowsByIdsMutationBody = string[]
     export type WorkflowDeleteFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowDeleteFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Delete flows by IDs
+ */
+export const useWorkflowDeleteFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteFlowsByIds>>,
@@ -6948,6 +6919,9 @@ export const getWorkflowDeleteFlowsByQueryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/delete/by-query`
 }
 
+/**
+ * @summary Delete flows matching a filter
+ */
 export const workflowDeleteFlowsByQuery = async (workspace: string,
     params?: WorkflowDeleteFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowsByQueryResponse> => {
 
@@ -6995,7 +6969,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowDeleteFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Delete flows matching a filter
+ */
+export const useWorkflowDeleteFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDeleteFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteFlowsByQuery>>,
@@ -7047,6 +7024,9 @@ export const getWorkflowDisableFlowsByIdsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-ids`
 }
 
+/**
+ * @summary Disable flows by IDs
+ */
 export const workflowDisableFlowsByIds = async (workspace: string,
     workflowDisableFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowDisableFlowsByIdsResponse> => {
 
@@ -7094,7 +7074,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDisableFlowsByIdsMutationBody = string[]
     export type WorkflowDisableFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowDisableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Disable flows by IDs
+ */
+export const useWorkflowDisableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDisableFlowsByIds>>,
@@ -7154,6 +7137,9 @@ export const getWorkflowDisableFlowsByQueryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/disable/by-query`
 }
 
+/**
+ * @summary Disable flows matching a filter
+ */
 export const workflowDisableFlowsByQuery = async (workspace: string,
     params?: WorkflowDisableFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDisableFlowsByQueryResponse> => {
 
@@ -7201,7 +7187,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDisableFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowDisableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Disable flows matching a filter
+ */
+export const useWorkflowDisableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowDisableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDisableFlowsByQuery>>,
@@ -7253,6 +7242,9 @@ export const getWorkflowEnableFlowsByIdsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-ids`
 }
 
+/**
+ * @summary Enable flows by IDs
+ */
 export const workflowEnableFlowsByIds = async (workspace: string,
     workflowEnableFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowEnableFlowsByIdsResponse> => {
 
@@ -7300,7 +7292,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowEnableFlowsByIdsMutationBody = string[]
     export type WorkflowEnableFlowsByIdsMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowEnableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Enable flows by IDs
+ */
+export const useWorkflowEnableFlowsByIds = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowEnableFlowsByIds>>,
@@ -7360,6 +7355,9 @@ export const getWorkflowEnableFlowsByQueryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/enable/by-query`
 }
 
+/**
+ * @summary Enable flows matching a filter
+ */
 export const workflowEnableFlowsByQuery = async (workspace: string,
     params?: WorkflowEnableFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowEnableFlowsByQueryResponse> => {
 
@@ -7407,7 +7405,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowEnableFlowsByQueryMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowEnableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Enable flows matching a filter
+ */
+export const useWorkflowEnableFlowsByQuery = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>, TError,{workspace: string;params?: WorkflowEnableFlowsByQueryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowEnableFlowsByQuery>>,
@@ -7459,6 +7460,9 @@ export const getWorkflowExportFlowsByIdsUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-ids`
 }
 
+/**
+ * @summary Export flows by IDs
+ */
 export const workflowExportFlowsByIds = async (workspace: string,
     workflowExportFlowsByIdsBody: string[], options?: Parameters<typeof customInstance>[1]): Promise<workflowExportFlowsByIdsResponse> => {
 
@@ -7506,7 +7510,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowExportFlowsByIdsMutationBody = string[]
     export type WorkflowExportFlowsByIdsMutationError = ErrorBody
 
-    export const useWorkflowExportFlowsByIds = <TError = ErrorBody,
+    /**
+ * @summary Export flows by IDs
+ */
+export const useWorkflowExportFlowsByIds = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowExportFlowsByIds>>, TError,{workspace: string;data: string[]}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowExportFlowsByIds>>,
@@ -7561,6 +7568,9 @@ export const getWorkflowExportFlowsByQueryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-query?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/export/by-query`
 }
 
+/**
+ * @summary Export flows matching a filter
+ */
 export const workflowExportFlowsByQuery = async (workspace: string,
     params?: WorkflowExportFlowsByQueryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowExportFlowsByQueryResponse> => {
 
@@ -7635,6 +7645,9 @@ export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof 
     params?: WorkflowExportFlowsByQueryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Export flows matching a filter
+ */
 
 export function useWorkflowExportFlowsByQuery<TData = Awaited<ReturnType<typeof workflowExportFlowsByQuery>>, TError = ErrorBody>(
  workspace: string,
@@ -7715,6 +7728,9 @@ export const getWorkflowGraphUnsavedFlowUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/graph?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/graph`
 }
 
+/**
+ * @summary Get the graph of an unsaved flow
+ */
 export const workflowGraphUnsavedFlow = async (workspace: string,
     flowGraphRequest: FlowGraphRequest,
     params?: WorkflowGraphUnsavedFlowParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowGraphUnsavedFlowResponse> => {
@@ -7763,7 +7779,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowGraphUnsavedFlowMutationBody = FlowGraphRequest
     export type WorkflowGraphUnsavedFlowMutationError = ErrorBody
 
-    export const useWorkflowGraphUnsavedFlow = <TError = ErrorBody,
+    /**
+ * @summary Get the graph of an unsaved flow
+ */
+export const useWorkflowGraphUnsavedFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowGraphUnsavedFlow>>, TError,{workspace: string;data: FlowGraphRequest;params?: WorkflowGraphUnsavedFlowParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowGraphUnsavedFlow>>,
@@ -7823,6 +7842,9 @@ export const getWorkflowImportFlowsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/import?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/import`
 }
 
+/**
+ * @summary Import flows
+ */
 export const workflowImportFlows = async (workspace: string,
     importFlowsMultipart: ImportFlowsMultipart,
     params?: WorkflowImportFlowsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowImportFlowsResponse> => {
@@ -7873,7 +7895,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowImportFlowsMutationBody = ImportFlowsMultipart
     export type WorkflowImportFlowsMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowImportFlows = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Import flows
+ */
+export const useWorkflowImportFlows = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowImportFlows>>, TError,{workspace: string;data: ImportFlowsMultipart;params?: WorkflowImportFlowsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowImportFlows>>,
@@ -7933,6 +7958,9 @@ export const getWorkflowSearchFlowSourcesUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source`
 }
 
+/**
+ * @summary Search flow sources
+ */
 export const workflowSearchFlowSources = async (workspace: string,
     params: WorkflowSearchFlowSourcesParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowSearchFlowSourcesResponse> => {
 
@@ -8007,6 +8035,9 @@ export function useWorkflowSearchFlowSources<TData = Awaited<ReturnType<typeof w
     params: WorkflowSearchFlowSourcesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowSearchFlowSources>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Search flow sources
+ */
 
 export function useWorkflowSearchFlowSources<TData = Awaited<ReturnType<typeof workflowSearchFlowSources>>, TError = ErrorBody>(
  workspace: string,
@@ -8068,6 +8099,9 @@ export const getWorkflowApplyFlowSourceReplaceUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source/replace`
 }
 
+/**
+ * @summary Replace text across flow sources
+ */
 export const workflowApplyFlowSourceReplace = async (workspace: string,
     sourceReplaceRequest: SourceReplaceRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowApplyFlowSourceReplaceResponse> => {
 
@@ -8115,7 +8149,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowApplyFlowSourceReplaceMutationBody = SourceReplaceRequest
     export type WorkflowApplyFlowSourceReplaceMutationError = BulkErrorResponse | ErrorBody
 
-    export const useWorkflowApplyFlowSourceReplace = <TError = BulkErrorResponse | ErrorBody,
+    /**
+ * @summary Replace text across flow sources
+ */
+export const useWorkflowApplyFlowSourceReplace = <TError = BulkErrorResponse | ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowApplyFlowSourceReplace>>, TError,{workspace: string;data: SourceReplaceRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowApplyFlowSourceReplace>>,
@@ -8167,6 +8204,9 @@ export const getWorkflowApplyFlowSourceReplaceLineUrl = (workspace: string,) => 
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source/replace/line`
 }
 
+/**
+ * @summary Replace one match in a flow source
+ */
 export const workflowApplyFlowSourceReplaceLine = async (workspace: string,
     sourceReplaceLineRequest: SourceReplaceLineRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowApplyFlowSourceReplaceLineResponse> => {
 
@@ -8214,7 +8254,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowApplyFlowSourceReplaceLineMutationBody = SourceReplaceLineRequest
     export type WorkflowApplyFlowSourceReplaceLineMutationError = ErrorBody
 
-    export const useWorkflowApplyFlowSourceReplaceLine = <TError = ErrorBody,
+    /**
+ * @summary Replace one match in a flow source
+ */
+export const useWorkflowApplyFlowSourceReplaceLine = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>, TError,{workspace: string;data: SourceReplaceLineRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowApplyFlowSourceReplaceLine>>,
@@ -8271,6 +8314,9 @@ export const getWorkflowPreviewFlowSourceReplaceUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/source/replace/preview`
 }
 
+/**
+ * @summary Preview a flow source replace
+ */
 export const workflowPreviewFlowSourceReplace = async (workspace: string,
     sourceReplaceRequest: SourceReplaceRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowPreviewFlowSourceReplaceResponse> => {
 
@@ -8318,7 +8364,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPreviewFlowSourceReplaceMutationBody = SourceReplaceRequest
     export type WorkflowPreviewFlowSourceReplaceMutationError = ErrorBody
 
-    export const useWorkflowPreviewFlowSourceReplace = <TError = ErrorBody,
+    /**
+ * @summary Preview a flow source replace
+ */
+export const useWorkflowPreviewFlowSourceReplace = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPreviewFlowSourceReplace>>, TError,{workspace: string;data: SourceReplaceRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowPreviewFlowSourceReplace>>,
@@ -8370,6 +8419,9 @@ export const getWorkflowValidateUnsavedFlowUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/validate`
 }
 
+/**
+ * @summary Validate an unsaved flow
+ */
 export const workflowValidateUnsavedFlow = async (workspace: string,
     validateFlowRequest: ValidateFlowRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateUnsavedFlowResponse> => {
 
@@ -8417,7 +8469,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateUnsavedFlowMutationBody = ValidateFlowRequest
     export type WorkflowValidateUnsavedFlowMutationError = ErrorBody
 
-    export const useWorkflowValidateUnsavedFlow = <TError = ErrorBody,
+    /**
+ * @summary Validate an unsaved flow
+ */
+export const useWorkflowValidateUnsavedFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateUnsavedFlow>>, TError,{workspace: string;data: ValidateFlowRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowValidateUnsavedFlow>>,
@@ -8464,6 +8519,9 @@ export const getWorkflowValidateFlowTaskUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/validate/task`
 }
 
+/**
+ * @summary Validate a flow task
+ */
 export const workflowValidateFlowTask = async (workspace: string,
     workflowValidateFlowTaskBody: unknown, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateFlowTaskResponse> => {
 
@@ -8511,7 +8569,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateFlowTaskMutationBody = unknown
     export type WorkflowValidateFlowTaskMutationError = ErrorBody
 
-    export const useWorkflowValidateFlowTask = <TError = ErrorBody,
+    /**
+ * @summary Validate a flow task
+ */
+export const useWorkflowValidateFlowTask = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTask>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowValidateFlowTask>>,
@@ -8558,6 +8619,9 @@ export const getWorkflowValidateFlowTriggerUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/validate/trigger`
 }
 
+/**
+ * @summary Validate a flow trigger
+ */
 export const workflowValidateFlowTrigger = async (workspace: string,
     workflowValidateFlowTriggerBody: unknown, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateFlowTriggerResponse> => {
 
@@ -8605,7 +8669,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateFlowTriggerMutationBody = unknown
     export type WorkflowValidateFlowTriggerMutationError = ErrorBody
 
-    export const useWorkflowValidateFlowTrigger = <TError = ErrorBody,
+    /**
+ * @summary Validate a flow trigger
+ */
+export const useWorkflowValidateFlowTrigger = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowValidateFlowTrigger>>,
@@ -8658,6 +8725,9 @@ export const getWorkflowGetFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Get flow
+ */
 export const workflowGetFlow = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetFlowResponse> => {
 
@@ -8732,6 +8802,9 @@ export function useWorkflowGetFlow<TData = Awaited<ReturnType<typeof workflowGet
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetFlow>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get flow
+ */
 
 export function useWorkflowGetFlow<TData = Awaited<ReturnType<typeof workflowGetFlow>>, TError = ErrorBody>(
  workspace: string,
@@ -8808,7 +8881,7 @@ export const getWorkflowUpdateFlowUrl = (workspace: string,
  * With `if_updated_at`, the save happens only if the draft is still the one the editor opened; otherwise it is refused with
  * 409 and nothing is written. Saving and publishing both move `updated_at`,
  * so after a publish the editor reads the draft again before saving.
- * @summary Replace a flow's draft.
+ * @summary Update flow
  */
 export const workflowUpdateFlow = async (workspace: string,
     id: string,
@@ -8859,7 +8932,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowUpdateFlowMutationError = ErrorBody
 
     /**
- * @summary Replace a flow's draft.
+ * @summary Update flow
  */
 export const useWorkflowUpdateFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowUpdateFlow>>, TError,{workspace: string;id: string;data: UpdateFlowRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -8914,6 +8987,9 @@ export const getWorkflowDeleteFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}`
 }
 
+/**
+ * @summary Delete flow
+ */
 export const workflowDeleteFlow = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowResponse> => {
 
@@ -8961,7 +9037,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteFlowMutationError = ErrorBody
 
-    export const useWorkflowDeleteFlow = <TError = ErrorBody,
+    /**
+ * @summary Delete flow
+ */
+export const useWorkflowDeleteFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlow>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteFlow>>,
@@ -9039,6 +9118,9 @@ export const getWorkflowStartFlowExecutionUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/executions`
 }
 
+/**
+ * @summary Start a flow execution
+ */
 export const workflowStartFlowExecution = async (workspace: string,
     id: string,
     workflowStartFlowExecutionBody: StartExecutionRequest | StartExecutionMultipart, options?: Parameters<typeof customInstance>[1]): Promise<workflowStartFlowExecutionResponse> => {
@@ -9087,7 +9169,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowStartFlowExecutionMutationBody = StartExecutionRequest | StartExecutionMultipart
     export type WorkflowStartFlowExecutionMutationError = ErrorBody
 
-    export const useWorkflowStartFlowExecution = <TError = ErrorBody,
+    /**
+ * @summary Start a flow execution
+ */
+export const useWorkflowStartFlowExecution = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowStartFlowExecution>>, TError,{workspace: string;id: string;data: StartExecutionRequest | StartExecutionMultipart}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowStartFlowExecution>>,
@@ -9155,6 +9240,9 @@ export const getWorkflowValidateExecutionInputsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/executions/validate`
 }
 
+/**
+ * @summary Validate an execution's inputs
+ */
 export const workflowValidateExecutionInputs = async (workspace: string,
     id: string,
     startExecutionRequest: StartExecutionRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateExecutionInputsResponse> => {
@@ -9203,7 +9291,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateExecutionInputsMutationBody = StartExecutionRequest
     export type WorkflowValidateExecutionInputsMutationError = ErrorBody
 
-    export const useWorkflowValidateExecutionInputs = <TError = ErrorBody,
+    /**
+ * @summary Validate an execution's inputs
+ */
+export const useWorkflowValidateExecutionInputs = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateExecutionInputs>>, TError,{workspace: string;id: string;data: StartExecutionRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowValidateExecutionInputs>>,
@@ -9282,6 +9373,9 @@ export const getWorkflowGetFlowGraphUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/graph?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/graph`
 }
 
+/**
+ * @summary Get flow graph
+ */
 export const workflowGetFlowGraph = async (workspace: string,
     id: string,
     params?: WorkflowGetFlowGraphParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetFlowGraphResponse> => {
@@ -9362,6 +9456,9 @@ export function useWorkflowGetFlowGraph<TData = Awaited<ReturnType<typeof workfl
     params?: WorkflowGetFlowGraphParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetFlowGraph>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get flow graph
+ */
 
 export function useWorkflowGetFlowGraph<TData = Awaited<ReturnType<typeof workflowGetFlowGraph>>, TError = ErrorBody>(
  workspace: string,
@@ -9430,6 +9527,9 @@ export const getWorkflowPurgeFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/permanent`
 }
 
+/**
+ * @summary Permanently delete a flow
+ */
 export const workflowPurgeFlow = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowPurgeFlowResponse> => {
 
@@ -9477,7 +9577,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowPurgeFlowMutationError = ErrorBody
 
-    export const useWorkflowPurgeFlow = <TError = ErrorBody,
+    /**
+ * @summary Permanently delete a flow
+ */
+export const useWorkflowPurgeFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPurgeFlow>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowPurgeFlow>>,
@@ -9535,6 +9638,9 @@ export const getWorkflowPublishFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/publish`
 }
 
+/**
+ * @summary Publish flow
+ */
 export const workflowPublishFlow = async (workspace: string,
     id: string,
     publishFlowRequest: PublishFlowRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowPublishFlowResponse> => {
@@ -9583,7 +9689,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPublishFlowMutationBody = PublishFlowRequest
     export type WorkflowPublishFlowMutationError = ErrorBody
 
-    export const useWorkflowPublishFlow = <TError = ErrorBody,
+    /**
+ * @summary Publish flow
+ */
+export const useWorkflowPublishFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPublishFlow>>, TError,{workspace: string;id: string;data: PublishFlowRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowPublishFlow>>,
@@ -9641,6 +9750,9 @@ export const getWorkflowRestoreFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/restore`
 }
 
+/**
+ * @summary Restore flow
+ */
 export const workflowRestoreFlow = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowRestoreFlowResponse> => {
 
@@ -9688,7 +9800,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowRestoreFlowMutationError = ErrorBody
 
-    export const useWorkflowRestoreFlow = <TError = ErrorBody,
+    /**
+ * @summary Restore flow
+ */
+export const useWorkflowRestoreFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowRestoreFlow>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowRestoreFlow>>,
@@ -9765,6 +9880,9 @@ export const getWorkflowDeleteFlowRevisionsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/revisions?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/revisions`
 }
 
+/**
+ * @summary Delete flow revisions
+ */
 export const workflowDeleteFlowRevisions = async (workspace: string,
     id: string,
     params: WorkflowDeleteFlowRevisionsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowRevisionsResponse> => {
@@ -9813,7 +9931,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteFlowRevisionsMutationError = ErrorBody
 
-    export const useWorkflowDeleteFlowRevisions = <TError = ErrorBody,
+    /**
+ * @summary Delete flow revisions
+ */
+export const useWorkflowDeleteFlowRevisions = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>, TError,{workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>,
@@ -9871,6 +9992,9 @@ export const getWorkflowListFlowTriggersUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/triggers`
 }
 
+/**
+ * @summary List flow triggers
+ */
 export const workflowListFlowTriggers = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListFlowTriggersResponse> => {
 
@@ -9945,6 +10069,9 @@ export function useWorkflowListFlowTriggers<TData = Awaited<ReturnType<typeof wo
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowTriggers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List flow triggers
+ */
 
 export function useWorkflowListFlowTriggers<TData = Awaited<ReturnType<typeof workflowListFlowTriggers>>, TError = ErrorBody>(
  workspace: string,
@@ -10023,6 +10150,9 @@ export const getWorkflowCreateTriggerBackfillUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/triggers/${encodeURIComponent(triggerId)}/backfill`
 }
 
+/**
+ * @summary Start a trigger backfill
+ */
 export const workflowCreateTriggerBackfill = async (workspace: string,
     id: string,
     triggerId: string,
@@ -10072,7 +10202,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowCreateTriggerBackfillMutationBody = CreateBackfillRequest
     export type WorkflowCreateTriggerBackfillMutationError = ErrorBody
 
-    export const useWorkflowCreateTriggerBackfill = <TError = ErrorBody,
+    /**
+ * @summary Start a trigger backfill
+ */
+export const useWorkflowCreateTriggerBackfill = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowCreateTriggerBackfill>>, TError,{workspace: string;id: string;triggerId: string;data: CreateBackfillRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowCreateTriggerBackfill>>,
@@ -10136,6 +10269,9 @@ export const getWorkflowDeleteTriggerBackfillUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/triggers/${encodeURIComponent(triggerId)}/backfill`
 }
 
+/**
+ * @summary Delete a trigger backfill
+ */
 export const workflowDeleteTriggerBackfill = async (workspace: string,
     id: string,
     triggerId: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteTriggerBackfillResponse> => {
@@ -10184,7 +10320,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteTriggerBackfillMutationError = ErrorBody
 
-    export const useWorkflowDeleteTriggerBackfill = <TError = ErrorBody,
+    /**
+ * @summary Delete a trigger backfill
+ */
+export const useWorkflowDeleteTriggerBackfill = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteTriggerBackfill>>, TError,{workspace: string;id: string;triggerId: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteTriggerBackfill>>,
@@ -10253,6 +10392,9 @@ export const getWorkflowSetTriggerBackfillPausedUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/triggers/${encodeURIComponent(triggerId)}/backfill/paused`
 }
 
+/**
+ * @summary Pause or resume a trigger backfill
+ */
 export const workflowSetTriggerBackfillPaused = async (workspace: string,
     id: string,
     triggerId: string,
@@ -10302,7 +10444,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetTriggerBackfillPausedMutationBody = SetBackfillPausedRequest
     export type WorkflowSetTriggerBackfillPausedMutationError = ErrorBody
 
-    export const useWorkflowSetTriggerBackfillPaused = <TError = ErrorBody,
+    /**
+ * @summary Pause or resume a trigger backfill
+ */
+export const useWorkflowSetTriggerBackfillPaused = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetTriggerBackfillPaused>>, TError,{workspace: string;id: string;triggerId: string;data: SetBackfillPausedRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowSetTriggerBackfillPaused>>,
@@ -10371,6 +10516,9 @@ export const getWorkflowSetTriggerDisabledUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/triggers/${encodeURIComponent(triggerId)}/disabled`
 }
 
+/**
+ * @summary Enable or disable a trigger
+ */
 export const workflowSetTriggerDisabled = async (workspace: string,
     id: string,
     triggerId: string,
@@ -10420,7 +10568,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetTriggerDisabledMutationBody = SetTriggerDisabledRequest
     export type WorkflowSetTriggerDisabledMutationError = ErrorBody
 
-    export const useWorkflowSetTriggerDisabled = <TError = ErrorBody,
+    /**
+ * @summary Enable or disable a trigger
+ */
+export const useWorkflowSetTriggerDisabled = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetTriggerDisabled>>, TError,{workspace: string;id: string;triggerId: string;data: SetTriggerDisabledRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowSetTriggerDisabled>>,
@@ -10478,6 +10629,9 @@ export const getWorkflowValidateFlowUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/validate`
 }
 
+/**
+ * @summary Validate flow
+ */
 export const workflowValidateFlow = async (workspace: string,
     id: string,
     validateFlowRequest: ValidateFlowRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateFlowResponse> => {
@@ -10526,7 +10680,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowValidateFlowMutationBody = ValidateFlowRequest
     export type WorkflowValidateFlowMutationError = ErrorBody
 
-    export const useWorkflowValidateFlow = <TError = ErrorBody,
+    /**
+ * @summary Validate flow
+ */
+export const useWorkflowValidateFlow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlow>>, TError,{workspace: string;id: string;data: ValidateFlowRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowValidateFlow>>,
@@ -10579,6 +10736,9 @@ export const getWorkflowListFlowVersionsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/versions`
 }
 
+/**
+ * @summary List flow versions
+ */
 export const workflowListFlowVersions = async (workspace: string,
     id: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListFlowVersionsResponse> => {
 
@@ -10653,6 +10813,9 @@ export function useWorkflowListFlowVersions<TData = Awaited<ReturnType<typeof wo
     id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowVersions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List flow versions
+ */
 
 export function useWorkflowListFlowVersions<TData = Awaited<ReturnType<typeof workflowListFlowVersions>>, TError = ErrorBody>(
  workspace: string,
@@ -10716,6 +10879,9 @@ export const getWorkflowGetFlowVersionUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`
 }
 
+/**
+ * @summary Get flow version
+ */
 export const workflowGetFlowVersion = async (workspace: string,
     id: string,
     version: number, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetFlowVersionResponse> => {
@@ -10796,6 +10962,9 @@ export function useWorkflowGetFlowVersion<TData = Awaited<ReturnType<typeof work
     version: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetFlowVersion>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get flow version
+ */
 
 export function useWorkflowGetFlowVersion<TData = Awaited<ReturnType<typeof workflowGetFlowVersion>>, TError = ErrorBody>(
  workspace: string,
@@ -10869,6 +11038,9 @@ export const getWorkflowAggregateFlowMetricUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(metric)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(metric)}`
 }
 
+/**
+ * @summary Aggregate flow metric
+ */
 export const workflowAggregateFlowMetric = async (workspace: string,
     namespace: string,
     flow: string,
@@ -10961,6 +11133,9 @@ export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof
     params?: WorkflowAggregateFlowMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Aggregate flow metric
+ */
 
 export function useWorkflowAggregateFlowMetric<TData = Awaited<ReturnType<typeof workflowAggregateFlowMetric>>, TError = ErrorBody>(
  workspace: string,
@@ -11037,6 +11212,9 @@ export const getWorkflowAggregateTaskMetricUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}/${encodeURIComponent(metric)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/aggregates/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}/${encodeURIComponent(metric)}`
 }
 
+/**
+ * @summary Aggregate task metric
+ */
 export const workflowAggregateTaskMetric = async (workspace: string,
     namespace: string,
     flow: string,
@@ -11135,6 +11313,9 @@ export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof
     params?: WorkflowAggregateTaskMetricParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Aggregate task metric
+ */
 
 export function useWorkflowAggregateTaskMetric<TData = Awaited<ReturnType<typeof workflowAggregateTaskMetric>>, TError = ErrorBody>(
  workspace: string,
@@ -11214,6 +11395,9 @@ export const getWorkflowListExecutionMetricsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/executions/${encodeURIComponent(execution)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/executions/${encodeURIComponent(execution)}`
 }
 
+/**
+ * @summary List execution metrics
+ */
 export const workflowListExecutionMetrics = async (workspace: string,
     execution: string,
     params?: WorkflowListExecutionMetricsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListExecutionMetricsResponse> => {
@@ -11294,6 +11478,9 @@ export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeo
     params?: WorkflowListExecutionMetricsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List execution metrics
+ */
 
 export function useWorkflowListExecutionMetrics<TData = Awaited<ReturnType<typeof workflowListExecutionMetrics>>, TError = ErrorBody>(
  workspace: string,
@@ -11353,6 +11540,9 @@ export const getWorkflowListFlowMetricNamesUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
 }
 
+/**
+ * @summary List flow metric names
+ */
 export const workflowListFlowMetricNames = async (workspace: string,
     namespace: string,
     flow: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListFlowMetricNamesResponse> => {
@@ -11433,6 +11623,9 @@ export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof
     flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List flow metric names
+ */
 
 export function useWorkflowListFlowMetricNames<TData = Awaited<ReturnType<typeof workflowListFlowMetricNames>>, TError = ErrorBody>(
  workspace: string,
@@ -11493,6 +11686,9 @@ export const getWorkflowListTaskMetricNamesUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/names/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}/${encodeURIComponent(taskId)}`
 }
 
+/**
+ * @summary List task metric names
+ */
 export const workflowListTaskMetricNames = async (workspace: string,
     namespace: string,
     flow: string,
@@ -11579,6 +11775,9 @@ export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof
     taskId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List task metric names
+ */
 
 export function useWorkflowListTaskMetricNames<TData = Awaited<ReturnType<typeof workflowListTaskMetricNames>>, TError = ErrorBody>(
  workspace: string,
@@ -11639,6 +11838,9 @@ export const getWorkflowListTasksWithMetricsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/metrics/tasks/${encodeURIComponent(namespace)}/${encodeURIComponent(flow)}`
 }
 
+/**
+ * @summary List tasks with metrics
+ */
 export const workflowListTasksWithMetrics = async (workspace: string,
     namespace: string,
     flow: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListTasksWithMetricsResponse> => {
@@ -11719,6 +11921,9 @@ export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeo
     flow: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List tasks with metrics
+ */
 
 export function useWorkflowListTasksWithMetrics<TData = Awaited<ReturnType<typeof workflowListTasksWithMetrics>>, TError = ErrorBody>(
  workspace: string,
@@ -11784,6 +11989,9 @@ export const getWorkflowListNamespacesUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces`
 }
 
+/**
+ * @summary List namespaces
+ */
 export const workflowListNamespaces = async (workspace: string,
     params?: WorkflowListNamespacesParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListNamespacesResponse> => {
 
@@ -11858,6 +12066,9 @@ export function useWorkflowListNamespaces<TData = Awaited<ReturnType<typeof work
     params?: WorkflowListNamespacesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListNamespaces>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List namespaces
+ */
 
 export function useWorkflowListNamespaces<TData = Awaited<ReturnType<typeof workflowListNamespaces>>, TError = ErrorBody>(
  workspace: string,
@@ -11925,6 +12136,9 @@ export const getWorkflowGetNamespaceUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}`
 }
 
+/**
+ * @summary Get namespace
+ */
 export const workflowGetNamespace = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetNamespaceResponse> => {
 
@@ -11999,6 +12213,9 @@ export function useWorkflowGetNamespace<TData = Awaited<ReturnType<typeof workfl
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetNamespace>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get namespace
+ */
 
 export function useWorkflowGetNamespace<TData = Awaited<ReturnType<typeof workflowGetNamespace>>, TError = ErrorBody>(
  workspace: string,
@@ -12066,6 +12283,9 @@ export const getWorkflowNamespaceDependenciesUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/dependencies`
 }
 
+/**
+ * @summary Get a namespace's flow dependencies
+ */
 export const workflowNamespaceDependencies = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowNamespaceDependenciesResponse> => {
 
@@ -12140,6 +12360,9 @@ export function useWorkflowNamespaceDependencies<TData = Awaited<ReturnType<type
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowNamespaceDependencies>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a namespace's flow dependencies
+ */
 
 export function useWorkflowNamespaceDependencies<TData = Awaited<ReturnType<typeof workflowNamespaceDependencies>>, TError = ErrorBody>(
  workspace: string,
@@ -12215,6 +12438,9 @@ export const getWorkflowDownloadNamespaceFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files`
 }
 
+/**
+ * @summary Download namespace file
+ */
 export const workflowDownloadNamespaceFile = async (workspace: string,
     namespace: string,
     params: WorkflowDownloadNamespaceFileParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDownloadNamespaceFileResponse> => {
@@ -12295,6 +12521,9 @@ export function useWorkflowDownloadNamespaceFile<TData = Awaited<ReturnType<type
     params: WorkflowDownloadNamespaceFileParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowDownloadNamespaceFile>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Download namespace file
+ */
 
 export function useWorkflowDownloadNamespaceFile<TData = Awaited<ReturnType<typeof workflowDownloadNamespaceFile>>, TError = ErrorBody>(
  workspace: string,
@@ -12381,6 +12610,9 @@ export const getWorkflowMoveNamespaceFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files`
 }
 
+/**
+ * @summary Move namespace file
+ */
 export const workflowMoveNamespaceFile = async (workspace: string,
     namespace: string,
     params: WorkflowMoveNamespaceFileParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowMoveNamespaceFileResponse> => {
@@ -12429,7 +12661,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowMoveNamespaceFileMutationError = ErrorBody
 
-    export const useWorkflowMoveNamespaceFile = <TError = ErrorBody,
+    /**
+ * @summary Move namespace file
+ */
+export const useWorkflowMoveNamespaceFile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowMoveNamespaceFile>>, TError,{workspace: string;namespace: string;params: WorkflowMoveNamespaceFileParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowMoveNamespaceFile>>,
@@ -12510,6 +12745,9 @@ export const getWorkflowUploadNamespaceFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files`
 }
 
+/**
+ * @summary Upload namespace file
+ */
 export const workflowUploadNamespaceFile = async (workspace: string,
     namespace: string,
     nsFileUploadForm: NsFileUploadForm,
@@ -12561,7 +12799,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowUploadNamespaceFileMutationBody = NsFileUploadForm
     export type WorkflowUploadNamespaceFileMutationError = ErrorBody
 
-    export const useWorkflowUploadNamespaceFile = <TError = ErrorBody,
+    /**
+ * @summary Upload namespace file
+ */
+export const useWorkflowUploadNamespaceFile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowUploadNamespaceFile>>, TError,{workspace: string;namespace: string;data: NsFileUploadForm;params: WorkflowUploadNamespaceFileParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowUploadNamespaceFile>>,
@@ -12627,6 +12868,9 @@ export const getWorkflowDeleteNamespaceFileUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files`
 }
 
+/**
+ * @summary Delete namespace file
+ */
 export const workflowDeleteNamespaceFile = async (workspace: string,
     namespace: string,
     params: WorkflowDeleteNamespaceFileParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteNamespaceFileResponse> => {
@@ -12675,7 +12919,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteNamespaceFileMutationError = ErrorBody
 
-    export const useWorkflowDeleteNamespaceFile = <TError = ErrorBody,
+    /**
+ * @summary Delete namespace file
+ */
+export const useWorkflowDeleteNamespaceFile = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteNamespaceFile>>, TError,{workspace: string;namespace: string;params: WorkflowDeleteNamespaceFileParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteNamespaceFile>>,
@@ -12746,6 +12993,9 @@ export const getWorkflowListNamespaceDirectoryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/directory?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/directory`
 }
 
+/**
+ * @summary List namespace directory
+ */
 export const workflowListNamespaceDirectory = async (workspace: string,
     namespace: string,
     params?: WorkflowListNamespaceDirectoryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListNamespaceDirectoryResponse> => {
@@ -12826,6 +13076,9 @@ export function useWorkflowListNamespaceDirectory<TData = Awaited<ReturnType<typ
     params?: WorkflowListNamespaceDirectoryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListNamespaceDirectory>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List namespace directory
+ */
 
 export function useWorkflowListNamespaceDirectory<TData = Awaited<ReturnType<typeof workflowListNamespaceDirectory>>, TError = ErrorBody>(
  workspace: string,
@@ -12902,6 +13155,9 @@ export const getWorkflowCreateNamespaceDirectoryUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/directory?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/directory`
 }
 
+/**
+ * @summary Create namespace directory
+ */
 export const workflowCreateNamespaceDirectory = async (workspace: string,
     namespace: string,
     params: WorkflowCreateNamespaceDirectoryParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowCreateNamespaceDirectoryResponse> => {
@@ -12950,7 +13206,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowCreateNamespaceDirectoryMutationError = ErrorBody
 
-    export const useWorkflowCreateNamespaceDirectory = <TError = ErrorBody,
+    /**
+ * @summary Create namespace directory
+ */
+export const useWorkflowCreateNamespaceDirectory = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowCreateNamespaceDirectory>>, TError,{workspace: string;namespace: string;params: WorkflowCreateNamespaceDirectoryParams}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowCreateNamespaceDirectory>>,
@@ -13008,6 +13267,9 @@ export const getWorkflowExportNamespaceFilesUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/export`
 }
 
+/**
+ * @summary Export namespace files
+ */
 export const workflowExportNamespaceFiles = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowExportNamespaceFilesResponse> => {
 
@@ -13082,6 +13344,9 @@ export function useWorkflowExportNamespaceFiles<TData = Awaited<ReturnType<typeo
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowExportNamespaceFiles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Export namespace files
+ */
 
 export function useWorkflowExportNamespaceFiles<TData = Awaited<ReturnType<typeof workflowExportNamespaceFiles>>, TError = ErrorBody>(
  workspace: string,
@@ -13157,6 +13422,9 @@ export const getWorkflowNamespaceFileRevisionsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/revisions?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/revisions`
 }
 
+/**
+ * @summary List a namespace file's revisions
+ */
 export const workflowNamespaceFileRevisions = async (workspace: string,
     namespace: string,
     params: WorkflowNamespaceFileRevisionsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowNamespaceFileRevisionsResponse> => {
@@ -13237,6 +13505,9 @@ export function useWorkflowNamespaceFileRevisions<TData = Awaited<ReturnType<typ
     params: WorkflowNamespaceFileRevisionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowNamespaceFileRevisions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a namespace file's revisions
+ */
 
 export function useWorkflowNamespaceFileRevisions<TData = Awaited<ReturnType<typeof workflowNamespaceFileRevisions>>, TError = ErrorBody>(
  workspace: string,
@@ -13313,6 +13584,9 @@ export const getWorkflowSearchNamespaceFilesUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/search?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/search`
 }
 
+/**
+ * @summary Search namespace files
+ */
 export const workflowSearchNamespaceFiles = async (workspace: string,
     namespace: string,
     params: WorkflowSearchNamespaceFilesParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowSearchNamespaceFilesResponse> => {
@@ -13393,6 +13667,9 @@ export function useWorkflowSearchNamespaceFiles<TData = Awaited<ReturnType<typeo
     params: WorkflowSearchNamespaceFilesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowSearchNamespaceFiles>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Search namespace files
+ */
 
 export function useWorkflowSearchNamespaceFiles<TData = Awaited<ReturnType<typeof workflowSearchNamespaceFiles>>, TError = ErrorBody>(
  workspace: string,
@@ -13469,6 +13746,9 @@ export const getWorkflowNamespaceFileStatsUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/stats?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/files/stats`
 }
 
+/**
+ * @summary Get a namespace file's stats
+ */
 export const workflowNamespaceFileStats = async (workspace: string,
     namespace: string,
     params?: WorkflowNamespaceFileStatsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowNamespaceFileStatsResponse> => {
@@ -13549,6 +13829,9 @@ export function useWorkflowNamespaceFileStats<TData = Awaited<ReturnType<typeof 
     params?: WorkflowNamespaceFileStatsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowNamespaceFileStats>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a namespace file's stats
+ */
 
 export function useWorkflowNamespaceFileStats<TData = Awaited<ReturnType<typeof workflowNamespaceFileStats>>, TError = ErrorBody>(
  workspace: string,
@@ -13617,6 +13900,9 @@ export const getWorkflowListKvUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv`
 }
 
+/**
+ * @summary List a namespace's key-value entries
+ */
 export const workflowListKv = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListKvResponse> => {
 
@@ -13691,6 +13977,9 @@ export function useWorkflowListKv<TData = Awaited<ReturnType<typeof workflowList
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListKv>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a namespace's key-value entries
+ */
 
 export function useWorkflowListKv<TData = Awaited<ReturnType<typeof workflowListKv>>, TError = ErrorBody>(
  workspace: string,
@@ -13763,6 +14052,9 @@ export const getWorkflowDeleteKvValuesUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv`
 }
 
+/**
+ * @summary Delete several key-value entries
+ */
 export const workflowDeleteKvValues = async (workspace: string,
     namespace: string,
     kvKeysBody: KvKeysBody, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteKvValuesResponse> => {
@@ -13811,7 +14103,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteKvValuesMutationBody = KvKeysBody
     export type WorkflowDeleteKvValuesMutationError = ErrorBody
 
-    export const useWorkflowDeleteKvValues = <TError = ErrorBody,
+    /**
+ * @summary Delete several key-value entries
+ */
+export const useWorkflowDeleteKvValues = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteKvValues>>, TError,{workspace: string;namespace: string;data: KvKeysBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteKvValues>>,
@@ -13869,6 +14164,9 @@ export const getWorkflowListInheritedKvUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/inheritance`
 }
 
+/**
+ * @summary List key-value entries inherited from parent namespaces
+ */
 export const workflowListInheritedKv = async (workspace: string,
     namespace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowListInheritedKvResponse> => {
 
@@ -13943,6 +14241,9 @@ export function useWorkflowListInheritedKv<TData = Awaited<ReturnType<typeof wor
     namespace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListInheritedKv>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List key-value entries inherited from parent namespaces
+ */
 
 export function useWorkflowListInheritedKv<TData = Awaited<ReturnType<typeof workflowListInheritedKv>>, TError = ErrorBody>(
  workspace: string,
@@ -14024,6 +14325,9 @@ export const getWorkflowGetKvValueUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/${encodeURIComponent(key)}?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/${encodeURIComponent(key)}`
 }
 
+/**
+ * @summary Get a key-value entry
+ */
 export const workflowGetKvValue = async (workspace: string,
     namespace: string,
     key: string,
@@ -14110,6 +14414,9 @@ export function useWorkflowGetKvValue<TData = Awaited<ReturnType<typeof workflow
     params?: WorkflowGetKvValueParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetKvValue>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a key-value entry
+ */
 
 export function useWorkflowGetKvValue<TData = Awaited<ReturnType<typeof workflowGetKvValue>>, TError = ErrorBody>(
  workspace: string,
@@ -14195,6 +14502,9 @@ export const getWorkflowPutKvValueUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/${encodeURIComponent(key)}`
 }
 
+/**
+ * @summary Set a key-value entry
+ */
 export const workflowPutKvValue = async (workspace: string,
     namespace: string,
     key: string,
@@ -14244,7 +14554,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowPutKvValueMutationBody = string
     export type WorkflowPutKvValueMutationError = ErrorBody
 
-    export const useWorkflowPutKvValue = <TError = ErrorBody,
+    /**
+ * @summary Set a key-value entry
+ */
+export const useWorkflowPutKvValue = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowPutKvValue>>, TError,{workspace: string;namespace: string;key: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowPutKvValue>>,
@@ -14303,6 +14616,9 @@ export const getWorkflowDeleteKvValueUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/${encodeURIComponent(key)}`
 }
 
+/**
+ * @summary Delete a key-value entry
+ */
 export const workflowDeleteKvValue = async (workspace: string,
     namespace: string,
     key: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteKvValueResponse> => {
@@ -14351,7 +14667,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type WorkflowDeleteKvValueMutationError = ErrorBody
 
-    export const useWorkflowDeleteKvValue = <TError = ErrorBody,
+    /**
+ * @summary Delete a key-value entry
+ */
+export const useWorkflowDeleteKvValue = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteKvValue>>, TError,{workspace: string;namespace: string;key: string}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteKvValue>>,
@@ -14410,6 +14729,9 @@ export const getWorkflowKvRevisionsUrl = (workspace: string,
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/namespaces/${encodeURIComponent(namespace)}/kv/${encodeURIComponent(key)}/revisions`
 }
 
+/**
+ * @summary List a key-value entry's revisions
+ */
 export const workflowKvRevisions = async (workspace: string,
     namespace: string,
     key: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowKvRevisionsResponse> => {
@@ -14490,6 +14812,9 @@ export function useWorkflowKvRevisions<TData = Awaited<ReturnType<typeof workflo
     key: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowKvRevisions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List a key-value entry's revisions
+ */
 
 export function useWorkflowKvRevisions<TData = Awaited<ReturnType<typeof workflowKvRevisions>>, TError = ErrorBody>(
  workspace: string,
@@ -14552,6 +14877,9 @@ export const getWorkflowGetFlowSchemaUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/schema`
 }
 
+/**
+ * @summary Get the flow JSON schema
+ */
 export const workflowGetFlowSchema = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<workflowGetFlowSchemaResponse> => {
 
   return customInstance<workflowGetFlowSchemaResponse>(getWorkflowGetFlowSchemaUrl(workspace),
@@ -14620,6 +14948,9 @@ export function useWorkflowGetFlowSchema<TData = Awaited<ReturnType<typeof workf
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetFlowSchema>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the flow JSON schema
+ */
 
 export function useWorkflowGetFlowSchema<TData = Awaited<ReturnType<typeof workflowGetFlowSchema>>, TError = void | ErrorBody>(
  workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowGetFlowSchema>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -14693,6 +15024,9 @@ export const getWorkflowListTriggersUrl = (workspace: string,
   return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/triggers?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/triggers`
 }
 
+/**
+ * @summary List triggers
+ */
 export const workflowListTriggers = async (workspace: string,
     params?: WorkflowListTriggersParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowListTriggersResponse> => {
 
@@ -14767,6 +15101,9 @@ export function useWorkflowListTriggers<TData = Awaited<ReturnType<typeof workfl
     params?: WorkflowListTriggersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof workflowListTriggers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List triggers
+ */
 
 export function useWorkflowListTriggers<TData = Awaited<ReturnType<typeof workflowListTriggers>>, TError = ErrorBody>(
  workspace: string,
@@ -14833,6 +15170,9 @@ export const getWorkflowDeleteTriggersBackfillUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/triggers/backfill/delete`
 }
 
+/**
+ * @summary Delete backfills of several triggers
+ */
 export const workflowDeleteTriggersBackfill = async (workspace: string,
     deleteBackfillsRequest: DeleteBackfillsRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteTriggersBackfillResponse> => {
 
@@ -14880,7 +15220,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowDeleteTriggersBackfillMutationBody = DeleteBackfillsRequest
     export type WorkflowDeleteTriggersBackfillMutationError = ErrorBody
 
-    export const useWorkflowDeleteTriggersBackfill = <TError = ErrorBody,
+    /**
+ * @summary Delete backfills of several triggers
+ */
+export const useWorkflowDeleteTriggersBackfill = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteTriggersBackfill>>, TError,{workspace: string;data: DeleteBackfillsRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowDeleteTriggersBackfill>>,
@@ -14937,6 +15280,9 @@ export const getWorkflowSetTriggersBackfillPausedUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/triggers/backfill/paused`
 }
 
+/**
+ * @summary Pause or resume backfills of several triggers
+ */
 export const workflowSetTriggersBackfillPaused = async (workspace: string,
     setBackfillsPausedRequest: SetBackfillsPausedRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowSetTriggersBackfillPausedResponse> => {
 
@@ -14984,7 +15330,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetTriggersBackfillPausedMutationBody = SetBackfillsPausedRequest
     export type WorkflowSetTriggersBackfillPausedMutationError = ErrorBody
 
-    export const useWorkflowSetTriggersBackfillPaused = <TError = ErrorBody,
+    /**
+ * @summary Pause or resume backfills of several triggers
+ */
+export const useWorkflowSetTriggersBackfillPaused = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetTriggersBackfillPaused>>, TError,{workspace: string;data: SetBackfillsPausedRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowSetTriggersBackfillPaused>>,
@@ -15041,6 +15390,9 @@ export const getWorkflowSetTriggersDisabledUrl = (workspace: string,) => {
   return `/api/ws/${encodeURIComponent(workspace)}/workflows/triggers/disabled`
 }
 
+/**
+ * @summary Enable or disable several triggers
+ */
 export const workflowSetTriggersDisabled = async (workspace: string,
     setTriggersDisabledRequest: SetTriggersDisabledRequest, options?: Parameters<typeof customInstance>[1]): Promise<workflowSetTriggersDisabledResponse> => {
 
@@ -15088,7 +15440,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type WorkflowSetTriggersDisabledMutationBody = SetTriggersDisabledRequest
     export type WorkflowSetTriggersDisabledMutationError = ErrorBody
 
-    export const useWorkflowSetTriggersDisabled = <TError = ErrorBody,
+    /**
+ * @summary Enable or disable several triggers
+ */
+export const useWorkflowSetTriggersDisabled = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowSetTriggersDisabled>>, TError,{workspace: string;data: SetTriggersDisabledRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof workflowSetTriggersDisabled>>,

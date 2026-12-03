@@ -461,6 +461,7 @@ fn engine_type_of(row: &EngineRow) -> Option<EngineType> {
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/engine-capabilities",
+    summary = "List engine capabilities",
     tag = "perm",
     responses(
         (status = 200, description = "The curated engine capability catalogue, per engine type, with what is deliberately not grantable and why", body = EngineCapabilitiesResponse),
@@ -511,6 +512,7 @@ pub(crate) async fn list_engine_capabilities(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/engines/{engine_id}/grants",
+    summary = "List engine grants",
     tag = "perm",
     params(("engine_id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -577,6 +579,7 @@ pub(crate) async fn list_engine_grants(
 #[utoipa::path(
     get,
     path = "/api/control-plane/perm/engine-grants",
+    summary = "List all engine grants",
     tag = "perm",
     responses(
         (status = 200, description = "Every engine grant, each with the engines it reaches (People pages match principals against `standsFor`)", body = Vec<EngineGrantView>),
@@ -933,6 +936,7 @@ pub(crate) async fn audit_engine_grant_write(
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/engines/{engine_id}/grants",
+    summary = "Create engine grant",
     tag = "perm",
     params(("engine_id" = Uuid, Path, description = "Engine id")),
     request_body = NewEngineGrant,
@@ -977,6 +981,7 @@ pub(crate) async fn create_engine_grant(
 #[utoipa::path(
     patch,
     path = "/api/control-plane/perm/engine-grants/{id}",
+    summary = "Update an engine grant",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Engine grant id")),
     request_body = NewEngineGrant,
@@ -1023,6 +1028,7 @@ pub(crate) async fn patch_engine_grant(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/perm/engine-grants/{id}",
+    summary = "Delete engine grant",
     tag = "perm",
     params(("id" = Uuid, Path, description = "Engine grant id")),
     responses(
@@ -1190,6 +1196,7 @@ pub struct ExplainCapabilityResponse {
 #[utoipa::path(
     post,
     path = "/api/control-plane/perm/explain/capability",
+    summary = "Explain an engine capability decision",
     tag = "perm",
     request_body = ExplainCapabilityRequest,
     description = "Evaluate one user and one engine capability on the artifact the engine's \

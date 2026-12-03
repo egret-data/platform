@@ -86,6 +86,9 @@ export const getControlPlanePermCedarGrantsStateUrl = () => {
   return `/api/control-plane/perm/cedar-grants`
 }
 
+/**
+ * @summary Get the Cedar grant-source state
+ */
 export const controlPlanePermCedarGrantsState = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsStateResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsStateResponse>(getControlPlanePermCedarGrantsStateUrl(),
@@ -154,6 +157,9 @@ export function useControlPlanePermCedarGrantsState<TData = Awaited<ReturnType<t
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsState>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the Cedar grant-source state
+ */
 
 export function useControlPlanePermCedarGrantsState<TData = Awaited<ReturnType<typeof controlPlanePermCedarGrantsState>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsState>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -204,6 +210,9 @@ export const getControlPlanePermCedarGrantsFoldUrl = () => {
   return `/api/control-plane/perm/cedar-grants/fold`
 }
 
+/**
+ * @summary Backfill the Cedar grant mirror
+ */
 export const controlPlanePermCedarGrantsFold = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsFoldResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsFoldResponse>(getControlPlanePermCedarGrantsFoldUrl(),
@@ -250,7 +259,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermCedarGrantsFoldMutationError = ErrorBody
 
-    export const useControlPlanePermCedarGrantsFold = <TError = ErrorBody,
+    /**
+ * @summary Backfill the Cedar grant mirror
+ */
+export const useControlPlanePermCedarGrantsFold = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsFold>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermCedarGrantsFold>>,
@@ -297,6 +309,9 @@ export const getControlPlanePermCedarGrantsReportUrl = () => {
   return `/api/control-plane/perm/cedar-grants/report`
 }
 
+/**
+ * @summary Report Cedar grant-source differences
+ */
 export const controlPlanePermCedarGrantsReport = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsReportResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsReportResponse>(getControlPlanePermCedarGrantsReportUrl(),
@@ -343,7 +358,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermCedarGrantsReportMutationError = ErrorBody
 
-    export const useControlPlanePermCedarGrantsReport = <TError = ErrorBody,
+    /**
+ * @summary Report Cedar grant-source differences
+ */
+export const useControlPlanePermCedarGrantsReport = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsReport>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermCedarGrantsReport>>,
@@ -385,6 +403,9 @@ export const getControlPlanePermCedarGrantsShadowUrl = () => {
   return `/api/control-plane/perm/cedar-grants/shadow`
 }
 
+/**
+ * @summary Enter Cedar grant-source shadow mode
+ */
 export const controlPlanePermCedarGrantsShadow = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsShadowResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsShadowResponse>(getControlPlanePermCedarGrantsShadowUrl(),
@@ -431,7 +452,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermCedarGrantsShadowMutationError = ErrorBody
 
-    export const useControlPlanePermCedarGrantsShadow = <TError = ErrorBody,
+    /**
+ * @summary Enter Cedar grant-source shadow mode
+ */
+export const useControlPlanePermCedarGrantsShadow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsShadow>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermCedarGrantsShadow>>,
@@ -478,6 +502,9 @@ export const getControlPlanePermCedarGrantsSwitchUrl = () => {
   return `/api/control-plane/perm/cedar-grants/switch`
 }
 
+/**
+ * @summary Switch grants to the unified Cedar source
+ */
 export const controlPlanePermCedarGrantsSwitch = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsSwitchResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsSwitchResponse>(getControlPlanePermCedarGrantsSwitchUrl(),
@@ -524,7 +551,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermCedarGrantsSwitchMutationError = ErrorBody
 
-    export const useControlPlanePermCedarGrantsSwitch = <TError = ErrorBody,
+    /**
+ * @summary Switch grants to the unified Cedar source
+ */
+export const useControlPlanePermCedarGrantsSwitch = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsSwitch>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermCedarGrantsSwitch>>,
@@ -566,6 +596,9 @@ export const getControlPlanePermCedarGrantsUndoUrl = () => {
   return `/api/control-plane/perm/cedar-grants/undo`
 }
 
+/**
+ * @summary Step back one Cedar grant-source level
+ */
 export const controlPlanePermCedarGrantsUndo = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermCedarGrantsUndoResponse> => {
 
   return customInstance<controlPlanePermCedarGrantsUndoResponse>(getControlPlanePermCedarGrantsUndoUrl(),
@@ -612,7 +645,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermCedarGrantsUndoMutationError = ErrorBody
 
-    export const useControlPlanePermCedarGrantsUndo = <TError = ErrorBody,
+    /**
+ * @summary Step back one Cedar grant-source level
+ */
+export const useControlPlanePermCedarGrantsUndo = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermCedarGrantsUndo>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermCedarGrantsUndo>>,
@@ -654,6 +690,9 @@ export const getControlPlanePermGetSourceUrl = () => {
   return `/api/control-plane/perm/pdp-source`
 }
 
+/**
+ * @summary Get the policy decision source
+ */
 export const controlPlanePermGetSource = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermGetSourceResponse> => {
 
   return customInstance<controlPlanePermGetSourceResponse>(getControlPlanePermGetSourceUrl(),
@@ -722,6 +761,9 @@ export function useControlPlanePermGetSource<TData = Awaited<ReturnType<typeof c
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlanePermGetSource>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the policy decision source
+ */
 
 export function useControlPlanePermGetSource<TData = Awaited<ReturnType<typeof controlPlanePermGetSource>>, TError = ErrorBody>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlanePermGetSource>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
@@ -772,6 +814,9 @@ export const getControlPlanePermPostReportUrl = () => {
   return `/api/control-plane/perm/pdp-source/report`
 }
 
+/**
+ * @summary Report policy decision source differences
+ */
 export const controlPlanePermPostReport = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermPostReportResponse> => {
 
   return customInstance<controlPlanePermPostReportResponse>(getControlPlanePermPostReportUrl(),
@@ -818,7 +863,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermPostReportMutationError = ErrorBody
 
-    export const useControlPlanePermPostReport = <TError = ErrorBody,
+    /**
+ * @summary Report policy decision source differences
+ */
+export const useControlPlanePermPostReport = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermPostReport>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermPostReport>>,
@@ -855,6 +903,9 @@ export const getControlPlanePermPostShadowUrl = () => {
   return `/api/control-plane/perm/pdp-source/shadow`
 }
 
+/**
+ * @summary Enter policy-source shadow mode
+ */
 export const controlPlanePermPostShadow = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermPostShadowResponse> => {
 
   return customInstance<controlPlanePermPostShadowResponse>(getControlPlanePermPostShadowUrl(),
@@ -901,7 +952,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermPostShadowMutationError = ErrorBody
 
-    export const useControlPlanePermPostShadow = <TError = ErrorBody,
+    /**
+ * @summary Enter policy-source shadow mode
+ */
+export const useControlPlanePermPostShadow = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermPostShadow>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermPostShadow>>,
@@ -943,6 +997,9 @@ export const getControlPlanePermPostSwitchUrl = () => {
   return `/api/control-plane/perm/pdp-source/switch`
 }
 
+/**
+ * @summary Switch to the unified policy source
+ */
 export const controlPlanePermPostSwitch = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermPostSwitchResponse> => {
 
   return customInstance<controlPlanePermPostSwitchResponse>(getControlPlanePermPostSwitchUrl(),
@@ -989,7 +1046,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermPostSwitchMutationError = ErrorBody
 
-    export const useControlPlanePermPostSwitch = <TError = ErrorBody,
+    /**
+ * @summary Switch to the unified policy source
+ */
+export const useControlPlanePermPostSwitch = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermPostSwitch>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermPostSwitch>>,
@@ -1026,6 +1086,9 @@ export const getControlPlanePermPostUndoUrl = () => {
   return `/api/control-plane/perm/pdp-source/undo`
 }
 
+/**
+ * @summary Step back one policy-source level
+ */
 export const controlPlanePermPostUndo = async ( options?: Parameters<typeof customInstance>[1]): Promise<controlPlanePermPostUndoResponse> => {
 
   return customInstance<controlPlanePermPostUndoResponse>(getControlPlanePermPostUndoUrl(),
@@ -1072,7 +1135,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type ControlPlanePermPostUndoMutationError = ErrorBody
 
-    export const useControlPlanePermPostUndo = <TError = ErrorBody,
+    /**
+ * @summary Step back one policy-source level
+ */
+export const useControlPlanePermPostUndo = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof controlPlanePermPostUndo>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof controlPlanePermPostUndo>>,

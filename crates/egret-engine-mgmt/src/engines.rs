@@ -549,6 +549,7 @@ pub(crate) struct ModelledRangerPluginDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/modelled-ranger-plugins",
+    summary = "List modelled Ranger plugins",
     tag = "control-plane-engines",
     responses(
         (status = 200, description = "The (engine type, Ranger plugin version) pairs egret's evaluator is verified against, in declaration order: what an external engine may be registered at and still be modelled", body = Vec<ModelledRangerPluginDto>),
@@ -3120,6 +3121,7 @@ async fn recompile_after_infra_seed(st: &CpState, service_id: i64) {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines",
+    summary = "List engines",
     tag = "control-plane-engines",
     responses(
         (status = 200, description = "Provisioned query engines (Trino on Kubernetes)", body = Vec<EngineDto>),
@@ -3850,6 +3852,7 @@ fn refuse_dropped_trino_image(b: &CreateEngineBody) -> Result<(), CpError> {
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines",
+    summary = "Create engine",
     tag = "control-plane-engines",
     request_body = CreateEngineBody,
     responses(
@@ -5963,6 +5966,7 @@ fn spawn_starrocks_catalog_wire(
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}",
+    summary = "Get engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -6529,6 +6533,7 @@ async fn apply_authz_service_update(
 #[utoipa::path(
     put,
     path = "/api/control-plane/engines/{id}",
+    summary = "Update engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     request_body = CreateEngineBody,
@@ -7026,6 +7031,7 @@ pub(crate) fn sr_delegation_block(spec: &serde_json::Value) -> serde_json::Value
 #[utoipa::path(
     delete,
     path = "/api/control-plane/engines/{id}",
+    summary = "Delete engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -7299,6 +7305,7 @@ async fn cleanup_deleted_engine(st: &CpState, engine: &Engine, attachments: &[At
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/restart",
+    summary = "Restart engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -7392,6 +7399,7 @@ async fn recreates_on_restart(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/rotate-secrets",
+    summary = "Rotate engine secrets",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -7481,6 +7489,7 @@ async fn rotate_engine_secrets(
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/rotate-ranger-credential",
+    summary = "Rotate Ranger credential", description = "Rotates the engine credential used for Ranger policy download and returns the new secret once.",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -7594,6 +7603,7 @@ pub(crate) struct RetirePreviousRangerCredential {
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/retire-previous-ranger-credential",
+    summary = "Retire previous Ranger credential",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     request_body = RetirePreviousRangerCredential,
@@ -7695,6 +7705,7 @@ struct AssignEngineBody {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/workspaces",
+    summary = "List engine workspaces",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     responses(
@@ -7722,6 +7733,7 @@ async fn list_engine_workspaces(
 #[utoipa::path(
     put,
     path = "/api/control-plane/engines/{id}/workspaces",
+    summary = "Set engine workspaces",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Engine id")),
     request_body = SetWorkspacesBody,
@@ -7806,6 +7818,7 @@ async fn set_engine_workspaces(
 #[utoipa::path(
     get,
     path = "/api/admin/workspaces/{id}/engines",
+    summary = "List workspace engines",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Workspace id")),
     responses(
@@ -7828,6 +7841,7 @@ async fn list_workspace_engines(
 #[utoipa::path(
     post,
     path = "/api/admin/workspaces/{id}/engines",
+    summary = "Assign workspace engine",
     tag = "control-plane-engines",
     params(("id" = Uuid, Path, description = "Workspace id")),
     request_body = AssignEngineBody,
@@ -7872,6 +7886,7 @@ async fn assign_workspace_engine(
 #[utoipa::path(
     delete,
     path = "/api/admin/workspaces/{id}/engines/{engine_id}",
+    summary = "Unassign workspace engine",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Workspace id"),
@@ -8097,6 +8112,7 @@ struct CatalogTestDto {
 #[utoipa::path(
     post,
     path = "/api/control-plane/engines/{id}/catalogs/{cid}/test",
+    summary = "Test a catalog on an engine", description = "Tests connectivity of one catalog registered on an engine. Requires `catalog_registry:read` on the catalog.",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -8152,6 +8168,7 @@ struct PodLogsDto {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/pods/{pod}/logs",
+    summary = "Get recent logs of an engine pod",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -8233,6 +8250,7 @@ struct PodLogsFollowQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/pods/{pod}/logs/follow",
+    summary = "Stream the logs of an engine pod (WebSocket)",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),
@@ -8374,6 +8392,7 @@ struct ExecResize {
 #[utoipa::path(
     get,
     path = "/api/control-plane/engines/{id}/pods/{pod}/exec",
+    summary = "Open a shell in an engine pod (WebSocket)",
     tag = "control-plane-engines",
     params(
         ("id" = Uuid, Path, description = "Engine id"),

@@ -102,6 +102,7 @@ struct DownloadQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/storage/{id}/download",
+    summary = "Download an object from a storage connection",
     tag = "control-plane-storage",
     params(
         ("id" = Uuid, Path, description = "Storage connection id"),
@@ -289,6 +290,7 @@ struct BrowseQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/storage/{id}/objects",
+    summary = "Browse objects in a storage connection",
     tag = "control-plane-storage",
     params(
         ("id" = Uuid, Path, description = "Storage connection id"),
@@ -392,6 +394,7 @@ fn to_input(body: &StorageInput, secret_ref: Option<Uuid>) -> StorageConnInput {
 #[utoipa::path(
     get,
     path = "/api/control-plane/storage",
+    summary = "List storage connections",
     tag = "control-plane-storage",
     responses(
         (status = 200, description = "Global storage connections", body = Vec<StorageDto>),
@@ -412,6 +415,7 @@ async fn list(
 #[utoipa::path(
     post,
     path = "/api/control-plane/storage",
+    summary = "Create a storage connection",
     tag = "control-plane-storage",
     request_body = StorageInput,
     responses(
@@ -440,6 +444,7 @@ async fn create(
 #[utoipa::path(
     get,
     path = "/api/control-plane/storage/{id}",
+    summary = "Get a storage connection",
     tag = "control-plane-storage",
     params(("id" = Uuid, Path, description = "Storage connection id")),
     responses(
@@ -467,6 +472,7 @@ async fn detail(
 #[utoipa::path(
     put,
     path = "/api/control-plane/storage/{id}",
+    summary = "Update a storage connection",
     tag = "control-plane-storage",
     params(("id" = Uuid, Path, description = "Storage connection id")),
     request_body = StorageInput,
@@ -529,6 +535,7 @@ async fn update(
 #[utoipa::path(
     delete,
     path = "/api/control-plane/storage/{id}",
+    summary = "Delete a storage connection",
     tag = "control-plane-storage",
     params(("id" = Uuid, Path, description = "Storage connection id")),
     responses(

@@ -145,6 +145,7 @@ pub struct LineageQuery {
 #[utoipa::path(
     get,
     path = "/api/control-plane/governance/lineage/{catalog_id}",
+    summary = "Get lineage of a catalog object",
     tag = "control-plane-governance",
     params(
         ("catalog_id" = Uuid, Path, description = "Registry catalog id"),

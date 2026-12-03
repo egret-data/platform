@@ -651,6 +651,7 @@ async fn scoped_folder(st: &WorkflowState, ws: Uuid, folder: Uuid) -> EgretResul
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows",
+    summary = "List flows",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -685,6 +686,7 @@ async fn list_flows(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows",
+    summary = "Create flow",
     tag = "workflow",
     params(WorkspacePath),
     request_body = CreateFlowRequest,
@@ -746,6 +748,7 @@ async fn create_flow(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}",
+    summary = "Get flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -779,6 +782,7 @@ async fn get_flow(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/workflows/flows/{id}",
+    summary = "Update flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -882,6 +886,7 @@ async fn update_flow(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/flows/{id}",
+    summary = "Delete flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -923,6 +928,7 @@ async fn delete_flow(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/restore",
+    summary = "Restore flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -966,6 +972,7 @@ async fn restore_flow(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/flows/{id}/permanent",
+    summary = "Permanently delete a flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1007,6 +1014,7 @@ async fn purge_flow(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/validate",
+    summary = "Validate flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -1056,6 +1064,7 @@ fn validate_flow_source(source: &str) -> EgretResult<ValidationReportDto> {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/validate",
+    summary = "Validate an unsaved flow",
     tag = "workflow",
     params(WorkspacePath),
     request_body = ValidateFlowRequest,
@@ -1159,6 +1168,7 @@ fn validate_fragment(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/validate/task",
+    summary = "Validate a flow task",
     tag = "workflow",
     operation_id = "validate_flow_task",
     params(WorkspacePath),
@@ -1182,6 +1192,7 @@ async fn validate_flow_task(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/validate/trigger",
+    summary = "Validate a flow trigger",
     tag = "workflow",
     operation_id = "validate_flow_trigger",
     params(WorkspacePath),
@@ -1258,6 +1269,7 @@ impl utoipa::ToSchema for ZipBytes {}
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/export/by-query",
+    summary = "Export flows matching a filter",
     tag = "workflow",
     operation_id = "export_flows_by_query",
     params(
@@ -1298,6 +1310,7 @@ async fn export_flows_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/export/by-ids",
+    summary = "Export flows by IDs",
     tag = "workflow",
     operation_id = "export_flows_by_ids",
     params(WorkspacePath),
@@ -1560,6 +1573,7 @@ fn source_matches(re: &regex::Regex, source: &str, scope: SourceScope) -> Vec<So
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/source",
+    summary = "Search flow sources",
     tag = "workflow",
     operation_id = "search_flow_sources",
     params(
@@ -1739,6 +1753,7 @@ pub struct SourceReplacePreviewResponse {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/source/replace/preview",
+    summary = "Preview a flow source replace",
     tag = "workflow",
     operation_id = "preview_flow_source_replace",
     params(WorkspacePath),
@@ -1944,6 +1959,7 @@ async fn replace_apply(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/source/replace",
+    summary = "Replace text across flow sources",
     tag = "workflow",
     operation_id = "apply_flow_source_replace",
     params(WorkspacePath),
@@ -2020,6 +2036,7 @@ pub struct SourceReplaceUpdated {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/source/replace/line",
+    summary = "Replace one match in a flow source",
     tag = "workflow",
     operation_id = "apply_flow_source_replace_line",
     params(WorkspacePath),
@@ -2293,6 +2310,7 @@ async fn apply_import_doc(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/import",
+    summary = "Import flows",
     tag = "workflow",
     operation_id = "import_flows",
     params(WorkspacePath, ImportFlowsQuery),
@@ -2552,6 +2570,7 @@ async fn flow_bulk_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/enable/by-ids",
+    summary = "Enable flows by IDs",
     tag = "workflow",
     operation_id = "enable_flows_by_ids",
     params(WorkspacePath),
@@ -2575,6 +2594,7 @@ async fn enable_flows_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/enable/by-query",
+    summary = "Enable flows matching a filter",
     tag = "workflow",
     operation_id = "enable_flows_by_query",
     params(
@@ -2602,6 +2622,7 @@ async fn enable_flows_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/disable/by-ids",
+    summary = "Disable flows by IDs",
     tag = "workflow",
     operation_id = "disable_flows_by_ids",
     params(WorkspacePath),
@@ -2625,6 +2646,7 @@ async fn disable_flows_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/disable/by-query",
+    summary = "Disable flows matching a filter",
     tag = "workflow",
     operation_id = "disable_flows_by_query",
     params(
@@ -2652,6 +2674,7 @@ async fn disable_flows_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/delete/by-ids",
+    summary = "Delete flows by IDs",
     tag = "workflow",
     operation_id = "delete_flows_by_ids",
     params(WorkspacePath),
@@ -2675,6 +2698,7 @@ async fn delete_flows_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/delete/by-query",
+    summary = "Delete flows matching a filter",
     tag = "workflow",
     operation_id = "delete_flows_by_query",
     params(
@@ -2702,6 +2726,7 @@ async fn delete_flows_by_query(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/schema",
+    summary = "Get the flow JSON schema",
     tag = "workflow",
     params(WorkspacePath),
     responses(
@@ -2758,6 +2783,7 @@ fn if_none_match(headers: &axum::http::HeaderMap, etag: &str) -> bool {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/publish",
+    summary = "Publish flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -2826,6 +2852,7 @@ async fn publish_flow(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}/versions",
+    summary = "List flow versions",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -2857,6 +2884,7 @@ async fn list_flow_versions(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/flows/{id}/revisions",
+    summary = "Delete flow revisions",
     tag = "workflow",
     operation_id = "delete_flow_revisions",
     params(
@@ -2912,6 +2940,7 @@ async fn delete_flow_revisions(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}/versions/{version}",
+    summary = "Get flow version",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -3049,6 +3078,7 @@ async fn graph_for(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}/graph",
+    summary = "Get flow graph",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -3108,6 +3138,7 @@ async fn get_flow_graph(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/graph",
+    summary = "Get the graph of an unsaved flow",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -3139,6 +3170,7 @@ async fn graph_unsaved_flow(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/graph",
+    summary = "Get execution graph",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -3875,6 +3907,7 @@ fn execution_filter(q: ExportExecutionsQuery) -> EgretResult<ExecutionFilter> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions",
+    summary = "List executions",
     tag = "workflow",
     params(WorkspacePath, ListExecutionsQuery),
     responses(
@@ -3939,6 +3972,7 @@ async fn list_executions(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/namespaces",
+    summary = "List execution namespaces",
     tag = "workflow",
     operation_id = "list_execution_namespaces",
     params(WorkspacePath),
@@ -3965,6 +3999,7 @@ async fn list_execution_namespaces(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/namespaces/{namespace}/flows",
+    summary = "List execution namespace flows",
     tag = "workflow",
     operation_id = "list_execution_namespace_flows",
     params(
@@ -4006,6 +4041,7 @@ pub struct AvgDurationDto {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/namespaces/{namespace}/flows/{flowId}/average-duration",
+    summary = "Get a flow's average execution duration",
     tag = "workflow",
     operation_id = "execution_average_duration",
     params(
@@ -4061,6 +4097,7 @@ pub struct LastExecutionDto {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/latest",
+    summary = "Get the latest executions of flows",
     tag = "workflow",
     operation_id = "latest_executions",
     params(WorkspacePath),
@@ -4141,6 +4178,7 @@ fn execution_csv_line(r: &crate::repo::ExecutionRow) -> String {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/export.csv",
+    summary = "Export executions as CSV",
     tag = "workflow",
     operation_id = "export_executions_csv",
     params(WorkspacePath, ExportExecutionsQuery),
@@ -4208,6 +4246,7 @@ async fn export_executions_csv(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}",
+    summary = "Get execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -4257,6 +4296,7 @@ async fn get_execution(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/follow",
+    summary = "Stream an execution's updates",
     tag = "workflow",
     operation_id = "follow_execution",
     params(
@@ -4361,6 +4401,7 @@ async fn follow_execution(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/eval",
+    summary = "Evaluate an expression against an execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -4395,6 +4436,7 @@ async fn eval_execution_expression(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/task-runs/{task_run_id}/eval",
+    summary = "Evaluate an expression against a task run",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -4519,6 +4561,7 @@ fn default_page_limit() -> i64 {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/executions/{execution}",
+    summary = "List execution metrics",
     operation_id = "list_execution_metrics",
     tag = "workflow",
     params(
@@ -4567,6 +4610,7 @@ async fn list_execution_metrics(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}",
+    summary = "List flow metric names",
     operation_id = "list_flow_metric_names",
     tag = "workflow",
     params(
@@ -4596,6 +4640,7 @@ async fn list_flow_metric_names(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/names/{namespace}/{flow}/{task_id}",
+    summary = "List task metric names",
     operation_id = "list_task_metric_names",
     tag = "workflow",
     params(
@@ -4632,6 +4677,7 @@ async fn list_task_metric_names(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/tasks/{namespace}/{flow}",
+    summary = "List tasks with metrics",
     operation_id = "list_tasks_with_metrics",
     tag = "workflow",
     params(
@@ -4770,6 +4816,7 @@ async fn run_metric_aggregate(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{metric}",
+    summary = "Aggregate flow metric",
     operation_id = "aggregate_flow_metric",
     tag = "workflow",
     params(
@@ -4799,6 +4846,7 @@ async fn aggregate_flow_metric(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/metrics/aggregates/{namespace}/{flow}/{task_id}/{metric}",
+    summary = "Aggregate task metric",
     operation_id = "aggregate_task_metric",
     tag = "workflow",
     params(
@@ -4953,6 +5001,7 @@ pub struct LogPageDto {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/logs",
+    summary = "Get execution logs", description = "Returns the logs of a workflow execution, optionally filtered by node.",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -5020,6 +5069,7 @@ async fn get_execution_logs(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/logs/follow",
+    summary = "Stream an execution's logs", description = "Streams new log lines of a running workflow execution as server-sent events.",
     tag = "workflow",
     operation_id = "follow_execution_logs",
     params(
@@ -5174,6 +5224,7 @@ pub struct DeleteLogsQuery {
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/{id}",
+    summary = "Delete execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -5337,6 +5388,7 @@ async fn delete_bulk(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/by-ids",
+    summary = "Delete executions by IDs",
     tag = "workflow",
     params(WorkspacePath, DeleteExecutionQuery),
     request_body = BulkIds,
@@ -5362,6 +5414,7 @@ async fn delete_executions_by_ids(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/by-query",
+    summary = "Delete executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery, DeleteExecutionQuery),
     responses(
@@ -5388,6 +5441,7 @@ async fn delete_executions_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/labels",
+    summary = "Set execution labels",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -5660,6 +5714,7 @@ async fn labels_bulk(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/labels/by-ids",
+    summary = "Set labels on executions by IDs",
     tag = "workflow",
     params(WorkspacePath),
     request_body = BulkLabelsByIds,
@@ -5691,6 +5746,7 @@ async fn labels_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/labels/by-query",
+    summary = "Set labels on executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery),
     request_body(content = Vec<LabelDto>, description = "The whole list each matched execution shows afterwards."),
@@ -5718,6 +5774,7 @@ async fn labels_executions_by_query(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/executions/{id}/logs/download",
+    summary = "Download execution logs",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -5855,6 +5912,7 @@ fn log_download(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/{id}/logs",
+    summary = "Delete execution logs",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -6295,6 +6353,7 @@ async fn read_json_body(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/executions",
+    summary = "Start a flow execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -6570,6 +6629,7 @@ fn inputs_answer(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/flows/{id}/executions/validate",
+    summary = "Validate an execution's inputs",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -7045,6 +7105,7 @@ fn upload_refusal(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/pause",
+    summary = "Pause execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -7208,6 +7269,7 @@ pub struct BulkIds {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/pause/by-ids",
+    summary = "Pause executions by IDs",
     tag = "workflow",
     params(WorkspacePath),
     request_body = BulkIds,
@@ -7232,6 +7294,7 @@ async fn pause_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/pause/by-query",
+    summary = "Pause executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery),
     responses(
@@ -7384,6 +7447,7 @@ async fn unqueue_bulk(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/unqueue",
+    summary = "Unqueue execution",
     operation_id = "unqueue_execution",
     tag = "workflow",
     params(
@@ -7425,6 +7489,7 @@ async fn unqueue_execution(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/unqueue/by-ids",
+    summary = "Unqueue executions by IDs",
     operation_id = "unqueue_executions_by_ids",
     tag = "workflow",
     params(WorkspacePath, UnqueueStateQuery),
@@ -7453,6 +7518,7 @@ async fn unqueue_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/unqueue/by-query",
+    summary = "Unqueue executions matching a filter",
     operation_id = "unqueue_executions_by_query",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery, UnqueueTargetQuery),
@@ -7548,6 +7614,7 @@ async fn force_run_bulk(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/force-run",
+    summary = "Force run execution",
     operation_id = "force_run_execution",
     tag = "workflow",
     params(WorkspacePath, ("id" = Uuid, Path, description = "Execution id")),
@@ -7582,6 +7649,7 @@ async fn force_run_execution(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/force-run/by-ids",
+    summary = "Force run executions by IDs",
     operation_id = "force_run_executions_by_ids",
     tag = "workflow",
     params(WorkspacePath),
@@ -7607,6 +7675,7 @@ async fn force_run_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/force-run/by-query",
+    summary = "Force run executions matching a filter",
     operation_id = "force_run_executions_by_query",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery),
@@ -7812,6 +7881,7 @@ fn resume_audit(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/resume",
+    summary = "Resume execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -8125,6 +8195,7 @@ pub struct BulkResumeByIds {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/resume/by-ids",
+    summary = "Resume executions by IDs",
     tag = "workflow",
     params(WorkspacePath),
     request_body = BulkResumeByIds,
@@ -8149,6 +8220,7 @@ async fn resume_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/resume/by-query",
+    summary = "Resume executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery),
     request_body(content = StartExecutionRequest, description = "Optional. `inputs`: the `onResume` inputs given to every matched execution."),
@@ -8176,6 +8248,7 @@ async fn resume_executions_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/resume/validate",
+    summary = "Validate resume inputs",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -8256,6 +8329,7 @@ async fn validate_resume_inputs(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/replay",
+    summary = "Replay execution", description = "Replays a finished execution with the same input, creating a new execution.",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -8678,6 +8752,7 @@ async fn replay_bulk(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/replay/by-ids",
+    summary = "Replay executions by IDs",
     tag = "workflow",
     params(WorkspacePath, BulkRerunQuery),
     request_body = BulkIds,
@@ -8704,6 +8779,7 @@ async fn replay_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/replay/by-query",
+    summary = "Replay executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery, BulkRerunQuery),
     responses(
@@ -8800,6 +8876,7 @@ impl axum::response::IntoResponse for KillError {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/kill",
+    summary = "Kill execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -8995,6 +9072,7 @@ pub struct BulkKillByIds {
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/kill/by-ids",
+    summary = "Kill executions by IDs",
     tag = "workflow",
     params(WorkspacePath),
     request_body = BulkKillByIds,
@@ -9019,6 +9097,7 @@ async fn kill_executions_by_ids(
 #[utoipa::path(
     delete,
     path = "/api/ws/{workspace}/workflows/executions/kill/by-query",
+    summary = "Kill executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery, KillQuery),
     responses(
@@ -9556,6 +9635,7 @@ fn state_change_body_refusal(r: axum::extract::rejection::JsonRejection) -> Exec
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/restart",
+    summary = "Restart execution",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -9896,6 +9976,7 @@ async fn restart_bulk(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/restart/by-ids",
+    summary = "Restart executions by IDs",
     tag = "workflow",
     params(WorkspacePath, BulkRerunQuery),
     request_body = BulkIds,
@@ -9922,6 +10003,7 @@ async fn restart_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/restart/by-query",
+    summary = "Restart executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery, BulkRerunQuery),
     responses(
@@ -9949,6 +10031,7 @@ async fn restart_executions_by_query(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/task-runs/{task_run_id}/state",
+    summary = "Set a task run's state",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -10023,6 +10106,7 @@ async fn set_task_run_state(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/{id}/status",
+    summary = "Change an execution's status",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -10171,6 +10255,7 @@ pub struct BulkStatusByIds {
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/change-status/by-ids",
+    summary = "Change the status of executions by IDs",
     tag = "workflow",
     params(WorkspacePath),
     request_body = BulkStatusByIds,
@@ -10195,6 +10280,7 @@ async fn change_status_executions_by_ids(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/workflows/executions/change-status/by-query",
+    summary = "Change the status of executions matching a filter",
     tag = "workflow",
     params(WorkspacePath, ExportExecutionsQuery),
     request_body = StateChangeBody,
@@ -10287,6 +10373,7 @@ pub struct ListNamespacesQuery {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces",
+    summary = "List namespaces",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -10315,6 +10402,7 @@ async fn list_namespaces(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}",
+    summary = "Get namespace",
     tag = "workflow",
     params(
         WorkspacePath,
@@ -10456,6 +10544,7 @@ pub const DEPENDENCIES_TOO_LARGE_CODE: &str = "dependencies_too_large";
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/namespaces/{namespace}/dependencies",
+    summary = "Get a namespace's flow dependencies",
     tag = "workflow",
     params(
         WorkspacePath,
