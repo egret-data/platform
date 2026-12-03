@@ -39392,7 +39392,7 @@
         ],
         "responses": {
           "202": {
-            "description": "The kill is recorded. The body is the execution afterwards: `KILLING` while a running task still has to be stopped by a worker (it then becomes `KILLED` on its own), or `KILLED` if nothing was running. Every run that was retrying, paused or not yet started is `KILLED` already. On an execution that has already ended but whose `afterExecution:` tasks still run, only those tasks are killed: the body keeps the execution's own final state (e.g. `SUCCESS`).",
+            "description": "The kill is recorded. The body is the execution afterwards: `KILLING` while a running task still has to be stopped by a worker (it then becomes `KILLED` on its own), or `KILLED` if nothing was running. Every run that was retrying, paused or not yet started is `KILLED` already. On an execution that has already ended but whose `afterExecution:` tasks still run, only those tasks are killed: the body keeps the execution's own final state (e.g. `SUCCESS`). On an execution that has already ended with no `afterExecution:` task running, `cascade=true` (the default, as in Kestra) is accepted too: the execution is left as it is and only its still-live `Loop` iterations and `Subflow` children are killed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39442,7 +39442,7 @@
             }
           },
           "409": {
-            "description": "The execution has already ended and none of its `afterExecution:` tasks is running (code `execution_terminated`), or its `afterExecution:` kill cannot apply yet because a block is being prepared or finished (code `kill_not_applied`; retry). Nothing is written.",
+            "description": "The execution has already ended, none of its `afterExecution:` tasks is running and `cascade` is `false` (code `execution_terminated`; with `cascade` -- the default -- the same kill is accepted, see 202), or its `afterExecution:` kill cannot apply yet because a block is being prepared or finished (code `kill_not_applied`; retry). Nothing is written.",
             "content": {
               "application/json": {
                 "schema": {
