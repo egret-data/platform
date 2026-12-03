@@ -82,6 +82,14 @@ pub enum TriggerKind {
     /// scheduled every `interval`, not by a date. Its publish warning is kept
     /// until the package's reconcile task (`FeaturePresence::triggers`).
     HttpTrigger(Box<HttpTrigger>),
+    /// #18d-2b. A served **polling** `kestra.<FQCN>` plugin trigger (the
+    /// catalog's `trigger-polling` token): scheduled every `interval` like an
+    /// `http.Trigger`. `spec` is the trigger's own properties (everything but
+    /// the base keys `Trigger` lifts); the host poll is `scheduler::fire::run_plugin_poll`.
+    PluginTrigger {
+        r#type: String,
+        spec: serde_json::Value,
+    },
     Webhook(Webhook),
     Flow(FlowTrigger),
     Leaf {
@@ -481,7 +489,9 @@ impl Serialize for Trigger {
             TriggerKind::HttpTrigger(v) => serde_json::to_value(v),
             TriggerKind::Webhook(v) => serde_json::to_value(v),
             TriggerKind::Flow(v) => serde_json::to_value(v),
-            TriggerKind::Leaf { spec } => Ok(spec.clone()),
+            TriggerKind::PluginTrigger { spec, .. } | TriggerKind::Leaf { spec } => {
+                Ok(spec.clone())
+            }
         }
         .map_err(S::Error::custom)?;
 
@@ -556,6 +566,15 @@ fn kind_for(r#type: &str, rest: serde_json::Value) -> Result<TriggerKind, serde_
         return Ok(TriggerKind::HttpTrigger(Box::new(serde_json::from_value(
             rest,
         )?)));
+    }
+    // #18d-2b: a served polling plugin trigger is its own kind; a realtime or
+    // unknown `kestra.*` type stays an opaque `Leaf` (save-time validation
+    // refuses it, `spec::validate::validate_plugin_triggers`).
+    if crate::plugins::is_polling_trigger(r#type) {
+        return Ok(TriggerKind::PluginTrigger {
+            r#type: r#type.to_string(),
+            spec: rest,
+        });
     }
     let canonical = r#type
         .strip_prefix("io.kestra.plugin.core.trigger.")
@@ -722,6 +741,34 @@ mod tests {
         match &t.kind {
             TriggerKind::Leaf { spec } => assert_eq!(spec["queueUrl"], "https://example"),
             other => panic!("expected Leaf, got {other:?}"),
+        }
+    }
+
+    /// #18d-2b: a served polling plugin trigger is `PluginTrigger`; a realtime
+    /// or unknown `kestra.*` type stays `Leaf`.
+    #[test]
+    fn a_served_polling_plugin_trigger_is_its_own_kind() {
+        let t: Trigger = serde_norway::from_str(
+            "id: p\ntype: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\nsql: select 1\n",
+        )
+        .unwrap();
+        match &t.kind {
+            TriggerKind::PluginTrigger { spec, .. } => assert_eq!(spec["sql"], "select 1"),
+            other => panic!("expected PluginTrigger, got {other:?}"),
+        }
+        let out = serde_json::to_value(&t).unwrap();
+        assert_eq!(out["sql"], "select 1");
+        for ty in [
+            "kestra.io.kestra.plugin.aws.sqs.realtime.Trigger",
+            "kestra.io.kestra.plugin.nope.Trigger",
+        ] {
+            let t: Trigger =
+                serde_norway::from_str(&format!("id: p\ntype: {ty}\nsql: select 1\n")).unwrap();
+            assert!(
+                matches!(t.kind, TriggerKind::Leaf { .. }),
+                "{ty}: {:?}",
+                t.kind
+            );
         }
     }
 

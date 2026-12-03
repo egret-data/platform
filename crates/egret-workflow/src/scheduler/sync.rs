@@ -119,7 +119,7 @@ pub async fn sync(conn: &mut PgConnection, flow: &FlowRow, gone: bool) -> Result
     let pollers: Vec<&Trigger> = all_triggers
         .iter()
         .copied()
-        .filter(|t| matches!(t.kind, TriggerKind::HttpTrigger(_)))
+        .filter(|t| is_poller(&t.kind))
         .collect();
     let flow_triggers: Vec<&Trigger> = all_triggers
         .iter()
@@ -249,15 +249,24 @@ pub async fn sync(conn: &mut PgConnection, flow: &FlowRow, gone: bool) -> Result
     }
 
     for t in pollers {
-        let TriggerKind::HttpTrigger(h) = &t.kind else {
-            unreachable!("filtered to http triggers above")
+        // Both pollers: the cadence, the refusals and the key differ, the row
+        // does not.
+        let (key, refused, interval) = match &t.kind {
+            TriggerKind::HttpTrigger(h) => (
+                crate::trigger::http_trigger::spec_key(h),
+                crate::trigger::http_trigger::refusals(h),
+                crate::trigger::http_trigger::interval(h),
+            ),
+            TriggerKind::PluginTrigger { r#type, spec } => (
+                crate::trigger::plugin_trigger::spec_key(r#type, spec),
+                crate::trigger::plugin_trigger::refusals(spec),
+                crate::trigger::plugin_trigger::interval(spec),
+            ),
+            _ => unreachable!("filtered to pollers above"),
         };
-        let key = crate::trigger::http_trigger::spec_key(h);
         let disabled = effective_disabled(flow_disabled, t.disabled, runtime_off(&t.id));
-        let refused = crate::trigger::http_trigger::refusals(h);
         let (next, err) = if refused.is_empty() {
-            let interval = crate::trigger::http_trigger::interval(h)
-                .expect("a refusal-free trigger has a valid interval");
+            let interval = interval.expect("a refusal-free trigger has a valid interval");
             (Some(now + interval), None)
         } else {
             (None, Some(refused.join("; ")))
@@ -720,12 +729,20 @@ pub(super) fn is_schedulable(kind: &TriggerKind) -> bool {
 
 /// Package 11e: the polling kind that shares the queue table.
 pub(super) fn is_poller(kind: &TriggerKind) -> bool {
-    matches!(kind, TriggerKind::HttpTrigger(_))
+    matches!(
+        kind,
+        TriggerKind::HttpTrigger(_) | TriggerKind::PluginTrigger { .. }
+    )
 }
 
-/// The `spec_key` of a schedulable kind, `None` for any other.
+/// The `spec_key` of a schedulable kind or a plugin poller (#18d-2b: without
+/// it `fire_one` would freeze the row forever), `None` for any other. The
+/// `http.Trigger` key is computed by its own module, at both call sites.
 pub(super) fn kind_spec_key(kind: &TriggerKind) -> Option<String> {
     match kind {
+        TriggerKind::PluginTrigger { r#type, spec } => {
+            Some(crate::trigger::plugin_trigger::spec_key(r#type, spec))
+        }
         TriggerKind::Schedule(s) => Some(spec_key(s)),
         TriggerKind::ScheduleOnDates(o) => Some(spec_key_on_dates(o)),
         _ => None,

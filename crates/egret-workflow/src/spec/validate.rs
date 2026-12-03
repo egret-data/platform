@@ -184,8 +184,8 @@ const NOT_YET_ENFORCED: &[(&str, &str)] = &[
     ),
     (
         "triggers",
-        "egret fires only Schedule, ScheduleOnDates, Webhook, Flow and http.Trigger triggers; \
-         roadmap package #18 lifts plugin triggers, and McpToolTrigger is not engine scope \
+        "egret fires only Schedule, ScheduleOnDates, Webhook, Flow, http.Trigger and polling \
+         `kestra.*` plugin triggers, and McpToolTrigger is not engine scope \
          (roadmap \u{a7}3.3)",
     ),
 ];
@@ -877,10 +877,12 @@ pub fn validate_for_run(flow: &Flow) -> ValidationReport {
         // only a trigger of another type (`Leaf`) is declared and unenforced.
         // Package 11e lifted `ScheduleOnDates` and `http.Trigger`: both fire now,
         // so only an opaque `Leaf` (a plugin or realtime trigger, #18) warns.
-        triggers: flow
-            .triggers
-            .iter()
-            .any(|t| matches!(t.kind, TriggerKind::Leaf { .. })),
+        triggers: flow.triggers.iter().any(|t| {
+            // A `kestra.*` plugin trigger is judged by `validate_plugin_triggers`: a polling
+            // one is served, any other is an error -- neither is "declared and unenforced".
+            matches!(t.kind, TriggerKind::Leaf { .. })
+                && !t.r#type.starts_with(crate::plugins::PREFIX)
+        }),
     };
 
     check_retry(&flow.retry, "retry", &mut report);
@@ -924,6 +926,7 @@ pub fn validate_for_run(flow: &Flow) -> ValidationReport {
 
     validate_script_tasks(flow, &mut report);
     validate_plugin_tasks(flow, &mut report);
+    validate_plugin_triggers(flow, &mut report);
     validate_after_execution(flow, &mut report);
 
     validate_inputs(&flow.inputs, &mut report);
@@ -1085,6 +1088,33 @@ fn validate_plugin_tasks(flow: &Flow, report: &mut ValidationReport) {
                 } else {
                     format!("{path}.{}", r.path)
                 },
+            });
+        }
+    }
+}
+
+/// Every `kestra.<FQCN>` trigger under `triggers:`: a polling plugin trigger
+/// validates (its type is served; the scheduler registers it), a realtime one,
+/// a task class, or an unknown type is an error. The catalog holds no trigger
+/// property schemas, so this judges the type only; the governance gate
+/// (`publish::check_plugin_triggers`) runs after it.
+fn validate_plugin_triggers(flow: &Flow, report: &mut ValidationReport) {
+    validate_plugin_triggers_in(crate::plugins::catalog(), flow, report);
+}
+
+/// [`validate_plugin_triggers`] against an explicit catalog (the test seam).
+fn validate_plugin_triggers_in(
+    cat: &crate::plugins::Catalog,
+    flow: &Flow,
+    report: &mut ValidationReport,
+) {
+    use crate::plugins;
+    for (i, trigger) in plugins::plugin_triggers(flow) {
+        if let Some(r) = plugins::trigger_refusal_in(cat, &trigger.r#type) {
+            report.errors.push(Finding {
+                code: r.code,
+                message: format!("trigger '{}': {}", trigger.id, r.message),
+                path: format!("triggers[{i}].type"),
             });
         }
     }
@@ -4016,9 +4046,9 @@ mod tests {
                 ),
                 (
                     "triggers",
-                    "egret fires only Schedule, ScheduleOnDates, Webhook, Flow and http.Trigger \
-                     triggers; roadmap package #18 lifts plugin triggers, and McpToolTrigger is \
-                     not engine scope (roadmap \u{a7}3.3)"
+                    "egret fires only Schedule, ScheduleOnDates, Webhook, Flow, http.Trigger and \
+                     polling `kestra.*` plugin triggers, and McpToolTrigger is not engine scope \
+                     (roadmap \u{a7}3.3)"
                 ),
             ],
             "a row added here is a claim that egret does NOT enforce that \
@@ -4130,10 +4160,69 @@ mod tests {
             assert_eq!(found.len(), 1, "{yaml}");
             assert!(
                 found[0].contains(
-                    "egret fires only Schedule, ScheduleOnDates, Webhook, Flow and http.Trigger"
+                    "egret fires only Schedule, ScheduleOnDates, Webhook, Flow, http.Trigger and polling"
                 ) && !found[0].contains("W6"),
                 "{found:?}"
             );
+        }
+    }
+
+    fn plugin_trigger_yaml(ty: &str) -> String {
+        format!(
+            "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\ntriggers:\n\
+             \x20 - id: p\n    type: {ty}\n    url: jdbc:postgresql://h/db\n    sql: select 1\n"
+        )
+    }
+
+    /// #18d-2b: a served (polling) `kestra.<FQCN>` trigger validates clean -- no
+    /// error, and no "triggers not yet enforced" warning any more.
+    #[test]
+    fn a_polling_plugin_trigger_validates_clean() {
+        let r = validate(
+            &parse(&plugin_trigger_yaml(
+                "kestra.io.kestra.plugin.jdbc.postgresql.Trigger",
+            ))
+            .unwrap(),
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(
+            !r.warnings
+                .iter()
+                .any(|w| w.code == "not_yet_enforced" && w.path == "triggers"),
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    /// A realtime plugin trigger (catalog token injected: no real one is in the
+    /// lean JDBC set), a task class, and an unknown type are errors at the
+    /// trigger's `type`.
+    #[test]
+    fn a_non_polling_plugin_trigger_is_an_error() {
+        let mut cat = crate::plugins::catalog().clone();
+        cat.excluded
+            .insert("io.example.Rt".into(), "trigger-realtime".into());
+        let mut report = super::ValidationReport::default();
+        super::validate_plugin_triggers_in(
+            &cat,
+            &parse(&plugin_trigger_yaml("kestra.io.example.Rt")).unwrap(),
+            &mut report,
+        );
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].code, "unsupported_plugin_trigger");
+        assert_eq!(report.errors[0].path, "triggers[0].type");
+
+        for ty in [
+            "kestra.io.kestra.plugin.jdbc.postgresql.Query",
+            "kestra.io.example.Nope",
+        ] {
+            let r = validate(&parse(&plugin_trigger_yaml(ty)).unwrap());
+            let e = r
+                .errors
+                .iter()
+                .find(|e| e.path == "triggers[0].type")
+                .unwrap_or_else(|| panic!("{ty}: {:?}", r.errors));
+            assert!(e.message.contains("trigger 'p'"), "{}", e.message);
         }
     }
 

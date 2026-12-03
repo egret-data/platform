@@ -29,6 +29,7 @@ const KIND_ICONS: Record<TriggerKindDto, ComponentType<{ className?: string; "ar
   flow: Workflow,
   schedule_on_dates: CalendarClock,
   http_trigger: Globe,
+  plugin_trigger: Puzzle,
   other: Puzzle,
 };
 

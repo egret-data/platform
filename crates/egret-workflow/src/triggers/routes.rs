@@ -38,6 +38,8 @@ pub enum TriggerKindDto {
     ScheduleOnDates,
     /// `http.Trigger` (package 11e): polls a URL every `interval`.
     HttpTrigger,
+    /// A polling `kestra.<FQCN>` plugin trigger (#18d-2b): polled every `interval`.
+    PluginTrigger,
     Other,
 }
 
@@ -505,9 +507,10 @@ impl RowFilter {
                         "flow" => Ok(TriggerKindDto::Flow),
                         "schedule_on_dates" => Ok(TriggerKindDto::ScheduleOnDates),
                         "http_trigger" => Ok(TriggerKindDto::HttpTrigger),
+                        "plugin_trigger" => Ok(TriggerKindDto::PluginTrigger),
                         "other" => Ok(TriggerKindDto::Other),
                         other => Err(Error::InvalidInput(format!(
-                            "unknown trigger kind '{other}': send schedule, schedule_on_dates, http_trigger, webhook, flow or other"
+                            "unknown trigger kind '{other}': send schedule, schedule_on_dates, http_trigger, plugin_trigger, webhook, flow or other"
                         ))),
                     })
                     .collect::<egret_core::Result<Vec<_>>>()?,

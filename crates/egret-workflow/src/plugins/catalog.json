@@ -6568,13 +6568,13 @@
     }
   },
   "excluded" : {
-    "io.kestra.plugin.jdbc.druid.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.mariadb.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.mysql.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.postgresql.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.redshift.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.trino.Trigger" : "trigger",
-    "io.kestra.plugin.jdbc.vertica.Trigger" : "trigger"
+    "io.kestra.plugin.jdbc.druid.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.mariadb.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.mysql.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.postgresql.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.redshift.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.trino.Trigger" : "trigger-polling",
+    "io.kestra.plugin.jdbc.vertica.Trigger" : "trigger-polling"
   },
   "kestra" : "2.0.0-rc13",
   "lockSha256" : "ee45921bcb06e07d4e1958ee91186557ce56c36ddf83970c5fe2d1717a78b20b"

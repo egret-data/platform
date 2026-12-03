@@ -130,7 +130,8 @@ pub(crate) async fn set_disabled(
         // `ScheduleOnDates` and `http.Trigger` ride the same queue row.
         TriggerKind::Schedule(_)
         | TriggerKind::ScheduleOnDates(_)
-        | TriggerKind::HttpTrigger(_) => StateTable::Schedule,
+        | TriggerKind::HttpTrigger(_)
+        | TriggerKind::PluginTrigger { .. } => StateTable::Schedule,
         TriggerKind::Flow(_) => StateTable::Listener,
         TriggerKind::Webhook(_) => StateTable::None,
         TriggerKind::Leaf { .. } => return Ok(Err(SwitchRefusal::NotSupported)),

@@ -508,13 +508,13 @@ class EgretPluginHostTest {
         );
         assertEquals(
             Map.of(
-                "io.kestra.plugin.jdbc.druid.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.mariadb.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.mysql.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.postgresql.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.redshift.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.trino.Trigger", "trigger",
-                "io.kestra.plugin.jdbc.vertica.Trigger", "trigger"
+                "io.kestra.plugin.jdbc.druid.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.mariadb.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.mysql.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.postgresql.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.redshift.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.trino.Trigger", "trigger-polling",
+                "io.kestra.plugin.jdbc.vertica.Trigger", "trigger-polling"
             ),
             catalog.get("excluded")
         );
@@ -534,13 +534,13 @@ class EgretPluginHostTest {
         assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Pause.class));
         assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.AllowFailure.class));
         assertEquals("flowable-or-dynamic", EgretPluginHost.exclusionCategory(io.kestra.plugin.core.flow.Subflow.class));
-        assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.postgresql.Trigger")));
+        assertEquals("trigger-polling", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.postgresql.Trigger")));
         assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mysql.Query")));
     }
 
     @Test
     void the_host_loads_the_mariadb_dialect() throws Exception {
         assertNull(EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Query")));
-        assertEquals("trigger", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Trigger")));
+        assertEquals("trigger-polling", EgretPluginHost.exclusionCategory(Class.forName("io.kestra.plugin.jdbc.mariadb.Trigger")));
     }
 }

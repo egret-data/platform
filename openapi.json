@@ -68412,6 +68412,7 @@
           "flow",
           "schedule_on_dates",
           "http_trigger",
+          "plugin_trigger",
           "other"
         ]
       },

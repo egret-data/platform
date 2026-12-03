@@ -1,5 +1,5 @@
-//! Schedule, Webhook, Flow and http.Trigger `stopAfter` (packages 11b, 11c,
-//! 11d, 11e): when an execution one of those triggers started ends in one of
+//! Schedule, Webhook, Flow, http.Trigger and plugin polling trigger
+//! `stopAfter` (packages 11b, 11c, 11d, 11e, #18d-2b): when an execution one of those triggers started ends in one of
 //! the trigger's `stopAfter` states, the trigger is switched off.
 //!
 //! Webhook and Flow are a deliberate egret divergence: Kestra's executor
@@ -63,7 +63,11 @@ pub(super) async fn on_terminal(
                 | WEBHOOK_TYPE
                 | FLOW_TYPE
         )
-    ) {
+    ) && !trigger
+        .get("type")
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| t.starts_with(crate::plugins::PREFIX))
+    {
         return Ok(());
     }
     let Some(trigger_id) = trigger.get("id").and_then(|t| t.as_str()) else {
