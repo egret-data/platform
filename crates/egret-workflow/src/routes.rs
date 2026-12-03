@@ -1239,6 +1239,22 @@ async fn flows_zip(
     ))
 }
 
+/// The zip archive an export route returns: a binary download, not an array of
+/// integers (which is what `Vec<u8>` renders as in the openapi schema).
+pub struct ZipBytes;
+
+impl utoipa::PartialSchema for ZipBytes {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for ZipBytes {}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/export/by-query",
@@ -1252,7 +1268,7 @@ async fn flows_zip(
         ("trashed" = Option<bool>, Query, description = "`true` exports only the flows in the trash; absent or `false`, only the others"),
     ),
     responses(
-        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = ZipBytes),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
@@ -1287,7 +1303,7 @@ async fn export_flows_by_query(
     params(WorkspacePath),
     request_body(content = Vec<Uuid>, description = "The ids of the flows to export (a repeated id is exported once)"),
     responses(
-        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = ZipBytes),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "An id names no flow in this workspace; nothing is exported", body = egret_core::http::ErrorBody),

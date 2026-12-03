@@ -927,3 +927,4 @@ export * from './wsEngineDetailDto';
 export * from './wsEngineListDto';
 export * from './wsPermDto';
 export * from './wsRoleDto';
+export * from './zipBytes';

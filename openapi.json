@@ -42184,12 +42184,7 @@
             "content": {
               "application/zip": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
+                  "$ref": "#/components/schemas/ZipBytes"
                 }
               }
             }
@@ -42297,12 +42292,7 @@
             "content": {
               "application/zip": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer",
-                    "format": "int32",
-                    "minimum": 0
-                  }
+                  "$ref": "#/components/schemas/ZipBytes"
                 }
               }
             }
@@ -74319,6 +74309,10 @@
             "description": "Permissions held through the parent chain and not held directly; a\nholder of the role has them too."
           }
         }
+      },
+      "ZipBytes": {
+        "type": "string",
+        "format": "binary"
       }
     },
     "securitySchemes": {
