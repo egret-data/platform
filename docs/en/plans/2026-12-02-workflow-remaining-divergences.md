@@ -50,6 +50,19 @@
 
 ---
 
+## Task 0 findings — FOLDED + dispositions APPROVED (user, 2026-12-03)
+
+BASE `b65c2378a` (rebased onto main `75182f2de`). Newest migration **0248**; **no migration** for any item. Full report in the workspace `task-0-report.md`. **Approved dispositions:**
+
+- **Item 8 (soft-deleted nsfile history): KEEP-AND-RECORD.** Kestra `getFileRevisions` 404s once the latest row is deleted (`NamespaceFileController.java:138-146`) but only soft-flags it and keeps the data. egret's visible history is ruling R1 (W9b) — non-destructive, audit/restore value; Kestra is not a bug. **Build = a pinning test (if not already present from R1) + the §8 record.** egret seam: `storage/nsfiles/store.rs` `revisions`/`resolve(Revision)`.
+- **Item 9a (window cascade on listener delete): KEEP-AND-RECORD.** Kestra does no cleanup → the window row is orphaned (a re-created flow can inherit stale results until expiry). egret's FK cascade (migration 0158) is safe. **Build = pinning test (if not present from D1) + §8 record.**
+- **Item 9b (expired window + pending event): KEEP-AND-RECORD.** Kestra ignores the event (`isValid` false → `process` null) and purges tenant-wide after every `dependsOn` eval (`FlowTriggerService.java:153-154`) — so whether the first post-expiry event is lost depends on unrelated traffic (nondeterministic). egret replaces the window and counts the event (`triggers/.../process.rs:1365-1385`). **Build = pinning test + §8 record.**
+- **Item 12 (kill terminal exec, no live afterExecution): ALIGN, cascade-aware.** Kestra returns 409 ONLY when `isOnKillCascade=false` (`ExecutionController.java:1757`); the default `cascade=true` is accepted (200, execution unchanged) and the kill cascades to still-live subflow/loop descendants (`ExecutionKilledExecutionMessageHandler`). egret returns 409 regardless (`worker/kill.rs:275-277`, `routes.rs:7094`). **Build (the only real code):** terminal + `cascade=false` stays 409; terminal + `cascade=true` → **202 Accepted, state untouched, live descendants killed**; the §3.1 afterExecution/paused carve-outs are UNTOUCHED. Needs an `openapi.json`/`gen:api` regen (the 409/202 response descriptions, `routes.rs:7133-7138`). **Confirm egret's cascade param + descendant-kill machinery first; if egret lacks a cascade flag on the kill route, add it mirroring Kestra's `isOnKillCascade`.** The plan's premise ("Kestra answers 409 in every case") was WRONG — it's conditional on cascade (already in kill-and-exit spec D3).
+
+**Order:** T-align item 12 first (the substantive code), then the keep-and-record pins for 8/9a/9b, then bookkeeping. Each KEEP item: verify a test pins egret's deliberate behaviour (add one if the R1/D1 ruling left none), no behaviour change.
+
+---
+
 ## Task 1: Item 8 — soft-deleted namespace-file history
 
 **Files:** the nsfiles delete/history path (Task 0) + its test harness.
