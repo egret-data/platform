@@ -90,6 +90,7 @@ import type {
   WorkflowDeleteExecutionParams,
   WorkflowDeleteExecutionsByIdsParams,
   WorkflowDeleteExecutionsByQueryParams,
+  WorkflowDeleteFlowRevisionsParams,
   WorkflowDeleteFlowsByQueryParams,
   WorkflowDeleteNamespaceFileParams,
   WorkflowDisableFlowsByQueryParams,
@@ -9132,6 +9133,131 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getWorkflowRestoreFlowMutationOptions(options), queryClient);
+    }
+    export type workflowDeleteFlowRevisionsResponse204 = {
+  data: void
+  status: 204
+}
+
+export type workflowDeleteFlowRevisionsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type workflowDeleteFlowRevisionsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowDeleteFlowRevisionsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowDeleteFlowRevisionsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type workflowDeleteFlowRevisionsResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type workflowDeleteFlowRevisionsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowDeleteFlowRevisionsResponseSuccess = (workflowDeleteFlowRevisionsResponse204) & {
+  headers: Headers;
+};
+export type workflowDeleteFlowRevisionsResponseError = (workflowDeleteFlowRevisionsResponse400 | workflowDeleteFlowRevisionsResponse401 | workflowDeleteFlowRevisionsResponse403 | workflowDeleteFlowRevisionsResponse404 | workflowDeleteFlowRevisionsResponse409 | workflowDeleteFlowRevisionsResponse500) & {
+  headers: Headers;
+};
+
+export type workflowDeleteFlowRevisionsResponse = (workflowDeleteFlowRevisionsResponseSuccess | workflowDeleteFlowRevisionsResponseError)
+
+export const getWorkflowDeleteFlowRevisionsUrl = (workspace: string,
+    id: string,
+    params: WorkflowDeleteFlowRevisionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["revisions"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/revisions?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/${encodeURIComponent(id)}/revisions`
+}
+
+export const workflowDeleteFlowRevisions = async (workspace: string,
+    id: string,
+    params: WorkflowDeleteFlowRevisionsParams, options?: Parameters<typeof customInstance>[1]): Promise<workflowDeleteFlowRevisionsResponse> => {
+
+  return customInstance<workflowDeleteFlowRevisionsResponse>(getWorkflowDeleteFlowRevisionsUrl(workspace,id,params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getWorkflowDeleteFlowRevisionsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>, TError,{workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>, TError,{workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams}, TContext> => {
+
+const mutationKey = ['workflowDeleteFlowRevisions'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>, {workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams}> = (props) => {
+          const {workspace,id,params} = props ?? {};
+
+          return  workflowDeleteFlowRevisions(workspace,id,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowDeleteFlowRevisionsMutationResult = NonNullable<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>>
+
+    export type WorkflowDeleteFlowRevisionsMutationError = ErrorBody
+
+    export const useWorkflowDeleteFlowRevisions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>, TError,{workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowDeleteFlowRevisions>>,
+        TError,
+        {workspace: string;id: string;params: WorkflowDeleteFlowRevisionsParams},
+        TContext
+      > => {
+      return useMutation(getWorkflowDeleteFlowRevisionsMutationOptions(options), queryClient);
     }
     export type workflowListFlowTriggersResponse200 = {
   data: FlowTriggersDto

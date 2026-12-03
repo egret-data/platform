@@ -853,6 +853,7 @@ export * from './workflowDeleteExecutionLogsParams';
 export * from './workflowDeleteExecutionParams';
 export * from './workflowDeleteExecutionsByIdsParams';
 export * from './workflowDeleteExecutionsByQueryParams';
+export * from './workflowDeleteFlowRevisionsParams';
 export * from './workflowDeleteFlowsByQueryParams';
 export * from './workflowDeleteNamespaceFileParams';
 export * from './workflowDisableFlowsByQueryParams';

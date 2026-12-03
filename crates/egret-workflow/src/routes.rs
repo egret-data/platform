@@ -1782,6 +1782,61 @@ async fn list_flow_versions(
 }
 
 #[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/workflows/flows/{id}/revisions",
+    tag = "workflow",
+    operation_id = "delete_flow_revisions",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Flow id"),
+        ("revisions" = Vec<i32>, Query, explode, description = "Revision numbers to delete, repeated (`revisions=1&revisions=2`). A number that names no revision is ignored"),
+    ),
+    responses(
+        (status = 204, description = "The named revisions are deleted"),
+        (status = 400, description = "No revision given, or one is not a number", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
+        (status = 409, description = "One of the revisions is the flow's live revision; nothing was deleted", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flow_revisions(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
+) -> EgretResult<StatusCode> {
+    require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    let mut versions = Vec::new();
+    for (k, v) in crate::webhook_routes::parse_query(raw.as_deref()) {
+        if k == "revisions" {
+            versions.push(v.parse::<i32>().map_err(|_| {
+                Error::InvalidInput(format!("revisions must be whole numbers, got `{v}`"))
+            })?);
+        }
+    }
+    if versions.is_empty() {
+        return Err(Error::InvalidInput(
+            "name at least one revision to delete (`revisions=N`)".into(),
+        ));
+    }
+    let deleted = st
+        .repo
+        .delete_revisions(ctx.workspace_id.0, id, &versions)
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        "workflow_flow:delete_revisions",
+        "workflow_flow",
+        Some(id.to_string()),
+        serde_json::json!({ "revisions": versions, "deleted": deleted }),
+    ));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/flows/{id}/versions/{version}",
     tag = "workflow",
@@ -9491,6 +9546,10 @@ pub fn management_router() -> Router<WorkflowState> {
             get(list_flow_versions),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/{id}/revisions",
+            axum::routing::delete(delete_flow_revisions),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/{id}/triggers",
             get(crate::triggers::routes::list_flow_triggers),
         )
@@ -9874,6 +9933,7 @@ pub fn management_router() -> Router<WorkflowState> {
         get_flow_schema,
         publish_flow,
         list_flow_versions,
+        delete_flow_revisions,
         get_flow_version,
         get_flow_graph,
         graph_unsaved_flow,

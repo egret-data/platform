@@ -2715,3 +2715,180 @@ async fn bulk_flow_ops_need_workflow_manage() {
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{op} by-query");
     }
 }
+
+// ---------- Delete flow revisions (#19 Task 4) ----------
+
+/// Publish `n` times, returning the flow id.
+async fn flow_with_revisions(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    ns: &str,
+    n: i32,
+) -> String {
+    let created = common::json(
+        common::post(
+            app,
+            &format!("/api/ws/{ws}/workflows/flows"),
+            user,
+            serde_json::json!({ "source": minimal_flow(ns) }),
+        )
+        .await,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    for _ in 0..n {
+        let res = common::post(
+            app,
+            &format!("/api/ws/{ws}/workflows/flows/{id}/publish"),
+            user,
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    id
+}
+
+async fn version_numbers(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    id: &str,
+) -> Vec<i64> {
+    let v = common::json(
+        common::get(
+            app,
+            &format!("/api/ws/{ws}/workflows/flows/{id}/versions"),
+            user,
+        )
+        .await,
+    )
+    .await;
+    let mut nums: Vec<i64> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["version"].as_i64().unwrap())
+        .collect();
+    nums.sort();
+    nums
+}
+
+#[tokio::test]
+async fn delete_revisions_removes_old_ones_and_keeps_the_live_one() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let id = flow_with_revisions(&app, ws, user, "a.revs", 4).await;
+    let before =
+        common::json(common::get(&app, &format!("/api/ws/{ws}/workflows/flows/{id}"), user).await)
+            .await;
+
+    let res = common::delete(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{id}/revisions?revisions=1&revisions=3"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(version_numbers(&app, ws, user, &id).await, vec![2, 4]);
+    let after =
+        common::json(common::get(&app, &format!("/api/ws/{ws}/workflows/flows/{id}"), user).await)
+            .await;
+    assert_eq!(after["live_version_id"], before["live_version_id"]);
+    assert!(!after["live_version_id"].is_null());
+}
+
+/// The load-bearing safety property: the live revision is refused, nothing
+/// (not even the other requested revisions) is deleted, the pointer survives.
+#[tokio::test]
+async fn delete_revisions_refuses_the_live_revision_and_deletes_nothing() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let id = flow_with_revisions(&app, ws, user, "a.revlive", 3).await;
+    let before =
+        common::json(common::get(&app, &format!("/api/ws/{ws}/workflows/flows/{id}"), user).await)
+            .await;
+
+    let res = common::delete(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{id}/revisions?revisions=1&revisions=3"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body = common::json(res).await.to_string();
+    assert!(body.contains('3'), "names the live revision: {body}");
+    assert_eq!(version_numbers(&app, ws, user, &id).await, vec![1, 2, 3]);
+    let after =
+        common::json(common::get(&app, &format!("/api/ws/{ws}/workflows/flows/{id}"), user).await)
+            .await;
+    assert_eq!(after["live_version_id"], before["live_version_id"]);
+    assert_eq!(after["state"], "live");
+}
+
+#[tokio::test]
+async fn delete_revisions_ignores_a_number_that_does_not_exist() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let id = flow_with_revisions(&app, ws, user, "a.revmissing", 2).await;
+    let res = common::delete(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{id}/revisions?revisions=1&revisions=99"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(version_numbers(&app, ws, user, &id).await, vec![2]);
+}
+
+#[tokio::test]
+async fn delete_revisions_needs_manage_valid_numbers_and_a_flow_of_this_workspace() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let (other_ws, other) = common::seed_workspace(&db).await;
+    common::grant(&db, other_ws, other, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let id = flow_with_revisions(&app, ws, user, "a.revrbac", 2).await;
+    let foreign = flow_with_revisions(&app, other_ws, other, "b.revrbac", 2).await;
+
+    let (_rws, reader) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, reader, &["workflow:read"]).await;
+    let res = common::delete(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{id}/revisions?revisions=1"),
+        reader,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = common::delete(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{foreign}/revisions?revisions=1"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        version_numbers(&app, other_ws, other, &foreign).await,
+        vec![1, 2]
+    );
+
+    for q in ["", "?revisions=abc"] {
+        let res = common::delete(
+            &app,
+            &format!("/api/ws/{ws}/workflows/flows/{id}/revisions{q}"),
+            user,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{q}");
+    }
+    assert_eq!(version_numbers(&app, ws, user, &id).await, vec![1, 2]);
+}
