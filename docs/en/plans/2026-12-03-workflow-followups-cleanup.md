@@ -47,6 +47,20 @@
 
 ---
 
+## Task 0 findings — FOLDED (2026-12-03; report `task-0-report.md`)
+
+BASE `02a7a27b9`; newest migration **0248**; **no migration** any item. Seams (re-grep before editing — these are post-merge):
+
+- **Item 1 (secret in trigger props):** `secret_findings` in `spec/validate.rs:540`. Add a `plugin_trigger` whitelist arm beside the `http.Trigger` one (~`:748`): allow any key EXCEPT the base trigger keys (`id, type, description, when, disabled, labels, stopAfter, logToFile, failOnTriggerError, allowConcurrent`). `TriggerKind::PluginTrigger` (`models/trigger.rs:89`) is already the served-polling kind — no catalog call in the walk; realtime/unknown stay `Leaf`+refused. **Keep `when:` refused** (scope = properties only). **Safe to lift:** `run_plugin_poll` (`scheduler/fire.rs:1043`) passes `rt.secrets` to `evaluate_trigger` → `render_with_secrets` (`handlers/kestra.rs:424`) resolves + masks; stored spec keeps `{{ secret() }}`, nothing leaks. **No openapi change** (validation rule); covered by inline validate tests.
+- **Items 2+3 (ONE task — must land together):** both bulk routes ALREADY take `cascade` and pass it to apply; only the pre-flight `kill_check` (`routes.rs:8583`, maps `kill_would_refuse` Some→"already ended") ignores it — pass `cascade` in and accept when true (`kill_would_refuse` unchanged). Unloadable-row arm `kill_in` (`worker/kill.rs:309-311`) returns `Terminated` regardless of cascade → **HONOUR cascade** (set `ended_cascade`, fall through to the cascade block; `descendants()` needs only the root id and force-closes unloadable children). **Must land with/before item 2** or a default-cascade bulk kill passes pre-flight then 409s at apply (partial apply). **2 existing tests flip** (`executions_routes.rs:5137` + `:5707` expect "already ended" under default cascade → add `cascade:false`). openapi = description text only. Tests: `--test kill_route --test executions_routes`.
+- **Item 4 (/source/replace/line):** Kestra `POST /source/replace/line` body `{query, caseSensitive, wholeWord, regex, replacement, namespace, id, line (min 1), column}` → `{updated, skipped}`, replaces ONE match, always 200. Reuse `SourceMatchOptions` + `replace_check`/`replace_apply` (`routes.rs:1627/1674`) + add a line/column-scoped variant of `replace_source`. **`column` uses egret's 1-based convention** (egret `SourceMatch.column` is 1-based; Kestra's is 0-based). openapi + `--test routes`.
+- **Item 5 (export binary schema):** current `body = Vec<u8>` (`routes.rs:1255/1290`) renders as an int array. Precedent: `NsFileUploadForm` (`storage/nsfiles/routes.rs:205-226`) — a `PartialSchema` of String + `format Binary`. Define a `ZipBytes` struct the same way, use `body = ZipBytes`. (`body = String, format = Binary` is NOT valid in utoipa 5 response bodies.) **NOTE: no frontend effect** — the generated client already types these as `Blob`; this is schema-correctness only. openapi regen.
+- **Item 6 (scope/paging/editable):** Kestra `scope = ALL|TASKS|TRIGGERS|INPUTS` (filters to the top-level YAML block; `SourceSearchMatcher:132-201`); `page` default **1**, `size` default **10**; response `{results, total}` with per-result `editable`. **The `/source` endpoint is brand-new (#19, no legacy callers), so adopt Kestra's paging defaults — no behaviour break.** Extend `SourceSearchQuery`/`SourceSearchResult`/`SourceReplaceRequest` (`routes.rs:1373-1513`) with a shared scope-range helper for search/preview/apply; `editable` = workspace + per-object `WF_MANAGE`. openapi + `--test routes`.
+
+**Order:** T1 secret · T2 bulk-kill cascade + unloadable (together) · T3 /source/replace/line · T4 export binary schema · T5 scope/paging/editable · T6 docs.
+
+---
+
 ## Task 1: `secret()` in plugin-trigger properties
 
 - [ ] Failing test: a flow whose `triggers:` has a served polling `kestra.<FQCN>` trigger with a property `{{ secret('x') }}` now validates at save (no `CODE_SECRET_OUTSIDE_PLUGIN_TASK`); a realtime/unserved `kestra.*` trigger still refuses (its type refusal), and a NON-plugin leaf with `secret()` still refuses. Run → fail.
