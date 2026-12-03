@@ -1077,6 +1077,131 @@ async fn validate_unsaved_flow(
     Ok(Json(validate_flow_source(&body.source)?))
 }
 
+/// `POST /flows/validate/{task,trigger}`'s answer -- Kestra's
+/// `ValidateConstraintViolation` (`constraints`: null when the fragment is
+/// clean, else the violations as one string) plus egret's structured findings,
+/// with paths relative to the fragment itself.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ValidateFragmentDto {
+    /// Null when the fragment has no error; otherwise one line per error.
+    pub constraints: Option<String>,
+    pub errors: Vec<FindingDto>,
+    pub warnings: Vec<FindingDto>,
+}
+
+/// Validate one task (`section` = `tasks`) or trigger (`triggers`) fragment by
+/// wrapping it in a synthetic flow, running [`validate_flow_source`], and
+/// keeping only the findings at the fragment's own path (so scaffolding
+/// findings about the synthetic flow never reach the caller). A fragment that
+/// does not parse is a constraint, not an HTTP error: the route is called on
+/// unsaved edits.
+fn validate_fragment(
+    section: &str,
+    fragment: &serde_json::Value,
+) -> EgretResult<ValidateFragmentDto> {
+    let refuse = |message: String| ValidateFragmentDto {
+        constraints: Some(message.clone()),
+        errors: vec![FindingDto {
+            code: "invalid_fragment".to_string(),
+            message,
+            path: String::new(),
+        }],
+        warnings: vec![],
+    };
+    let Some(id) = fragment.get("id").and_then(|v| v.as_str()) else {
+        return Ok(refuse("the fragment needs a string `id`".to_string()));
+    };
+    let mut flow = serde_json::json!({
+        "id": "fragment",
+        "namespace": "validate",
+        "tasks": [{ "id": "scaffold", "type": "io.kestra.plugin.core.log.Log", "message": "x" }],
+    });
+    flow[section] = serde_json::json!([fragment]);
+    let report = match validate_flow_source(&flow.to_string()) {
+        Ok(r) => r,
+        Err(Error::InvalidInput(m)) => return Ok(refuse(m)),
+        Err(e) => return Err(e),
+    };
+    let prefix = format!("{section}.{id}");
+    let keep = |list: Vec<FindingDto>| -> Vec<FindingDto> {
+        list.into_iter()
+            .filter_map(|mut f| {
+                let rest = f.path.strip_prefix(&prefix)?;
+                if !(rest.is_empty() || rest.starts_with('.') || rest.starts_with('[')) {
+                    return None;
+                }
+                f.path = rest.trim_start_matches('.').to_string();
+                Some(f)
+            })
+            .collect()
+    };
+    let errors = keep(report.errors);
+    let constraints = (!errors.is_empty()).then(|| {
+        errors
+            .iter()
+            .map(|f| {
+                if f.path.is_empty() {
+                    f.message.clone()
+                } else {
+                    format!("{}: {}", f.path, f.message)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(ValidateFragmentDto {
+        constraints,
+        errors,
+        warnings: keep(report.warnings),
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/validate/task",
+    tag = "workflow",
+    operation_id = "validate_flow_task",
+    params(WorkspacePath),
+    request_body(content = serde_json::Value, description = "One task, as the JSON object that would sit under a flow's `tasks:`"),
+    responses(
+        (status = 200, description = "Kestra's `validate/task` shape. **Always 200**, valid or not: `constraints` is null for a clean task, else the violations; `errors`/`warnings` are the structured findings at the task's own path (relative to it). A body that is not a task (no `id`, unknown `type`) is a constraint too. Nothing is stored", body = ValidateFragmentDto),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn validate_flow_task(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<serde_json::Value>,
+) -> EgretResult<Json<ValidateFragmentDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    Ok(Json(validate_fragment("tasks", &body)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/validate/trigger",
+    tag = "workflow",
+    operation_id = "validate_flow_trigger",
+    params(WorkspacePath),
+    request_body(content = serde_json::Value, description = "One trigger, as the JSON object that would sit under a flow's `triggers:`"),
+    responses(
+        (status = 200, description = "Kestra's `validate/trigger` shape. **Always 200**, valid or not: `constraints` is null for a clean trigger, else the violations; `errors`/`warnings` are the structured findings at the trigger's own path (relative to it). Nothing is stored", body = ValidateFragmentDto),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn validate_flow_trigger(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<serde_json::Value>,
+) -> EgretResult<Json<ValidateFragmentDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    Ok(Json(validate_fragment("triggers", &body)?))
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/schema",
@@ -8858,6 +8983,14 @@ pub fn management_router() -> Router<WorkflowState> {
             post(validate_unsaved_flow),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/validate/task",
+            post(validate_flow_task),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/validate/trigger",
+            post(validate_flow_trigger),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/{id}",
             get(get_flow).put(update_flow).delete(delete_flow),
         )
@@ -9272,6 +9405,8 @@ pub fn management_router() -> Router<WorkflowState> {
         purge_flow,
         validate_flow,
         validate_unsaved_flow,
+        validate_flow_task,
+        validate_flow_trigger,
         get_flow_schema,
         publish_flow,
         list_flow_versions,
@@ -9383,6 +9518,7 @@ pub fn management_router() -> Router<WorkflowState> {
         CreateFlowRequest,
         UpdateFlowRequest,
         ValidateFlowRequest,
+        ValidateFragmentDto,
         PublishFlowRequest,
         FlowGraphRequest,
         crate::graph::FlowGraph,

@@ -79,6 +79,7 @@ import type {
   TriggerPageDto,
   UpdateFlowRequest,
   ValidateFlowRequest,
+  ValidateFragmentDto,
   ValidateInputsDto,
   ValidationReportDto,
   WorkflowAggregateFlowMetricParams,
@@ -7001,6 +7002,194 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getWorkflowValidateUnsavedFlowMutationOptions(options), queryClient);
+    }
+    export type workflowValidateFlowTaskResponse200 = {
+  data: ValidateFragmentDto
+  status: 200
+}
+
+export type workflowValidateFlowTaskResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowValidateFlowTaskResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowValidateFlowTaskResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowValidateFlowTaskResponseSuccess = (workflowValidateFlowTaskResponse200) & {
+  headers: Headers;
+};
+export type workflowValidateFlowTaskResponseError = (workflowValidateFlowTaskResponse401 | workflowValidateFlowTaskResponse403 | workflowValidateFlowTaskResponse500) & {
+  headers: Headers;
+};
+
+export type workflowValidateFlowTaskResponse = (workflowValidateFlowTaskResponseSuccess | workflowValidateFlowTaskResponseError)
+
+export const getWorkflowValidateFlowTaskUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/validate/task`
+}
+
+export const workflowValidateFlowTask = async (workspace: string,
+    workflowValidateFlowTaskBody: unknown, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateFlowTaskResponse> => {
+
+  return customInstance<workflowValidateFlowTaskResponse>(getWorkflowValidateFlowTaskUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowValidateFlowTaskBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowValidateFlowTaskMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTask>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTask>>, TError,{workspace: string;data: unknown}, TContext> => {
+
+const mutationKey = ['workflowValidateFlowTask'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowValidateFlowTask>>, {workspace: string;data: unknown}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowValidateFlowTask(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowValidateFlowTaskMutationResult = NonNullable<Awaited<ReturnType<typeof workflowValidateFlowTask>>>
+    export type WorkflowValidateFlowTaskMutationBody = unknown
+    export type WorkflowValidateFlowTaskMutationError = ErrorBody
+
+    export const useWorkflowValidateFlowTask = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTask>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowValidateFlowTask>>,
+        TError,
+        {workspace: string;data: unknown},
+        TContext
+      > => {
+      return useMutation(getWorkflowValidateFlowTaskMutationOptions(options), queryClient);
+    }
+    export type workflowValidateFlowTriggerResponse200 = {
+  data: ValidateFragmentDto
+  status: 200
+}
+
+export type workflowValidateFlowTriggerResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type workflowValidateFlowTriggerResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type workflowValidateFlowTriggerResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type workflowValidateFlowTriggerResponseSuccess = (workflowValidateFlowTriggerResponse200) & {
+  headers: Headers;
+};
+export type workflowValidateFlowTriggerResponseError = (workflowValidateFlowTriggerResponse401 | workflowValidateFlowTriggerResponse403 | workflowValidateFlowTriggerResponse500) & {
+  headers: Headers;
+};
+
+export type workflowValidateFlowTriggerResponse = (workflowValidateFlowTriggerResponseSuccess | workflowValidateFlowTriggerResponseError)
+
+export const getWorkflowValidateFlowTriggerUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/workflows/flows/validate/trigger`
+}
+
+export const workflowValidateFlowTrigger = async (workspace: string,
+    workflowValidateFlowTriggerBody: unknown, options?: Parameters<typeof customInstance>[1]): Promise<workflowValidateFlowTriggerResponse> => {
+
+  return customInstance<workflowValidateFlowTriggerResponse>(getWorkflowValidateFlowTriggerUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workflowValidateFlowTriggerBody)
+  }
+);}
+
+
+
+
+
+export const getWorkflowValidateFlowTriggerMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>, TError,{workspace: string;data: unknown}, TContext> => {
+
+const mutationKey = ['workflowValidateFlowTrigger'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>, {workspace: string;data: unknown}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  workflowValidateFlowTrigger(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type WorkflowValidateFlowTriggerMutationResult = NonNullable<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>>
+    export type WorkflowValidateFlowTriggerMutationBody = unknown
+    export type WorkflowValidateFlowTriggerMutationError = ErrorBody
+
+    export const useWorkflowValidateFlowTrigger = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof workflowValidateFlowTrigger>>, TError,{workspace: string;data: unknown}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof workflowValidateFlowTrigger>>,
+        TError,
+        {workspace: string;data: unknown},
+        TContext
+      > => {
+      return useMutation(getWorkflowValidateFlowTriggerMutationOptions(options), queryClient);
     }
     export type workflowGetFlowResponse200 = {
   data: FlowDto

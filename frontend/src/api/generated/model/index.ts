@@ -805,6 +805,7 @@ export * from './usernameReuseReport';
 export * from './userPrincipal';
 export * from './userRef';
 export * from './validateFlowRequest';
+export * from './validateFragmentDto';
 export * from './validateInputsDto';
 export * from './validateInputsDtoChecksItem';
 export * from './validationReportDto';

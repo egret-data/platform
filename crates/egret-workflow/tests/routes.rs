@@ -2190,3 +2190,143 @@ async fn get_flow_exposes_the_declared_concurrency() {
         }
     }
 }
+
+// ---- #19 Task 1: POST /flows/validate/{task,trigger} (Kestra `validateTask`
+// / `validateTrigger`): a fragment is checked inside a synthetic flow and only
+// its own findings come back, always as a 200.
+
+async fn fragment(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    which: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let res = common::post(
+        app,
+        &format!("/api/ws/{ws}/workflows/flows/validate/{which}"),
+        user,
+        body,
+    )
+    .await;
+    let status = res.status();
+    (status, common::json(res).await)
+}
+
+#[tokio::test]
+async fn validate_task_fragment_valid_and_invalid_are_both_200() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let before = flow_count(&db, ws).await;
+
+    let (s, ok) = fragment(
+        &app,
+        ws,
+        user,
+        "task",
+        serde_json::json!({"id": "t", "type": "core.log", "message": "hi"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ok["constraints"].is_null(), "{ok}");
+    assert!(ok["errors"].as_array().unwrap().is_empty(), "{ok}");
+
+    let (s, bad) = fragment(
+        &app,
+        ws,
+        user,
+        "task",
+        serde_json::json!({"id": "t", "type": "core.log", "message": "hi", "mesage": "typo"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let errors = bad["errors"].as_array().unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|f| f["code"] == "unknown_property" && f["path"] == "mesage"),
+        "{bad}"
+    );
+    assert!(bad["constraints"].as_str().unwrap().contains("mesage"));
+    // No synthetic-flow scaffolding leaks.
+    assert!(
+        errors.iter().all(|f| {
+            let p = f["path"].as_str().unwrap();
+            !p.starts_with("tasks.") && p != "id" && p != "namespace"
+        }),
+        "{bad}"
+    );
+
+    // A fragment that does not even parse as a task (no id) is still a 200.
+    let (s, noid) = fragment(
+        &app,
+        ws,
+        user,
+        "task",
+        serde_json::json!({"type": "core.log"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(noid["constraints"].is_string(), "{noid}");
+    assert_eq!(flow_count(&db, ws).await, before, "validate wrote a row");
+}
+
+#[tokio::test]
+async fn validate_trigger_fragment_valid_and_invalid_are_both_200() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:manage"]).await;
+    let app = common::app(&db).await;
+
+    let (s, ok) = fragment(
+        &app,
+        ws,
+        user,
+        "trigger",
+        serde_json::json!({"id": "tick", "type": "io.kestra.plugin.core.trigger.Schedule", "cron": "0 * * * *"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ok["constraints"].is_null(), "{ok}");
+    assert!(ok["errors"].as_array().unwrap().is_empty(), "{ok}");
+
+    let (s, bad) = fragment(
+        &app,
+        ws,
+        user,
+        "trigger",
+        serde_json::json!({"id": "tick", "type": "io.kestra.plugin.core.trigger.Schedule", "cron": "0 * * * *", "crn": "x"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        bad["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "unknown_property" && f["path"] == "crn"),
+        "{bad}"
+    );
+    assert!(bad["constraints"].is_string());
+}
+
+#[tokio::test]
+async fn validate_fragment_routes_need_workflow_manage() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read"]).await;
+    let app = common::app(&db).await;
+    for which in ["task", "trigger"] {
+        let (s, _) = fragment(
+            &app,
+            ws,
+            user,
+            which,
+            serde_json::json!({"id": "t", "type": "core.log"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{which}");
+    }
+}
