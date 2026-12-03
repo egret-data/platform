@@ -1199,6 +1199,10 @@ async fn validate_flow_trigger(
     Json(body): Json<serde_json::Value>,
 ) -> EgretResult<Json<ValidateFragmentDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    // The trigger is validated in isolation: checks that need the surrounding
+    // flow (e.g. a trigger's `inputs:` against the flow's declared inputs) are
+    // not run, as Kestra's endpoint has no flow context either. Documented for
+    // users in the flow-API docs follow-up (#19 Task 7).
     Ok(Json(validate_fragment("triggers", &body)?))
 }
 

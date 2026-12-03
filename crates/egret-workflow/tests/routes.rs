@@ -2250,13 +2250,14 @@ async fn validate_task_fragment_valid_and_invalid_are_both_200() {
         "{bad}"
     );
     assert!(bad["constraints"].as_str().unwrap().contains("mesage"));
-    // No synthetic-flow scaffolding leaks.
-    assert!(
-        errors.iter().all(|f| {
-            let p = f["path"].as_str().unwrap();
-            !p.starts_with("tasks.") && p != "id" && p != "namespace"
-        }),
-        "{bad}"
+    // Exactly the typo and nothing else. A weaker "no path starts with tasks."
+    // check is vacuous — the filter already stripped the prefix. len == 1 guards
+    // BOTH directions: a leaked synthetic-flow scaffolding finding would push it
+    // above 1, and an over-aggressive filter dropping the real one would make it 0.
+    assert_eq!(
+        errors.len(),
+        1,
+        "exactly the mesage typo, no scaffolding leak: {bad}"
     );
 
     // A fragment that does not even parse as a task (no id) is still a 200.
@@ -2308,6 +2309,12 @@ async fn validate_trigger_fragment_valid_and_invalid_are_both_200() {
             .iter()
             .any(|f| f["code"] == "unknown_property" && f["path"] == "crn"),
         "{bad}"
+    );
+    // Exactly the typo, no synthetic-flow scaffolding leak (see the task test).
+    assert_eq!(
+        bad["errors"].as_array().unwrap().len(),
+        1,
+        "exactly the crn typo: {bad}"
     );
     assert!(bad["constraints"].is_string());
 }
