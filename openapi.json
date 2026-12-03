@@ -41591,6 +41591,755 @@
         }
       }
     },
+    "/api/ws/{workspace}/workflows/flows/delete/by-ids": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "delete_flows_by_ids",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The ids of the flows to delete (at most 1000)",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every listed flow was moved to the trash, as `DELETE /flows/{id}` does (restorable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was deleted: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, already in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/delete/by-query": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "delete_flows_by_query",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every flow the filter matches (outside the trash) was moved to the trash.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was deleted: `too_many` (the filter matches more than 1000) or an `invalids` list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/disable/by-ids": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "disable_flows_by_ids",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The ids of the flows to disable (at most 1000)",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every listed flow is disabled: its draft source now says `disabled: true`. Saves the DRAFT; nothing is published, so a published version keeps running until the flow is published again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/disable/by-query": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "disable_flows_by_query",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every flow the filter matches (outside the trash) is disabled, as `disable/by-ids`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/enable/by-ids": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "enable_flows_by_ids",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The ids of the flows to enable (at most 1000)",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every listed flow is enabled: its draft source no longer says `disabled: true` (the key is removed). A flow already enabled is left untouched. Saves the DRAFT; nothing is published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/enable/by-query": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "enable_flows_by_query",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every flow the filter matches (outside the trash) is enabled, as `enable/by-ids`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/export/by-ids": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "export_flows_by_ids",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The ids of the flows to export (a repeated id is exported once)",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An id names no flow in this workspace; nothing is exported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/export/by-query": {
+      "get": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "export_flows_by_query",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Export only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Export only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Export only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "trashed",
+            "in": "query",
+            "description": "`true` exports only the flows in the trash; absent or `false`, only the others",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ws/{workspace}/workflows/flows/graph": {
       "post": {
         "tags": [
@@ -41695,6 +42444,404 @@
         }
       }
     },
+    "/api/ws/{workspace}/workflows/flows/import": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "import_flows",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "failOnError",
+            "in": "query",
+            "description": "Default `true`: any invalid document refuses the whole upload (400,\nnothing written). `false`: import the valid documents and list the\nrest in `failed`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A `fileUpload` part holding a multi-document YAML (flows separated by `---`). At most 1000 documents and 8 MiB. Zip archives are not accepted (follow-up).",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportFlowsMultipart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Each valid document was created (new namespace + id) or its draft updated (existing). DRAFTS only: nothing is published. `failed` lists the documents refused when `failOnError=false`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportFlowsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash or is not yours to manage. A divergence from Kestra, which imports the rest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source": {
+      "get": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "search_flow_sources",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The text (or pattern, with `regex`) to look for in the flows' DRAFT sources",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "case_sensitive",
+            "in": "query",
+            "description": "Match case (default: no)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "whole_word",
+            "in": "query",
+            "description": "Match whole words only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "regex",
+            "in": "query",
+            "description": "Treat `q` as a regular expression",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`q` is empty, or not a valid pattern",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source/replace": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "apply_flow_source_replace",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every targeted flow's draft source was rewritten (`count` flows). DRAFTS only: nothing is published, so a published version keeps running until the flow is published again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (more than 1000 ids), an invalid query, or an `invalids` list naming every id that is missing, trashed, not yours to manage, has no match, or would not be a valid flow after the replacement. A divergence from Kestra, which skips such flows with a reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source/replace/preview": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "preview_flow_source_replace",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the apply would write, per flow with a match: the source before and after and whether `after` is still a valid flow. Nothing is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplacePreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`query` is empty or not a valid pattern, or more than 1000 ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An id names no flow in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ws/{workspace}/workflows/flows/validate": {
       "post": {
         "tags": [
@@ -41739,6 +42886,146 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/validate/task": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "validate_flow_task",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "One task, as the JSON object that would sit under a flow's `tasks:`",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Kestra's `validate/task` shape. **Always 200**, valid or not: `constraints` is null for a clean task, else the violations; `errors`/`warnings` are the structured findings at the task's own path (relative to it). A body that is not a task (no `id`, unknown `type`) is a constraint too. Nothing is stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateFragmentDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/validate/trigger": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "validate_flow_trigger",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "One trigger, as the JSON object that would sit under a flow's `triggers:`",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Kestra's `validate/trigger` shape. **Always 200**, valid or not: `constraints` is null for a clean trigger, else the violations; `errors`/`warnings` are the structured findings at the trigger's own path (relative to it). Nothing is stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateFragmentDto"
                 }
               }
             }
@@ -42774,6 +44061,122 @@
           },
           "409": {
             "description": "The flow is not in the trash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/{id}/revisions": {
+      "delete": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "delete_flow_revisions",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Flow id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revisions",
+            "in": "query",
+            "description": "Revision numbers to delete, repeated (`revisions=1&revisions=2`). A number that names no revision is ignored",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The named revisions are deleted"
+          },
+          "400": {
+            "description": "No revision given, or one is not a number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such flow in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "One of the revisions is the flow's live revision; nothing was deleted",
             "content": {
               "application/json": {
                 "schema": {
@@ -58562,6 +59965,82 @@
           }
         }
       },
+      "ImportFailedDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`namespace.id` when the document parsed, else `document N` (1-based)."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportFlowsMultipart": {
+        "type": "object",
+        "description": "`multipart/form-data` body of `POST /flows/import`.",
+        "required": [
+          "fileUpload"
+        ],
+        "properties": {
+          "fileUpload": {
+            "type": "string",
+            "format": "binary",
+            "description": "A YAML file of one or more flows separated by `---` lines."
+          }
+        }
+      },
+      "ImportFlowsResponse": {
+        "type": "object",
+        "required": [
+          "imported",
+          "failed"
+        ],
+        "properties": {
+          "imported": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportedFlowDto"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportFailedDto"
+            }
+          }
+        }
+      },
+      "ImportedFlowDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "created"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean",
+            "description": "`true` when the flow was new, `false` when an existing draft was updated."
+          }
+        }
+      },
       "InputErrorDto": {
         "type": "object",
         "description": "One error of one input in `ValidateInputsDto` -- Kestra's `ApiInputError`.",
@@ -66777,6 +68256,207 @@
           }
         }
       },
+      "SourceMatch": {
+        "type": "object",
+        "description": "One occurrence in a flow's source.",
+        "required": [
+          "line",
+          "column",
+          "text",
+          "line_text"
+        ],
+        "properties": {
+          "line": {
+            "type": "integer",
+            "description": "1-based line.",
+            "minimum": 0
+          },
+          "column": {
+            "type": "integer",
+            "description": "1-based column of the first character of the match.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The matched text."
+          },
+          "line_text": {
+            "type": "string",
+            "description": "The whole line it sits on."
+          }
+        }
+      },
+      "SourceMatchOptions": {
+        "type": "object",
+        "description": "How the search text is matched. Shared by both replace calls.",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The text (or, with `regex`, the pattern) to look for."
+          },
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "whole_word": {
+            "type": "boolean"
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Treat `query` as a regular expression (and `$1`-style references in a\nreplacement as capture groups)."
+          }
+        }
+      },
+      "SourceReplacePreviewItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "replacements",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "replacements": {
+            "type": "integer",
+            "description": "Number of matches that would be replaced.",
+            "minimum": 0
+          },
+          "before": {
+            "type": "string",
+            "description": "The draft source now."
+          },
+          "after": {
+            "type": "string",
+            "description": "The draft source after the replacement."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` when `after` is a valid flow; else why the apply would refuse it."
+          }
+        }
+      },
+      "SourceReplacePreviewResponse": {
+        "type": "object",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplacePreviewItem"
+            }
+          }
+        }
+      },
+      "SourceReplaceRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SourceMatchOptions"
+          },
+          {
+            "type": "object",
+            "required": [
+              "replacement"
+            ],
+            "properties": {
+              "replacement": {
+                "type": "string",
+                "description": "What replaces each match (`$1`-style groups with `regex`)."
+              },
+              "ids": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "description": "The flows to rewrite (at most 1000). Absent: every flow the filter\nbelow selects that has a match."
+              },
+              "folder_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "`POST /flows/source/replace/{preview,apply}` body."
+      },
+      "SourceSearchResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceSearchResult"
+            }
+          }
+        }
+      },
+      "SourceSearchResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "matches"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceMatch"
+            }
+          }
+        }
+      },
       "SourceState": {
         "type": "object",
         "description": "The switch row with its audit columns, for the GET endpoint.",
@@ -69741,6 +71421,35 @@
         "properties": {
           "source": {
             "type": "string"
+          }
+        }
+      },
+      "ValidateFragmentDto": {
+        "type": "object",
+        "description": "`POST /flows/validate/{task,trigger}`'s answer -- Kestra's\n`ValidateConstraintViolation` (`constraints`: null when the fragment is\nclean, else the violations as one string) plus egret's structured findings,\nwith paths relative to the fragment itself.",
+        "required": [
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "constraints": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when the fragment has no error; otherwise one line per error."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingDto"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingDto"
+            }
           }
         }
       },

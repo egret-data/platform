@@ -932,6 +932,45 @@ impl FlowRepo {
         Ok(done.rows_affected())
     }
 
+    /// Delete the named revisions of `flow` (in `ws`), returning how many
+    /// went. Numbers that name no revision are ignored.
+    ///
+    /// **The live revision is protected.** `flows.live_version_id` is
+    /// `ON DELETE SET NULL`, so deleting that row would silently unpublish
+    /// the flow. If any requested number is the live revision the call is
+    /// refused with `Conflict` naming it, and NOTHING is deleted. The flow
+    /// row is locked `FOR UPDATE` so a concurrent publish/rollback cannot
+    /// move the pointer between the check and the delete. A foreign or
+    /// unknown `flow` is `NotFound`.
+    pub async fn delete_revisions(&self, ws: Uuid, flow: Uuid, versions: &[i32]) -> Result<u64> {
+        let mut tx = self.db.pool.begin().await.map_err(db_err)?;
+        let found: Option<(Option<i32>,)> = sqlx::query_as(
+            "SELECT (SELECT v.version FROM workflow.flow_versions v WHERE v.id = f.live_version_id) \
+               FROM workflow.flows f WHERE f.id = $1 AND f.workspace_id = $2 FOR UPDATE OF f",
+        )
+        .bind(flow)
+        .bind(ws)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let (live,) = found.ok_or_else(|| Error::NotFound("flow".into()))?;
+        if let Some(live) = live.filter(|l| versions.contains(l)) {
+            return Err(Error::Conflict(format!(
+                "revision {live} is the flow's live revision and cannot be deleted; publish another revision first"
+            )));
+        }
+        let done = sqlx::query(
+            "DELETE FROM workflow.flow_versions WHERE flow_id = $1 AND version = ANY($2)",
+        )
+        .bind(flow)
+        .bind(versions)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
     /// One version of `flow` in `ws`, by its per-flow number.
     ///
     /// SCOPED by `ws`, same join and reasoning as [`Self::list_versions`]. A

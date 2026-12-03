@@ -1077,6 +1077,1285 @@ async fn validate_unsaved_flow(
     Ok(Json(validate_flow_source(&body.source)?))
 }
 
+/// `POST /flows/validate/{task,trigger}`'s answer -- Kestra's
+/// `ValidateConstraintViolation` (`constraints`: null when the fragment is
+/// clean, else the violations as one string) plus egret's structured findings,
+/// with paths relative to the fragment itself.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ValidateFragmentDto {
+    /// Null when the fragment has no error; otherwise one line per error.
+    pub constraints: Option<String>,
+    pub errors: Vec<FindingDto>,
+    pub warnings: Vec<FindingDto>,
+}
+
+/// Validate one task (`section` = `tasks`) or trigger (`triggers`) fragment by
+/// wrapping it in a synthetic flow, running [`validate_flow_source`], and
+/// keeping only the findings at the fragment's own path (so scaffolding
+/// findings about the synthetic flow never reach the caller). A fragment that
+/// does not parse is a constraint, not an HTTP error: the route is called on
+/// unsaved edits.
+fn validate_fragment(
+    section: &str,
+    fragment: &serde_json::Value,
+) -> EgretResult<ValidateFragmentDto> {
+    let refuse = |message: String| ValidateFragmentDto {
+        constraints: Some(message.clone()),
+        errors: vec![FindingDto {
+            code: "invalid_fragment".to_string(),
+            message,
+            path: String::new(),
+        }],
+        warnings: vec![],
+    };
+    let Some(id) = fragment.get("id").and_then(|v| v.as_str()) else {
+        return Ok(refuse("the fragment needs a string `id`".to_string()));
+    };
+    let mut flow = serde_json::json!({
+        "id": "fragment",
+        "namespace": "validate",
+        "tasks": [{ "id": "scaffold", "type": "io.kestra.plugin.core.log.Log", "message": "x" }],
+    });
+    flow[section] = serde_json::json!([fragment]);
+    let report = match validate_flow_source(&flow.to_string()) {
+        Ok(r) => r,
+        Err(Error::InvalidInput(m)) => return Ok(refuse(m)),
+        Err(e) => return Err(e),
+    };
+    let prefix = format!("{section}.{id}");
+    let keep = |list: Vec<FindingDto>| -> Vec<FindingDto> {
+        list.into_iter()
+            .filter_map(|mut f| {
+                let rest = f.path.strip_prefix(&prefix)?;
+                if !(rest.is_empty() || rest.starts_with('.') || rest.starts_with('[')) {
+                    return None;
+                }
+                f.path = rest.trim_start_matches('.').to_string();
+                Some(f)
+            })
+            .collect()
+    };
+    let errors = keep(report.errors);
+    let constraints = (!errors.is_empty()).then(|| {
+        errors
+            .iter()
+            .map(|f| {
+                if f.path.is_empty() {
+                    f.message.clone()
+                } else {
+                    format!("{}: {}", f.path, f.message)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(ValidateFragmentDto {
+        constraints,
+        errors,
+        warnings: keep(report.warnings),
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/validate/task",
+    tag = "workflow",
+    operation_id = "validate_flow_task",
+    params(WorkspacePath),
+    request_body(content = serde_json::Value, description = "One task, as the JSON object that would sit under a flow's `tasks:`"),
+    responses(
+        (status = 200, description = "Kestra's `validate/task` shape. **Always 200**, valid or not: `constraints` is null for a clean task, else the violations; `errors`/`warnings` are the structured findings at the task's own path (relative to it). A body that is not a task (no `id`, unknown `type`) is a constraint too. Nothing is stored", body = ValidateFragmentDto),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn validate_flow_task(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<serde_json::Value>,
+) -> EgretResult<Json<ValidateFragmentDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    Ok(Json(validate_fragment("tasks", &body)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/validate/trigger",
+    tag = "workflow",
+    operation_id = "validate_flow_trigger",
+    params(WorkspacePath),
+    request_body(content = serde_json::Value, description = "One trigger, as the JSON object that would sit under a flow's `triggers:`"),
+    responses(
+        (status = 200, description = "Kestra's `validate/trigger` shape. **Always 200**, valid or not: `constraints` is null for a clean trigger, else the violations; `errors`/`warnings` are the structured findings at the trigger's own path (relative to it). Nothing is stored", body = ValidateFragmentDto),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn validate_flow_trigger(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<serde_json::Value>,
+) -> EgretResult<Json<ValidateFragmentDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_MANAGE).await?;
+    // The trigger is validated in isolation: checks that need the surrounding
+    // flow (e.g. a trigger's `inputs:` against the flow's declared inputs) are
+    // not run, as Kestra's endpoint has no flow context either. Documented for
+    // users in the flow-API docs follow-up (#19 Task 7).
+    Ok(Json(validate_fragment("triggers", &body)?))
+}
+
+/// A zip of flow sources, one STORED entry per `(name, source)`, as the
+/// `flows.zip` attachment Kestra's export answers with. The archive is built
+/// in memory (like Kestra's `byte[]`): a flow source is YAML text.
+async fn flows_zip(
+    entries: Vec<(String, String)>,
+) -> EgretResult<([(header::HeaderName, &'static str); 2], Vec<u8>)> {
+    use crate::storage::nsfiles::zip::ZipWriter;
+    let io = |e: std::io::Error| Error::Internal(anyhow::anyhow!("flow export zip: {e}"));
+    let mut w = ZipWriter::new(Vec::new());
+    let now = Utc::now();
+    for (name, source) in &entries {
+        let size = source.len() as u64;
+        let crc = w
+            .checksum(name, &mut source.as_bytes(), size)
+            .await
+            .map_err(io)?;
+        w.add(name, &mut source.as_bytes(), now, size, crc)
+            .await
+            .map_err(io)?;
+    }
+    let bytes = w.finish().await.map_err(io)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"flows.zip\"",
+            ),
+        ],
+        bytes,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/flows/export/by-query",
+    tag = "workflow",
+    operation_id = "export_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Export only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Export only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Export only flows in this state (draft, live, disabled)"),
+        ("trashed" = Option<bool>, Query, description = "`true` exports only the flows in the trash; absent or `false`, only the others"),
+    ),
+    responses(
+        (status = 200, description = "A zip of the matching flows' DRAFT sources (what `GET /flows/{id}` returns as `source`), one entry per flow named `{namespace}-{flow_id}.yml` (Kestra's by-query layout). No match is a valid empty archive. `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn export_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<ListFlowsQuery>,
+) -> EgretResult<impl axum::response::IntoResponse> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let filter = ListFilter {
+        folder_id: q.folder_id,
+        namespace: q.namespace,
+        state: q.state,
+        trashed: q.trashed,
+    };
+    let rows = st.repo.list(ctx.workspace_id.0, &filter).await?;
+    flows_zip(
+        rows.into_iter()
+            .map(|r| (format!("{}-{}.yml", r.namespace, r.flow_id), r.source))
+            .collect(),
+    )
+    .await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/export/by-ids",
+    tag = "workflow",
+    operation_id = "export_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to export (a repeated id is exported once)"),
+    responses(
+        (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = Vec<u8>),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "An id names no flow in this workspace; nothing is exported", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn export_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> EgretResult<impl axum::response::IntoResponse> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
+        require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
+        entries.push((
+            format!("{}.{}.yaml", row.namespace, row.flow_id),
+            row.source,
+        ));
+    }
+    flows_zip(entries).await
+}
+
+// ---------- Search in source + replace (#19 Task 5) ----------
+//
+// Kestra's `FlowController` `GET /source` and `POST /source/replace/{preview,
+// apply}`. Sources are the DRAFT text of each flow of the workspace (trash
+// excluded). Differences from Kestra, all deliberate:
+//
+// * the replace APPLY writes each rewritten source as a DRAFT update
+//   (`FlowRepo::update`), never a publish -- egret's only version-writer is
+//   publish -- and is ALL-OR-NOTHING (7f `bulk_apply`): a flow that would not
+//   parse after the replacement, a source the caller may not save, or an id
+//   without a match refuses the whole call with a 400 naming each id. Kestra
+//   instead answers 200 with per-flow `skipped` reasons;
+// * ids are egret UUIDs, and the scope is either an id set or the list filter;
+// * no `/source/replace/line` (single-match replace) yet, and no paging: the
+//   search answers every matching flow of the filter.
+
+/// How the search text is matched. Shared by both replace calls.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct SourceMatchOptions {
+    /// The text (or, with `regex`, the pattern) to look for.
+    pub query: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub whole_word: bool,
+    /// Treat `query` as a regular expression (and `$1`-style references in a
+    /// replacement as capture groups).
+    #[serde(default)]
+    pub regex: bool,
+}
+
+impl SourceMatchOptions {
+    fn matcher(&self) -> EgretResult<regex::Regex> {
+        if self.query.is_empty() {
+            return Err(Error::InvalidInput("query must not be empty".into()));
+        }
+        let mut pat = if self.regex {
+            self.query.clone()
+        } else {
+            regex::escape(&self.query)
+        };
+        if self.whole_word {
+            pat = format!(r"\b(?:{pat})\b");
+        }
+        regex::RegexBuilder::new(&pat)
+            .case_insensitive(!self.case_sensitive)
+            .size_limit(1 << 20)
+            .build()
+            .map_err(|e| Error::InvalidInput(format!("invalid pattern: {e}")))
+    }
+}
+
+/// `GET /flows/source` query.
+#[derive(Debug, Deserialize)]
+pub struct SourceSearchQuery {
+    pub q: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub whole_word: bool,
+    #[serde(default)]
+    pub regex: bool,
+    pub folder_id: Option<Uuid>,
+    pub namespace: Option<String>,
+    pub state: Option<String>,
+}
+
+/// One occurrence in a flow's source.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceMatch {
+    /// 1-based line.
+    pub line: usize,
+    /// 1-based column of the first character of the match.
+    pub column: usize,
+    /// The matched text.
+    pub text: String,
+    /// The whole line it sits on.
+    pub line_text: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceSearchResult {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    pub matches: Vec<SourceMatch>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceSearchResponse {
+    pub results: Vec<SourceSearchResult>,
+}
+
+/// Most matches reported per flow.
+const MAX_MATCHES_PER_FLOW: usize = 100;
+
+fn source_matches(re: &regex::Regex, source: &str) -> Vec<SourceMatch> {
+    let mut out = Vec::new();
+    for (i, line) in source.lines().enumerate() {
+        for m in re.find_iter(line) {
+            if m.as_str().is_empty() {
+                continue;
+            }
+            out.push(SourceMatch {
+                line: i + 1,
+                column: line[..m.start()].chars().count() + 1,
+                text: m.as_str().to_string(),
+                line_text: line.to_string(),
+            });
+            if out.len() >= MAX_MATCHES_PER_FLOW {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/workflows/flows/source",
+    tag = "workflow",
+    operation_id = "search_flow_sources",
+    params(
+        WorkspacePath,
+        ("q" = String, Query, description = "The text (or pattern, with `regex`) to look for in the flows' DRAFT sources"),
+        ("case_sensitive" = Option<bool>, Query, description = "Match case (default: no)"),
+        ("whole_word" = Option<bool>, Query, description = "Match whole words only"),
+        ("regex" = Option<bool>, Query, description = "Treat `q` as a regular expression"),
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.", body = SourceSearchResponse),
+        (status = 400, description = "`q` is empty, or not a valid pattern", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn search_flow_sources(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<SourceSearchQuery>,
+) -> EgretResult<Json<SourceSearchResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let re = SourceMatchOptions {
+        query: q.q,
+        case_sensitive: q.case_sensitive,
+        whole_word: q.whole_word,
+        regex: q.regex,
+    }
+    .matcher()?;
+    let rows = st
+        .repo
+        .list(
+            ctx.workspace_id.0,
+            &ListFilter {
+                folder_id: q.folder_id,
+                namespace: q.namespace,
+                state: q.state,
+                trashed: false,
+            },
+        )
+        .await?;
+    let results = rows
+        .into_iter()
+        .filter_map(|r| {
+            let matches = source_matches(&re, &r.source);
+            (!matches.is_empty()).then_some(SourceSearchResult {
+                id: r.id,
+                namespace: r.namespace,
+                flow_id: r.flow_id,
+                matches,
+            })
+        })
+        .collect();
+    Ok(Json(SourceSearchResponse { results }))
+}
+
+/// `POST /flows/source/replace/{preview,apply}` body.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct SourceReplaceRequest {
+    #[serde(flatten)]
+    pub options: SourceMatchOptions,
+    /// What replaces each match (`$1`-style groups with `regex`).
+    pub replacement: String,
+    /// The flows to rewrite (at most 1000). Absent: every flow the filter
+    /// below selects that has a match.
+    pub ids: Option<Vec<Uuid>>,
+    pub folder_id: Option<Uuid>,
+    pub namespace: Option<String>,
+    pub state: Option<String>,
+}
+
+fn replace_source(re: &regex::Regex, opts: &SourceMatchOptions, src: &str, with: &str) -> String {
+    if opts.regex {
+        re.replace_all(src, with).into_owned()
+    } else {
+        re.replace_all(src, regex::NoExpand(with)).into_owned()
+    }
+}
+
+/// The ids a replace call targets: the given set, or the matching flows of the
+/// filter.
+async fn replace_scope(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    re: &regex::Regex,
+    body: &SourceReplaceRequest,
+) -> EgretResult<Vec<Uuid>> {
+    if let Some(ids) = &body.ids {
+        let mut seen = std::collections::HashSet::new();
+        return Ok(ids.iter().copied().filter(|i| seen.insert(*i)).collect());
+    }
+    let rows = st
+        .repo
+        .list(
+            ctx.workspace_id.0,
+            &ListFilter {
+                folder_id: body.folder_id,
+                namespace: body.namespace.clone(),
+                state: body.state.clone(),
+                trashed: false,
+            },
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| re.is_match(&r.source))
+        .map(|r| r.id)
+        .collect())
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplacePreviewItem {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// Number of matches that would be replaced.
+    pub replacements: usize,
+    /// The draft source now.
+    pub before: String,
+    /// The draft source after the replacement.
+    pub after: String,
+    /// `null` when `after` is a valid flow; else why the apply would refuse it.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReplacePreviewResponse {
+    pub changes: Vec<SourceReplacePreviewItem>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/source/replace/preview",
+    tag = "workflow",
+    operation_id = "preview_flow_source_replace",
+    params(WorkspacePath),
+    request_body = SourceReplaceRequest,
+    responses(
+        (status = 200, description = "What the apply would write, per flow with a match: the source before and after and whether `after` is still a valid flow. Nothing is written.", body = SourceReplacePreviewResponse),
+        (status = 400, description = "`query` is empty or not a valid pattern, or more than 1000 ids", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:read permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "An id names no flow in this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn preview_flow_source_replace(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<SourceReplaceRequest>,
+) -> EgretResult<Json<SourceReplacePreviewResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, WF_READ).await?;
+    let re = body.options.matcher()?;
+    let ids = replace_scope(&st, &ctx, &re, &body).await?;
+    if ids.len() > bulk::MAX_BULK {
+        return Err(Error::InvalidInput(format!(
+            "too_many: at most {} ids per call",
+            bulk::MAX_BULK
+        )));
+    }
+    let mut changes = Vec::new();
+    for id in ids {
+        let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
+        require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
+        let replacements = re.find_iter(&row.source).count();
+        if replacements == 0 {
+            continue;
+        }
+        let after = replace_source(&re, &body.options, &row.source, &body.replacement);
+        let error = parse_draft(&after).err().map(|e| e.to_string());
+        changes.push(SourceReplacePreviewItem {
+            id,
+            namespace: row.namespace,
+            flow_id: row.flow_id,
+            replacements,
+            before: row.source,
+            after,
+            error,
+        });
+    }
+    Ok(Json(SourceReplacePreviewResponse { changes }))
+}
+
+/// Read-only: may this flow be rewritten, and is the result a flow.
+async fn replace_check(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    re: &regex::Regex,
+    body: &SourceReplaceRequest,
+    id: Uuid,
+) -> std::result::Result<(), bulk::Invalid> {
+    let (obj, row) = match flow_ref(st, ctx, id, WF_MANAGE).await {
+        Ok(r) => r,
+        Err(Error::NotFound(_)) => return Err(invalid_id(id, "not found")),
+        Err(_) => return Err(invalid_id(id, "could not be checked")),
+    };
+    if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
+        return Err(invalid_id(id, "not yours to manage"));
+    }
+    if row.deleted_at.is_some() {
+        return Err(invalid_id(id, "in the trash"));
+    }
+    if !re.is_match(&row.source) {
+        return Err(invalid_id(id, "no match"));
+    }
+    let after = replace_source(re, &body.options, &row.source, &body.replacement);
+    let (namespace, flow_id, _) = parse_draft(&after)
+        .map_err(|e| invalid_id(id, &format!("invalid flow after replace: {e}")))?;
+    if (namespace.as_str(), flow_id.as_str()) != (row.namespace.as_str(), row.flow_id.as_str()) {
+        match st
+            .repo
+            .find_in_workspace(ctx.workspace_id.0, &namespace, &flow_id)
+            .await
+        {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(invalid_id(
+                    id,
+                    "the new namespace and id belong to another flow",
+                ))
+            }
+            Err(_) => return Err(invalid_id(id, "could not be checked")),
+        }
+    }
+    if require_secret_use(st, ctx, &after).await.is_err() {
+        return Err(invalid_id(id, "uses secret() without workflow:use_secrets"));
+    }
+    Ok(())
+}
+
+/// The write and its audit for one flow. The caller has run [`replace_check`].
+async fn replace_apply(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    re: &regex::Regex,
+    body: &SourceReplaceRequest,
+    id: Uuid,
+) -> EgretResult<()> {
+    let ws = ctx.workspace_id.0;
+    let row = st.repo.get(ws, id).await?;
+    let source = replace_source(re, &body.options, &row.source, &body.replacement);
+    let (namespace, flow_id, plan) = parse_draft(&source)?;
+    // DRAFT only (no publish); refused with a 409 if the draft moved since read.
+    let updated = st
+        .repo
+        .update(
+            ws,
+            id,
+            ctx.principal.user_id,
+            &UpdateFlowInput {
+                namespace: Some(namespace),
+                flow_id: Some(flow_id),
+                source: Some(source),
+                plan: Some(plan),
+                folder_id: None,
+                if_updated_at: Some(row.updated_at),
+            },
+        )
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "workflow_flow:update",
+        "workflow_flow",
+        Some(id.to_string()),
+        serde_json::json!({
+            "namespace": updated.namespace,
+            "flow_id": updated.flow_id,
+            "source_replace": true,
+        }),
+    ));
+    Ok(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/source/replace",
+    tag = "workflow",
+    operation_id = "apply_flow_source_replace",
+    params(WorkspacePath),
+    request_body = SourceReplaceRequest,
+    responses(
+        (status = 200, description = "Every targeted flow's draft source was rewritten (`count` flows). DRAFTS only: nothing is published, so a published version keeps running until the flow is published again.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (more than 1000 ids), an invalid query, or an `invalids` list naming every id that is missing, trashed, not yours to manage, has no match, or would not be a valid flow after the replacement. A divergence from Kestra, which skips such flows with a reason.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn apply_flow_source_replace(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(body): Json<SourceReplaceRequest>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    bulk_gate(&st, &ctx, body.ids.as_ref().map_or(0, Vec::len)).await?;
+    let re = body.options.matcher()?;
+    let ids = replace_scope(&st, &ctx, &re, &body).await?;
+    bulk_gate(&st, &ctx, ids.len()).await?;
+    Ok(bulk::bulk_apply(
+        ids,
+        |id| replace_check(&st, &ctx, &re, &body, id),
+        |id| replace_apply(&st, &ctx, &re, &body, id),
+    )
+    .await?)
+}
+
+// ---------- Import flow sources (#19 Task 6) ----------
+//
+// Kestra's `FlowController` `POST /import`: a multipart upload (field
+// `fileUpload`) of flow sources -> create-or-update each by identity
+// (namespace + id). Differences, all recorded:
+// * MULTI-DOCUMENT YAML ONLY (`---` separated). Kestra also takes a zip;
+//   egret has no zip reader, so zip import is a follow-up (re-importing the
+//   zip `export/*` produces is the owed case).
+// * Every flow is written as a DRAFT through the same parse + `repo.create` /
+//   `repo.update` path as `POST /flows` / `PUT /flows/{id}`; nothing is
+//   published (no `flow_versions` row).
+// * `failOnError` defaults to TRUE and then the call is ALL-OR-NOTHING (7f):
+//   any bad document is a 400 naming each one and nothing is written. With
+//   `failOnError=false` the good documents are imported and the bad ones are
+//   listed in `failed` (Kestra's list of failed names, with a reason).
+
+/// `POST /flows/import` query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct ImportFlowsQuery {
+    /// Default `true`: any invalid document refuses the whole upload (400,
+    /// nothing written). `false`: import the valid documents and list the
+    /// rest in `failed`.
+    #[serde(default = "import_fail_on_error_default", rename = "failOnError")]
+    #[param(rename = "failOnError")]
+    pub fail_on_error: bool,
+}
+
+fn import_fail_on_error_default() -> bool {
+    true
+}
+
+/// `multipart/form-data` body of `POST /flows/import`.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct ImportFlowsMultipart {
+    /// A YAML file of one or more flows separated by `---` lines.
+    #[schema(value_type = String, format = Binary)]
+    #[serde(rename = "fileUpload")]
+    file_upload: Vec<u8>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportedFlowDto {
+    pub id: Uuid,
+    pub namespace: String,
+    pub flow_id: String,
+    /// `true` when the flow was new, `false` when an existing draft was updated.
+    pub created: bool,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportFailedDto {
+    /// `namespace.id` when the document parsed, else `document N` (1-based).
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ImportFlowsResponse {
+    pub imported: Vec<ImportedFlowDto>,
+    pub failed: Vec<ImportFailedDto>,
+}
+
+/// Split a multi-document YAML text on `---` separator lines. Blank and
+/// comment-only documents are dropped.
+fn split_yaml_documents(text: &str) -> Vec<String> {
+    let mut docs = vec![String::new()];
+    for line in text.lines() {
+        if line.trim_end() == "---" {
+            docs.push(String::new());
+        } else if let Some(cur) = docs.last_mut() {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    docs.into_iter()
+        .filter(|d| {
+            d.lines()
+                .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        })
+        .collect()
+}
+
+struct ImportDoc {
+    namespace: String,
+    flow_id: String,
+    source: String,
+    plan: serde_json::Value,
+    /// The existing draft this document updates, with its `updated_at`.
+    existing: Option<(Uuid, chrono::DateTime<chrono::Utc>)>,
+}
+
+async fn prepare_import_doc(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    source: String,
+) -> std::result::Result<ImportDoc, String> {
+    let (namespace, flow_id, plan) = parse_draft(&source).map_err(|e| match e {
+        Error::InvalidInput(m) => m,
+        e => e.to_string(),
+    })?;
+    require_secret_use(st, ctx, &source)
+        .await
+        .map_err(|_| USE_SECRETS_REFUSAL.to_string())?;
+    let found = st
+        .repo
+        .find_in_workspace(ctx.workspace_id.0, &namespace, &flow_id)
+        .await
+        .map_err(|_| "could not be checked".to_string())?;
+    let existing = match found {
+        None => None,
+        Some(id) => {
+            let (obj, row) = flow_ref(st, ctx, id, WF_MANAGE)
+                .await
+                .map_err(|_| "could not be checked".to_string())?;
+            if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
+                return Err("not yours to manage".into());
+            }
+            if row.deleted_at.is_some() {
+                return Err("an existing flow with this identity is in the trash".into());
+            }
+            Some((id, row.updated_at))
+        }
+    };
+    Ok(ImportDoc {
+        namespace,
+        flow_id,
+        source,
+        plan,
+        existing,
+    })
+}
+
+async fn apply_import_doc(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    doc: ImportDoc,
+) -> EgretResult<ImportedFlowDto> {
+    let ws = ctx.workspace_id.0;
+    let (row, created) = match doc.existing {
+        None => (
+            st.repo
+                .create(
+                    ws,
+                    ctx.principal.user_id,
+                    &CreateFlowInput {
+                        namespace: doc.namespace,
+                        flow_id: doc.flow_id,
+                        source: doc.source,
+                        plan: doc.plan,
+                        folder_id: None,
+                    },
+                )
+                .await?,
+            true,
+        ),
+        Some((id, updated_at)) => (
+            st.repo
+                .update(
+                    ws,
+                    id,
+                    ctx.principal.user_id,
+                    &UpdateFlowInput {
+                        namespace: Some(doc.namespace),
+                        flow_id: Some(doc.flow_id),
+                        source: Some(doc.source),
+                        plan: Some(doc.plan),
+                        // Keep the flow where it is.
+                        folder_id: None,
+                        // Never overwrite a save that landed since the check.
+                        if_updated_at: Some(updated_at),
+                    },
+                )
+                .await?,
+            false,
+        ),
+    };
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        if created {
+            "workflow_flow:create"
+        } else {
+            "workflow_flow:update"
+        },
+        "workflow_flow",
+        Some(row.id.to_string()),
+        serde_json::json!({
+            "namespace": row.namespace,
+            "flow_id": row.flow_id,
+            "import": true,
+        }),
+    ));
+    Ok(ImportedFlowDto {
+        id: row.id,
+        namespace: row.namespace,
+        flow_id: row.flow_id,
+        created,
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/import",
+    tag = "workflow",
+    operation_id = "import_flows",
+    params(WorkspacePath, ImportFlowsQuery),
+    request_body(content = ImportFlowsMultipart, content_type = "multipart/form-data", description = "A `fileUpload` part holding a multi-document YAML (flows separated by `---`). At most 1000 documents and 8 MiB. Zip archives are not accepted (follow-up)."),
+    responses(
+        (status = 200, description = "Each valid document was created (new namespace + id) or its draft updated (existing). DRAFTS only: nothing is published. `failed` lists the documents refused when `failOnError=false`.", body = ImportFlowsResponse),
+        (status = 400, description = "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash or is not yours to manage. A divergence from Kestra, which imports the rest.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn import_flows(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<ImportFlowsQuery>,
+    mut multipart: axum::extract::Multipart,
+) -> std::result::Result<Json<ImportFlowsResponse>, BulkRouteError> {
+    bulk_gate(&st, &ctx, 0).await?;
+    let mut text = String::new();
+    let mut files = 0usize;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| Error::InvalidInput(format!("unreadable multipart upload: {e}")))?
+    {
+        let t = field
+            .text()
+            .await
+            .map_err(|e| Error::InvalidInput(format!("unreadable upload part: {e}")))?;
+        // Each part is its own YAML stream.
+        if files > 0 {
+            text.push_str("\n---\n");
+        }
+        text.push_str(&t);
+        files += 1;
+    }
+    let docs = split_yaml_documents(&text);
+    if docs.is_empty() {
+        return Err(Error::InvalidInput("the upload holds no flow document".into()).into());
+    }
+    bulk_gate(&st, &ctx, docs.len()).await?;
+
+    let mut ready = Vec::new();
+    let mut failed = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, source) in docs.into_iter().enumerate() {
+        let fallback = format!("document {}", i + 1);
+        match prepare_import_doc(&st, &ctx, source).await {
+            Ok(doc) => {
+                let name = format!("{}.{}", doc.namespace, doc.flow_id);
+                if seen.insert((doc.namespace.clone(), doc.flow_id.clone())) {
+                    ready.push(doc);
+                } else {
+                    failed.push(ImportFailedDto {
+                        name,
+                        reason: "duplicate: this namespace and id appear twice in the upload"
+                            .into(),
+                    });
+                }
+            }
+            Err(reason) => failed.push(ImportFailedDto {
+                name: fallback,
+                reason,
+            }),
+        }
+    }
+    if q.fail_on_error && !failed.is_empty() {
+        return Err(bulk::BulkError(bulk::BulkErrorResponse {
+            message: "nothing was imported: some documents are invalid".into(),
+            invalids: failed
+                .into_iter()
+                .map(|f| bulk::Invalid {
+                    id: f.name,
+                    reason: f.reason,
+                })
+                .collect(),
+        })
+        .into());
+    }
+    let mut imported = Vec::new();
+    for doc in ready {
+        let name = format!("{}.{}", doc.namespace, doc.flow_id);
+        match apply_import_doc(&st, &ctx, doc).await {
+            Ok(dto) => imported.push(dto),
+            // A save that landed between the check and the write, or a
+            // storage error: reported, the rest still go in.
+            Err(e) => failed.push(ImportFailedDto {
+                name,
+                reason: e.to_string(),
+            }),
+        }
+    }
+    Ok(Json(ImportFlowsResponse { imported, failed }))
+}
+
+// ---------- Bulk enable / disable / delete (#19 Task 3) ----------
+//
+// Kestra's `FlowController` `{enable,disable,delete}/by-{ids,query}`. egret's
+// 7f convention instead of Kestra's per-item counts: every id is checked first
+// and the call is ALL-OR-NOTHING (any bad id refuses it with a 400 naming each
+// one, and nothing is applied). Ids are egret flow UUIDs of this workspace.
+//
+// Enable / disable have no state writer of their own: a flow is switched off by
+// `disabled: true` in its source, so both rewrite that key
+// (`flow_disabled::set_disabled`) and save the DRAFT -- no publish, as Kestra's
+// own enable/disable is a plain flow update. Delete is the single route's
+// soft delete (to the trash).
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlowBulkOp {
+    Enable,
+    Disable,
+    Delete,
+}
+
+/// The list filter the by-query bulk routes take. No `trashed`: a flow in the
+/// trash is not one of these operations' targets.
+#[derive(Debug, Deserialize)]
+pub struct FlowBulkQuery {
+    pub folder_id: Option<Uuid>,
+    pub namespace: Option<String>,
+    pub state: Option<String>,
+}
+
+/// Read-only: may the caller manage this flow, and can the operation be
+/// applied to it.
+async fn flow_bulk_check(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    op: FlowBulkOp,
+) -> std::result::Result<(), bulk::Invalid> {
+    let (obj, row) = match flow_ref(st, ctx, id, WF_MANAGE).await {
+        Ok(r) => r,
+        Err(Error::NotFound(_)) => return Err(invalid_id(id, "not found")),
+        Err(_) => return Err(invalid_id(id, "could not be checked")),
+    };
+    if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
+        return Err(invalid_id(id, "not yours to manage"));
+    }
+    if row.deleted_at.is_some() {
+        return Err(invalid_id(id, "in the trash"));
+    }
+    match op {
+        FlowBulkOp::Delete => Ok(()),
+        FlowBulkOp::Enable | FlowBulkOp::Disable => {
+            crate::flow_disabled::set_disabled(&row.source, op == FlowBulkOp::Disable)
+                .map(|_| ())
+                .map_err(|m| invalid_id(id, &m))
+        }
+    }
+}
+
+/// The write and its audit for one flow. The caller has run
+/// [`flow_bulk_check`].
+async fn flow_bulk_apply(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    op: FlowBulkOp,
+) -> EgretResult<()> {
+    let ws = ctx.workspace_id.0;
+    if op == FlowBulkOp::Delete {
+        st.repo.soft_delete(ws, id).await?;
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ws),
+            "workflow_flow:delete",
+            "workflow_flow",
+            Some(id.to_string()),
+            serde_json::json!({}),
+        ));
+        return Ok(());
+    }
+    let row = st.repo.get(ws, id).await?;
+    let source = crate::flow_disabled::set_disabled(&row.source, op == FlowBulkOp::Disable)
+        .map_err(Error::InvalidInput)?;
+    if source == row.source {
+        return Ok(());
+    }
+    let (namespace, flow_id, plan) = parse_draft(&source)?;
+    // Written only if the draft is still the one just read: a save that landed
+    // in between is a 409 for this flow, never overwritten.
+    let updated = st
+        .repo
+        .update(
+            ws,
+            id,
+            ctx.principal.user_id,
+            &UpdateFlowInput {
+                namespace: Some(namespace),
+                flow_id: Some(flow_id),
+                source: Some(source),
+                plan: Some(plan),
+                folder_id: None,
+                if_updated_at: Some(row.updated_at),
+            },
+        )
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "workflow_flow:update",
+        "workflow_flow",
+        Some(id.to_string()),
+        serde_json::json!({
+            "namespace": updated.namespace,
+            "flow_id": updated.flow_id,
+            "disabled": op == FlowBulkOp::Disable,
+        }),
+    ));
+    Ok(())
+}
+
+async fn flow_bulk_by_ids(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    mut ids: Vec<Uuid>,
+    op: FlowBulkOp,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    bulk_gate(st, ctx, ids.len()).await?;
+    // A repeated id would find its row already changed (or gone) the second time.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    Ok(bulk::bulk_apply(
+        ids,
+        |id| flow_bulk_check(st, ctx, id, op),
+        |id| flow_bulk_apply(st, ctx, id, op),
+    )
+    .await?)
+}
+
+async fn flow_bulk_by_query(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    q: FlowBulkQuery,
+    op: FlowBulkOp,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    bulk_gate(st, ctx, 0).await?;
+    let rows = st
+        .repo
+        .list(
+            ctx.workspace_id.0,
+            &ListFilter {
+                folder_id: q.folder_id,
+                namespace: q.namespace,
+                state: q.state,
+                trashed: false,
+            },
+        )
+        .await?;
+    // Same cap as a by-ids call, and a refusal rather than a silent truncation.
+    flow_bulk_by_ids(st, ctx, rows.into_iter().map(|r| r.id).collect(), op).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/enable/by-ids",
+    tag = "workflow",
+    operation_id = "enable_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to enable (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow is enabled: its draft source no longer says `disabled: true` (the key is removed). A flow already enabled is left untouched. Saves the DRAFT; nothing is published.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn enable_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Enable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/enable/by-query",
+    tag = "workflow",
+    operation_id = "enable_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) is enabled, as `enable/by-ids`.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn enable_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Enable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/disable/by-ids",
+    tag = "workflow",
+    operation_id = "disable_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to disable (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow is disabled: its draft source now says `disabled: true`. Saves the DRAFT; nothing is published, so a published version keeps running until the flow is published again.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn disable_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Disable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/disable/by-query",
+    tag = "workflow",
+    operation_id = "disable_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) is disabled, as `disable/by-ids`.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was changed: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn disable_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Disable).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/delete/by-ids",
+    tag = "workflow",
+    operation_id = "delete_flows_by_ids",
+    params(WorkspacePath),
+    request_body(content = Vec<Uuid>, description = "The ids of the flows to delete (at most 1000)"),
+    responses(
+        (status = 200, description = "Every listed flow was moved to the trash, as `DELETE /flows/{id}` does (restorable).", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was deleted: `too_many` (more than 1000 ids) or an `invalids` list naming every id that is missing, in another workspace, already in the trash or not yours to manage. A divergence from Kestra, which reports a per-flow count.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flows_by_ids(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Json(ids): Json<Vec<Uuid>>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_ids(&st, &ctx, ids, FlowBulkOp::Delete).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/workflows/flows/delete/by-query",
+    tag = "workflow",
+    operation_id = "delete_flows_by_query",
+    params(
+        WorkspacePath,
+        ("folder_id" = Option<Uuid>, Query, description = "Only flows in this folder"),
+        ("namespace" = Option<String>, Query, description = "Only flows in this namespace"),
+        ("state" = Option<String>, Query, description = "Only flows in this state (draft, live, disabled)"),
+    ),
+    responses(
+        (status = 200, description = "Every flow the filter matches (outside the trash) was moved to the trash.", body = bulk::BulkResponse),
+        (status = 400, description = "Nothing was deleted: `too_many` (the filter matches more than 1000) or an `invalids` list.", body = bulk::BulkErrorResponse),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flows_by_query(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Query(q): Query<FlowBulkQuery>,
+) -> std::result::Result<Json<bulk::BulkResponse>, BulkRouteError> {
+    flow_bulk_by_query(&st, &ctx, q, FlowBulkOp::Delete).await
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/workflows/schema",
@@ -1230,6 +2509,61 @@ async fn list_flow_versions(
     let _ = st.repo.get(ctx.workspace_id.0, id).await?;
     let rows = st.repo.list_versions(ctx.workspace_id.0, id).await?;
     Ok(Json(rows.into_iter().map(FlowVersionDto::from).collect()))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/workflows/flows/{id}/revisions",
+    tag = "workflow",
+    operation_id = "delete_flow_revisions",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Flow id"),
+        ("revisions" = Vec<i32>, Query, explode, description = "Revision numbers to delete, repeated (`revisions=1&revisions=2`). A number that names no revision is ignored"),
+    ),
+    responses(
+        (status = 204, description = "The named revisions are deleted"),
+        (status = 400, description = "No revision given, or one is not a number", body = egret_core::http::ErrorBody),
+        (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
+        (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
+        (status = 409, description = "One of the revisions is the flow's live revision; nothing was deleted", body = egret_core::http::ErrorBody),
+        (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
+    ),
+)]
+async fn delete_flow_revisions(
+    State(st): State<WorkflowState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
+) -> EgretResult<StatusCode> {
+    require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    let mut versions = Vec::new();
+    for (k, v) in crate::webhook_routes::parse_query(raw.as_deref()) {
+        if k == "revisions" {
+            versions.push(v.parse::<i32>().map_err(|_| {
+                Error::InvalidInput(format!("revisions must be whole numbers, got `{v}`"))
+            })?);
+        }
+    }
+    if versions.is_empty() {
+        return Err(Error::InvalidInput(
+            "name at least one revision to delete (`revisions=N`)".into(),
+        ));
+    }
+    let deleted = st
+        .repo
+        .delete_revisions(ctx.workspace_id.0, id, &versions)
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        "workflow_flow:delete_revisions",
+        "workflow_flow",
+        Some(id.to_string()),
+        serde_json::json!({ "revisions": versions, "deleted": deleted }),
+    ));
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -8858,6 +10192,65 @@ pub fn management_router() -> Router<WorkflowState> {
             post(validate_unsaved_flow),
         )
         .route(
+            "/ws/{workspace}/workflows/flows/validate/task",
+            post(validate_flow_task),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/validate/trigger",
+            post(validate_flow_trigger),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/export/by-query",
+            get(export_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/export/by-ids",
+            post(export_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/import",
+            post(axum::handler::Handler::layer(
+                import_flows,
+                axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024),
+            )),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/source",
+            get(search_flow_sources),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/source/replace/preview",
+            post(preview_flow_source_replace),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/source/replace",
+            post(apply_flow_source_replace),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/enable/by-ids",
+            post(enable_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/enable/by-query",
+            post(enable_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/disable/by-ids",
+            post(disable_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/disable/by-query",
+            post(disable_flows_by_query),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/delete/by-ids",
+            post(delete_flows_by_ids),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/delete/by-query",
+            post(delete_flows_by_query),
+        )
+        .route(
             "/ws/{workspace}/workflows/flows/{id}",
             get(get_flow).put(update_flow).delete(delete_flow),
         )
@@ -8900,6 +10293,10 @@ pub fn management_router() -> Router<WorkflowState> {
         .route(
             "/ws/{workspace}/workflows/flows/{id}/versions",
             get(list_flow_versions),
+        )
+        .route(
+            "/ws/{workspace}/workflows/flows/{id}/revisions",
+            axum::routing::delete(delete_flow_revisions),
         )
         .route(
             "/ws/{workspace}/workflows/flows/{id}/triggers",
@@ -9272,9 +10669,24 @@ pub fn management_router() -> Router<WorkflowState> {
         purge_flow,
         validate_flow,
         validate_unsaved_flow,
+        validate_flow_task,
+        validate_flow_trigger,
+        export_flows_by_query,
+        export_flows_by_ids,
+        search_flow_sources,
+        preview_flow_source_replace,
+        apply_flow_source_replace,
+        import_flows,
+        enable_flows_by_ids,
+        enable_flows_by_query,
+        disable_flows_by_ids,
+        disable_flows_by_query,
+        delete_flows_by_ids,
+        delete_flows_by_query,
         get_flow_schema,
         publish_flow,
         list_flow_versions,
+        delete_flow_revisions,
         get_flow_version,
         get_flow_graph,
         graph_unsaved_flow,
@@ -9369,8 +10781,19 @@ pub fn management_router() -> Router<WorkflowState> {
     components(schemas(
         bulk::BulkResponse,
         bulk::BulkErrorResponse,
+        ImportFlowsMultipart,
+        ImportFlowsResponse,
+        ImportedFlowDto,
+        ImportFailedDto,
         bulk::Invalid,
         BulkLabelsByIds,
+        SourceMatchOptions,
+        SourceReplaceRequest,
+        SourceReplacePreviewItem,
+        SourceReplacePreviewResponse,
+        SourceSearchResponse,
+        SourceSearchResult,
+        SourceMatch,
         BulkStatusByIds,
         BulkKillByIds,
         BulkIds,
@@ -9383,6 +10806,7 @@ pub fn management_router() -> Router<WorkflowState> {
         CreateFlowRequest,
         UpdateFlowRequest,
         ValidateFlowRequest,
+        ValidateFragmentDto,
         PublishFlowRequest,
         FlowGraphRequest,
         crate::graph::FlowGraph,
