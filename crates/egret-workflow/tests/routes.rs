@@ -2892,3 +2892,278 @@ async fn delete_revisions_needs_manage_valid_numbers_and_a_flow_of_this_workspac
     }
     assert_eq!(version_numbers(&app, ws, user, &id).await, vec![1, 2]);
 }
+
+// ---------------------------------------------------------------------------
+// #19 Task 5: search in source + replace (`/flows/source`, `/flows/source/replace[/preview]`)
+// ---------------------------------------------------------------------------
+
+async fn version_count(app: &common::App, ws: Uuid, user: egret_core::UserId, id: &str) -> usize {
+    common::json(
+        common::get(
+            app,
+            &format!("/api/ws/{ws}/workflows/flows/{id}/versions"),
+            user,
+        )
+        .await,
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .len()
+}
+
+async fn replace_post(
+    app: &common::App,
+    ws: Uuid,
+    user: egret_core::UserId,
+    path: &str,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    common::post(
+        app,
+        &format!("/api/ws/{ws}/workflows/flows/source/replace{path}"),
+        user,
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn search_source_finds_only_the_flows_containing_the_text() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "srch.alpha").await;
+    created_flow(&app, ws, user, "srch.beta").await;
+
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/source?q=SRCH.ALPHA"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["id"], a);
+    assert_eq!(results[0]["namespace"], "srch.alpha");
+    let m = &results[0]["matches"][0];
+    assert_eq!(m["line"], 2);
+    assert_eq!(m["column"], 12);
+    assert_eq!(m["text"], "srch.alpha");
+
+    // case_sensitive turns the upper-case query into a miss.
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/source?q=SRCH.ALPHA&case_sensitive=true"),
+        user,
+    )
+    .await;
+    assert!(common::json(res).await["results"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // An empty query is refused.
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/source?q="),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn search_and_preview_need_workflow_read_and_apply_needs_manage() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let app = common::app(&db).await;
+    let body = serde_json::json!({"query": "x", "replacement": "y"});
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/source?q=x"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = replace_post(&app, ws, user, "/preview", body.clone()).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn read_alone_serves_search_and_preview_but_not_apply() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read"]).await;
+    let app = common::app(&db).await;
+    let body = serde_json::json!({"query": "x", "replacement": "y"});
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/source?q=x"),
+        user,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = replace_post(&app, ws, user, "/preview", body.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = replace_post(&app, ws, user, "", body).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn replace_preview_shows_the_change_and_writes_nothing() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "pv.a").await;
+
+    let res = replace_post(
+        &app,
+        ws,
+        user,
+        "/preview",
+        serde_json::json!({"query": "- id: t", "replacement": "- id: tt", "namespace": "pv.a"}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = common::json(res).await;
+    let c = &v["changes"][0];
+    assert_eq!(v["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(c["id"], a);
+    assert_eq!(c["replacements"], 1);
+    assert_eq!(c["before"], minimal_flow("pv.a"));
+    assert_eq!(
+        c["after"],
+        minimal_flow("pv.a").replace("- id: t", "- id: tt")
+    );
+    assert!(c["error"].is_null());
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        minimal_flow("pv.a"),
+        "a preview writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn replace_apply_rewrites_matching_drafts_without_publishing() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "ap.a").await;
+    let (b, _) = created_flow(&app, ws, user, "ap.b").await;
+    let (c, _) = created_flow(&app, ws, user, "ap.c").await;
+    let before = version_count(&app, ws, user, &a).await;
+
+    // By ids: a and b only.
+    let res = replace_post(
+        &app,
+        ws,
+        user,
+        "",
+        serde_json::json!({"query": "- id: t", "replacement": "- id: tt", "ids": [a, b]}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 2);
+    for (id, ns) in [(&a, "ap.a"), (&b, "ap.b")] {
+        assert_eq!(
+            flow_source(&app, ws, user, id).await,
+            minimal_flow(ns).replace("- id: t", "- id: tt")
+        );
+    }
+    assert_eq!(flow_source(&app, ws, user, &c).await, minimal_flow("ap.c"));
+    assert_eq!(
+        version_count(&app, ws, user, &a).await,
+        before,
+        "replace writes the draft; only publish makes a version"
+    );
+
+    // By filter (no ids): only the matching flow of the namespace.
+    let res = replace_post(
+        &app,
+        ws,
+        user,
+        "",
+        serde_json::json!({"query": "- id: t\n", "replacement": "- id: tc\n", "namespace": "ap.c"}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(common::json(res).await["count"], 1);
+    assert!(flow_source(&app, ws, user, &c).await.contains("- id: tc"));
+    assert!(flow_source(&app, ws, user, &a).await.contains("- id: tt"));
+}
+
+#[tokio::test]
+async fn replace_that_breaks_a_flow_is_refused_and_nothing_is_applied() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "bad.a").await;
+    let (b, _) = created_flow(&app, ws, user, "bad.b").await;
+
+    let req = serde_json::json!({"query": "tasks:", "replacement": "tasks: [", "ids": [a, b]});
+    let res = replace_post(&app, ws, user, "/preview", req.clone()).await;
+    let v = common::json(res).await;
+    assert!(v["changes"][0]["error"].is_string(), "{v}");
+
+    let res = replace_post(&app, ws, user, "", req).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let v = common::json(res).await;
+    assert_eq!(v["invalids"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("bad.a"));
+    assert_eq!(flow_source(&app, ws, user, &b).await, minimal_flow("bad.b"));
+
+    // One id with no match refuses the call; the good one stays untouched.
+    let res = replace_post(
+        &app,
+        ws,
+        user,
+        "",
+        serde_json::json!({"query": "bad.a", "replacement": "bad.z", "ids": [a, b]}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(flow_source(&app, ws, user, &a).await, minimal_flow("bad.a"));
+}
+
+#[tokio::test]
+async fn search_and_replace_are_scoped_to_the_workspace() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let (ws2, user2) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    common::grant(&db, ws2, user2, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (a, _) = created_flow(&app, ws, user, "scope.a").await;
+
+    let res = common::get(
+        &app,
+        &format!("/api/ws/{ws2}/workflows/flows/source?q=scope.a"),
+        user2,
+    )
+    .await;
+    assert!(common::json(res).await["results"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let res = replace_post(
+        &app,
+        ws2,
+        user2,
+        "",
+        serde_json::json!({"query": "scope.a", "replacement": "scope.z", "ids": [a]}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        flow_source(&app, ws, user, &a).await,
+        minimal_flow("scope.a")
+    );
+}

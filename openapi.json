@@ -42444,6 +42444,313 @@
         }
       }
     },
+    "/api/ws/{workspace}/workflows/flows/source": {
+      "get": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "search_flow_sources",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The text (or pattern, with `regex`) to look for in the flows' DRAFT sources",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "case_sensitive",
+            "in": "query",
+            "description": "Match case (default: no)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "whole_word",
+            "in": "query",
+            "description": "Match whole words only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "regex",
+            "in": "query",
+            "description": "Treat `q` as a regular expression",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "folder_id",
+            "in": "query",
+            "description": "Only flows in this folder",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "description": "Only flows in this namespace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only flows in this state (draft, live, disabled)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flows (outside the trash) whose draft source matches, each with its matching lines. Read-only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`q` is empty, or not a valid pattern",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source/replace": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "apply_flow_source_replace",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every targeted flow's draft source was rewritten (`count` flows). DRAFTS only: nothing is published, so a published version keeps running until the flow is published again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing was changed: `too_many` (more than 1000 ids), an invalid query, or an `invalids` list naming every id that is missing, trashed, not yours to manage, has no match, or would not be a valid flow after the replacement. A divergence from Kestra, which skips such flows with a reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ws/{workspace}/workflows/flows/source/replace/preview": {
+      "post": {
+        "tags": [
+          "workflow"
+        ],
+        "operationId": "preview_flow_source_replace",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the apply would write, per flow with a match: the source before and after and whether `after` is still a valid flow. Nothing is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceReplacePreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`query` is empty or not a valid pattern, or more than 1000 ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing workflow:read permission, or the workflows module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An id names no flow in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ws/{workspace}/workflows/flows/validate": {
       "post": {
         "tags": [
@@ -67779,6 +68086,207 @@
           },
           "nullOrder": {
             "type": "string"
+          }
+        }
+      },
+      "SourceMatch": {
+        "type": "object",
+        "description": "One occurrence in a flow's source.",
+        "required": [
+          "line",
+          "column",
+          "text",
+          "line_text"
+        ],
+        "properties": {
+          "line": {
+            "type": "integer",
+            "description": "1-based line.",
+            "minimum": 0
+          },
+          "column": {
+            "type": "integer",
+            "description": "1-based column of the first character of the match.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The matched text."
+          },
+          "line_text": {
+            "type": "string",
+            "description": "The whole line it sits on."
+          }
+        }
+      },
+      "SourceMatchOptions": {
+        "type": "object",
+        "description": "How the search text is matched. Shared by both replace calls.",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The text (or, with `regex`, the pattern) to look for."
+          },
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "whole_word": {
+            "type": "boolean"
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Treat `query` as a regular expression (and `$1`-style references in a\nreplacement as capture groups)."
+          }
+        }
+      },
+      "SourceReplacePreviewItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "replacements",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "replacements": {
+            "type": "integer",
+            "description": "Number of matches that would be replaced.",
+            "minimum": 0
+          },
+          "before": {
+            "type": "string",
+            "description": "The draft source now."
+          },
+          "after": {
+            "type": "string",
+            "description": "The draft source after the replacement."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` when `after` is a valid flow; else why the apply would refuse it."
+          }
+        }
+      },
+      "SourceReplacePreviewResponse": {
+        "type": "object",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReplacePreviewItem"
+            }
+          }
+        }
+      },
+      "SourceReplaceRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SourceMatchOptions"
+          },
+          {
+            "type": "object",
+            "required": [
+              "replacement"
+            ],
+            "properties": {
+              "replacement": {
+                "type": "string",
+                "description": "What replaces each match (`$1`-style groups with `regex`)."
+              },
+              "ids": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "description": "The flows to rewrite (at most 1000). Absent: every flow the filter\nbelow selects that has a match."
+              },
+              "folder_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "namespace": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "`POST /flows/source/replace/{preview,apply}` body."
+      },
+      "SourceSearchResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceSearchResult"
+            }
+          }
+        }
+      },
+      "SourceSearchResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "namespace",
+          "flow_id",
+          "matches"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "flow_id": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceMatch"
+            }
           }
         }
       },
