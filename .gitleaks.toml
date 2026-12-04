@@ -5,6 +5,10 @@ useDefault = true
 
 [allowlist]
 description = "Test fixtures, vendored upstream test keys and documented dev-only values"
+# Fake PAT used by the dbt git-probe tests (crates/egret-dbt). Matched by value, not by commit.
+regexes = [
+  '''S3cretPAT-1234''',
+]
 paths = [
   '''third_party/mysql_async/''',
   '''crates/egret-workflow/oracle''',
