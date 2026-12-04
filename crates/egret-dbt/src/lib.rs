@@ -7,10 +7,15 @@
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
 mod error;
+mod git;
+mod projects;
 mod routes;
+mod store;
+mod validate;
 
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use routes::{dbt_router, openapi, DbtState};
+pub use store::ProjectRepo;
 
 /// See `egret-core::rbac` for the catalog entries.
 pub const DBT_READ: &str = "dbt:read";

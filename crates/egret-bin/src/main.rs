@@ -3914,6 +3914,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workspaces: WorkspaceRepo::new(db.clone()),
         authz: Authorizer::new(db.clone()),
         pdp: pdp.clone(),
+        projects: egret_dbt::ProjectRepo::new(db.clone()),
+        secrets: workspace_secrets.clone(),
+        audit: audit_sink.clone(),
     });
 
     let app_state = AppState {

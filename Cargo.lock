@@ -3497,18 +3497,23 @@ name = "egret-dbt"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "egret-audit",
  "egret-auth",
  "egret-core",
  "egret-dbt-api",
  "egret-events",
  "egret-metastore",
+ "egret-secrets",
  "egret-test-db",
  "egret-workspace",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
  "tower",
+ "tracing",
  "utoipa",
  "uuid",
 ]

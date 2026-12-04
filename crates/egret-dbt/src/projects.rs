@@ -1,0 +1,311 @@
+//! Project CRUD and the connection test. Authorisation (`dbt:read` / `dbt:manage`) is done by
+//! the route; this module owns validation, cross-checks (secret and engine belong to THIS
+//! workspace, the engine can enforce a personal schema), persistence and audit.
+
+use egret_core::{Error, WorkspaceContext};
+use egret_dbt_api::*;
+use egret_secrets::secret_type::{BASIC_AUTH, SSH_AUTH};
+use egret_secrets::SecretsError;
+use std::time::Duration;
+use uuid::Uuid;
+
+use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::git::{self, GitCredential};
+use crate::routes::DbtState;
+use crate::store::{EngineInfo, NewProject};
+use crate::validate;
+use egret_core::http::ApiError;
+
+const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_project",
+        Some(id.to_string()),
+        detail,
+    ));
+}
+
+/// The secret must be a git credential in this workspace (basic-auth PAT or ssh-auth key).
+async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
+    match st.secrets.get_meta(Some(ws), id).await {
+        Ok(m) if m.r#type == BASIC_AUTH || m.r#type == SSH_AUTH => Ok(()),
+        Ok(_) => Err(Error::InvalidInput(
+            "git_secret_id must be a basic-auth (token) or ssh-auth (deploy key) secret".into(),
+        )),
+        Err(SecretsError::NotFound) => Err(Error::InvalidInput(
+            "git_secret_id: no such secret in this workspace".into(),
+        )),
+        Err(e) => Err(Error::Internal(e.into())),
+    }
+}
+
+/// The engine must exist here, be Trino, and be able to enforce a personal schema.
+async fn check_engine(st: &DbtState, ws: Uuid, id: Uuid) -> DbtResult<EngineInfo> {
+    let info = st.projects.engine_info(ws, id).await?.ok_or_else(|| {
+        Error::InvalidInput("engine_database_id: no such connection in this workspace".into())
+    })?;
+    if info.kind != "trino" {
+        return Err(Error::InvalidInput(format!(
+            "engine_database_id: dbt Studio supports Trino, not {}",
+            info.kind
+        ))
+        .into());
+    }
+    if !info.personal_schema_supported() {
+        return Err(ApiError::Domain(DbtHttpError::PersonalSchemaUnsupported));
+    }
+    Ok(info)
+}
+
+pub async fn create(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    req: DbtCreateProjectRequest,
+) -> DbtResult<DbtProjectDto> {
+    let ws = ctx.workspace_id.0;
+    let p = NewProject {
+        name: validate::name(&req.name)?,
+        repo_url: validate::repo_url(&req.repo_url)?,
+        default_branch: match req.default_branch.as_deref() {
+            Some(b) => validate::branch(b)?,
+            None => validate::DEFAULT_BRANCH.to_string(),
+        },
+        subdirectory: validate::subdirectory(req.subdirectory.as_deref().unwrap_or(""))?,
+        git_secret_id: req.git_secret_id,
+        engine_database_id: req.engine_database_id,
+        dev_catalog: validate::dev_catalog(&req.dev_catalog)?,
+        dbt_version: match req.dbt_version.as_deref() {
+            Some(v) => validate::dbt_version(v)?,
+            None => validate::DEFAULT_DBT_VERSION.to_string(),
+        },
+    };
+    if let Some(sid) = p.git_secret_id {
+        check_secret(st, ws, sid).await?;
+    }
+    check_engine(st, ws, p.engine_database_id).await?;
+    let created = st.projects.insert(ws, ctx.principal.user_id.0, &p).await?;
+    audit(
+        st,
+        ctx,
+        "dbt_project:create",
+        created.id,
+        serde_json::json!({
+            "name": created.name,
+            "repo_url": created.repo_url,
+            "default_branch": created.default_branch,
+            "git_secret_id": created.git_secret_id,
+            "engine_database_id": created.engine_database_id,
+            "dev_catalog": created.dev_catalog,
+        }),
+    );
+    Ok(created)
+}
+
+pub async fn update(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    req: DbtUpdateProjectRequest,
+) -> DbtResult<DbtProjectDto> {
+    let ws = ctx.workspace_id.0;
+    let cur = st.projects.get(ws, id).await?;
+    if req.clear_git_secret == Some(true) && req.git_secret_id.is_some() {
+        return Err(Error::InvalidInput(
+            "send either git_secret_id or clear_git_secret, not both".into(),
+        )
+        .into());
+    }
+    let mut changed: Vec<&str> = Vec::new();
+    let mut next = NewProject {
+        name: cur.name.clone(),
+        repo_url: cur.repo_url.clone(),
+        default_branch: cur.default_branch.clone(),
+        subdirectory: cur.subdirectory.clone(),
+        git_secret_id: cur.git_secret_id,
+        engine_database_id: cur.engine_database_id,
+        dev_catalog: cur.dev_catalog.clone(),
+        dbt_version: cur.dbt_version.clone(),
+    };
+    if let Some(v) = &req.name {
+        next.name = validate::name(v)?;
+        changed.push("name");
+    }
+    if let Some(v) = &req.repo_url {
+        next.repo_url = validate::repo_url(v)?;
+        changed.push("repo_url");
+    }
+    if let Some(v) = &req.default_branch {
+        next.default_branch = validate::branch(v)?;
+        changed.push("default_branch");
+    }
+    if let Some(v) = &req.subdirectory {
+        next.subdirectory = validate::subdirectory(v)?;
+        changed.push("subdirectory");
+    }
+    if let Some(v) = &req.dev_catalog {
+        next.dev_catalog = validate::dev_catalog(v)?;
+        changed.push("dev_catalog");
+    }
+    if let Some(v) = &req.dbt_version {
+        next.dbt_version = validate::dbt_version(v)?;
+        changed.push("dbt_version");
+    }
+    if let Some(sid) = req.git_secret_id {
+        check_secret(st, ws, sid).await?;
+        next.git_secret_id = Some(sid);
+        changed.push("git_secret_id");
+    } else if req.clear_git_secret == Some(true) {
+        next.git_secret_id = None;
+        changed.push("git_secret_id");
+    }
+    if let Some(eid) = req.engine_database_id {
+        check_engine(st, ws, eid).await?;
+        next.engine_database_id = eid;
+        changed.push("engine_database_id");
+    }
+    let updated = st.projects.update(ws, id, &next).await?;
+    audit(
+        st,
+        ctx,
+        "dbt_project:update",
+        id,
+        serde_json::json!({ "name": updated.name, "changed": changed }),
+    );
+    Ok(updated)
+}
+
+pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResult<()> {
+    let ws = ctx.workspace_id.0;
+    let cur = st.projects.get(ws, id).await?;
+    st.projects.delete(ws, id).await?;
+    audit(
+        st,
+        ctx,
+        "dbt_project:delete",
+        id,
+        serde_json::json!({ "name": cur.name, "repo_url": cur.repo_url }),
+    );
+    Ok(())
+}
+
+async fn credential(
+    st: &DbtState,
+    ws: Uuid,
+    secret: Uuid,
+) -> Result<Option<GitCredential>, String> {
+    let t = st
+        .secrets
+        .resolve_typed(Some(ws), secret)
+        .await
+        .map_err(|_| "the git credential secret cannot be read".to_string())?;
+    if t.r#type == BASIC_AUTH {
+        let (Some(u), Some(p)) = (t.data.get("username"), t.data.get("password")) else {
+            return Err("the git credential secret is missing username/password".into());
+        };
+        Ok(Some(GitCredential::Basic {
+            username: u.clone(),
+            password: p.clone(),
+        }))
+    } else if t.r#type == SSH_AUTH {
+        let Some(k) = t.data.get("ssh-privatekey") else {
+            return Err("the git credential secret is missing ssh-privatekey".into());
+        };
+        Ok(Some(GitCredential::SshKey(k.clone())))
+    } else {
+        Err("the git credential secret has an unsupported type".into())
+    }
+}
+
+async fn probe_engine(info: &Option<EngineInfo>) -> DbtProbeResult {
+    let Some(i) = info else {
+        return DbtProbeResult {
+            ok: false,
+            error: Some("the engine connection no longer exists".into()),
+        };
+    };
+    let addr = format!("{}:{}", i.host, i.port);
+    match tokio::time::timeout(ENGINE_PROBE_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await {
+        Ok(Ok(_)) => DbtProbeResult {
+            ok: true,
+            error: None,
+        },
+        Ok(Err(e)) => DbtProbeResult {
+            ok: false,
+            error: Some(format!("cannot reach {addr}: {e}")),
+        },
+        Err(_) => DbtProbeResult {
+            ok: false,
+            error: Some(format!(
+                "{addr} timed out after {}s",
+                ENGINE_PROBE_TIMEOUT.as_secs()
+            )),
+        },
+    }
+}
+
+pub async fn test_connection(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+) -> DbtResult<DbtTestConnectionResponse> {
+    let ws = ctx.workspace_id.0;
+    let p = st.projects.get(ws, id).await?;
+
+    let (git, remote_default_branch) = {
+        let cred = match p.git_secret_id {
+            Some(sid) => credential(st, ws, sid).await,
+            None => Ok(None),
+        };
+        match cred {
+            Err(e) => (
+                DbtProbeResult {
+                    ok: false,
+                    error: Some(e),
+                },
+                None,
+            ),
+            Ok(c) => match git::ls_remote(&p.repo_url, c.as_ref()).await {
+                Ok(info) => (
+                    DbtProbeResult {
+                        ok: true,
+                        error: None,
+                    },
+                    info.default_branch,
+                ),
+                Err(e) => (
+                    DbtProbeResult {
+                        ok: false,
+                        error: Some(e),
+                    },
+                    None,
+                ),
+            },
+        }
+    };
+    let info = st.projects.engine_info(ws, p.engine_database_id).await?;
+    let engine = probe_engine(&info).await;
+    let personal_schema_supported = info
+        .as_ref()
+        .is_some_and(EngineInfo::personal_schema_supported);
+
+    audit(
+        st,
+        ctx,
+        "dbt_project:test_connection",
+        id,
+        serde_json::json!({ "git_ok": git.ok, "engine_ok": engine.ok }),
+    );
+    Ok(DbtTestConnectionResponse {
+        git,
+        remote_default_branch,
+        engine,
+        personal_schema_supported,
+    })
+}
+
+#[allow(dead_code)]
+fn _assert_error_types(_: DbtApiError) {}

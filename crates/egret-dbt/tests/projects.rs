@@ -1,0 +1,434 @@
+//! Project CRUD + connection test against a real database, the real Cedar PDP and the real
+//! `WsContext`: workspace containment, engine/secret cross-checks, audit, and the redaction
+//! of a git credential in the probe result.
+
+mod common;
+use axum::http::StatusCode;
+use common::{Fixture, User};
+use egret_audit::AuditEvent;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// Insert an engine connection in `ws`. `mechanism`: `Some("ranger"|"opa")` links a provisioned
+/// engine under that policy profile; `None` is a plain registered connection (no engine).
+async fn engine(fx: &Fixture, ws: Uuid, kind: &str, mechanism: Option<&str>, port: i32) -> Uuid {
+    let tag = Uuid::new_v4().simple().to_string();
+    let engine_id: Option<Uuid> = match mechanism {
+        None => None,
+        Some(m) => {
+            // The `trino` service type is normally seeded at boot; make it exist here.
+            sqlx::query(
+                "INSERT INTO policy.authz_service_defs (id, name, def_jsonb) \
+                 VALUES (7700001, 'trino', '{}'::jsonb) ON CONFLICT DO NOTHING",
+            )
+            .execute(&fx.db.pool)
+            .await
+            .expect("service def");
+            let svc: i64 = sqlx::query_scalar(
+                "INSERT INTO policy.authz_services (name, type, mechanism) \
+                 VALUES ($1, 'trino', $2) RETURNING id",
+            )
+            .bind(format!("dbt-svc-{tag}"))
+            .bind(m)
+            .fetch_one(&fx.db.pool)
+            .await
+            .expect("authz service");
+            Some(
+                sqlx::query_scalar(
+                    "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+                     VALUES ($1,'trino','egret','{}'::jsonb,$2) RETURNING id",
+                )
+                .bind(format!("dbt-eng-{tag}"))
+                .bind(svc)
+                .fetch_one(&fx.db.pool)
+                .await
+                .expect("engine"),
+            )
+        }
+    };
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id, engine_id) \
+         VALUES ($1,$2,'127.0.0.1',$3,$4,$5) RETURNING id",
+    )
+    .bind(format!("dbt-db-{tag}"))
+    .bind(kind)
+    .bind(port)
+    .bind(ws)
+    .bind(engine_id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .expect("database")
+}
+
+fn body(engine_id: Uuid, name: &str) -> Value {
+    json!({
+        "name": name,
+        "repo_url": "https://127.0.0.1:1/acme/shop.git",
+        "engine_database_id": engine_id,
+        "dev_catalog": "dbt_dev",
+    })
+}
+
+async fn create(fx: &Fixture, who: &User, v: &Value) -> (StatusCode, Value) {
+    fx.send_json("POST", "/projects", Some(who), true, &v.to_string())
+        .await
+}
+
+async fn setup() -> (Fixture, User, Uuid) {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    (fx, admin, eng)
+}
+
+#[tokio::test]
+async fn crud_roundtrip_applies_defaults_and_audits() {
+    let (fx, admin, eng) = setup().await;
+    let (s, p) = create(&fx, &admin, &body(eng, "Shop")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["default_branch"], "main");
+    assert_eq!(p["subdirectory"], "");
+    assert_eq!(p["dbt_version"], "1.10");
+    assert_eq!(p["git_secret_id"], Value::Null);
+    let id = p["id"].as_str().unwrap().to_string();
+
+    let (s, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (s, got) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!((s, got["name"].as_str()), (StatusCode::OK, Some("Shop")));
+
+    let patch = json!({"name": "Shop2", "subdirectory": "/analytics/", "default_branch": "trunk"});
+    let (s, up) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &patch.to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["name"], "Shop2");
+    assert_eq!(up["subdirectory"], "analytics");
+    assert_eq!(up["default_branch"], "trunk");
+    assert_eq!(
+        up["repo_url"], "https://127.0.0.1:1/acme/shop.git",
+        "untouched"
+    );
+
+    let (s, _) = fx
+        .send("DELETE", &format!("/projects/{id}"), Some(&admin), true)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let actions: Vec<String> = fx
+        .drain_audit()
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            AuditEvent::Mutation {
+                action,
+                workspace_id,
+                resource_id,
+                ..
+            } => {
+                assert_eq!(workspace_id, Some(fx.ws.0));
+                assert_eq!(resource_id.as_deref(), Some(id.as_str()));
+                Some(action)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "dbt_project:create",
+            "dbt_project:update",
+            "dbt_project:delete"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn duplicate_name_is_409() {
+    let (fx, admin, eng) = setup().await;
+    assert_eq!(
+        create(&fx, &admin, &body(eng, "Dup")).await.0,
+        StatusCode::CREATED
+    );
+    let (s, b) = create(&fx, &admin, &body(eng, "Dup")).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+}
+
+#[tokio::test]
+async fn a_project_of_another_workspace_is_404_everywhere() {
+    let (fx, admin, eng) = setup().await;
+    let (_, p) = create(&fx, &admin, &body(eng, "Mine")).await;
+    let id = p["id"].as_str().unwrap().to_string();
+
+    // A second workspace with its own admin and the same feature switched on.
+    let other = Fixture::new().await;
+    other.set_feature(true).await;
+    let intruder = other.member("ws_admin").await;
+    // Same project id, addressed through the OTHER workspace's slug.
+    for (m, rest) in [
+        ("GET", format!("/projects/{id}")),
+        ("PATCH", format!("/projects/{id}")),
+        ("DELETE", format!("/projects/{id}")),
+        ("POST", format!("/projects/{id}/test-connection")),
+    ] {
+        let (s, b) = other.send(m, &rest, Some(&intruder), true).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{m} {rest}: {b}");
+    }
+    let (_, list) = other.send("GET", "/projects", Some(&intruder), false).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+    // ... and it is intact for its owner.
+    let (s, _) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&admin), false)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn engine_must_be_a_ranger_trino_connection_of_this_workspace() {
+    let (fx, admin, _) = setup().await;
+    // OPA profile and a plain (unlinked) connection cannot enforce a personal schema.
+    let opa = engine(&fx, fx.ws.0, "trino", Some("opa"), 1).await;
+    let plain = engine(&fx, fx.ws.0, "trino", None, 1).await;
+    for e in [opa, plain] {
+        let (s, b) = create(&fx, &admin, &body(e, "X")).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["code"], "personal_schema_unsupported");
+    }
+    // StarRocks is not supported at all; a connection of another workspace is invisible.
+    let sr = engine(&fx, fx.ws.0, "starrocks", Some("ranger"), 1).await;
+    let (s, _) = create(&fx, &admin, &body(sr, "X")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let other = Fixture::new().await;
+    let foreign = engine(&other, other.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, _) = create(&fx, &admin, &body(foreign, "X")).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert!(list.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn git_secret_must_be_a_git_credential_of_this_workspace() {
+    let (fx, admin, eng) = setup().await;
+    let pat = BTreeMap::from([
+        ("username".to_string(), "bot".to_string()),
+        ("password".to_string(), "S3cretPAT-1234".to_string()),
+    ]);
+    let good = fx
+        .secrets
+        .create_typed(
+            Some(fx.ws.0),
+            "git-pat",
+            None,
+            "kubernetes.io/basic-auth",
+            &pat,
+        )
+        .await
+        .unwrap();
+    let opaque = fx
+        .secrets
+        .create_typed(
+            Some(fx.ws.0),
+            "not-git",
+            None,
+            "Opaque",
+            &BTreeMap::from([("k".to_string(), "v".to_string())]),
+        )
+        .await
+        .unwrap();
+    let other = Fixture::new().await;
+    let foreign = other
+        .secrets
+        .create_typed(
+            Some(other.ws.0),
+            "git-pat",
+            None,
+            "kubernetes.io/basic-auth",
+            &pat,
+        )
+        .await
+        .unwrap();
+
+    for bad in [opaque, foreign, Uuid::new_v4()] {
+        let mut b = body(eng, "S");
+        b["git_secret_id"] = json!(bad);
+        let (s, r) = create(&fx, &admin, &b).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{r}");
+    }
+    let mut b = body(eng, "S");
+    b["git_secret_id"] = json!(good);
+    let (s, p) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["git_secret_id"], json!(good));
+
+    // The credential is never echoed; it can be detached, but not both ways at once.
+    assert!(!p.to_string().contains("S3cretPAT"));
+    let id = p["id"].as_str().unwrap();
+    let both = json!({"git_secret_id": good, "clear_git_secret": true});
+    let (s, _) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &both.to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, up) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"clear_git_secret": true}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{up}");
+    assert_eq!(up["git_secret_id"], Value::Null);
+}
+
+#[tokio::test]
+async fn hostile_input_is_refused_before_it_reaches_git() {
+    let (fx, admin, eng) = setup().await;
+    for url in [
+        "-oProxyCommand=evil",
+        "ext::sh -c evil",
+        "file:///etc/passwd",
+        "https://user:pat@github.com/a/b.git",
+    ] {
+        let mut b = body(eng, "H");
+        b["repo_url"] = json!(url);
+        let (s, r) = create(&fx, &admin, &b).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{url}: {r}");
+    }
+    for (field, v) in [
+        ("subdirectory", "../../etc"),
+        ("dev_catalog", "a; DROP"),
+        ("default_branch", "-x"),
+        ("dbt_version", "0.1"),
+        ("name", ""),
+    ] {
+        let mut b = body(eng, "H");
+        b[field] = json!(v);
+        let (s, r) = create(&fx, &admin, &b).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{field}={v}: {r}");
+    }
+}
+
+#[tokio::test]
+async fn a_live_session_blocks_delete() {
+    let (fx, admin, eng) = setup().await;
+    let (_, p) = create(&fx, &admin, &body(eng, "Busy")).await;
+    let id: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("INSERT INTO dbt.sessions (project_id, user_id, state) VALUES ($1,$2,'ready')")
+        .bind(id)
+        .bind(fx.owner.0)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = fx
+        .send("DELETE", &format!("/projects/{id}"), Some(&admin), true)
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    sqlx::query("UPDATE dbt.sessions SET state='stopped' WHERE project_id=$1")
+        .bind(id)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let (s, _) = fx
+        .send("DELETE", &format!("/projects/{id}"), Some(&admin), true)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn test_connection_reports_both_probes_and_never_leaks_the_credential() {
+    let (fx, admin, _) = setup().await;
+    // A listener stands in for a reachable engine.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let up = engine(&fx, fx.ws.0, "trino", Some("ranger"), port).await;
+    let pat = BTreeMap::from([
+        ("username".to_string(), "bot".to_string()),
+        ("password".to_string(), "S3cretPAT-1234".to_string()),
+    ]);
+    let sid = fx
+        .secrets
+        .create_typed(
+            Some(fx.ws.0),
+            "git-pat",
+            None,
+            "kubernetes.io/basic-auth",
+            &pat,
+        )
+        .await
+        .unwrap();
+    let mut b = body(up, "Probe");
+    b["git_secret_id"] = json!(sid);
+    let (s, p) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+
+    let (s, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{id}/test-connection"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["engine"]["ok"], true, "{r}");
+    assert_eq!(r["personal_schema_supported"], true);
+    // Port 1 refuses: the git probe fails, with a short message that carries no secret.
+    assert_eq!(r["git"]["ok"], false, "{r}");
+    assert!(r["git"]["error"].is_string());
+    assert!(!r.to_string().contains("S3cretPAT"), "{r}");
+    assert!(!r.to_string().contains("Basic "), "{r}");
+
+    // An unreachable engine is reported, not an error.
+    drop(listener);
+    let (_, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{id}/test-connection"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(r["engine"]["ok"], false, "{r}");
+}
+
+#[tokio::test]
+async fn read_only_roles_cannot_write_and_viewers_see_nothing() {
+    let (fx, admin, eng) = setup().await;
+    let (_, p) = create(&fx, &admin, &body(eng, "RO")).await;
+    let id = p["id"].as_str().unwrap();
+    let editor = fx.member("ws_editor").await;
+    let viewer = fx.member("ws_viewer").await;
+    let (s, g) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&editor), false)
+        .await;
+    assert_eq!((s, g["name"].as_str()), (StatusCode::OK, Some("RO")));
+    let (s, _) = create(&fx, &editor, &body(eng, "Nope")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = fx
+        .send("GET", &format!("/projects/{id}"), Some(&viewer), false)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
