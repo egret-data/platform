@@ -245,6 +245,38 @@ class Invocations(Base):
         self.assertEqual(self.call("POST", "/invocations", {}, token=None)[0], 401)
 
 
+class LogBudget(unittest.TestCase):
+    def test_the_log_is_bounded_by_bytes_and_says_so_once(self):
+        from egret_dbt_server import invocations as inv_mod
+        inv = inv_mod.Invocation(ID1, "run", ["run"], None)
+        big = "x" * inv_mod.MAX_LINE
+        for _ in range(3000):  # ~24 MB of lines, far fewer than MAX_LINES
+            inv.add("info", big)
+        self.assertLessEqual(inv.log_bytes, inv_mod.MAX_LOG_BYTES)
+        self.assertEqual(inv.log_bytes, sum(len(l["message"]) + inv_mod.LINE_OVERHEAD
+                                            for l in inv.lines))
+        notes = [l for l in inv.lines if "log truncated" in l["message"]]
+        self.assertLessEqual(len(notes), 1)
+        self.assertGreater(inv.dropped, 0)
+        # the newest output is kept
+        self.assertEqual(inv.lines[-1]["seq"], inv.seq)
+        # seq keeps rising across the eviction, so a poller resuming with ?after= misses nothing
+        seqs = [l["seq"] for l in inv.lines]
+        self.assertEqual(seqs, sorted(seqs))
+
+    def test_debug_lines_are_dropped_first_once_full(self):
+        from egret_dbt_server import invocations as inv_mod
+        inv = inv_mod.Invocation(ID1, "run", ["run"], None)
+        for _ in range(inv_mod.MAX_LINES):
+            inv.add("info", "a")
+        n = len(inv.lines)
+        inv.add("debug", "noise")
+        self.assertEqual(len(inv.lines), n)
+        inv.add("info", "kept")
+        self.assertEqual(inv.lines[-1]["message"], "kept")
+        self.assertLessEqual(len(inv.lines), inv_mod.MAX_LINES)
+
+
 class FakeTable:
     def __init__(self, names, types_, rows):
         self.column_names, self.column_types, self.rows = names, types_, rows
@@ -457,6 +489,13 @@ class Manifest(Base):
         self.assertEqual(self.lin("zzz:x")[0], 400)
         b = self.lin("1+orders")[1]
         self.assertEqual(b["edges"], [{"from": "model.shop.mid", "to": "model.shop.orders"}])
+
+    def test_selector_depth_and_length_are_bounded(self):
+        # a long digit string would make int() raise (a 500); it is a 400 instead
+        for sel in ["9" * 5000 + "+orders", "orders+" + "9" * 5000, "99999+orders", "@" + "1" * 5 + "+x"]:
+            self.assertEqual(self.lin(sel)[0], 400, sel[:20])
+        self.assertEqual(self.lin("orders " * 400)[0], 400)  # longer than MAX_SELECT
+        self.assertEqual(self.lin("9999+orders")[0], 200)
 
     def test_stale_when_a_file_is_newer(self):
         old = time.time() - 100

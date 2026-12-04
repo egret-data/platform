@@ -16,6 +16,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct InvocationRepo {
     db: Db,
+    /// The egret process this repo acts for (`dbt.replicas`); stamped on every row it creates.
+    owner: Uuid,
 }
 
 #[derive(FromRow)]
@@ -121,8 +123,17 @@ pub struct Finish {
 }
 
 impl InvocationRepo {
+    /// Acts for a fresh random replica id; wiring that registered one uses [`Self::owned_by`].
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            owner: Uuid::new_v4(),
+        }
+    }
+
+    pub fn owned_by(mut self, owner: Uuid) -> Self {
+        self.owner = owner;
+        self
     }
 
     pub async fn insert(
@@ -133,13 +144,14 @@ impl InvocationRepo {
         argv: &[String],
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO dbt.invocations (id, session_id, kind, command, argv) \
-             VALUES ($1, $2, 'command', $3, $4)",
+            "INSERT INTO dbt.invocations (id, session_id, kind, command, argv, owner) \
+             VALUES ($1, $2, 'command', $3, $4, $5)",
         )
         .bind(id)
         .bind(session)
         .bind(command)
         .bind(argv)
+        .bind(self.owner)
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;
@@ -186,19 +198,32 @@ impl InvocationRepo {
         Ok(r.rows_affected() == 1)
     }
 
-    /// Commands left `queued`/`running` by a previous egret process: no watcher follows them
-    /// any more, so they end as errors instead of running forever in the UI.
-    pub async fn fail_orphans(&self) -> Result<u64> {
-        let r = sqlx::query(
-            "UPDATE dbt.invocations \
-                SET status = 'error', finished_at = now(), \
-                    error = 'egret restarted while the command was running; its outcome is unknown' \
-              WHERE status IN ('queued','running')",
-        )
-        .execute(&self.db.pool)
+    /// Forget a command the pod never accepted (its log cascades). A refusal such as a busy
+    /// session is not a run, so it must not stay in the history as an error.
+    pub async fn delete(&self, id: Uuid) -> Result<()> {
+        sqlx::query("DELETE FROM dbt.invocations WHERE id = $1")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Take over the `queued`/`running` commands whose owner is not a live replica: no watcher
+    /// follows them any more. One UPDATE, so two replicas cannot claim the same row. Returns
+    /// (invocation, session). `include_own` is the startup pass (see `SessionRepo::claim_dead`).
+    pub async fn claim_orphans(&self, include_own: bool) -> Result<Vec<(Uuid, Uuid)>> {
+        sqlx::query_as(concat!(
+            "UPDATE dbt.invocations SET owner = $1 \
+             WHERE status IN ('queued','running') AND ",
+            crate::replica::dead_owner!(),
+            " RETURNING id, session_id"
+        ))
+        .bind(self.owner)
+        .bind(include_own)
+        .fetch_all(&self.db.pool)
         .await
-        .map_err(internal)?;
-        Ok(r.rows_affected())
+        .map_err(internal)
     }
 
     pub async fn append_logs(&self, id: Uuid, lines: &[DbtLogLineDto]) -> Result<()> {

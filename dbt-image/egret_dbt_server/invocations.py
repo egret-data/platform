@@ -23,6 +23,9 @@ from .runner import ensure_overrides
 
 MAX_LINES = 50000
 MAX_LINE = 8192
+# The kept log is bounded by total size too: 50000 lines of 8 KB would be ~400 MB of memory.
+MAX_LOG_BYTES = 16 * 1024 * 1024
+LINE_OVERHEAD = 64  # ts/level/dict overhead counted against the budget
 KEEP = 50
 RESULT_COMMANDS = {"build", "run", "test", "seed", "snapshot", "compile"}
 LEVELS = {"debug": "debug", "info": "info", "warn": "warn", "warning": "warn", "error": "error",
@@ -120,6 +123,8 @@ class Invocation:
         self.lines = []
         self.seq = 0
         self.dropped = 0
+        self.log_bytes = 0
+        self.noted_truncation = False
         self.results = None
         self.summary = None
         self.started = time.time()
@@ -129,16 +134,29 @@ class Invocation:
         self.timed_out = False
         self.lock = threading.RLock()
 
+    def _append(self, level, msg):
+        self.seq += 1
+        line = {"seq": self.seq, "ts": _now(), "level": level, "message": msg[:MAX_LINE]}
+        self.lines.append(line)
+        self.log_bytes += len(line["message"]) + LINE_OVERHEAD
+
     def add(self, level, msg):
         with self.lock:
-            if len(self.lines) >= MAX_LINES:
+            size = min(len(msg), MAX_LINE) + LINE_OVERHEAD
+            full = len(self.lines) >= MAX_LINES or self.log_bytes + size > MAX_LOG_BYTES
+            if full:
                 self.dropped += 1
                 if level == "debug":
                     return
-                del self.lines[0]
-            self.seq += 1
-            self.lines.append({"seq": self.seq, "ts": _now(), "level": level,
-                               "message": msg[:MAX_LINE]})
+                if not self.noted_truncation:
+                    # Said once, in the log itself, so the reader knows the start is gone.
+                    self.noted_truncation = True
+                    self._append("warn", "log truncated: older lines were dropped "
+                                 "(the session keeps the last 16 MB of output)")
+            self._append(level, msg)
+            while self.lines and (len(self.lines) > MAX_LINES or self.log_bytes > MAX_LOG_BYTES):
+                gone = self.lines.pop(0)
+                self.log_bytes -= len(gone["message"]) + LINE_OVERHEAD
 
     def snapshot(self, after):
         with self.lock:

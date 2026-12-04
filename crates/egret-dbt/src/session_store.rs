@@ -12,6 +12,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct SessionRepo {
     db: Db,
+    /// The egret process this repo acts for (`dbt.replicas`); stamped on every session it creates.
+    owner: Uuid,
 }
 
 #[derive(FromRow)]
@@ -104,8 +106,17 @@ fn internal(e: sqlx::Error) -> Error {
 }
 
 impl SessionRepo {
+    /// Acts for a fresh random replica id; wiring that registered one uses [`Self::owned_by`].
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            owner: Uuid::new_v4(),
+        }
+    }
+
+    pub fn owned_by(mut self, owner: Uuid) -> Self {
+        self.owner = owner;
+        self
     }
 
     /// The caller's newest session for the project (live, or the last stopped/failed one).
@@ -133,13 +144,14 @@ impl SessionRepo {
         personal_schema: &str,
     ) -> Result<Option<SessionRecord>> {
         let r: Option<Row> = sqlx::query_as(concat!(
-            "INSERT INTO dbt.sessions (project_id, user_id, personal_schema) VALUES ($1, $2, $3) \
-             ON CONFLICT DO NOTHING RETURNING ",
+            "INSERT INTO dbt.sessions (project_id, user_id, personal_schema, owner) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING ",
             cols!()
         ))
         .bind(project)
         .bind(user)
         .bind(personal_schema)
+        .bind(self.owner)
         .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)?;
@@ -307,13 +319,19 @@ impl SessionRepo {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// Every non-terminal session (startup reconciliation).
-    pub async fn all_live(&self) -> Result<Vec<SessionRecord>> {
+    /// Take over every non-terminal session whose owner is not a live replica, and return them.
+    /// One UPDATE: two replicas racing for the same row cannot both get it. `include_own` is the
+    /// startup pass, which also takes this process's own id (a restart that reuses it).
+    pub async fn claim_dead(&self, include_own: bool) -> Result<Vec<SessionRecord>> {
         let rows: Vec<Row> = sqlx::query_as(concat!(
-            "SELECT ",
-            cols!(),
-            " FROM dbt.sessions WHERE state IN ('starting','provisioning','ready','stopping')"
+            "UPDATE dbt.sessions SET owner = $1 \
+             WHERE state IN ('starting','provisioning','ready','stopping') AND ",
+            crate::replica::dead_owner!(),
+            " RETURNING ",
+            cols!()
         ))
+        .bind(self.owner)
+        .bind(include_own)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;

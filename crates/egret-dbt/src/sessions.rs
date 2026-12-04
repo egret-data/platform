@@ -467,12 +467,23 @@ impl SessionManager {
     /// pod that is gone, not ready or has no readable bearer is stopped and its session failed,
     /// like a subprocess. Sessions caught mid-start or mid-stop are failed too.
     ///
-    /// Single-node dev constraint for the subprocess launcher: this fails EVERY live session in
-    /// the database, which is only right while one egret process owns the sessions.
+    /// Only sessions owned by this process or by a replica that is no longer alive are touched
+    /// (`dbt.replicas`), so replicas starting together do not fail each other's sessions. A
+    /// subprocess launcher cannot reach another host's sessions, so it stays single-node.
     pub async fn reconcile(&self) -> Result<usize> {
+        self.reconcile_dead(true).await
+    }
+
+    /// The periodic pass: takes over only sessions whose owner stopped heart-beating (a crashed
+    /// or removed replica), never this process's own or a live replica's.
+    pub async fn sweep(&self) -> Result<usize> {
+        self.reconcile_dead(false).await
+    }
+
+    async fn reconcile_dead(&self, include_own: bool) -> Result<usize> {
         let survives = self.launcher.survives_restart();
         let mut n = 0;
-        for rec in self.repo.all_live().await? {
+        for rec in self.repo.claim_dead(include_own).await? {
             if survives && rec.dto.state == S::Ready {
                 if let Some(p) = &rec.pod_ref {
                     match self.launcher.adopt(p).await {
