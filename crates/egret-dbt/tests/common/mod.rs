@@ -166,6 +166,12 @@ impl Fixture {
             },
             resolver: Arc::new(FakeResolver),
             studio: manager.clone(),
+            runs: egret_dbt::Runs {
+                repo: egret_dbt::InvocationRepo::new(db.clone()),
+                engines: egret_dbt::EngineDirectory::new(db.clone()),
+                tokens: Arc::new(FakeTokens),
+                token_ttl_s: 3600,
+            },
         };
         // Mounted as production mounts it: under `/api`, behind the CSRF layer.
         let router = axum::Router::new()
@@ -266,6 +272,22 @@ impl Fixture {
 }
 
 impl Fixture {
+    /// GET with the body as text (for `text/event-stream`).
+    pub async fn get_text(&self, rest: &str, who: &User) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/api/ws/{}/dbt{rest}", self.slug))
+            .header("Cookie", format!("egret_session={}", who.token))
+            .body(Body::empty())
+            .unwrap();
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Audit events emitted since the last call (non-blocking).
     pub async fn drain_audit(&self) -> Vec<egret_audit::AuditEvent> {
         let mut rx = self.audit.lock().await;
@@ -332,4 +354,17 @@ pub async fn engine(
     .fetch_one(&fx.db.pool)
     .await
     .expect("database")
+}
+
+/// Engine tokens without a signer: the value is recognisable so tests can assert it never leaks.
+pub struct FakeTokens;
+
+#[async_trait::async_trait]
+impl egret_dbt::DbtEngineTokens for FakeTokens {
+    async fn mint(&self, user: Uuid, ttl_s: u64) -> Result<egret_dbt::EngineIdentity, String> {
+        Ok(egret_dbt::EngineIdentity {
+            username: format!("u{}", user.simple()),
+            token: format!("TEST-ENGINE-JWT-ttl{ttl_s}"),
+        })
+    }
 }

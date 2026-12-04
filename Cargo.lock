@@ -3515,6 +3515,7 @@ dependencies = [
  "egret-secrets",
  "egret-test-db",
  "egret-workspace",
+ "futures-util",
  "hex",
  "libc",
  "rand 0.8.7",

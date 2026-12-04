@@ -13,7 +13,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import fsops, runner
+from . import fsops, manifest, runner
+from .invocations import Invocations
 from .errors import ApiError
 from .gitops import Git, Remote, check_branch
 
@@ -26,7 +27,21 @@ class App:
         self.repo_dir = os.path.join(self.workspace, "repo")
         self.token = token
         self.git_lock = threading.RLock()
-        self.runner = runner.Runner()
+        self.gate = runner.Gate()
+        self.runner = runner.Runner(self.gate)
+        self.invocations = Invocations(self.gate, self.workspace, self.repo_dir, self._head)
+
+    def _head(self):
+        import subprocess
+
+        try:
+            out = subprocess.run(
+                ["git", "-C", self.repo_dir, "rev-parse", "HEAD"], capture_output=True,
+                timeout=10, env={"PATH": os.environ.get("PATH", ""), "GIT_OPTIONAL_LOCKS": "0"},
+            )
+            return out.stdout.decode().strip() or None if out.returncode == 0 else None
+        except Exception:
+            return None
 
     def project_dir(self, sub):
         sub = fsops.clean_rel(sub)
@@ -121,7 +136,40 @@ def routes(app):
         ("POST", "/git/revert"): locked(lambda g, r, q, b: g.revert(b.get("paths"))),
         ("POST", "/git/prune"): locked(lambda g, r, q, b: g.prune(remote_of(b))),
     }
+    def after(q):
+        v = one(q, "after")
+        try:
+            return int(v) if v else 0
+        except ValueError:
+            raise ApiError(400, "invalid_input", "after must be an integer")
+
+    def uuid_of(v):
+        import uuid
+
+        try:
+            return str(uuid.UUID(v))
+        except ValueError:
+            raise ApiError(404, "not_found", "no such invocation")
+
+    def pdir(root):
+        return root.path
+
+    t.update({
+        ("POST", "/preview"): lambda g, r, q, b: app.runner.preview(
+            pdir(r), app.repo_dir, app.workspace, b),
+        ("POST", "/compile"): lambda g, r, q, b: app.runner.compile(
+            pdir(r), app.repo_dir, app.workspace, b),
+        ("POST", "/invocations"): lambda g, r, q, b: app.invocations.start(pdir(r), b),
+        ("GET", "/manifest/lineage"): lambda g, r, q, b: manifest.lineage(
+            pdir(r), one(q, "select")),
+        ("GET", "/manifest/index"): lambda g, r, q, b: manifest.index(pdir(r)),
+    })
     out = {k: with_ctx(v) for k, v in t.items()}
+    # /invocations/<id> and /invocations/<id>/cancel: matched by prefix in the handler.
+    out[("GET", "/invocations/*")] = lambda h, q, body, inv: app.invocations.get(
+        uuid_of(inv), after(q))
+    out[("POST", "/invocations/*/cancel")] = lambda h, q, body, inv: app.invocations.cancel(
+        uuid_of(inv))
     out[("POST", "/init")] = lambda h, q, body: app.init(body)
     out[("GET", "/info")] = lambda h, q, body: {"dbt_version": runner.dbt_version()}
     return out
@@ -171,9 +219,16 @@ def make_handler(app):
                     if not isinstance(body, dict):
                         raise ApiError(400, "invalid_input", "body must be an object")
                 fn = table.get((method, u.path))
+                extra = ()
+                if fn is None:
+                    parts = u.path.strip("/").split("/")
+                    if parts[0] == "invocations" and len(parts) == 2:
+                        fn, extra = table.get((method, "/invocations/*")), (parts[1],)
+                    elif parts[0] == "invocations" and len(parts) == 3 and parts[2] == "cancel":
+                        fn, extra = table.get((method, "/invocations/*/cancel")), (parts[1],)
                 if fn is None:
                     raise ApiError(404, "not_found", "no such endpoint")
-                res = fn(self, parse_qs(u.query), body)
+                res = fn(self, parse_qs(u.query), body, *extra)
                 if res is None:
                     return self._send(204, None)
                 self._send(200, res)

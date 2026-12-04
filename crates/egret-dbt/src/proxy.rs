@@ -57,7 +57,7 @@ fn manager(st: &DbtState) -> DbtResult<&std::sync::Arc<SessionManager>> {
 /// Resolve and (once per session) clone the working copy.
 /// `touch` = count this call as user activity. Background polling passes `false`, so an open
 /// but idle tab does not keep the pod alive.
-async fn resolve(
+pub(crate) async fn resolve(
     st: &DbtState,
     ctx: &WorkspaceContext,
     project: Uuid,
@@ -136,6 +136,16 @@ async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
 }
 
 impl Target {
+    pub(crate) fn session_id(&self) -> Uuid {
+        self.session.id
+    }
+    pub(crate) fn project(&self) -> &DbtProjectDto {
+        &self.project
+    }
+    pub(crate) fn personal_schema(&self) -> Option<&str> {
+        self.session.personal_schema.as_deref()
+    }
+
     fn ctx_header(&self) -> String {
         use base64::Engine as _;
         let name = self.user_email.split('@').next().unwrap_or("dbt");
@@ -147,7 +157,7 @@ impl Target {
         base64::engine::general_purpose::STANDARD.encode(c.to_string())
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: Method,
         path: &str,

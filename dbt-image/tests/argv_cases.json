@@ -1,0 +1,209 @@
+[
+ {
+  "command": "build",
+  "argv": [
+   "build"
+  ]
+ },
+ {
+  "command": "docs_generate",
+  "argv": [
+   "docs",
+   "generate"
+  ]
+ },
+ {
+  "command": "ls",
+  "select": "tag:daily",
+  "argv": [
+   "ls",
+   "--output",
+   "json",
+   "--select",
+   "tag:daily"
+  ]
+ },
+ {
+  "command": "run",
+  "select": "2+orders+2",
+  "flags": {
+   "full_refresh": true,
+   "fail_fast": true,
+   "threads": 4
+  },
+  "argv": [
+   "run",
+   "--select",
+   "2+orders+2",
+   "--full-refresh",
+   "--fail-fast",
+   "--threads",
+   "4"
+  ]
+ },
+ {
+  "command": "build",
+  "select": "+a,tag:x path:models/staging",
+  "flags": {
+   "exclude": "b",
+   "full_refresh": false
+  },
+  "argv": [
+   "build",
+   "--select",
+   "+a,tag:x path:models/staging",
+   "--exclude",
+   "b"
+  ]
+ },
+ {
+  "command": "ls",
+  "flags": {
+   "resource_type": "model"
+  },
+  "argv": [
+   "ls",
+   "--output",
+   "json",
+   "--resource-type",
+   "model"
+  ]
+ },
+ {
+  "command": "shell",
+  "error": true
+ },
+ {
+  "command": "build; rm -rf /",
+  "error": true
+ },
+ {
+  "command": "run --profiles-dir /tmp",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "--profiles-dir /tmp",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "a --target prod",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "a $(id)",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "a\nb",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "",
+  "error": true
+ },
+ {
+  "command": "parse",
+  "select": "a",
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "profiles_dir": "/tmp"
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "target": "prod"
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "project_dir": "/"
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "--vars": "x"
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "defer": true
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "threads": 0
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "threads": 17
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "threads": "4"
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "threads": true
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "full_refresh": "yes"
+  },
+  "error": true
+ },
+ {
+  "command": "test",
+  "flags": {
+   "full_refresh": true
+  },
+  "error": true
+ },
+ {
+  "command": "build",
+  "flags": {
+   "exclude": "-x"
+  },
+  "error": true
+ },
+ {
+  "command": "ls",
+  "flags": {
+   "resource_type": "model --x"
+  },
+  "error": true
+ },
+ {
+  "command": 7,
+  "error": true
+ }
+]
