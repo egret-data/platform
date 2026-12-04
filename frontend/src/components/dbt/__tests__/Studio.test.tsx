@@ -9,7 +9,7 @@ vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
 // The lineage graph pulls in dagre and the canvas: the tab's own test covers it.
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div data-testid="lineage-graph" /> }));
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
 import StudioPage from "@/routes/dbt/StudioPage";
@@ -25,6 +25,8 @@ beforeEach(() => {
   stub.commands.clear();
   toast.success.mockReset();
   toast.error.mockReset();
+  toast.info.mockReset();
+  stub.mouseDown = null;
 });
 afterEach(() => {
   cleanup();
@@ -374,3 +376,107 @@ describe("dbt Studio", () => {
     expect(screen.getByText(/Open a file from the explorer/)).toBeTruthy();
   });
 });
+
+describe("dbt Studio: go to definition and previews", () => {
+  /** Open `path`, replace its text, put the caret just after `marker`'s first character. */
+  async function typeAndPlaceCaret(path: string, text: string, marker: string) {
+    await openFile(path);
+    const box = (await editor(path)) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).not.toBe(""), LONG);
+    fireEvent.change(box, { target: { value: text } });
+    await waitFor(() => expect(box.value).toBe(text), LONG);
+    const at = text.indexOf(marker) + 1;
+    box.setSelectionRange(at, at);
+  }
+
+  it("F12 on a source opens the file of its node", async () => {
+    renderStudio();
+    await typeAndPlaceCaret("models/staging/stg_customers.sql", "select * from {{ source('raw', 'orders') }}", "orders");
+    // The index arrives with the session: wait for the call.
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
+    runEditorCommand("definition");
+    expect(await editor("models/schema.yml")).toBeTruthy();
+  });
+
+  it("F12 on a ref resolves a package-relative path to the repository file", async () => {
+    renderStudio();
+    await typeAndPlaceCaret("models/staging/stg_customers.sql", "select * from {{ ref('stg_orders') }}", "stg_orders");
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
+    runEditorCommand("definition");
+    expect(await editor("models/staging/stg_orders.sql")).toBeTruthy();
+  });
+
+  it("Ctrl/Cmd+click does the same, a plain click does not", async () => {
+    renderStudio();
+    await typeAndPlaceCaret("models/staging/stg_customers.sql", "select * from {{ ref('stg_orders') }}", "stg_orders");
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
+    const position = { lineNumber: 1, column: "select * from {{ ref('stg_".length + 1 };
+    const preventDefault = vi.fn();
+    stub.mouseDown?.({ event: { ctrlKey: false, metaKey: false, preventDefault }, target: { position } });
+    expect(screen.queryByRole("textbox", { name: "Editor dbt:///models/staging/stg_orders.sql" })).toBeNull();
+    stub.mouseDown?.({ event: { ctrlKey: false, metaKey: true, preventDefault }, target: { position } });
+    expect(await editor("models/staging/stg_orders.sql")).toBeTruthy();
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
+  it("says so, lightly, when the node has no file", async () => {
+    renderStudio();
+    await typeAndPlaceCaret("models/staging/stg_customers.sql", "select * from {{ source('raw', 'customers') }}", "customers");
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
+    runEditorCommand("definition");
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("source('raw', 'customers') has no file in this repository to open."), LONG);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet about a 409 on the index: no error toast, go-to-definition explains itself", async () => {
+    renderStudio();
+    server.failAlways.set("GET /session/manifest/index", { status: 409, body: { error: "not ready", code: "session_not_ready" } });
+    await typeAndPlaceCaret("models/staging/stg_customers.sql", "select * from {{ ref('stg_orders') }}", "stg_orders");
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 100));
+    runEditorCommand("definition");
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("manifest")), LONG);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByTestId("dbt-studio")).toBeTruthy();
+  });
+
+  it("re-reads the index after a .yml is saved, not after a .sql", async () => {
+    renderStudio();
+    const reads = () => server.calls.filter((c) => c.method === "GET" && c.path.endsWith("/session/manifest/index")).length;
+    await openFile("models/schema.yml");
+    const yml = (await editor("models/schema.yml")) as HTMLTextAreaElement;
+    await waitFor(() => expect(yml.value).not.toBe(""), LONG);
+    await waitFor(() => expect(reads()).toBeGreaterThan(0), LONG);
+    const before = reads();
+    fireEvent.change(yml, { target: { value: yml.value + "# x\n" } });
+    runEditorCommand("save");
+    await waitFor(() => expect(reads()).toBeGreaterThan(before), LONG);
+  });
+
+  it("shows a seed's CSV as a table, with a Source tab for the text", async () => {
+    renderStudio();
+    await openFile("seeds/countries.csv");
+    const table = await screen.findByRole("table", { name: "CSV preview" }, LONG);
+    expect(within(table).getByText("Vietnam")).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: "code" })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Source" })); // Radix tabs activate on mousedown
+    const box = (await editor("seeds/countries.csv")) as HTMLTextAreaElement;
+    expect(box.value).toContain("Singapore");
+  });
+
+  it("renders a markdown file in a Preview tab and keeps the Source tab", async () => {
+    renderStudio();
+    await openFile("README.md");
+    await editor("README.md");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Preview" })); // Radix tabs activate on mousedown
+    expect(await screen.findByRole("heading", { name: "Shop" }, LONG)).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Editor dbt:///README.md" })).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Source" })); // Radix tabs activate on mousedown
+    expect(await editor("README.md")).toBeTruthy();
+  });
+});
+

@@ -112,6 +112,8 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
         if (stateRef.current.tabs.find((t) => t.path === path)?.text === text) clearBuffer(key(path));
         setConflict(null);
         afterWrite();
+        // A .yml defines sources, columns and tests: the index behind autocomplete follows it.
+        if (/\.ya?ml$/i.test(path)) void invalidateSession(qc, ws, id, "/manifest/index");
         return true;
       } catch (e) {
         if (dbtErrorKind(e) === "file_changed") setConflict({ path });
@@ -119,7 +121,7 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
         return false;
       }
     },
-    [ws, id, key, afterWrite, notReady],
+    [ws, id, key, afterWrite, notReady, qc],
   );
 
   /** The conflict dialog's "use theirs": drop my edits, show what the server has now. */

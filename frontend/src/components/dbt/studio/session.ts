@@ -20,8 +20,15 @@ export const sessionPrefix = (ws: string, id: string) =>
  */
 export function invalidateSession(qc: QueryClient, ws: string, id: string, suffix = "") {
   const start = sessionPrefix(ws, id) + suffix;
+  const index = sessionPrefix(ws, id) + "/manifest/index";
   return qc.invalidateQueries({
-    predicate: (q) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith(start),
+    predicate: (q) => {
+      const k = q.queryKey[0];
+      if (typeof k !== "string" || !k.startsWith(start)) return false;
+      // The manifest index is re-read when the manifest changes (an invocation ends, a .yml is
+      // saved), not on every file write: a blanket `""` leaves it alone.
+      return !(suffix === "" && k === index);
+    },
   });
 }
 

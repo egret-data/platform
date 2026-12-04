@@ -51,6 +51,18 @@ async function openPath(tree: Locator, parts: string[]) {
   }
 }
 
+/** Empty the focused Monaco model. Select all and Delete, until it is empty. */
+async function clearEditor(page: Page) {
+  const lines = page.locator(".monaco-editor .view-lines").first();
+  await page.locator(".monaco-editor").first().click();
+  await expect(async () => {
+    // Control, not ControlOrMeta: Monaco's native edit context reads Meta+A as nothing on a macOS host.
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Delete");
+    expect((await lines.innerText()).trim()).toBe("");
+  }).toPass({ timeout: 10_000 });
+}
+
 async function openStudio(page: Page, theme: "light" | "dark") {
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
   await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
@@ -144,6 +156,111 @@ test.describe("dbt Studio on the mock API", () => {
     await page.locator(".react-flow__node").filter({ hasText: "stg_customers" }).dblclick();
     await expect(page.getByRole("tab", { name: /stg_customers\.sql/ })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/lineage-fallback-light.png` });
+  });
+
+  /** An empty model open in the Studio, with the manifest index already read. */
+  async function emptyEditor(page: Page) {
+    const server = new FakeDbtServer();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "staging", "stg_customers.sql"]);
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    // The index is read once the Studio is up: do not type before it arrived.
+    await expect.poll(() => server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true);
+    await clearEditor(page);
+    return page.locator(".suggest-widget .monaco-list-row");
+  }
+
+  test.describe("autocomplete from the manifest index", () => {
+    test("ref('…'): models, seeds and snapshots, never sources or tests", async ({ page }) => {
+      const rows = await emptyEditor(page);
+      await page.keyboard.insertText("select * from {{ ref(");
+      await page.keyboard.type("'stg_", { delay: 120 });
+      await expect(rows.filter({ hasText: "stg_orders" })).toHaveCount(1);
+      await expect(rows.filter({ hasText: "stg_customers" })).toHaveCount(1);
+      await expect(rows.filter({ hasText: "countries" })).toHaveCount(0);
+      await page.screenshot({ path: `${SHOTS}/autocomplete-ref-light-1440.png` });
+    });
+
+    test("source('src', 'table'): two levels", async ({ page }) => {
+      const rows = await emptyEditor(page);
+      await page.keyboard.insertText("select * from {{ source(");
+      await page.keyboard.type("'", { delay: 120 });
+      await expect(rows.filter({ hasText: "raw" })).toHaveCount(1);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("ArrowRight"); // over the closing quote the editor added
+      await page.keyboard.insertText(", ");
+      await page.keyboard.type("'", { delay: 120 });
+      await expect(rows.filter({ hasText: "orders" })).toHaveCount(1);
+      await expect(rows.filter({ hasText: "customers" })).toHaveCount(1);
+      await page.screenshot({ path: `${SHOTS}/autocomplete-source-light-1440.png` });
+    });
+
+    test("macros: the project's own first, with its arguments", async ({ page }) => {
+      const rows = await emptyEditor(page);
+      await page.keyboard.insertText("select {{ cents");
+      await page.keyboard.press("Control+Space");
+      await expect(rows.first()).toContainText("cents_to_dollars");
+      await expect(rows.nth(1)).toContainText("cents_builtin");
+      await page.screenshot({ path: `${SHOTS}/autocomplete-macro-light-1440.png` });
+    });
+
+    test("columns of the node the file refs", async ({ page }) => {
+      const rows = await emptyEditor(page);
+      await page.keyboard.insertText("select order_tot from {{ ref('orders') }}");
+      await page.keyboard.press("Home");
+      for (let i = 0; i < 2; i++) await page.keyboard.press("Control+ArrowRight");
+      await page.keyboard.press("Control+Space");
+      await expect(rows.filter({ hasText: "order_total" })).toHaveCount(1);
+      await page.screenshot({ path: `${SHOTS}/autocomplete-columns-light-1440.png` });
+    });
+  });
+
+  test("F12 on a ref opens its file; a node with no file says so", async ({ page }) => {
+    const server = new FakeDbtServer();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+    const editor = page.locator(".monaco-editor").first();
+    await expect(editor).toBeVisible();
+    await expect.poll(() => server.calls.some((c) => c.path.endsWith("/session/manifest/index"))).toBe(true);
+    await clearEditor(page);
+    await page.keyboard.insertText("select * from {{ ref('stg_orders') }}");
+    await page.keyboard.press("ArrowLeft"); // before the closing brace
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft"); // inside the name
+    await page.keyboard.press("F12");
+    await expect(page.getByRole("tab", { name: /stg_orders\.sql/ })).toHaveAttribute("aria-selected", "true");
+
+    // A source whose node has no path: a light message, not an error.
+    await clearEditor(page);
+    await page.keyboard.insertText("select * from {{ source('raw', 'customers') }}");
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("F12");
+    await expect(page.getByText("has no file in this repository to open")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/go-to-definition-no-file-light-1440.png` });
+  });
+
+  test("a seed opens as a table and a markdown file as a preview", async ({ page }) => {
+    const server = new FakeDbtServer();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    const tree = page.getByRole("tree", { name: "Project files" });
+    await openPath(tree, ["seeds", "countries.csv"]);
+    const table = page.getByRole("table", { name: "CSV preview" });
+    await expect(table.getByText("Vietnam")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/csv-preview-light-1440.png` });
+    await page.getByRole("tab", { name: "Source" }).click();
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
+
+    await tree.getByText("README.md", { exact: true }).click();
+    await page.getByRole("tab", { name: "Preview" }).click();
+    await expect(page.getByTestId("dbt-md-preview").getByRole("heading", { name: "Shop" })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/markdown-preview-light-1440.png` });
+    await page.getByRole("tab", { name: "Source" }).click();
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
   });
 
   test("project settings: git secret picker and the 403 explanation", async ({ page }) => {

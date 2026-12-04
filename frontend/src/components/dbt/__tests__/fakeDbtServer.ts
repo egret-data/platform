@@ -54,6 +54,25 @@ const SEED: Record<string, string> = {
   "README.md": "# Shop\n\nA sample dbt project.\n",
 };
 
+const col = (name: string, data_type: string) => ({ name, data_type, description: null });
+/** What `GET /session/manifest/index` returns by default: the shop project's models, seeds, sources and macros. */
+export const MANIFEST_INDEX = {
+  nodes: [
+    { unique_id: "model.shop.orders", name: "orders", resource_type: "model", path: "marts/orders.sql", schema: "dbt_alice", columns: [col("id", "bigint"), col("order_total", "double")] },
+    { unique_id: "model.shop.stg_orders", name: "stg_orders", resource_type: "model", path: "staging/stg_orders.sql", schema: "dbt_alice", columns: [col("id", "bigint"), col("customer_id", "bigint")] },
+    { unique_id: "model.shop.stg_customers", name: "stg_customers", resource_type: "model", path: "models/staging/stg_customers.sql", schema: "dbt_alice", columns: [] },
+    { unique_id: "seed.shop.countries", name: "countries", resource_type: "seed", path: "seeds/countries.csv", schema: "dbt_alice", columns: [] },
+    { unique_id: "snapshot.shop.orders_snap", name: "orders_snap", resource_type: "snapshot", path: null, schema: "dbt_alice", columns: [] },
+    { unique_id: "source.shop.raw.orders", name: "orders", resource_type: "source", path: "models/schema.yml", schema: "raw", columns: [col("order_id", "bigint")] },
+    { unique_id: "source.shop.raw.customers", name: "customers", resource_type: "source", path: null, schema: "raw", columns: [] },
+  ],
+  macros: [
+    { name: "cents_to_dollars", package: "shop", path: "macros/money.sql", arguments: ["column_name", "scale"] },
+    { name: "star", package: "dbt_utils", path: null, arguments: ["from", "except"] },
+    { name: "cents_builtin", package: "dbt", path: null, arguments: [] },
+  ],
+};
+
 interface Inv {
   id: string;
   argv: string[];
@@ -89,6 +108,7 @@ export class FakeDbtServer {
     { id: "sec1", name: "github-pat", kind: "token" },
     { id: "sec2", name: "deploy-key", kind: "deploy_key" },
   ];
+  manifestIndex: typeof MANIFEST_INDEX = MANIFEST_INDEX;
   private nextId = 1;
   runtimeDbtVersion: string | null;
 
@@ -354,7 +374,7 @@ export class FakeDbtServer {
       return { status: 200, body: { compiled_sql: String(b.sql).replace(/\{\{\s*ref\('(\w+)'\)\s*\}\}/g, "dev.dbt_alice.$1").replace(/\{\{[^}]*\}\}/g, "") } };
     }
     if (rel === "/session/manifest/lineage") return { status: 200, body: this.lineage() };
-    if (rel === "/session/manifest/index") return { status: 200, body: { nodes: [], macros: [] } };
+    if (rel === "/session/manifest/index") return { status: 200, body: this.manifestIndex };
 
     if (rel === "/session/invocations" && method === "POST") {
       const sel = b.select ? ["--select", b.select] : [];

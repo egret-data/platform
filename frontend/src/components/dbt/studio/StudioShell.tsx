@@ -4,6 +4,8 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import type { DbtProjectDto, DbtSessionDto } from "@/api/generated/model";
 import type { DbtLineageNodeDto } from "@/api/generated/model";
 import { resolveLineageFile } from "../lineageTarget";
+import type { DefinitionTarget } from "../jinjaContext";
+import { resolveDefinition } from "../manifestIndex";
 import { parseCommandLine } from "../commandBar";
 import { shortcutFor, type StudioShortcut } from "../shortcuts";
 import { ConsolePanel, type ConsoleTab } from "./ConsolePanel";
@@ -12,6 +14,7 @@ import { FileExplorer } from "./FileExplorer";
 import { GitPanel } from "./GitPanel";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
+import { useManifestIndex } from "./useManifestIndex";
 import { useStudioFiles } from "./useStudioFiles";
 import { useStudioGit } from "./useStudioGit";
 import { useStudioRuns } from "./useStudioRuns";
@@ -63,6 +66,7 @@ function StudioShellBody({
     filesRef.current = files;
   });
   const runs = useStudioRuns(ws, projectId);
+  const manifest = useManifestIndex(ws, projectId);
   const editor = useRef<EditorHandle>(null);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("results");
   const [diffPath, setDiffPath] = useState<string | null>(null);
@@ -126,6 +130,15 @@ function StudioShellBody({
     [files.paths, openFile],
   );
 
+  const openDefinition = useCallback(
+    (target: DefinitionTarget) => {
+      const r = resolveDefinition(manifest, target, files.paths);
+      if (r.ok) openFile(r.path);
+      else toast.info(r.message);
+    },
+    [manifest, files.paths, openFile],
+  );
+
   const commandLine = useCallback(
     async (line: string): Promise<string | null> => {
       const parsed = parseCommandLine(line);
@@ -178,6 +191,7 @@ function StudioShellBody({
                   diffPath={diffPath}
                   onCloseDiff={() => setDiffPath(null)}
                   onShortcut={onShortcut}
+                  onDefinition={openDefinition}
                 />
               </Panel>
               <Separator className={`h-1.5 ${GUTTER}`} />
