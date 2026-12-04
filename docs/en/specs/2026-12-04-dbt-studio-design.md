@@ -97,7 +97,7 @@ All under `/api/ws/{workspace}/dbt`. Session-scoped calls return 409 `session_no
 | `POST .../invocations/{id}/cancel` | Cancel |
 | `GET .../manifest/lineage?select=2+model+2` | DAG nodes/edges for the Lineage tab (from `manifest.json`) |
 | `GET .../manifest/index` | Models, sources, macros, columns for autocomplete |
-| `POST .../lint`, `POST .../format` | sqlfluff lint (diagnostics) / fix; sqlfmt format of one file (P2). Pod side: jinja templater (the dbt templater needs a warehouse connection and writes `target/`), dialect trino, project `.sqlfluff` overrides the egret defaults, input <= 1 MiB, 30 s deadline, stdin/stdout only; audit records path and bytes |
+| `POST .../lint`, `POST .../format` | sqlfluff lint (diagnostics) / fix; sqlfmt format of one file (P2). Pod side: jinja templater (the dbt templater needs a warehouse connection and writes `target/`), dialect trino, project `.sqlfluff` overrides the egret defaults, input <= 1 MiB, 30 s deadline, two runs at a time (a third waits up to 5 s, then 409 `session_busy`), stdin/stdout only, the child gets the egret `HOME` so the default dialect does not depend on the launcher, tool errors are cut to one line without a traceback; audit records path and bytes |
 
 ### 6.1 Locked contract (2026-12-04, PR `feat/dbt-api-contract`, contract only)
 

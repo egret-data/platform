@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import sys
+import threading
+import time
 import unittest
 
 from egret_dbt_server import lint
@@ -17,13 +19,13 @@ class Lint(Base):
     def setUp(self):
         super().setUp()
         self.init()
-        self._saved = (lint.SQLFLUFF, lint.SQLFMT, lint.TIMEOUT_S, lint.MAX_BYTES)
+        self._saved = (lint.SQLFLUFF, lint.SQLFMT, lint.TIMEOUT_S, lint.MAX_BYTES, lint.SLOT_WAIT_S)
         lint.SQLFLUFF = FAKE
         lint.SQLFMT = FAKE
         os.environ["EGRET_DBT_TOKEN"] = "must-not-reach-the-child"
 
     def tearDown(self):
-        lint.SQLFLUFF, lint.SQLFMT, lint.TIMEOUT_S, lint.MAX_BYTES = self._saved
+        lint.SQLFLUFF, lint.SQLFMT, lint.TIMEOUT_S, lint.MAX_BYTES, lint.SLOT_WAIT_S = self._saved
         os.environ.pop("EGRET_DBT_TOKEN", None)
         super().tearDown()
 
@@ -109,6 +111,66 @@ class Lint(Base):
         self.assertEqual((s, b["code"]), (400, "format_failed"))
         self.assertEqual(sorted(os.listdir(self.proj("models"))), before)
 
+    def test_a_failing_tool_never_leaks_a_traceback_or_a_path(self):
+        for route, code in (("/lint", "lint_failed"), ("/format", "format_failed")):
+            s, b = self.call("POST", route, {"path": "models/a.sql", "sql": "TRACE"})
+            self.assertEqual((s, b["code"]), (400, code), b)
+            msg = b["error"]
+            self.assertIn("Jinja parse error", msg)  # the real reason survives...
+            self.assertIn("TemplateSyntaxError", msg)
+            self.assertTrue(msg.endswith("(line 1)"), msg)
+            for bad in ("Traceback", "site-packages", "/usr/", "/workspace", "File \""):
+                self.assertNotIn(bad, msg)  # ...the frames and the image paths do not
+            self.assertNotIn("\n", msg)
+
+    def test_reason_keeps_the_last_meaningful_line_and_strips_paths(self):
+        self.assertEqual(lint._reason("", "fallback"), "fallback")
+        self.assertEqual(lint._reason("a\n\nreal problem in /x/y/z.sql:3\n", "f"),
+                         "real problem in z.sql:3")
+        self.assertEqual(lint._reason("Traceback (most recent call last):\n", "f"), "f")
+        self.assertEqual(lint._reason("x\nValueError: bad /a/b.py\n  line 4\n", "f"),
+                         "ValueError: bad b.py (line 4)")
+        self.assertLessEqual(len(lint._reason("x" * 1000, "f")), 300)
+
+    def test_the_child_gets_the_egret_home_not_the_launchers(self):
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
+        home = {d["rule"]: d for d in b["diagnostics"]}["HOME"]["message"]
+        self.assertEqual(home, lint.LINT_HOME)
+        with open(os.path.join(home, ".sqlfluff")) as f:
+            self.assertIn("dialect = trino", f.read())
+
+    def _nap(self, out, i):
+        out[i] = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "NAP"})
+
+    def test_a_third_concurrent_run_is_refused_with_session_busy(self):
+        lint.SLOT_WAIT_S = 0.2
+        out = {}
+        ts = [threading.Thread(target=self._nap, args=(out, i)) for i in (0, 1)]
+        for t in ts:
+            t.start()
+        time.sleep(0.5)  # both are inside the tool and hold the two slots
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
+        self.assertEqual((s, b["code"]), (409, "session_busy"), b)
+        s, b = self.call("POST", "/format", {"path": "models/a.sql", "sql": "x"})
+        self.assertEqual((s, b["code"]), (409, "session_busy"), b)  # formats share the slots
+        for t in ts:
+            t.join()
+        self.assertEqual([out[0][0], out[1][0]], [200, 200])  # the two in flight finished
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
+        self.assertEqual(s, 200, b)  # and the slots were released
+
+    def test_a_third_run_waits_for_a_slot_when_one_frees_in_time(self):
+        lint.SLOT_WAIT_S = 10
+        out = {}
+        ts = [threading.Thread(target=self._nap, args=(out, i)) for i in (0, 1)]
+        for t in ts:
+            t.start()
+        time.sleep(0.5)
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
+        self.assertEqual(s, 200, b)
+        for t in ts:
+            t.join()
+
     def test_bad_bodies(self):
         for body in [{}, {"path": 3}, {"path": "models/a.sql", "sql": 5},
                      {"path": "models/a.sql", "sql": "x", "fix": "yes"}]:
@@ -137,6 +199,18 @@ class RealTools(Base):
         s, b = self.call("POST", "/format", {"path": "models/a.sql", "sql": sql})
         self.assertEqual(s, 200, b)
         self.assertFalse(b["unchanged"])
+
+    def test_broken_jinja_gives_the_reason_not_a_traceback(self):
+        s, b = self.call("POST", "/format", {"path": "models/a.sql", "sql": "select 1 from {{ foo( }}"})
+        self.assertEqual((s, b["code"]), (400, "format_failed"), b)
+        self.assertIn("TemplateSyntaxError", b["error"])
+        for bad in ("Traceback", "site-packages", "File \"", "\n"):
+            self.assertNotIn(bad, b["error"])
+
+    def test_the_default_dialect_does_not_depend_on_the_launchers_home(self):
+        self.assertNotEqual(os.environ.get("HOME"), lint.LINT_HOME)
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+        self.assertEqual(s, 200, b)  # no "No dialect was specified"
 
     def test_a_project_sqlfluff_overrides_the_egret_defaults(self):
         sql = "select  a from t\n"  # two spaces: LT01

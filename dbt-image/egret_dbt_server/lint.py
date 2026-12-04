@@ -7,13 +7,20 @@
   no engine token and must not write into the working copy. The jinja templater's built-in dbt
   stubs (`ref`, `source`, `config`, `var`, `is_incremental`) are enough to lint model SQL.
 * Config: a `.sqlfluff` (or `pyproject.toml` `[tool.sqlfmt]`) in the project wins; otherwise the
-  egret defaults in `/home/egret/.sqlfluff` (dialect trino) apply. The child's cwd is the
-  project dir so both are found the usual way.
-* Bounds: input up to MAX_BYTES, one child at a time per kind (two in total), TIMEOUT_S each; a
-  child that overruns is killed with its process group.
+  egret defaults apply (dialect trino). They live in `lint_home/.sqlfluff` next to this file and
+  the child's HOME points there, so the default does not depend on the launcher's HOME (the
+  subprocess launcher runs with the developer's own). Passing `--dialect` instead would beat the
+  project's own `.sqlfluff`. The child's cwd is the project dir so the project config is found
+  the usual way.
+* Bounds: input up to MAX_BYTES; at most two children at all, whatever their kind (one shared
+  semaphore); a request waits up to SLOT_WAIT_S for a free slot, then gets 409 `session_busy`;
+  each child gets TIMEOUT_S and is killed with its process group when it overruns.
+* Errors: a tool's stderr is never passed on as is (it may be a traceback with paths of the
+  image); `_reason` keeps the exception line (or the last non-frame line), without absolute paths.
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -28,7 +35,36 @@ TIMEOUT_S = float(os.environ.get("EGRET_DBT_LINT_TIMEOUT", "30"))
 SQLFLUFF = os.environ.get("EGRET_DBT_SQLFLUFF", "").split() or [sys.executable, "-m", "sqlfluff"]
 SQLFMT = os.environ.get("EGRET_DBT_SQLFMT", "").split() or [sys.executable, "-m", "sqlfmt"]
 
+# Defaults for the child: HOME holds the egret `.sqlfluff` (see the docstring).
+LINT_HOME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lint_home")
+SLOT_WAIT_S = float(os.environ.get("EGRET_DBT_LINT_WAIT", "5"))
 _slots = threading.BoundedSemaphore(2)
+_PATH_RE = re.compile(r"(?:[A-Za-z]:)?(?:/[^\s'\":,()]+)+")
+
+
+_EXC_RE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception)\b")
+_AT_LINE_RE = re.compile(r"^(?:at )?line \d+\b")
+
+
+def _reason(err, fallback):
+    """One safe line out of a tool's stderr, at most 300 characters.
+
+    A Python tool ends a traceback with the exception line, sometimes followed by a position
+    (`  line 1`): that line (plus the position) is the reason. Without an exception line the last
+    line that is not a traceback frame is. Every absolute path is cut to its file name."""
+    lines = [ln.strip() for ln in (err or "").splitlines() if ln.strip()]
+    line = None
+    for i in range(len(lines) - 1, -1, -1):
+        if _EXC_RE.match(lines[i]):
+            line = lines[i]
+            if i + 1 < len(lines) and _AT_LINE_RE.match(lines[i + 1]):
+                line += f" ({lines[i + 1]})"
+            break
+    if line is None:
+        keep = [ln for ln in lines if not ln.startswith(("Traceback", "File \"", "^"))]
+        line = keep[-1] if keep else fallback
+    line = _PATH_RE.sub(lambda m: m.group(0).rsplit("/", 1)[-1] or "?", line)
+    return line[:300] or fallback
 
 
 def _text(root, body, what):
@@ -62,12 +98,12 @@ def _run(argv, cwd, stdin):
     """Run a child with a clean environment, a deadline and no way to outlive it."""
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
+        "HOME": LINT_HOME,
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
     }
-    if not _slots.acquire(timeout=TIMEOUT_S):
+    if not _slots.acquire(timeout=SLOT_WAIT_S):
         raise ApiError(409, "session_busy", "too many lint or format runs at once")
     try:
         p = subprocess.Popen(
@@ -130,14 +166,14 @@ def lint(root, project_dir, body):
         SQLFLUFF + ["lint", "--format", "json", *common, "-"], project_dir, sql)
     found = _violations(out) if code in (0, 1) else None
     if found is None:
-        raise ApiError(400, "lint_failed", (err.strip() or out.strip() or "sqlfluff failed")[:500])
+        raise ApiError(400, "lint_failed", _reason(err or out, "sqlfluff failed"))
     res = {"diagnostics": found, "fixed_sql": None}
     if fix:
         code, out, err = _run(SQLFLUFF + ["fix", *common, "-"], project_dir, sql)
         # `fix` exits 1 when something could not be fixed; the text on stdout is still the best
         # effort. Anything else is a failure of the tool itself.
         if code not in (0, 1) or (not out and sql.strip()):
-            raise ApiError(400, "lint_failed", (err.strip() or "sqlfluff fix failed")[:500])
+            raise ApiError(400, "lint_failed", _reason(err, "sqlfluff fix failed"))
         res["fixed_sql"] = out
     return res
 
@@ -146,5 +182,5 @@ def format_sql(root, project_dir, body):
     _, sql = _text(root, body, "formatted")
     code, out, err = _run(SQLFMT + ["-"], project_dir, sql)
     if code != 0:
-        raise ApiError(400, "format_failed", (err.strip() or "sqlfmt failed")[:500])
+        raise ApiError(400, "format_failed", _reason(err, "sqlfmt failed"))
     return {"formatted": out, "unchanged": out == sql}
