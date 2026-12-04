@@ -335,6 +335,11 @@ export class FakeDbtServer {
     }
     if (rel === "/session/git/prune") return { status: 200, body: { status: this.statusDto() } };
 
+    // The real server (egret-dbt runs.rs) refuses a body with both `sql` and `path`, or neither.
+    if ((rel === "/session/preview" || rel === "/session/compile") && method === "POST") {
+      if ((b.sql != null) === (b.path != null)) return err(400, "invalid_request", "exactly one of sql or path is required");
+      if (rel === "/session/preview" && b.selection != null && b.sql == null) return err(400, "invalid_request", "selection needs sql");
+    }
     if (rel === "/session/preview" && method === "POST") {
       const limit = Math.min(Number(b.limit ?? 500), 10000);
       const rows = Array.from({ length: Math.min(limit, 8) }, (_, i) => [i + 1, `Customer ${i + 1}`, (i + 1) * 12.5]);
