@@ -1,0 +1,420 @@
+"""git for one working copy.
+
+The credential arrives per request (egret decrypts the workspace secret) and lives only in
+the child's environment (https: `http.extraHeader` through GIT_CONFIG_*) or, for an ssh key,
+a 0600 file in a private temp dir that is removed when the command ends. Never argv, never
+the repository config, never the response.
+"""
+import base64
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+
+from .errors import ApiError
+from .fsops import clean_rel
+
+TIMEOUT_LOCAL = 60
+TIMEOUT_REMOTE = 180
+KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_hosts")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+
+def check_branch(name, what="branch"):
+    if (
+        not isinstance(name, str)
+        or not _BRANCH_RE.match(name)
+        or ".." in name
+        or name.endswith("/")
+        or name.endswith(".lock")
+        or "//" in name
+    ):
+        raise ApiError(400, "invalid_input", f"invalid {what} name")
+    return name
+
+
+def _redact(text, secrets):
+    for s in secrets:
+        if s and len(s) >= 4:
+            text = text.replace(s, "***")
+    return text
+
+
+class Remote:
+    """How to reach the origin: credential plus the address egret's egress guard approved."""
+
+    def __init__(self, spec):
+        spec = spec or {}
+        self.cred = spec.get("credential")
+        self.pin = spec.get("pin")
+
+    def secrets(self):
+        c = self.cred or {}
+        out = [c.get("password"), c.get("key")]
+        if c.get("kind") == "basic":
+            out.append(
+                base64.b64encode(
+                    f"{c.get('username', '')}:{c.get('password', '')}".encode()
+                ).decode()
+            )
+        return [s for s in out if s]
+
+
+class Git:
+    def __init__(self, repo_dir, project_dir, default_branch, author=None):
+        self.repo = repo_dir
+        self.cwd = project_dir
+        self.default_branch = default_branch
+        self.author = author or {}
+
+    # -- process plumbing -------------------------------------------------------------
+
+    def _env(self, remote, tmpdir):
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": tmpdir,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_ALLOW_PROTOCOL": os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh"),
+            "GIT_LITERAL_PATHSPECS": "1",
+            "LC_ALL": "C",
+        }
+        conf = [("http.followRedirects", "false")]
+        if remote is not None:
+            pin = remote.pin
+            ssh_pin = ""
+            if pin:
+                if pin.get("ssh"):
+                    ssh_pin = f" -o HostName={pin['ip']} -o HostKeyAlias={pin['host']}"
+                elif not _is_ip(pin["host"]):
+                    conf.append(
+                        (
+                            "http.curloptResolve",
+                            f"{pin['host']}:{pin['port']}:{pin['ip']}",
+                        )
+                    )
+            cred = remote.cred
+            ssh_base = (
+                "ssh -o BatchMode=yes -o ProxyCommand=none -o ProxyJump=none "
+                f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={KNOWN_HOSTS}"
+                f"{ssh_pin}"
+            )
+            if cred and cred.get("kind") == "basic":
+                tok = base64.b64encode(
+                    f"{cred['username']}:{cred['password']}".encode()
+                ).decode()
+                conf.append(("http.extraHeader", f"Authorization: Basic {tok}"))
+            elif cred and cred.get("kind") == "ssh":
+                keyfile = os.path.join(tmpdir, "id")
+                body = cred["key"]
+                if not body.endswith("\n"):
+                    body += "\n"
+                fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(body)
+                env["GIT_SSH_COMMAND"] = f"{ssh_base} -i {keyfile} -o IdentitiesOnly=yes"
+            elif ssh_pin:
+                env["GIT_SSH_COMMAND"] = ssh_base
+        env["GIT_CONFIG_COUNT"] = str(len(conf))
+        for i, (k, v) in enumerate(conf):
+            env[f"GIT_CONFIG_KEY_{i}"] = k
+            env[f"GIT_CONFIG_VALUE_{i}"] = v
+        return env
+
+    def run(self, args, remote=None, cwd=None, ok_codes=(0,), check=True, input_=None):
+        """Run git; the whole process group is killed on timeout. Returns stdout text."""
+        tmpdir = tempfile.mkdtemp(prefix="egret-git-")
+        os.chmod(tmpdir, 0o700)
+        try:
+            if remote is not None and remote.cred and remote.cred.get("kind") == "ssh":
+                if not os.path.isfile(KNOWN_HOSTS):
+                    raise ApiError(
+                        422,
+                        "ssh_host_unverified",
+                        "no known_hosts is configured for ssh remotes; ask the operator",
+                    )
+            env = self._env(remote, tmpdir)
+            ident = []
+            if self.author.get("name"):
+                ident = [
+                    "-c",
+                    f"user.name={self.author['name']}",
+                    "-c",
+                    f"user.email={self.author.get('email', '')}",
+                ]
+            argv = ["git", *ident, *args]
+            p = subprocess.Popen(
+                argv,
+                cwd=cwd or self.cwd,
+                env=env,
+                stdin=subprocess.PIPE if input_ is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            try:
+                out, err = p.communicate(
+                    input_, timeout=TIMEOUT_REMOTE if remote is not None else TIMEOUT_LOCAL
+                )
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.communicate()
+                raise ApiError(504, "git_timeout", "git timed out")
+            if check and p.returncode not in ok_codes:
+                secrets = remote.secrets() if remote is not None else []
+                msg = _redact(err.decode("utf-8", "replace"), secrets).strip()
+                line = next((ln for ln in msg.splitlines() if ln.strip()), "git failed")
+                raise ApiError(422, "git_failed", line[:300])
+            return out.decode("utf-8", "replace") if p.returncode in ok_codes else ""
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # -- clone ------------------------------------------------------------------------
+
+    @staticmethod
+    def clone(url, branch, dest, remote):
+        if os.path.isdir(os.path.join(dest, ".git")):
+            return False
+        check_branch(branch)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        g = Git(dest, dest, branch)
+        g.run(
+            ["clone", "--branch", branch, "--", url, dest],
+            remote=remote,
+            cwd=os.path.dirname(dest),
+        )
+        return True
+
+    # -- status -----------------------------------------------------------------------
+
+    def _prefix(self):
+        top = self.run(["rev-parse", "--show-prefix"]).strip()
+        return top  # '' at the repo root, else 'sub/dir/'
+
+    def status_map(self):
+        """{project-relative path: (flag, staged)} plus branch info."""
+        prefix = self._prefix()
+        raw = self.run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
+        branch, upstream, ahead, behind = "", None, 0, 0
+        changes = {}
+        parts = raw.split("\x00")
+        i = 0
+        while i < len(parts):
+            ln = parts[i]
+            i += 1
+            if not ln:
+                continue
+            if ln.startswith("# branch.head "):
+                branch = ln[len("# branch.head "):]
+            elif ln.startswith("# branch.upstream "):
+                upstream = ln[len("# branch.upstream "):]
+            elif ln.startswith("# branch.ab "):
+                m = re.match(r"# branch.ab \+(\d+) -(\d+)", ln)
+                if m:
+                    ahead, behind = int(m.group(1)), int(m.group(2))
+            elif ln.startswith("#"):
+                continue
+            elif ln.startswith("? "):
+                self._add(changes, prefix, ln[2:], "?", False)
+            elif ln.startswith("1 "):
+                f = ln.split(" ", 8)
+                self._add(changes, prefix, f[8], self._flag(f[1]), f[1][0] != ".")
+            elif ln.startswith("2 "):
+                f = ln.split(" ", 9)
+                i += 1  # the original path follows as its own NUL field
+                self._add(changes, prefix, f[9], self._flag(f[1]), f[1][0] != ".")
+            elif ln.startswith("u "):
+                f = ln.split(" ", 10)
+                self._add(changes, prefix, f[10], "M", False)
+        return branch, upstream, ahead, behind, changes
+
+    @staticmethod
+    def _flag(xy):
+        if "D" in xy:
+            return "D"
+        if "A" in xy:
+            return "A"
+        return "M"
+
+    @staticmethod
+    def _add(changes, prefix, path, flag, staged):
+        if prefix and not path.startswith(prefix):
+            return
+        changes[path[len(prefix):]] = (flag, staged)
+
+    def status(self):
+        branch, upstream, ahead, behind, ch = self.status_map()
+        return {
+            "branch": branch,
+            "upstream": upstream,
+            "protected_branch": branch == self.default_branch,
+            "ahead": ahead,
+            "behind": behind,
+            "changes": [
+                {"path": p, "status": f, "staged": s} for p, (f, s) in sorted(ch.items())
+            ],
+        }
+
+    def flags(self):
+        """Per-path flag for the file tree, directories inheriting 'M' from their children."""
+        _, _, _, _, ch = self.status_map()
+        out = {}
+        for p, (f, _) in ch.items():
+            out[p] = f
+            parts = p.split("/")[:-1]
+            for n in range(1, len(parts) + 1):
+                out.setdefault("/".join(parts[:n]), "M")
+        return out
+
+    def diff(self, rel):
+        rel = clean_rel(rel)
+        if not rel:
+            raise ApiError(400, "invalid_path", "path is required")
+        _, _, _, _, ch = self.status_map()
+        if rel not in ch:
+            raise ApiError(404, "not_found", "the path has no changes")
+        flag = ch[rel][0]
+        prefix = self._prefix()
+        old = None
+        if flag != "?" and flag != "A":
+            r = subprocess_show(self, f"HEAD:{prefix}{rel}")
+            old = r
+        full = os.path.join(self.cwd, rel)
+        new = None
+        if flag != "D" and os.path.isfile(full):
+            with open(full, "rb") as f:
+                new = f.read().decode("utf-8", "replace")
+        return {"path": rel, "status": flag, "old_text": old, "new_text": new}
+
+    def branches(self):
+        raw = self.run(
+            [
+                "for-each-ref",
+                "--format=%(refname)%09%(objectname)%09%(HEAD)",
+                "refs/heads",
+                "refs/remotes",
+            ]
+        )
+        cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
+        out = []
+        for ln in raw.splitlines():
+            ref, sha, head = (ln.split("\t") + ["", ""])[:3]
+            if ref.endswith("/HEAD"):
+                continue
+            if ref.startswith("refs/heads/"):
+                out.append(
+                    {
+                        "name": ref[len("refs/heads/"):],
+                        "remote": False,
+                        "current": head.strip() == "*",
+                        "sha": sha,
+                    }
+                )
+            elif ref.startswith("refs/remotes/"):
+                out.append(
+                    {"name": ref[len("refs/remotes/"):], "remote": True, "current": False, "sha": sha}
+                )
+        return {"current": cur, "branches": out}
+
+    # -- actions ----------------------------------------------------------------------
+
+    def _refuse_protected(self):
+        cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
+        if cur == self.default_branch:
+            raise ApiError(
+                422, "protected_branch", "the current branch is protected; create a branch first"
+            )
+        return cur
+
+    def _paths(self, paths):
+        return [p for p in (clean_rel(p) for p in paths) if p] if paths else None
+
+    def pull(self, rebase, remote):
+        mode = "--rebase" if rebase else "--no-rebase"
+        out = self.run(["pull", "--no-edit", mode], remote=remote)
+        return {"status": self.status(), "sha": None, "message": out.strip()[:2000] or None}
+
+    def commit(self, message, paths):
+        if not isinstance(message, str) or not message.strip():
+            raise ApiError(400, "invalid_input", "commit message is required")
+        self._refuse_protected()
+        ps = self._paths(paths)
+        if ps:
+            self.run(["add", "--", *ps])
+        else:
+            self.run(["add", "-A", "--", "."])
+        tail = ["--only", "--", *ps] if ps else []
+        # `git commit` exits 1 with "nothing to commit"; surface that plainly.
+        out = self.run(["commit", "-m", message, *tail], ok_codes=(0, 1))
+        if "nothing to commit" in out or "no changes added" in out:
+            raise ApiError(422, "nothing_to_commit", "there is nothing to commit")
+        sha = self.run(["rev-parse", "HEAD"]).strip()
+        return {"status": self.status(), "sha": sha, "message": None}
+
+    def push(self, set_upstream, remote):
+        cur = self._refuse_protected()
+        _, upstream, _, _, _ = self.status_map()
+        if upstream is None and set_upstream is not False:
+            self.run(["push", "--set-upstream", "origin", cur], remote=remote)
+        else:
+            self.run(["push"], remote=remote)
+        return {"status": self.status(), "sha": None, "message": None}
+
+    def checkout(self, branch):
+        check_branch(branch)
+        local = branch[len("origin/"):] if branch.startswith("origin/") else branch
+        check_branch(local)
+        self.run(["checkout", local, "--"])
+        return {"status": self.status(), "sha": None, "message": None}
+
+    def create_branch(self, name, start):
+        check_branch(name)
+        args = ["checkout", "-b", name]
+        if start:
+            args.append(check_branch(start, "start point"))
+        self.run(args)
+        return {"status": self.status(), "sha": None, "message": None}
+
+    def revert(self, paths):
+        ps = self._paths(paths) or ["."]
+        self.run(["reset", "-q", "--", *ps], ok_codes=(0, 1, 128), check=False)
+        self.run(["checkout", "--", *ps], check=False)
+        self.run(["clean", "-fdq", "--", *ps], check=False)
+        return {"status": self.status(), "sha": None, "message": None}
+
+    def prune(self, remote):
+        self.run(["fetch", "--prune"], remote=remote)
+        cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
+        raw = self.run(["for-each-ref", "--format=%(refname:short)%09%(upstream:track)", "refs/heads"])
+        gone = [
+            ln.split("\t")[0]
+            for ln in raw.splitlines()
+            if "[gone]" in ln and ln.split("\t")[0] not in (cur, self.default_branch)
+        ]
+        for b in gone:
+            self.run(["branch", "-D", b])
+        msg = ("Deleted: " + ", ".join(gone)) if gone else "Nothing to prune"
+        return {"status": self.status(), "sha": None, "message": msg}
+
+
+def subprocess_show(g, spec):
+    try:
+        return g.run(["show", spec])
+    except ApiError:
+        return None
+
+
+def _is_ip(host):
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False

@@ -223,7 +223,7 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
     Ok(())
 }
 
-async fn credential(
+pub(crate) async fn credential(
     st: &DbtState,
     ws: Uuid,
     secret: Uuid,

@@ -10,6 +10,7 @@ mod error;
 mod git;
 mod launcher;
 mod projects;
+mod proxy;
 mod routes;
 mod session_store;
 mod sessions;

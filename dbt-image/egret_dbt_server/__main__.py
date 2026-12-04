@@ -1,0 +1,30 @@
+import os
+import sys
+
+from .server import serve
+
+
+def main():
+    token = os.environ.get("EGRET_DBT_TOKEN", "")
+    if len(token) < 16:
+        print("EGRET_DBT_TOKEN is missing or too short", file=sys.stderr)
+        return 2
+    port = int(os.environ.get("EGRET_DBT_PORT", "8080"))
+    ws = os.environ.get("EGRET_DBT_WORKSPACE", "/workspace")
+    # The token must not leak to children (git, dbt, user macros that read the environment).
+    os.environ.pop("EGRET_DBT_TOKEN", None)
+    srv = serve(os.environ.get("EGRET_DBT_HOST", "0.0.0.0"), port, ws, token)
+    # `EGRET_DBT_PORT=0` + `EGRET_DBT_PORT_FILE`: the server binds a free port itself and reports
+    # it (atomically), so egret never sends the bearer to a process that grabbed a reserved port.
+    port_file = os.environ.get("EGRET_DBT_PORT_FILE")
+    if port_file:
+        tmp = port_file + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(str(srv.server_address[1]))
+        os.replace(tmp, port_file)
+    srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

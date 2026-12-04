@@ -269,6 +269,7 @@ export * from './dbtGitDiffParams';
 export * from './dbtGitPullRequest';
 export * from './dbtGitPushRequest';
 export * from './dbtGitRevertRequest';
+export * from './dbtGitSecretDto';
 export * from './dbtGitStatusDto';
 export * from './dbtGitStatusFlag';
 export * from './dbtGitSummaryDto';

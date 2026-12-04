@@ -22,6 +22,8 @@ use crate::session_store::{is_live, SessionRecord, SessionRepo};
 pub struct Runtime {
     pub endpoint: String,
     pub bearer: String,
+    /// The working copy has been cloned (first proxied call does it, once).
+    pub init: Arc<tokio::sync::Mutex<bool>>,
 }
 
 pub struct SessionManager {
@@ -33,6 +35,7 @@ pub struct SessionManager {
     runtimes: Mutex<HashMap<Uuid, Runtime>>,
     /// Where system actions (reaper, reconcile) are audited; set once at wiring.
     audit: OnceLock<egret_audit::AuditSink>,
+    client: reqwest::Client,
 }
 
 /// A `stopping` session whose stop failed (or was lost) is retried this long after the attempt.
@@ -121,6 +124,7 @@ impl SessionManager {
             provision_timeout,
             runtimes: Mutex::new(HashMap::new()),
             audit: OnceLock::new(),
+            client: crate::proxy::http_client(),
         })
     }
 
@@ -150,6 +154,10 @@ impl SessionManager {
                 "project_id": rec.dto.project_id, "user_id": rec.user_id,
             }),
         });
+    }
+
+    pub fn client(&self) -> reqwest::Client {
+        self.client.clone()
     }
 
     pub fn runtime(&self, session: Uuid) -> Option<Runtime> {
@@ -285,6 +293,7 @@ impl SessionManager {
             Runtime {
                 endpoint: launched.endpoint.clone(),
                 bearer: bearer.clone(),
+                init: Arc::new(tokio::sync::Mutex::new(false)),
             },
         );
         // Stopped while the pod was coming up: nobody wants it.
@@ -462,6 +471,10 @@ impl SessionManager {
 
     pub async fn touch(&self, id: Uuid) -> Result<()> {
         self.repo.touch(id).await
+    }
+
+    pub async fn record_version(&self, id: Uuid, version: &str) -> Result<()> {
+        self.repo.set_version(id, version).await
     }
 }
 
