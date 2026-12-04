@@ -167,6 +167,19 @@ async fn seed_dataset(db: &Db, ws: Uuid, database_id: Uuid, name: &str) {
     .expect("seed dataset");
 }
 
+async fn seed_dbt_project(db: &Db, ws: Uuid, database_id: Uuid, name: &str) {
+    sqlx::query(
+        "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+         VALUES ($1, $2, 'https://git.example.test/a/b.git', $3, 'dbt_dev')",
+    )
+    .bind(ws)
+    .bind(name)
+    .bind(database_id)
+    .execute(&db.pool)
+    .await
+    .expect("seed dbt project");
+}
+
 /// The guard the spec asks for: a new child of `query.databases` — or a changed
 /// action on an existing one — fails here until `QUERY_DATABASES_CHILD_FKS` (and
 /// with it the preflight) classifies it. A RESTRICT child the preflight does not
@@ -188,7 +201,7 @@ async fn every_fk_child_of_query_databases_is_classified_by_the_preflight() {
         .collect();
     assert_eq!(
         live.len(),
-        5,
+        6,
         "positive control — the query found the known children: {live:?}"
     );
     assert_eq!(
@@ -272,6 +285,7 @@ async fn engine_dependents_groups_by_workspace_and_kind_and_caps_the_sample() {
     seed_endpoint(&db, ws_a, foreign, "not-mine", false).await;
     seed_alert(&db, ws_b, conn_b, "nightly").await;
     seed_dataset(&db, ws_b, conn_b, "orders").await;
+    seed_dbt_project(&db, ws_b, conn_b, "shop").await;
 
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let summary = |deps: Vec<egret_engine_mgmt::dependents::EngineDependentDto>| {
@@ -302,6 +316,7 @@ async fn engine_dependents_groups_by_workspace_and_kind_and_caps_the_sample() {
                 strings(&["binned"])
             ),
             (ws_b, EngineDependentKind::Dataset, 1, strings(&["orders"])),
+            (ws_b, EngineDependentKind::DbtProject, 1, strings(&["shop"])),
             (
                 ws_b,
                 EngineDependentKind::Schedule,
@@ -319,6 +334,7 @@ async fn engine_dependents_groups_by_workspace_and_kind_and_caps_the_sample() {
         summary(only_b),
         vec![
             (ws_b, EngineDependentKind::Dataset, 1, strings(&["orders"])),
+            (ws_b, EngineDependentKind::DbtProject, 1, strings(&["shop"])),
             (
                 ws_b,
                 EngineDependentKind::Schedule,

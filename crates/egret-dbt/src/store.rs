@@ -1,0 +1,243 @@
+//! `dbt.projects` access. **Every statement carries `workspace_id`**: a project id from another
+//! workspace is indistinguishable from a missing one (404), never a cross-workspace read.
+//!
+//! [`EngineInfo`] reads three other seams' tables (`query.databases`, `engine_mgmt.engines`,
+//! `policy.authz_services`) with one read-only statement. That is deliberate: the answer to
+//! "can this engine enforce a personal schema" is a join across them and has no owner-crate
+//! API, and a wrong answer must fail closed (an unlinked engine is "unsupported").
+
+use chrono::{DateTime, Utc};
+use egret_core::{Error, Result};
+use egret_dbt_api::DbtProjectDto;
+use egret_metastore::Db;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct ProjectRepo {
+    db: Db,
+}
+
+#[derive(FromRow)]
+struct Row {
+    id: Uuid,
+    name: String,
+    repo_url: String,
+    default_branch: String,
+    subdirectory: String,
+    git_secret_id: Option<Uuid>,
+    engine_database_id: Uuid,
+    dev_catalog: String,
+    dbt_version: String,
+    created_by: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+macro_rules! cols {
+    () => {
+        "id, name, repo_url, default_branch, subdirectory, git_secret_id, \
+         engine_database_id, dev_catalog, dbt_version, created_by, created_at, updated_at"
+    };
+}
+
+impl From<Row> for DbtProjectDto {
+    fn from(r: Row) -> Self {
+        DbtProjectDto {
+            id: r.id,
+            name: r.name,
+            repo_url: r.repo_url,
+            default_branch: r.default_branch,
+            subdirectory: r.subdirectory,
+            git_secret_id: r.git_secret_id,
+            engine_database_id: r.engine_database_id,
+            dev_catalog: r.dev_catalog,
+            dbt_version: r.dbt_version,
+            created_by: r.created_by,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+/// Validated values to write. `None` on update means "leave unchanged".
+pub struct NewProject {
+    pub name: String,
+    pub repo_url: String,
+    pub default_branch: String,
+    pub subdirectory: String,
+    pub git_secret_id: Option<Uuid>,
+    pub engine_database_id: Uuid,
+    pub dev_catalog: String,
+    pub dbt_version: String,
+}
+
+/// What the engine bound to a project can do, read from the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineInfo {
+    pub database_id: Uuid,
+    /// `trino` / `starrocks`.
+    pub kind: String,
+    pub host: String,
+    pub port: i32,
+    /// The connection is linked to a provisioned engine whose policy profile is Ranger-compiled
+    /// (`mechanism = 'ranger'`). Only then can a `write, create, manage` grant on the personal
+    /// schema be enforced; OPA, embedded-catalog and iceberg-rest profiles cannot.
+    pub ranger_profile: bool,
+}
+
+impl EngineInfo {
+    /// A session can only be started against a Trino engine under a Ranger profile.
+    pub fn personal_schema_supported(&self) -> bool {
+        self.kind == "trino" && self.ranger_profile
+    }
+}
+
+fn conflict_or(e: sqlx::Error, what: &str) -> Error {
+    match &e {
+        sqlx::Error::Database(d) if d.is_unique_violation() => {
+            Error::Conflict(format!("{what} already exists"))
+        }
+        _ => Error::Internal(e.into()),
+    }
+}
+
+fn internal(e: sqlx::Error) -> Error {
+    Error::Internal(e.into())
+}
+
+impl ProjectRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    pub async fn list(&self, ws: Uuid) -> Result<Vec<DbtProjectDto>> {
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.projects WHERE workspace_id = $1 ORDER BY name"
+        ))
+        .bind(ws)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn get(&self, ws: Uuid, id: Uuid) -> Result<DbtProjectDto> {
+        let row: Option<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.projects WHERE workspace_id = $1 AND id = $2"
+        ))
+        .bind(ws)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        row.map(Into::into)
+            .ok_or_else(|| Error::NotFound("dbt project".into()))
+    }
+
+    pub async fn insert(&self, ws: Uuid, by: Uuid, p: &NewProject) -> Result<DbtProjectDto> {
+        let row: Row = sqlx::query_as(concat!(
+            "INSERT INTO dbt.projects (workspace_id, name, repo_url, default_branch, subdirectory, \
+             git_secret_id, engine_database_id, dev_catalog, dbt_version, created_by) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ", cols!()
+        ))
+        .bind(ws)
+        .bind(&p.name)
+        .bind(&p.repo_url)
+        .bind(&p.default_branch)
+        .bind(&p.subdirectory)
+        .bind(p.git_secret_id)
+        .bind(p.engine_database_id)
+        .bind(&p.dev_catalog)
+        .bind(&p.dbt_version)
+        .bind(by)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
+        Ok(row.into())
+    }
+
+    /// Replace every mutable column with `p` (the handler merges the patch over the current row).
+    pub async fn update(&self, ws: Uuid, id: Uuid, p: &NewProject) -> Result<DbtProjectDto> {
+        let row: Option<Row> = sqlx::query_as(concat!(
+            "UPDATE dbt.projects SET name=$3, repo_url=$4, default_branch=$5, subdirectory=$6, \
+             git_secret_id=$7, engine_database_id=$8, dev_catalog=$9, dbt_version=$10, \
+             updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING ",
+            cols!()
+        ))
+        .bind(ws)
+        .bind(id)
+        .bind(&p.name)
+        .bind(&p.repo_url)
+        .bind(&p.default_branch)
+        .bind(&p.subdirectory)
+        .bind(p.git_secret_id)
+        .bind(p.engine_database_id)
+        .bind(&p.dev_catalog)
+        .bind(&p.dbt_version)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
+        row.map(Into::into)
+            .ok_or_else(|| Error::NotFound("dbt project".into()))
+    }
+
+    /// Deleting cascades to sessions and invocations. A live session blocks it (409): stop first.
+    pub async fn delete(&self, ws: Uuid, id: Uuid) -> Result<()> {
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.sessions s JOIN dbt.projects p ON p.id = s.project_id \
+             WHERE p.workspace_id = $1 AND p.id = $2 \
+             AND s.state IN ('starting','provisioning','ready','stopping'))",
+        )
+        .bind(ws)
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        if live {
+            return Err(Error::Conflict(
+                "the project has running sessions; stop them first".into(),
+            ));
+        }
+        let n = sqlx::query("DELETE FROM dbt.projects WHERE workspace_id = $1 AND id = $2")
+            .bind(ws)
+            .bind(id)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?
+            .rows_affected();
+        if n == 0 {
+            return Err(Error::NotFound("dbt project".into()));
+        }
+        Ok(())
+    }
+
+    /// The engine connection `database_id` of THIS workspace; `None` when it does not exist
+    /// here (another workspace's connection is not visible).
+    pub async fn engine_info(&self, ws: Uuid, database_id: Uuid) -> Result<Option<EngineInfo>> {
+        let row: Option<(String, String, i32, bool)> = sqlx::query_as(
+            "SELECT d.engine, d.host, d.port, \
+                    COALESCE(s.mechanism = 'ranger', false) \
+             FROM query.databases d \
+             LEFT JOIN engine_mgmt.engines e ON e.id = d.engine_id \
+             LEFT JOIN policy.authz_services s ON s.id = e.authz_service_id \
+             WHERE d.workspace_id = $1 AND d.id = $2",
+        )
+        .bind(ws)
+        .bind(database_id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(row.map(|(kind, host, port, ranger_profile)| EngineInfo {
+            database_id,
+            kind,
+            host,
+            port,
+            ranger_profile,
+        }))
+    }
+}

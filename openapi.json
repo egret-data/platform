@@ -34750,6 +34750,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -34761,7 +34771,17 @@
             }
           },
           "403": {
-            "description": "Missing dbt:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -34772,6 +34792,16 @@
           },
           "409": {
             "description": "A project with this name already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -34838,6 +34868,14 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -34938,6 +34976,14 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -35031,6 +35077,14 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -35054,6 +35108,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -35065,7 +35129,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -35086,6 +35150,16 @@
           },
           "409": {
             "description": "A project with this name already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38678,6 +38752,14 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -67649,7 +67731,8 @@
           "dataapi_endpoint",
           "dataapi_endpoint_trashed",
           "schedule",
-          "dataset"
+          "dataset",
+          "dbt_project"
         ]
       },
       "EngineDetailDto": {

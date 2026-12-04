@@ -3914,6 +3914,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workspaces: WorkspaceRepo::new(db.clone()),
         authz: Authorizer::new(db.clone()),
         pdp: pdp.clone(),
+        projects: egret_dbt::ProjectRepo::new(db.clone()),
+        secrets: workspace_secrets.clone(),
+        audit: audit_sink.clone(),
+        egress_policy: egret_egress::SsrfPolicy {
+            allow_hosts: config.automation.webhook_allow_hosts.clone(),
+        },
+        resolver: std::sync::Arc::new(egret_egress::SystemResolver),
     });
 
     let app_state = AppState {

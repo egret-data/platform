@@ -15,6 +15,8 @@ pub mod codes {
     pub const PROTECTED_BRANCH: &str = "protected_branch";
     /// 422: the project's engine cannot enforce a personal schema (not a Ranger-compiled profile).
     pub const PERSONAL_SCHEMA_UNSUPPORTED: &str = "personal_schema_unsupported";
+    /// 422: the repository host is not allowed (loopback, private, link-local or metadata address).
+    pub const REPO_HOST_BLOCKED: &str = "repo_host_blocked";
     /// 409: the file changed on disk since `base_sha256` (optimistic concurrency on save).
     pub const FILE_CHANGED: &str = "file_changed";
     /// 501: the route is declared but not implemented yet.

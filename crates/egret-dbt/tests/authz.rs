@@ -1,155 +1,9 @@
-//! `/api/ws/{workspace}/dbt…` from the caller's side while every handler is a 501 stub:
-//! real database, REAL Cedar PDP, real `WsContext` (sessions, membership, feature switch) and
-//! the production CSRF layer. What is proved here is the contract that outlives the stubs:
-//! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
-//! off by default, and that the router and the OpenAPI document declare the same routes.
+//! `/api/ws/{workspace}/dbt…` authorisation contract (see `common` for the fixture).
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use egret_auth::session::SessionService;
-use egret_auth::users::UserRepo;
-use egret_core::{UserId, WorkspaceId};
-use egret_dbt::{dbt_router, DbtState};
-use egret_metastore::Db;
-use egret_workspace::members::MemberRepo;
-use egret_workspace::rbac::Authorizer;
-use egret_workspace::workspaces::WorkspaceRepo;
-use serde_json::Value;
-use std::sync::Arc;
-use tower::ServiceExt;
+mod common;
+use axum::http::StatusCode;
+use common::Fixture;
 use uuid::Uuid;
-
-struct User {
-    token: String,
-}
-
-struct Fixture {
-    db: Db,
-    router: axum::Router,
-    owner: UserId,
-    ws: WorkspaceId,
-    slug: String,
-}
-
-fn sessions(db: &Db) -> SessionService {
-    SessionService::new(
-        db.clone(),
-        chrono::Duration::hours(24),
-        chrono::Duration::minutes(60),
-    )
-}
-
-impl Fixture {
-    async fn new() -> Self {
-        let url = egret_test_db::url()
-            .await
-            .expect("test database (DATABASE_URL)");
-        let db = Db::connect(&url, 5).await.expect("connect");
-        let tag = Uuid::new_v4().simple().to_string();
-        let owner = UserRepo::new(db.clone())
-            .insert_local(&format!("dbt-owner-{tag}@egret.test"), "Owner", "x")
-            .await
-            .expect("owner");
-        let slug = format!("dbt{tag}");
-        let ws = WorkspaceRepo::new(db.clone())
-            .create(&slug, "dbt", owner)
-            .await
-            .expect("ws")
-            .id;
-        let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
-            egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
-                .await
-                .expect("build CedarPdp"),
-        );
-        let st = DbtState {
-            sessions: sessions(&db),
-            workspaces: WorkspaceRepo::new(db.clone()),
-            authz: Authorizer::new(db.clone()),
-            pdp,
-        };
-        // Mounted as production mounts it: under `/api`, behind the CSRF layer.
-        let router = axum::Router::new()
-            .nest("/api", dbt_router())
-            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(st);
-        Self {
-            db,
-            router,
-            owner,
-            ws,
-            slug,
-        }
-    }
-
-    async fn member(&self, role: &str) -> User {
-        let id = UserRepo::new(self.db.clone())
-            .insert_local(
-                &format!("dbt-u-{}@egret.test", Uuid::new_v4().simple()),
-                "U",
-                "x",
-            )
-            .await
-            .expect("user");
-        let token = sessions(&self.db)
-            .create(id, "test", "127.0.0.1")
-            .await
-            .expect("session")
-            .token;
-        MemberRepo::new(self.db.clone())
-            .add(self.ws, "user", id.0, role, self.owner)
-            .await
-            .expect("member");
-        User { token }
-    }
-
-    async fn set_feature(&self, enabled: bool) {
-        sqlx::query(
-            "INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1, 'dbt', $2) \
-             ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = EXCLUDED.enabled",
-        )
-        .bind(self.ws.0)
-        .bind(enabled)
-        .execute(&self.db.pool)
-        .await
-        .expect("set feature");
-    }
-
-    async fn send(
-        &self,
-        method: &str,
-        rest: &str,
-        who: Option<&User>,
-        csrf: bool,
-    ) -> (StatusCode, Value) {
-        let mut b = Request::builder()
-            .method(method)
-            .uri(format!("/api/ws/{}/dbt{rest}", self.slug));
-        if let Some(u) = who {
-            b = if csrf {
-                b.header(
-                    "Cookie",
-                    format!("egret_session={}; egret_csrf=c1", u.token),
-                )
-                .header("x-egret-csrf", "c1")
-            } else {
-                b.header("Cookie", format!("egret_session={}", u.token))
-            };
-        }
-        let req = b
-            .header("Content-Type", "application/json")
-            .body(Body::from("{}"))
-            .unwrap();
-        let resp = self.router.clone().oneshot(req).await.unwrap();
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
-    }
-}
 
 #[tokio::test]
 async fn feature_is_off_by_default_even_for_an_admin() {
@@ -209,10 +63,9 @@ async fn permissions_split_read_develop_manage() {
     let admin = fx.member("ws_admin").await;
     let id = Uuid::new_v4();
 
-    // Editor: dbt:read and dbt:develop pass authorisation (then the stub's 501) ...
+    // Editor: dbt:read lists projects; dbt:develop passes authorisation (the session stub's 501) ...
     let (s, b) = fx.send("GET", "/projects", Some(&editor), false).await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{b}");
-    assert_eq!(b["code"], "not_implemented");
+    assert_eq!(s, StatusCode::OK, "{b}");
     let (s, b) = fx
         .send(
             "POST",
@@ -231,8 +84,23 @@ async fn permissions_split_read_develop_manage() {
     ] {
         let (s, b) = fx.send(m, &rest, Some(&editor), true).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "editor {m} {rest}: {b}");
+        // The admin passes authorisation: an empty body is a 400 (create) and an unknown id a 404.
         let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
-        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "admin {m} {rest}: {b}");
+        let expected = if rest == "/projects" {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(s, expected, "admin {m} {rest}: {b}");
+        // ... and the editor is refused BEFORE the body is looked at.
+        let (s, _) = fx
+            .send_json(m, &rest, Some(&editor), true, "not json")
+            .await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "editor {m} {rest} with a bad body"
+        );
     }
 }
 
@@ -246,7 +114,7 @@ async fn mutating_routes_require_the_csrf_header() {
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
-/// is mounted (answers 501 for an admin, never 404/405), so a route cannot be added to one
+/// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
 #[tokio::test]
 async fn every_documented_operation_is_mounted() {
@@ -266,11 +134,22 @@ async fn every_documented_operation_is_mounted() {
             let (status, body) = fx
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
-            assert_eq!(
-                status,
-                StatusCode::NOT_IMPLEMENTED,
-                "{method} {path}: {body}"
-            );
+            if path.contains("/session") {
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_IMPLEMENTED,
+                    "{method} {path}: {body}"
+                );
+            } else {
+                // Project routes are real now: they answer with their own status, and an
+                // unmounted route would be a 404/405 with NO json error body.
+                assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+                assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+                assert!(
+                    status != StatusCode::NOT_FOUND || body.get("error").is_some(),
+                    "{method} {path} is not mounted"
+                );
+            }
             checked += 1;
         }
     }

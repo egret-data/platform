@@ -17,4 +17,5 @@ export const EngineDependentKind = {
   dataapi_endpoint_trashed: 'dataapi_endpoint_trashed',
   schedule: 'schedule',
   dataset: 'dataset',
+  dbt_project: 'dbt_project',
 } as const;

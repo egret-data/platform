@@ -35,6 +35,8 @@ pub enum EngineDependentKind {
     Schedule,
     /// A dataset on the connection (charts, cards and reports hang off it).
     Dataset,
+    /// A dbt Studio project built on the connection (its sessions go with it).
+    DbtProject,
 }
 
 impl EngineDependentKind {
@@ -44,6 +46,7 @@ impl EngineDependentKind {
             Self::DataapiEndpointTrashed => "dataapi_endpoint_trashed",
             Self::Schedule => "schedule",
             Self::Dataset => "dataset",
+            Self::DbtProject => "dbt_project",
         }
     }
 
@@ -53,6 +56,7 @@ impl EngineDependentKind {
             Self::DataapiEndpointTrashed,
             Self::Schedule,
             Self::Dataset,
+            Self::DbtProject,
         ]
         .into_iter()
         .find(|k| k.as_str() == s)
@@ -145,6 +149,13 @@ pub const QUERY_DATABASES_CHILD_FKS: &[DatabaseChildFk] = &[
         handling: ChildOnDelete::Blocks(EngineDependentKind::DataapiEndpoint),
     },
     DatabaseChildFk {
+        table: "dbt.projects",
+        column: "engine_database_id",
+        on_delete: "r",
+        not_null: true,
+        handling: ChildOnDelete::Blocks(EngineDependentKind::DbtProject),
+    },
+    DatabaseChildFk {
         table: "query.queries",
         column: "database_id",
         on_delete: "c",
@@ -170,6 +181,9 @@ WITH dbs AS ( \
   UNION ALL \
   SELECT dbs.workspace_id, 'dataset', ds.name \
     FROM analytics.datasets ds JOIN dbs ON dbs.id = ds.database_id \
+  UNION ALL \
+  SELECT dbs.workspace_id, 'dbt_project', p.name \
+    FROM dbt.projects p JOIN dbs ON dbs.id = p.engine_database_id \
 ) \
 SELECT i.workspace_id, w.name AS workspace_name, w.slug AS workspace_slug, i.kind, \
        count(*) AS count, (array_agg(i.name ORDER BY i.name))[1:5] AS sample \
@@ -300,6 +314,7 @@ mod tests {
             EngineDependentKind::DataapiEndpointTrashed,
             EngineDependentKind::Schedule,
             EngineDependentKind::Dataset,
+            EngineDependentKind::DbtProject,
         ] {
             assert_eq!(EngineDependentKind::parse(k.as_str()), Some(k));
             assert_eq!(

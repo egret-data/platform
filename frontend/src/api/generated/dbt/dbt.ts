@@ -233,6 +233,11 @@ export type dbtCreateProjectResponse201 = {
   status: 201
 }
 
+export type dbtCreateProjectResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtCreateProjectResponse401 = {
   data: ErrorBody
   status: 401
@@ -243,9 +248,19 @@ export type dbtCreateProjectResponse403 = {
   status: 403
 }
 
+export type dbtCreateProjectResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type dbtCreateProjectResponse409 = {
   data: ErrorBody
   status: 409
+}
+
+export type dbtCreateProjectResponse422 = {
+  data: ErrorBody
+  status: 422
 }
 
 export type dbtCreateProjectResponse500 = {
@@ -261,7 +276,7 @@ export type dbtCreateProjectResponse501 = {
 export type dbtCreateProjectResponseSuccess = (dbtCreateProjectResponse201) & {
   headers: Headers;
 };
-export type dbtCreateProjectResponseError = (dbtCreateProjectResponse401 | dbtCreateProjectResponse403 | dbtCreateProjectResponse409 | dbtCreateProjectResponse500 | dbtCreateProjectResponse501) & {
+export type dbtCreateProjectResponseError = (dbtCreateProjectResponse400 | dbtCreateProjectResponse401 | dbtCreateProjectResponse403 | dbtCreateProjectResponse404 | dbtCreateProjectResponse409 | dbtCreateProjectResponse422 | dbtCreateProjectResponse500 | dbtCreateProjectResponse501) & {
   headers: Headers;
 };
 
@@ -603,6 +618,11 @@ export const useDbtDeleteProject = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtUpdateProjectResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtUpdateProjectResponse401 = {
   data: ErrorBody
   status: 401
@@ -623,6 +643,11 @@ export type dbtUpdateProjectResponse409 = {
   status: 409
 }
 
+export type dbtUpdateProjectResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dbtUpdateProjectResponse500 = {
   data: ErrorBody
   status: 500
@@ -636,7 +661,7 @@ export type dbtUpdateProjectResponse501 = {
 export type dbtUpdateProjectResponseSuccess = (dbtUpdateProjectResponse200) & {
   headers: Headers;
 };
-export type dbtUpdateProjectResponseError = (dbtUpdateProjectResponse401 | dbtUpdateProjectResponse403 | dbtUpdateProjectResponse404 | dbtUpdateProjectResponse409 | dbtUpdateProjectResponse500 | dbtUpdateProjectResponse501) & {
+export type dbtUpdateProjectResponseError = (dbtUpdateProjectResponse400 | dbtUpdateProjectResponse401 | dbtUpdateProjectResponse403 | dbtUpdateProjectResponse404 | dbtUpdateProjectResponse409 | dbtUpdateProjectResponse422 | dbtUpdateProjectResponse500 | dbtUpdateProjectResponse501) & {
   headers: Headers;
 };
 
