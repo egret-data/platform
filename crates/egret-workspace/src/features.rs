@@ -58,6 +58,7 @@ pub const FEATURE_KEYS: &[&str] = &[
     "workflows",
     "workflow_containers",
     "workflow_kestra_plugins",
+    "dbt",
 ];
 
 /// True if `key` names a module in the catalog.
@@ -338,6 +339,18 @@ pub const FEATURES: &[Feature] = &[
         rules: &[],
         // W5b spec §5: off until a platform admin turns it on, and it
         // requires `workflow_containers` (see `DEPENDENCIES`).
+        default_enabled: false,
+    },
+    Feature {
+        key: "dbt",
+        label: "dbt Studio",
+        description: "Edit, preview and run dbt projects from a git repository in the browser, writing to a personal schema.",
+        // Claims the whole `/api/ws/{ws}/dbt/...` surface from the contract PR on, before any
+        // handler exists, for the reason `alerts` and `workflows` record above: an unmatched
+        // prefix rule is inert, but a route that lands before its rule fails OPEN.
+        rules: &[prefix("dbt")],
+        // OFF until a platform admin turns it on for a workspace: a session needs a Ranger
+        // engine profile, an image and a launcher that most installs do not have.
         default_enabled: false,
     },
 ];
@@ -707,7 +720,7 @@ mod tests {
             .collect();
         assert_eq!(
             off_by_default,
-            vec!["workflow_containers", "workflow_kestra_plugins"]
+            vec!["workflow_containers", "workflow_kestra_plugins", "dbt"]
         );
         let f = FEATURES
             .iter()
@@ -732,12 +745,29 @@ mod tests {
         );
     }
 
+    /// dbt Studio: `dbt` is catalogued last, OFF by default, and claims its whole URL prefix
+    /// (an empty `rules` would be the fail-OPEN shape the other tests forbid).
+    #[test]
+    fn dbt_is_off_by_default_and_gates_its_prefix() {
+        assert_eq!(FEATURE_KEYS.last(), Some(&"dbt"));
+        assert_eq!(default_enabled("dbt"), Some(false));
+        assert_eq!(gated_feature("dbt/projects", "GET"), Some("dbt"));
+        assert_eq!(
+            gated_feature("dbt/projects/abc/session/files", "GET"),
+            Some("dbt")
+        );
+        assert_eq!(gated_feature("dbt", "GET"), Some("dbt"));
+    }
+
     /// W5b: `workflow_kestra_plugins` is catalogued last, OFF by default,
     /// gates no URL, and requires `workflow_containers` -- plugins never
     /// without scripts; scripts without plugins is fine.
     #[test]
     fn workflow_kestra_plugins_is_off_by_default_and_requires_containers() {
-        assert_eq!(FEATURE_KEYS.last(), Some(&"workflow_kestra_plugins"));
+        assert_eq!(
+            FEATURE_KEYS[FEATURE_KEYS.len() - 2],
+            "workflow_kestra_plugins"
+        );
         assert_eq!(default_enabled("workflow_kestra_plugins"), Some(false));
         let f = FEATURES
             .iter()
@@ -774,7 +804,8 @@ mod tests {
             effective_disabled(none),
             [
                 "workflow_containers".to_string(),
-                "workflow_kestra_plugins".to_string()
+                "workflow_kestra_plugins".to_string(),
+                "dbt".to_string()
             ]
             .into_iter()
             .collect()
@@ -788,9 +819,13 @@ mod tests {
         ];
         assert_eq!(
             effective_disabled(rows),
-            ["charts".to_string(), "retired_key".to_string()]
-                .into_iter()
-                .collect()
+            [
+                "charts".to_string(),
+                "retired_key".to_string(),
+                "dbt".to_string()
+            ]
+            .into_iter()
+            .collect()
         );
     }
 

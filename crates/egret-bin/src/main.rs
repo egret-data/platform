@@ -3907,6 +3907,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         bus: bus.clone(),
     });
 
+    // dbt Studio API: contract only for now (handlers answer 501); gated by the `dbt`
+    // workspace feature, which is OFF unless a platform admin turns it on.
+    let dbt = Some(egret_dbt::DbtState {
+        sessions: sessions.clone(),
+        workspaces: WorkspaceRepo::new(db.clone()),
+        authz: Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+    });
+
     let app_state = AppState {
         db: Some(db),
         auth: Some(auth),
@@ -3949,6 +3958,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         apps,
         apps_api,
         apps_pod,
+        dbt,
     };
     let opa_listener_router = egret_server::opa_router(&app_state);
     let app = build_router(app_state);

@@ -301,7 +301,7 @@ mod tests {
         // typed-EP default here and bumping this total deliberately.
         assert_eq!(
             rbac::PERMISSIONS.len(),
-            65,
+            68,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

@@ -1,0 +1,95 @@
+//! Failures with a status or `code` that `egret_core::Error` has no variant for.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use egret_core::http::{ApiError, ErrorBody};
+use egret_dbt_api::codes;
+
+#[derive(Debug)]
+pub enum DbtHttpError {
+    /// 501: the route is declared but its handler has not landed.
+    NotImplemented,
+    /// 409: the pod is starting or the personal-schema grant is being applied.
+    SessionNotReady,
+    /// 409: the file changed since the caller read it.
+    FileChanged,
+    /// 422: commit or push on the project's default branch.
+    ProtectedBranch,
+    /// 422: the engine profile cannot enforce a personal schema.
+    PersonalSchemaUnsupported,
+}
+
+impl DbtHttpError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::SessionNotReady | Self::FileChanged => StatusCode::CONFLICT,
+            Self::ProtectedBranch | Self::PersonalSchemaUnsupported => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotImplemented => codes::NOT_IMPLEMENTED,
+            Self::SessionNotReady => codes::SESSION_NOT_READY,
+            Self::FileChanged => codes::FILE_CHANGED,
+            Self::ProtectedBranch => codes::PROTECTED_BRANCH,
+            Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
+        }
+    }
+
+    fn message(&self) -> &'static str {
+        match self {
+            Self::NotImplemented => "not implemented yet",
+            Self::SessionNotReady => "the dbt session is not ready yet",
+            Self::FileChanged => "the file changed since it was read",
+            Self::ProtectedBranch => "the current branch is protected; create a branch first",
+            Self::PersonalSchemaUnsupported => {
+                "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
+            }
+        }
+    }
+}
+
+impl IntoResponse for DbtHttpError {
+    fn into_response(self) -> Response {
+        (
+            self.status(),
+            Json(ErrorBody {
+                error: self.message().to_string(),
+                code: Some(self.code().to_string()),
+            }),
+        )
+            .into_response()
+    }
+}
+
+pub type DbtApiError = ApiError<DbtHttpError>;
+pub type DbtResult<T> = Result<T, DbtApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_and_codes_are_stable() {
+        let all = [
+            (DbtHttpError::NotImplemented, 501, "not_implemented"),
+            (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
+            (DbtHttpError::FileChanged, 409, "file_changed"),
+            (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
+            (
+                DbtHttpError::PersonalSchemaUnsupported,
+                422,
+                "personal_schema_unsupported",
+            ),
+        ];
+        for (e, status, code) in all {
+            assert_eq!(e.status().as_u16(), status);
+            assert_eq!(e.code(), code);
+        }
+    }
+}

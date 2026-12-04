@@ -250,6 +250,28 @@ pub static PERMISSIONS: &[Permission] = &[
         "Save and publish flows that call secret(), which reads any secret of the workspace",
         Scope::Workspace
     ),
+    // dbt Studio (P1a). Workspace-wide, like `workflow:*`; the `dbt` feature key
+    // (default OFF) must also be on. Seeded in migration 0249: `read` and `develop` to
+    // `ws_editor`/`ws_admin`, `manage` to `ws_admin` only (binding a git repository and a
+    // credential to an engine is an admin act).
+    perm!(
+        "dbt:read",
+        "dbt Studio",
+        "View dbt projects of the workspace",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:develop",
+        "dbt Studio",
+        "Open a personal dbt session: edit, preview, run in your personal schema, commit and push a branch",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:manage",
+        "dbt Studio",
+        "Create, edit and delete dbt projects, and bind their git repository and credential",
+        Scope::Workspace
+    ),
     perm!(
         "policy:read",
         "Policies",

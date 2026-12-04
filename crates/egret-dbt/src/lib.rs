@@ -1,0 +1,18 @@
+//! `egret-dbt`: the dbt Studio router (contract only; handlers answer 501).
+//!
+//! Gating, in the order a request meets it:
+//! 1. session authentication (`WsContext`);
+//! 2. the `dbt` workspace feature (default OFF, `egret-workspace::features`): `403 feature_disabled`;
+//! 3. the handler's permission: `dbt:read` (see projects), `dbt:develop` (own session, edit,
+//!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
+
+mod error;
+mod routes;
+
+pub use error::{DbtApiError, DbtHttpError, DbtResult};
+pub use routes::{dbt_router, openapi, DbtState};
+
+/// See `egret-core::rbac` for the catalog entries.
+pub const DBT_READ: &str = "dbt:read";
+pub const DBT_DEVELOP: &str = "dbt:develop";
+pub const DBT_MANAGE: &str = "dbt:manage";

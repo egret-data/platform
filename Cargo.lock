@@ -3223,6 +3223,7 @@ dependencies = [
  "egret-controlplane",
  "egret-core",
  "egret-dataapi",
+ "egret-dbt",
  "egret-engine-mgmt",
  "egret-engine-mgmt-api",
  "egret-events",
@@ -3487,6 +3488,39 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "egret-dbt"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "egret-auth",
+ "egret-core",
+ "egret-dbt-api",
+ "egret-events",
+ "egret-metastore",
+ "egret-test-db",
+ "egret-workspace",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "egret-dbt-api"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "egret-core",
+ "serde",
+ "serde_json",
  "utoipa",
  "uuid",
 ]
@@ -3872,6 +3906,7 @@ dependencies = [
  "egret-core",
  "egret-dataapi",
  "egret-dataapi-api",
+ "egret-dbt",
  "egret-engine-mgmt",
  "egret-engine-mgmt-api",
  "egret-machine-idp",

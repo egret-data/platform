@@ -79,6 +79,8 @@ const EXTRA_FILES: &[&str] = &[
     // in the Workflow seam's management router, using the
     // `WF_READ`/`WF_MANAGE`/`WF_USE_SECRETS` consts the scan resolves below.
     "../egret-workflow/src/routes.rs",
+    "../egret-dbt/src/lib.rs",
+    "../egret-dbt/src/routes.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a
