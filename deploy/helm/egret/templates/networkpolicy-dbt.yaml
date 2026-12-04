@@ -11,7 +11,9 @@ nothing in egret). The kubelet's readiness probe is not subject to a NetworkPoli
 
 Egress: (1) DNS in kube-system; (2) the engine namespace on TCP 8443; (3) 0.0.0.0/0 on 443, 22 (+
 `extraPorts`) EXCEPT the pod and service CIDRs (in-cluster traffic is judged by rules 1-2, and some
-CNIs match ipBlock against pod IPs), the API server's endpoints and `deniedCidrs`. Engines outside
+CNIs match ipBlock against pod IPs), the API server's endpoints and `deniedCidrs` (private
+ranges, CGNAT, link-local by default). A private-address engine outside the cluster is opened by
+`engineCidrs` (rule 2b), TCP 8443 only. Engines outside
 the cluster are reached through rule 3 (public addresses, port 443/extraPorts).
 
 Both halves are needed: the engine side is default-deny too (networkpolicy-engines.yaml, rule 2b).
@@ -59,6 +61,15 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: {{ .Values.engineNamespace }} }
       ports:
         - { protocol: TCP, port: 8443 }
+    {{- if $np.engineCidrs }}
+    # 2b. engines outside the cluster on private addresses: TLS port, listed CIDRs only
+    - to:
+        {{- range $np.engineCidrs }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 8443 }
+    {{- end }}
     # 3. git remotes, the dbt hub, GitHub, engines outside the cluster: public addresses only
     - to:
         - ipBlock:

@@ -16,7 +16,9 @@
 //!   unauthenticated `/healthz`.
 //! * **Idle** is not tracked here: `SessionManager::reap_idle` reads `last_used` from the
 //!   database and calls `stop`. This launcher survives an egret restart (the pod and Secret are in
-//!   the cluster), so startup reconcile does not fail the sessions.
+//!   the cluster): startup reconcile ADOPTS a `ready` session's pod (`adopt`: Running and Ready,
+//!   bearer read back from its Secret, endpoint from the pod IP) and fails it only when the pod is
+//!   gone or unusable.
 //! * The root filesystem is read-only; `/workspace` (PVC), `/home/egret` and `/tmp` are writable;
 //!   an optional ConfigMap provides `/etc/egret-dbt/known_hosts` for ssh git remotes.
 
@@ -24,7 +26,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use egret_dbt::{DbtSessionLauncher, LaunchSpec, Launched};
+use chrono::{DateTime, Utc};
+use egret_dbt::{Adopted, DbtSessionLauncher, LaunchSpec, Launched};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
     EnvVarSource, HTTPGetAction, KeyToPath, LocalObjectReference, PersistentVolumeClaim,
@@ -379,6 +382,63 @@ fn is_our_pod_ref(r: &str) -> bool {
         .is_some_and(|h| h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// A Secret with the dbt labels but no Pod of the same name, older than `min_age`, is a leftover
+/// (a crash between creating the Secret and the Pod, or a Pod deleted behind egret's back whose
+/// owner-reference GC did not run). The age guard keeps a launch in flight, whose Secret exists a
+/// moment before its Pod, from being removed.
+fn orphan_secrets(
+    secrets: &[Secret],
+    pods: &[Pod],
+    now: DateTime<Utc>,
+    min_age: chrono::Duration,
+) -> Vec<String> {
+    secrets
+        .iter()
+        .filter_map(|s| {
+            let name = s.metadata.name.as_deref()?;
+            if !is_our_pod_ref(name) {
+                return None;
+            }
+            if pods
+                .iter()
+                .any(|p| p.metadata.name.as_deref() == Some(name))
+            {
+                return None;
+            }
+            let created = s.metadata.creation_timestamp.as_ref()?.0;
+            (now - created >= min_age).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Rebuild how to reach a session pod found again after an egret restart. Refuses a pod that is
+/// not Running and Ready, or a Secret without the token.
+fn adopt_from(pod: &Pod, secret: Option<&Secret>) -> Result<Adopted, String> {
+    let ip = match pod_state(pod) {
+        PodState::Ready(ip) => ip,
+        PodState::Spawning => return Err("the dbt pod is not ready".into()),
+        PodState::Failed(why) => return Err(why),
+    };
+    let bearer = secret
+        .and_then(|s| {
+            s.data
+                .as_ref()
+                .and_then(|d| d.get("EGRET_DBT_TOKEN"))
+                .map(|b| String::from_utf8_lossy(&b.0).into_owned())
+                .or_else(|| {
+                    s.string_data
+                        .as_ref()
+                        .and_then(|d| d.get("EGRET_DBT_TOKEN").cloned())
+                })
+        })
+        .filter(|t| !t.is_empty())
+        .ok_or("the session Secret is missing or has no token")?;
+    Ok(Adopted {
+        endpoint: format!("http://{ip}:{DBT_PORT}"),
+        bearer,
+    })
+}
+
 pub struct KubernetesDbtLauncher {
     client: kube::Client,
     cfg: K8sDbtConfig,
@@ -444,6 +504,25 @@ impl KubernetesDbtLauncher {
         }
     }
 
+    /// Delete Secrets left behind without a Pod (see `orphan_secrets`). Best effort.
+    async fn sweep_orphan_secrets(&self) {
+        let sel = format!("app={APP_LABEL},managed-by=egret");
+        let lp = ListParams::default().labels(&sel);
+        let (Ok(secrets), Ok(pods)) = (self.secrets().list(&lp).await, self.pods().list(&lp).await)
+        else {
+            return;
+        };
+        for name in orphan_secrets(
+            &secrets.items,
+            &pods.items,
+            Utc::now(),
+            chrono::Duration::minutes(5),
+        ) {
+            tracing::warn!(secret = %name, "dbt: removing an orphan session Secret");
+            let _ = self.secrets().delete(&name, &DeleteParams::default()).await;
+        }
+    }
+
     async fn create(&self, spec: &LaunchSpec, name: &str) -> Result<(), String> {
         let secret = build_secret(spec, &self.cfg);
         match self.secrets().create(&PostParams::default(), &secret).await {
@@ -502,6 +581,7 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
         let name = pod_name(spec);
         self.ensure_pvc(spec).await?;
         self.remove_stale_holders(spec).await;
+        self.sweep_orphan_secrets().await;
         self.create(spec, &name).await?;
 
         let deadline = tokio::time::Instant::now() + self.cfg.start_timeout;
@@ -562,6 +642,23 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
 
     fn survives_restart(&self) -> bool {
         true
+    }
+
+    async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
+        if !is_our_pod_ref(pod_ref) {
+            return Err("not a dbt pod reference".into());
+        }
+        let pod = self
+            .pods()
+            .get(pod_ref)
+            .await
+            .map_err(|e| api_err("read the dbt pod", e))?;
+        let secret = match self.secrets().get(pod_ref).await {
+            Ok(s) => Some(s),
+            Err(e) if is_status(&e, 404) => None,
+            Err(e) => return Err(api_err("read the session Secret", e)),
+        };
+        adopt_from(&pod, secret.as_ref())
     }
 }
 
@@ -831,5 +928,66 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(pod_state(&deleting), PodState::Failed(_)));
+    }
+
+    fn pod_ready(name: &str, ip: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "name": name },
+            "status": { "phase": "Running", "podIP": ip,
+              "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }] }
+        })).unwrap()
+    }
+
+    fn secret_with(name: &str, token: Option<&str>, created: &str) -> Secret {
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "name": name, "creationTimestamp": created },
+            "data": token.map(|t| serde_json::json!({
+                "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t)
+            })).unwrap_or(serde_json::json!({}))
+        })).unwrap()
+    }
+
+    const NAME: &str = "dbt-s-0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_ready_pod_with_its_secret_is_adopted() {
+        let a = adopt_from(
+            &pod_ready(NAME, "10.0.0.7"),
+            Some(&secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z")),
+        )
+        .unwrap();
+        assert_eq!(a.endpoint, "http://10.0.0.7:8080");
+        assert_eq!(a.bearer, "tok");
+    }
+
+    #[test]
+    fn a_pod_that_is_not_ready_or_has_no_token_is_not_adopted() {
+        let s = secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z");
+        let pending: Pod = status(serde_json::json!({ "phase": "Pending" }));
+        assert!(adopt_from(&pending, Some(&s)).is_err());
+        assert!(adopt_from(&pod_ready(NAME, "10.0.0.7"), None).is_err());
+        assert!(adopt_from(
+            &pod_ready(NAME, "10.0.0.7"),
+            Some(&secret_with(NAME, None, "2026-12-04T00:00:00Z"))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_old_secrets_without_a_pod_are_orphans() {
+        let now: DateTime<Utc> = "2026-12-04T12:00:00Z".parse().unwrap();
+        let other = "dbt-s-ffffffffffffffffffffffffffffffff";
+        let old = secret_with(NAME, Some("t"), "2026-12-04T11:00:00Z");
+        let fresh = secret_with(other, Some("t"), "2026-12-04T11:59:00Z");
+        let min = chrono::Duration::minutes(5);
+        assert_eq!(
+            orphan_secrets(&[old.clone(), fresh.clone()], &[], now, min),
+            vec![NAME.to_string()]
+        );
+        // a pod of the same name keeps its secret
+        assert!(orphan_secrets(&[old], &[pod_ready(NAME, "10.0.0.7")], now, min).is_empty());
+        // a foreign name is never touched
+        let foreign = secret_with("something-else", Some("t"), "2026-12-04T01:00:00Z");
+        assert!(orphan_secrets(&[foreign], &[], now, min).is_empty());
     }
 }

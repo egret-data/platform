@@ -698,6 +698,27 @@ fn is_quantity(s: &str) -> bool {
         && !num.ends_with('.')
 }
 
+/// A validated quantity in base units (cores / bytes), for comparing a request to a limit.
+fn quantity_value(s: &str) -> f64 {
+    let i = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, suffix) = s.split_at(i);
+    let mult = match suffix {
+        "m" => 1e-3,
+        "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        "Ki" => 1024.0,
+        "Mi" => 1024.0 * 1024.0,
+        "Gi" => 1024.0 * 1024.0 * 1024.0,
+        "Ti" => 1024.0_f64.powi(4),
+        _ => 1.0,
+    };
+    num.parse::<f64>().unwrap_or(0.0) * mult
+}
+
 impl DbtPodConfig {
     fn validate(&self) -> Result<(), String> {
         if self.image.trim().is_empty() {
@@ -732,6 +753,18 @@ impl DbtPodConfig {
         ] {
             if !is_quantity(v) {
                 return Err(format!("dbt.pod.{key} must be a quantity such as 512Mi"));
+            }
+        }
+        // A request above its limit is rejected by the API server only when the pod is created:
+        // every session start would fail at runtime.
+        for (res, req, lim) in [
+            ("cpu", &self.cpu_request, &self.cpu_limit),
+            ("mem", &self.mem_request, &self.mem_limit),
+        ] {
+            if quantity_value(req) > quantity_value(lim) {
+                return Err(format!(
+                    "dbt.pod.{res}_request must not exceed dbt.pod.{res}_limit"
+                ));
             }
         }
         Ok(())
@@ -4562,6 +4595,20 @@ values = { allowed-images = [] }
             }
             assert!(d.validate().unwrap_err().contains(field), "{field}={v}");
         }
+        d = dbt_k8s();
+        d.pod.cpu_request = "2".into();
+        d.pod.cpu_limit = "500m".into();
+        assert!(d.validate().unwrap_err().contains("cpu_request"));
+        d = dbt_k8s();
+        d.pod.mem_request = "3Gi".into();
+        d.pod.mem_limit = "2048Mi".into();
+        assert!(d.validate().unwrap_err().contains("mem_request"));
+        d = dbt_k8s();
+        d.pod.mem_request = "2Gi".into();
+        d.pod.mem_limit = "2048Mi".into();
+        d.pod.cpu_request = "1000m".into();
+        d.pod.cpu_limit = "1".into();
+        assert!(d.validate().is_ok(), "equal quantities in different units");
         d = dbt_k8s();
         d.pod.image_pull_policy = "Sometimes".into();
         assert!(d.validate().unwrap_err().contains("image_pull_policy"));

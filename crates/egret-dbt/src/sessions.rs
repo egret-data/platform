@@ -459,22 +459,46 @@ impl SessionManager {
         Ok(n)
     }
 
-    /// Startup: sessions of a previous process whose pod this launcher cannot adopt are failed,
-    /// not left "ready" with no way to reach them.
+    /// Startup: sessions of a previous process whose pod this launcher cannot reach again are
+    /// failed, not left "ready" with no way to reach them. Returns how many were failed.
     ///
-    /// Single-node dev constraint: this fails EVERY live session in the database, which is only
-    /// right while one egret process owns the sessions (the subprocess launcher). A launcher
-    /// that survives restarts (Kubernetes) returns `survives_restart() = true` and is skipped;
-    /// its sessions are retried by the reaper if a stop is pending.
+    /// A launcher that survives restarts (Kubernetes) ADOPTS the `ready` sessions: the endpoint
+    /// and bearer are rebuilt from the cluster (`adopt`) and the in-memory runtime restored. A
+    /// pod that is gone, not ready or has no readable bearer is stopped and its session failed,
+    /// like a subprocess. Sessions caught mid-start or mid-stop are failed too.
+    ///
+    /// Single-node dev constraint for the subprocess launcher: this fails EVERY live session in
+    /// the database, which is only right while one egret process owns the sessions.
     pub async fn reconcile(&self) -> Result<usize> {
-        if self.launcher.survives_restart() {
-            return Ok(0);
-        }
+        let survives = self.launcher.survives_restart();
         let mut n = 0;
         for rec in self.repo.all_live().await? {
+            if survives && rec.dto.state == S::Ready {
+                if let Some(p) = &rec.pod_ref {
+                    match self.launcher.adopt(p).await {
+                        Ok(a) => {
+                            self.runtimes.lock().unwrap().insert(
+                                rec.dto.id,
+                                Runtime {
+                                    endpoint: a.endpoint,
+                                    bearer: a.bearer,
+                                    // Not known to be cloned: the first call re-runs /init,
+                                    // which is a no-op on an existing working copy.
+                                    init: Arc::new(tokio::sync::Mutex::new(false)),
+                                },
+                            );
+                            continue;
+                        }
+                        Err(e) => {
+                            tracing::warn!(session = %rec.dto.id, error = %e, "dbt: pod not adoptable")
+                        }
+                    }
+                }
+            }
             if let Some(p) = &rec.pod_ref {
                 let _ = self.launcher.stop(p).await;
             }
+            self.runtimes.lock().unwrap().remove(&rec.dto.id);
             let moved = self
                 .repo
                 .transition(

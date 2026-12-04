@@ -26,12 +26,12 @@ chk.(s["ingress"].size == 1, "one ingress rule")
 ing = s["ingress"][0]
 chk.(ing["from"][0]["podSelector"]["matchLabels"] == { "app" => "egret" }, "ingress from egret")
 chk.(ing["ports"].map { |p| p["port"] } == [8080], "ingress port")
-chk.(s["egress"].size == 3, "three egress rules")
+chk.(s["egress"].size == 3, "three egress rules (no engineCidrs by default)")
 dns, eng, pub = s["egress"]
 chk.(eng["ports"].map { |p| p["port"] } == [8443], "engine port")
 blk = pub["to"][0]["ipBlock"]
 chk.(blk["cidr"] == "0.0.0.0/0", "public block")
-%w[10.244.0.0/16 10.96.0.0/12 172.18.0.2/32 169.254.169.254/32].each { |c| chk.(blk["except"].include?(c), c) }
+%w[10.244.0.0/16 10.96.0.0/12 172.18.0.2/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16].each { |c| chk.(blk["except"].include?(c), c) }
 chk.(pub["ports"].map { |p| p["port"] }.sort == [22, 443], "public ports")
 eng_np = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"].include?("engine") } or raise "no engines policy"
 rules = eng_np["spec"]["ingress"].select { |r| r["from"].any? { |f| (f.dig("podSelector", "matchLabels") || {}) == { "app" => "egret-dbt" } } }
@@ -39,5 +39,14 @@ chk.(rules.size == 1 && rules[0]["ports"].map { |p| p["port"] } == [8443], "engi
 role = get.("Role", "egret-dbt-pod-manager")
 res = role["rules"].map { |r| [r["resources"][0], r["verbs"].sort] }.to_h
 chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delete get patch], "persistentvolumeclaims" => %w[create get] }, "rbac #{res}")
+chk.(blk["except"].uniq.size == blk["except"].size, "no duplicate except entries")
 puts "dbt render OK"
+'
+# engineCidrs opens TCP 8443 to exactly those CIDRs (a private engine outside the cluster)
+helm template egret . -n egret "${on[@]}" --set 'dbt.pod.networkPolicy.engineCidrs={10.20.30.0/24}' | ruby -ryaml -e '
+docs = YAML.load_stream($stdin.read).compact
+np = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"] == "egret-dbt-pod-isolation" }
+eg = np["spec"]["egress"]
+raise "engineCidrs rule" unless eg.size == 4 && eg[2]["to"] == [{ "ipBlock" => { "cidr" => "10.20.30.0/24" } }] && eg[2]["ports"].map { |p| p["port"] } == [8443]
+puts "engineCidrs OK"
 '

@@ -246,8 +246,20 @@ dbt:
       # The Kubernetes API server's endpoint addresses (see workflow.tasks.networkPolicy); looked up
       # at install, but `helm template` cannot, so set them there. Empty after both: render fails.
       apiServerCidrs: []
-      # IPs the pods must not reach (cloud metadata by default).
-      deniedCidrs: ["169.254.169.254/32"]
+      # Addresses the pods must not reach even though they are "public" to the pod/service CIDRs
+      # above: the private ranges (RFC1918), CGNAT and link-local (incl. cloud metadata). A dbt pod
+      # runs user code, so the node network, other VPC hosts and the metadata service stay
+      # unreachable by default. Replace the list only to narrow it deliberately.
+      deniedCidrs:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 100.64.0.0/10
+        - 169.254.0.0/16
+      # Engines OUTSIDE the cluster on a private address (so inside deniedCidrs): TCP 8443 is
+      # opened to exactly these CIDRs, e.g. ["10.20.30.0/24"]. In-cluster engines need nothing
+      # here (the engine namespace rule covers them). Public engines are reached on 443/extraPorts.
+      engineCidrs: []
       # Egress TCP ports to public addresses besides 443 (https git, dbt hub) and 22 (ssh git).
       extraPorts: []
 

@@ -36,6 +36,13 @@ pub struct Launched {
     pub volume_ref: String,
 }
 
+/// A pod found again after an egret restart: how to reach it again.
+#[derive(Debug, Clone)]
+pub struct Adopted {
+    pub endpoint: String,
+    pub bearer: String,
+}
+
 #[async_trait]
 pub trait DbtSessionLauncher: Send + Sync {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String>;
@@ -44,6 +51,12 @@ pub trait DbtSessionLauncher: Send + Sync {
     /// Whether a pod started by a previous egret process is still reachable after a restart.
     /// `false` for the subprocess launcher: its children are not adopted.
     fn survives_restart(&self) -> bool;
+    /// After a restart: rebuild the endpoint and bearer of a pod this launcher started earlier,
+    /// or `Err` when it is gone, not ready, or its bearer cannot be read (the caller then stops
+    /// it and fails the session). Only called when `survives_restart()` is true.
+    async fn adopt(&self, _pod_ref: &str) -> Result<Adopted, String> {
+        Err("this launcher cannot adopt a pod".into())
+    }
 }
 
 pub struct SubprocessDbtLauncher {
