@@ -129,3 +129,59 @@ AI agent (dbt Wizard, Copilot), Semantic Layer/MetricFlow, dbt v2 (Fusion) engin
 - **Git credential exposure** — never written to disk in the pod; askpass socket per git command; secret read audited.
 - **Arbitrary code in dbt projects** (macros, `run_query`, Python models are not supported on Trino) runs inside the user's own pod with the user's own identity: no escalation beyond the user, which matches dbt Cloud. Pod is non-root, no service-account token, restricted egress.
 - **Resource use** — one pod per active (user, project); idle reaper; per-workspace cap on concurrent sessions (config `dbt.max_sessions_per_workspace`, default 20).
+
+## 11. P0 findings (2026-12-04)
+
+Spike code: branch `spike/dbt-studio-p0` (`dbt-image/`, draft PR, not for merge). Stack: `just demo-up-ghcr` (GHCR edge images, **not** a local build), Trino 483 in JWT mode. Everything below was run unless marked **unverified**.
+
+### 11.1 Image (question 1)
+
+`docker run egret-dbt:p0`: Python 3.12.16, dbt-core **1.10.23**, dbt-trino **1.10.6**, sqlfluff 3.5.0 (+ `sqlfluff-templater-dbt`), sqlfmt 0.32.0, git 2.47.3, OpenSSH_10.0p2, user `egret` (non-root). dbt-trino 1.12.0 needs dbt-core>=1.12, so the pin is `dbt-core>=1.10.23,<1.11` + `dbt-trino>=1.10.6,<1.11`. dbt 1.10 prints "update available (1.12.8)" and deprecation notices: consider pinning 1.11/1.12 pairs once dbt-trino supports them.
+
+### 11.2 Sample project on the demo stack (question 2)
+
+Profile: `method: jwt`, `jwt_token: "{{ env_var('EGRET_ENGINE_TOKEN') }}"`, **`port: 8443`, `http_scheme: https`, `cert: false`** (or a CA bundle). The token is minted at run time from the demo signing key (`mint_engine_token.py`, demo only; in production the pod gets it from `MachineIdpEngineMinter`), for a non-privileged user; nothing is committed. `debug`, `parse`, `compile`, `show --limit`, `build` all ran into `dbt_<username>`.
+
+Corrections found while doing it:
+- **Trino JWT mode serves HTTPS 8443 only**; the plain 8080 port refuses bearer tokens. The pod needs the engine CA (or `cert: false` in dev).
+- dbt-trino lists relations through `system.metadata.materialized_views`; a non-admin user gets `Cannot access catalog system`. Fix: ship a `trino__list_relations_without_caching` override macro (spike: `macros/egret_overrides.sql`) or let egret grant that read via an infra policy. A direct per-user policy is refused on Ranger-compiled profiles.
+- `dbt show` on a model needs its upstream models built (or `--defer`); sources must be readable by the user (tpch is not, so the spike copies it to `demo_warehouse.raw`).
+
+### 11.3 Latency (question 3)
+
+Container (no k8s): start to first exec 1.7 s; `dbt --version` 7.9 s (import only). CLI: parse with no `target/` 8.6 s, partial parse 5.1 s, 1 file touched 5.0 s, compile 5.9 s, `show --inline` 5.8 s; RSS 114 MB. In-process `dbtRunner` in one long-lived Python process: import 4.5 s, first parse 4.2 s, later parses **0.4–0.7 s**, compile 1.4 s, show 1.4–1.6 s. **Decision:** the session server must hold a persistent in-process `dbtRunner`; spawning the CLI per action wastes about 5 s each. **Unverified:** pod cold start on kind/k8s (no local backend build was run).
+
+### 11.4 Token lifetime (question 4)
+
+dbt-trino renders the profile once per invocation, so the JWT is **not** re-read per query. With TTL=15 s: many short queries over about 60 s failed at the first statement after expiry (`error 401: JWT expired 3589 milliseconds ago`); one single long query (cross join, longer than TTL) **succeeded**, since Trino validates the token only at request start. **Conclusion:** a separate `dbt.engine_token_ttl_s` **is needed** (section 4 line 58 holds): size it to the longest allowed invocation, or put a refreshing local proxy in the pod (later option). Each `dbt` command gets a fresh token from egret.
+
+### 11.5 Permissions (question 5)
+
+Ranger profile: the user creates tables in `dbt_<username>` only after a grant of `write, create, manage` on that schema (`write` = insert+delete, `create` = create, `manage` = drop/alter/grant/revoke); without it the CTAS is denied. The grant goes through the permission API (`perm.grants`, scope catalog+schema), then the Ranger policy refresh applies it: 35–40 s sufficed in the spike (**poll interval not measured**). `manage` is mandatory (dbt drops/renames relations). After the grant the user can `create schema` herself, so an admin-created schema is optional. **OPA profile (code reading only, not run):** create/drop/alter are AdminOnly and create/manage are not enforceable (`egret-perm-eval/src/trino_ops.rs`, sp2b OPA plan), so personal-schema mode is **unsupported** there, not merely a UI warning; same for iceberg-rest/embedded catalog.
+
+### 11.6 Network (question 6, read from the chart; **kind e2e not run**)
+
+- `networkpolicy-apps.yaml`: egress to DNS and egret:8080 only. Too narrow for dbt (no engine, no git).
+- `networkpolicy-tasks.yaml`: "open except" egress (public + excluded CIDRs). Right shape for git and the hub.
+- `networkpolicy-engines.yaml`: engine **ingress** is an allow-list (engine namespace and egret pods). A dbt pod is blocked **by this**, not by task egress CIDRs. So a dbt NetworkPolicy needs two parts: a pod egress policy (DNS, engine TCP 8443, public 443/22 with pod/service/API-server/metadata CIDRs excepted) and one added ingress rule in the engine policy admitting `app: egret-dbt` on 8443. Draft: `dbt-image/p0/helm/networkpolicy-dbt.yaml` (rendered OK with `helm template`, not applied to a cluster).
+
+### 11.7 Launcher and storage (question 7)
+
+`AppPodLauncher` is marimo-specific (Secret-by-reference tokens, fixed port, `emptyDir` only, no PVC). Recommendation: **copy and adapt** into a `egret-dbt` launcher now, extract shared pod/secret helpers after the second user exists. The working copy needs a PVC per (user, project), **not owned by the Pod** (so it survives the idle reaper), mounted at the workspace path; the subprocess launcher uses a host directory instead. **Unverified:** PVC behaviour on kind.
+
+### 11.8 Spec points to correct
+
+| Section / line | Correction |
+|---|---|
+| 2 / line 18 and 4 / line 59 | `manage` is required; on OPA/embedded/iceberg-rest personal-schema mode is unsupported; admin-created schema is optional on Ranger. |
+| 2 / line 19 and 4 | Reuse of `AppPodLauncher`: copy, do not lift; add PVC. |
+| 2 / line 20 | Task pods are blocked by the engine ingress policy, not by task egress CIDRs. |
+| 4 / lines 55-56 | Pin dbt-core/dbt-trino 1.10.x (or newer pair); engines need HTTPS 8443 + CA trust; the dbt NetworkPolicy must come with an engine-ingress change. |
+| 4 / line 58 | `dbt.engine_token_ttl_s` is needed; token fixed per invocation. |
+| 4 | Add the `system.metadata.materialized_views` access (macro override or infra policy). |
+| 5-6 | Preview needs upstream models built or `--defer`; session server = persistent in-process `dbtRunner`. |
+| 10 | Replace "settled by P0" with the 11.4 conclusion; add risk: dbt 1.10 deprecation. |
+
+### 11.9 Unverified
+
+kind e2e (NetworkPolicy applied, pod cold start, PVC); OPA behaviour live; Ranger refresh interval; local backend build (GHCR edge images were used).
