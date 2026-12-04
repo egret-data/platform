@@ -200,6 +200,11 @@ class RealTools(Base):
         self.assertEqual(s, 200, b)
         self.assertFalse(b["unchanged"])
 
+    def test_the_tools_write_nothing_next_to_the_server(self):
+        self.call("POST", "/format", {"path": "models/a.sql", "sql": "select 1\n"})
+        self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n", "fix": True})
+        self.assertEqual(sorted(os.listdir(lint.LINT_HOME)), [".sqlfluff"])  # no .cache, nothing new
+
     def test_broken_jinja_gives_the_reason_not_a_traceback(self):
         s, b = self.call("POST", "/format", {"path": "models/a.sql", "sql": "select 1 from {{ foo( }}"})
         self.assertEqual((s, b["code"]), (400, "format_failed"), b)

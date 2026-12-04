@@ -24,6 +24,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 
 from . import fsops
@@ -99,6 +100,8 @@ def _run(argv, cwd, stdin):
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": LINT_HOME,
+        # sqlfmt keeps a cache under ~/.cache; HOME is read-only in the image, so send it to /tmp.
+        "XDG_CACHE_HOME": tempfile.gettempdir(),
         "LANG": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
