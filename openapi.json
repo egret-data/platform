@@ -67731,7 +67731,8 @@
           "dataapi_endpoint",
           "dataapi_endpoint_trashed",
           "schedule",
-          "dataset"
+          "dataset",
+          "dbt_project"
         ]
       },
       "EngineDetailDto": {

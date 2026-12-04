@@ -17,6 +17,7 @@ const KIND_LABEL: Record<string, string> = {
   dataapi_endpoint_trashed: "Data API endpoints in trash",
   schedule: "Alerts & reports",
   dataset: "Datasets",
+  dbt_project: "dbt projects",
 };
 
 /** Where each kind is managed, under `/explore/{slug}/`. Trashed endpoints live
@@ -26,6 +27,7 @@ const KIND_PATH: Record<string, string> = {
   dataapi_endpoint_trashed: "data-api/endpoints",
   schedule: "alerts",
   dataset: "datasets",
+  dbt_project: "dbt",
 };
 
 /** The dependents carried by an engine delete/unassign 409, or `null` for any other error. */

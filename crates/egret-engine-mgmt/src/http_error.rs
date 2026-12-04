@@ -39,7 +39,7 @@ pub enum EngineHttpError {
     /// response) — surfaced to the UI as a 502 the monitor page can show.
     #[error("engine not reachable")]
     BadGateway,
-    /// Data API endpoints, schedules or datasets still use the engine's workspace
+    /// Data API endpoints, schedules, datasets or dbt projects still use the engine's workspace
     /// connections; nothing was changed. 409 with the list.
     #[error("engine is still in use")]
     HasDependents(Vec<EngineDependentDto>),
@@ -289,8 +289,8 @@ impl IntoResponse for EngineHttpError {
                     .len();
                 let body = EngineConflictBody {
                     error: format!(
-                        "{msg}: {workspaces} workspace(s) have Data API endpoints, alerts or \
-                         datasets on it; remove or move them first"
+                        "{msg}: {workspaces} workspace(s) have Data API endpoints, alerts, \
+                         datasets or dbt projects on it; remove or move them first"
                     ),
                     code: "engine_has_dependents".into(),
                     dependents,
