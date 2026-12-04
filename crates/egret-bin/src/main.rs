@@ -4191,6 +4191,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // drain as the API. Bounded by the same deadline, counted from the same
     // signal, so this stays inside the pod's grace period.
     egret_server::join_side_listeners(side_listeners, egret_server::DRAIN_DEADLINE).await;
+    // A clean exit gives up the dbt sessions and commands this process owned, so another replica
+    // takes them over at once instead of after the 30 s heartbeat lease.
+    if let Err(e) = dbt_replica.deregister().await {
+        tracing::warn!(error = %e, "dbt: replica deregister failed");
+    }
     // The workflow claim loop, then its log writer's drain (bounded at 10 s by
     // the writer itself). Bounded here too: a tick in flight can be a long
     // `Sleep`, and a pod's grace period is finite.

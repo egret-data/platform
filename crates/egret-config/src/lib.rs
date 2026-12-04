@@ -698,25 +698,39 @@ fn is_quantity(s: &str) -> bool {
         && !num.ends_with('.')
 }
 
-/// A validated quantity in base units (cores / bytes), for comparing a request to a limit.
-fn quantity_value(s: &str) -> f64 {
+/// A validated quantity as an integer: thousandths of a unit (milli-cores, milli-bytes), so
+/// `700m` and `0.7` are the same number and no float rounding can reject a valid pair.
+fn quantity_value(s: &str) -> u128 {
     let i = s
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
         .unwrap_or(s.len());
     let (num, suffix) = s.split_at(i);
-    let mult = match suffix {
-        "m" => 1e-3,
-        "k" => 1e3,
-        "M" => 1e6,
-        "G" => 1e9,
-        "T" => 1e12,
-        "Ki" => 1024.0,
-        "Mi" => 1024.0 * 1024.0,
-        "Gi" => 1024.0 * 1024.0 * 1024.0,
-        "Ti" => 1024.0_f64.powi(4),
-        _ => 1.0,
+    // Thousandths per suffix unit.
+    let mult: u128 = match suffix {
+        "m" => 1,
+        "k" => 1_000 * 1_000,
+        "M" => 1_000 * 1_000_000,
+        "G" => 1_000 * 1_000_000_000,
+        "T" => 1_000 * 1_000_000_000_000,
+        "Ki" => 1_000 * 1024,
+        "Mi" => 1_000 * 1024 * 1024,
+        "Gi" => 1_000 * 1024 * 1024 * 1024,
+        "Ti" => 1_000 * 1024_u128.pow(4),
+        _ => 1_000,
     };
-    num.parse::<f64>().unwrap_or(0.0) * mult
+    let (whole, frac) = num.split_once('.').unwrap_or((num, ""));
+    let whole: u128 = whole.parse().unwrap_or(0);
+    // The fraction is exact in the unit it is written in: digits / 10^len of `mult`.
+    let digits: u128 = frac
+        .chars()
+        .take(12)
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0);
+    let scale = 10_u128.pow(frac.chars().take(12).count() as u32);
+    whole
+        .saturating_mul(mult)
+        .saturating_add(digits * mult / scale)
 }
 
 impl DbtPodConfig {
@@ -4616,6 +4630,37 @@ values = { allowed-images = [] }
         d.pod.storage_class = Some("fast-ssd".into());
         d.pod.known_hosts_configmap = Some("egret-dbt-known-hosts".into());
         d.pod.pvc_size = "20Gi".into();
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn quantities_compare_as_integers_not_floats() {
+        for (a, b) in [
+            ("700m", "0.7"),
+            ("1", "1000m"),
+            ("1Gi", "1024Mi"),
+            ("1.5Gi", "1536Mi"),
+            ("0.1", "100m"),
+            ("2.5", "2500m"),
+            ("1G", "1000M"),
+            ("0.3", "300m"),
+        ] {
+            assert_eq!(quantity_value(a), quantity_value(b), "{a} == {b}");
+        }
+        // Every milli value equals its decimal spelling (floats failed ~14% of these).
+        for m in 1..4000u32 {
+            let dec = format!("{}.{:03}", m / 1000, m % 1000);
+            assert_eq!(
+                quantity_value(&format!("{m}m")),
+                quantity_value(&dec),
+                "{m}m"
+            );
+        }
+        assert!(quantity_value("700m") < quantity_value("701m"));
+        assert!(quantity_value("1Gi") > quantity_value("1G"));
+        let mut d = dbt_k8s();
+        d.pod.cpu_request = "700m".into();
+        d.pod.cpu_limit = "0.7".into();
         assert!(d.validate().is_ok());
     }
 

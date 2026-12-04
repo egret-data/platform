@@ -31,6 +31,9 @@ pub(crate) use dead_owner;
 pub struct Replica {
     db: Db,
     id: Uuid,
+    /// Set by `deregister`: the heartbeat loop must not bring the row back while the process
+    /// finishes shutting down.
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn internal(e: sqlx::Error) -> Error {
@@ -40,7 +43,11 @@ fn internal(e: sqlx::Error) -> Error {
 impl Replica {
     /// Register this process. Must happen before it claims any row.
     pub async fn register(db: Db, id: Uuid) -> Result<Self> {
-        let me = Self { db, id };
+        let me = Self {
+            db,
+            id,
+            stopped: Default::default(),
+        };
         me.beat().await?;
         Ok(me)
     }
@@ -52,6 +59,9 @@ impl Replica {
     /// Refresh the heartbeat (and re-register if the row was purged) and forget replicas that
     /// have been dead for a long time.
     pub async fn beat(&self) -> Result<()> {
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO dbt.replicas (id) VALUES ($1) \
              ON CONFLICT (id) DO UPDATE SET heartbeat_at = now()",
@@ -70,6 +80,8 @@ impl Replica {
     /// Stop claiming to be alive: this process's rows become reclaimable at once. For a clean
     /// shutdown; a crash waits for the lease instead.
     pub async fn deregister(&self) -> Result<()> {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         sqlx::query("DELETE FROM dbt.replicas WHERE id = $1")
             .bind(self.id)
             .execute(&self.db.pool)

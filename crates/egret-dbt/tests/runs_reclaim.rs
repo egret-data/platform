@@ -185,3 +185,34 @@ async fn the_sweep_never_touches_this_replicas_own_rows() {
     reclaim_orphans(&me, &studio, false).await.unwrap();
     assert_eq!(row(&r, id).await.0, "running");
 }
+
+#[tokio::test]
+async fn a_replica_that_deregisters_is_reclaimable_at_once_and_stays_gone() {
+    let _g = ONE_AT_A_TIME.lock().await;
+    let (r, pod) = ready_rig_with(survivor()).await;
+    let id = running(&r, &pod).await;
+    let studio = r.fx.studio.clone().unwrap();
+    let pool = &r.fx.db.pool;
+    let other = Replica::register(r.fx.db.clone(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.invocations SET owner = $2 WHERE id = $1")
+        .bind(id)
+        .bind(other.id())
+        .execute(pool)
+        .await
+        .unwrap();
+    let me = InvocationRepo::new(r.fx.db.clone());
+    reclaim_orphans(&me, &studio, false).await.unwrap();
+    assert_eq!(row(&r, id).await.0, "running", "alive: left alone");
+    other.deregister().await.unwrap();
+    other.beat().await.unwrap(); // a late heartbeat must not resurrect it
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.replicas WHERE id = $1")
+        .bind(other.id())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    reclaim_orphans(&me, &studio, false).await.unwrap();
+    assert_eq!(row(&r, id).await.0, "error");
+}
