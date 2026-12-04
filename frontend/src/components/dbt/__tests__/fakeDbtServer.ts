@@ -18,6 +18,13 @@ export interface FakeOptions {
   /** Session states handed out by successive GETs of the session, then `ready`. */
   sessionStates?: string[];
   defaultBranch?: string;
+  /** Workspace permissions of the signed-in user (default: all three dbt ones). */
+  permissions?: string[];
+  /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
+  features?: string[];
+  userId?: string;
+  /** The git status claims the branch is not protected, while a commit on it still gets 422. */
+  statusHidesProtection?: boolean;
 }
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
@@ -66,8 +73,13 @@ export class FakeDbtServer {
   invocations: Inv[] = [];
   /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
   failNext = new Map<string, Reply>();
+  /** Like `failNext`, but the route keeps failing. */
+  failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
-  permissions: string[] = ["dbt:read", "dbt:manage", "dbt:develop"];
+  permissions: string[];
+  features: string[];
+  userId: string;
+  statusHidesProtection: boolean;
   private nextId = 1;
 
   constructor(opts: FakeOptions = {}) {
@@ -75,6 +87,10 @@ export class FakeDbtServer {
     this.branch = this.defaultBranch;
     this.branches.add(this.branch);
     this.sessionStates = opts.sessionStates ?? [];
+    this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
+    this.features = opts.features ?? ["sql_lab", "dbt"];
+    this.userId = opts.userId ?? "u1";
+    this.statusHidesProtection = opts.statusHidesProtection ?? false;
   }
 
   /** An outside edit of a file (someone else pushed): makes the next save a 409. */
@@ -97,7 +113,7 @@ export class FakeDbtServer {
     return {
       branch: this.branch,
       upstream: `origin/${this.branch}`,
-      protected_branch: this.branch === this.defaultBranch,
+      protected_branch: !this.statusHidesProtection && this.branch === this.defaultBranch,
       ahead: this.ahead,
       behind: 0,
       changes: this.changes(),
@@ -117,7 +133,7 @@ export class FakeDbtServer {
       last_activity_at: "2026-12-04T08:05:00Z",
       git:
         state === "ready"
-          ? { branch: this.branch, protected_branch: this.branch === this.defaultBranch, ahead: this.ahead, behind: 0, changed: ch }
+          ? { branch: this.branch, protected_branch: !this.statusHidesProtection && this.branch === this.defaultBranch, ahead: this.ahead, behind: 0, changed: ch }
           : null,
     };
   }
@@ -183,12 +199,21 @@ export class FakeDbtServer {
     const query = new URLSearchParams(qs ?? "");
     this.calls.push({ method, path, body, query });
     const key = `${method} ${path.replace(BASE, "")}`;
+    const always = this.failAlways.get(key);
+    if (always) return always;
     const forced = this.failNext.get(key);
     if (forced) {
       this.failNext.delete(key);
       return forced;
     }
     const b = (body ?? {}) as Record<string, any>;
+    if (path === "/api/me/workspaces") {
+      return { status: 200, body: [{ id: "w1", slug: WS, name: "Acme", features: this.features, permissions: this.permissions }] };
+    }
+    if (path === "/api/auth/me") {
+      return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: [], permissions: [] } };
+    }
+    if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 

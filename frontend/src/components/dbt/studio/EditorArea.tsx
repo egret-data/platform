@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import type { OnMount } from "@monaco-editor/react";
 import { ChevronRight, Circle, Save, X } from "lucide-react";
 import MonacoEditor, { MonacoDiffEditor } from "@/components/monaco/MonacoEditor";
@@ -44,7 +44,9 @@ export const EditorArea = forwardRef<
 >(function EditorArea({ ws, projectId, files, diffPath, onCloseDiff, onShortcut }, ref) {
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const shortcut = useRef(onShortcut);
-  shortcut.current = onShortcut;
+  useEffect(() => {
+    shortcut.current = onShortcut;
+  });
 
   useImperativeHandle(ref, () => ({
     getSelection: () => {

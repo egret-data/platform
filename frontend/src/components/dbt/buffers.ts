@@ -16,8 +16,47 @@ export interface StoredBuffer {
 
 const PREFIX = "egret:dbt:buffer";
 
-export const bufferKey = (ws: string, project: string, branch: string, path: string) =>
-  `${PREFIX}:${ws}:${project}:${branch}:${path}`;
+/** Every key this module writes starts with this, so sign-out can drop them all. */
+export const DBT_STORAGE_PREFIX = "egret:dbt:";
+
+/**
+ * The user id is part of the key: two people sharing a browser profile must
+ * never see each other's unsaved text, even if sign-out did not run.
+ */
+export const bufferKey = (user: string, ws: string, project: string, branch: string, path: string) =>
+  `${PREFIX}:${user}:${ws}:${project}:${branch}:${path}`;
+
+/** Buffers older than this are dropped when a Studio opens. */
+export const BUFFER_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function storageKeys(): string[] {
+  const keys: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k) keys.push(k);
+    }
+  } catch {
+    /* none */
+  }
+  return keys;
+}
+
+/** Sign-out and user change: nothing of the previous identity may stay behind. */
+export function clearDbtStorage(): void {
+  for (const k of storageKeys()) {
+    if (k.startsWith(DBT_STORAGE_PREFIX)) clearBuffer(k);
+  }
+}
+
+/** Drops buffers not touched for `maxAgeMs` (any user: they are dead weight either way). */
+export function pruneBuffers(maxAgeMs = BUFFER_MAX_AGE_MS, now = Date.now()): void {
+  for (const k of storageKeys()) {
+    if (!k.startsWith(`${PREFIX}:`)) continue;
+    const b = readBuffer(k);
+    if (!b || now - b.at > maxAgeMs) clearBuffer(k);
+  }
+}
 
 export function readBuffer(key: string): StoredBuffer | null {
   try {
@@ -47,17 +86,11 @@ export function clearBuffer(key: string): void {
   }
 }
 
-/** The paths of this project and branch that hold unsaved text, for reopening their tabs after a reload. */
-export function listBufferedPaths(ws: string, project: string, branch: string): string[] {
-  const prefix = `${PREFIX}:${ws}:${project}:${branch}:`;
-  const out: string[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k?.startsWith(prefix)) out.push(k.slice(prefix.length));
-    }
-  } catch {
-    /* none */
-  }
-  return out.sort();
+/** The paths of this project and branch that hold unsaved text, open or not. */
+export function listBufferedPaths(user: string, ws: string, project: string, branch: string): string[] {
+  const prefix = `${PREFIX}:${user}:${ws}:${project}:${branch}:`;
+  return storageKeys()
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => k.slice(prefix.length))
+    .sort();
 }

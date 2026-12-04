@@ -12,6 +12,7 @@ import {
 import type { DbtCompileResponse, DbtInvocationDto, DbtPreviewResponse, DbtStartInvocationRequest } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
 import { formatCommand, parseCommandLine, pushHistory } from "../commandBar";
+import { useStorageUser } from "./useStorageUser";
 import { invalidateSession, useNotReadyRefresh } from "./session";
 
 export const DEFAULT_LIMIT = 500;
@@ -30,6 +31,7 @@ const isActive = (i: DbtInvocationDto | undefined) => i?.status === "queued" || 
 /** Preview, compile and dbt invocations of one session, with their results. */
 export function useStudioRuns(ws: string, id: string) {
   const qc = useQueryClient();
+  const user = useStorageUser();
   const notReady = useNotReadyRefresh(ws, id);
   const [preview, setPreview] = useState<Run<DbtPreviewResponse>>({ status: "idle" });
   const [compiled, setCompiled] = useState<Run<DbtCompileResponse>>({ status: "idle" });
@@ -119,7 +121,7 @@ export function useStudioRuns(ws: string, id: string) {
       try {
         const r = await startMutation.mutateAsync({ workspace: ws, id, data: request });
         if (r.status !== 202) throw new Error("The command did not start.");
-        pushHistory(formatCommand(request.command, request.select));
+        pushHistory(user, formatCommand(request.command, request.select));
         setSelected(r.data.id);
         void invalidateSession(qc, ws, id, "/invocations");
         return true;
@@ -128,7 +130,7 @@ export function useStudioRuns(ws: string, id: string) {
         return false;
       }
     },
-    [startMutation, ws, id, qc, notReady],
+    [startMutation, ws, id, user, qc, notReady],
   );
 
   const cancel = useCallback(

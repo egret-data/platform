@@ -7,6 +7,7 @@ import {
   DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { DbtCommand } from "@/api/generated/model";
+import { useStorageUser } from "./useStorageUser";
 import { loadHistory, parseCommandLine } from "../commandBar";
 import { isModelPath, selectorFor, type BuildScope } from "../modelRef";
 
@@ -43,9 +44,10 @@ export function Toolbar({
 }) {
   const hasSql = activePath !== null && activePath.toLowerCase().endsWith(".sql");
   const hasModel = activePath !== null && isModelPath(activePath);
+  const user = useStorageUser();
   const [line, setLine] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<string[]>(() => loadHistory());
+  const [history, setHistory] = useState<string[]>(() => loadHistory(user));
   const listId = useId();
 
   const submit = async () => {
@@ -57,7 +59,7 @@ export function Toolbar({
     setError(err);
     if (!err) {
       setLine("");
-      setHistory(loadHistory());
+      setHistory(loadHistory(user));
     }
   };
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -44,22 +44,26 @@ export function FileExplorer({ files, onOpen }: { files: StudioFiles; onOpen: (p
   const [deleting, setDeleting] = useState<TreeNode | null>(null);
 
   // Reveal the open file: expand its folders when it becomes the active tab.
-  useEffect(() => {
-    if (!files.active) return;
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      for (const a of ancestors(files.active!)) next.add(a);
-      return next.size === prev.size ? prev : next;
-    });
-  }, [files.active]);
+  const [revealed, setRevealed] = useState<string | null>(null);
+  if (files.active !== revealed) {
+    setRevealed(files.active);
+    if (files.active) {
+      const active = files.active;
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const a of ancestors(active)) next.add(a);
+        return next.size === prev.size ? prev : next;
+      });
+    }
+  }
 
   // Start with the top level open so a fresh project is not one closed folder.
   const seeded = files.tree.length > 0;
-  useEffect(() => {
-    if (!seeded) return;
+  const [didSeed, setDidSeed] = useState(false);
+  if (seeded && !didSeed) {
+    setDidSeed(true);
     setExpanded((prev) => (prev.size ? prev : new Set(files.tree.filter((n) => n.kind === "dir").map((n) => n.path))));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seeded]);
+  }
 
   const rows = useMemo(() => visibleRows(files.tree, expanded), [files.tree, expanded]);
   const toggle = (path: string) =>
@@ -264,10 +268,12 @@ function NameDialogView({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const key = dialog ? `${dialog.kind}:${dialog.kind === "rename" ? dialog.node.path : dialog.dir}` : "";
-  useEffect(() => {
+  const [seenKey, setSeenKey] = useState(key);
+  if (key !== seenKey) {
+    setSeenKey(key);
     setName(dialog?.kind === "rename" ? baseName(dialog.node.path) : "");
     setError(null);
-  }, [key, dialog]);
+  }
 
   const title = dialog?.kind === "rename" ? `Rename ${dialog.node.name}` : dialog?.kind === "folder" ? "New folder" : "New file";
   const validation = name === "" ? null : validateNewName(name);

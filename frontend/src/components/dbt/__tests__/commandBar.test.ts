@@ -58,14 +58,18 @@ describe("formatCommand", () => {
 describe("history", () => {
   beforeEach(() => localStorage.clear());
   it("keeps newest first, moves a repeat to the front and ignores blanks", () => {
-    pushHistory("dbt run");
-    pushHistory("dbt build");
-    pushHistory("dbt run");
-    pushHistory("  ");
-    expect(loadHistory()).toEqual(["dbt run", "dbt build"]);
+    pushHistory("u1", "dbt run");
+    pushHistory("u1", "dbt build");
+    pushHistory("u1", "dbt run");
+    pushHistory("u1", "  ");
+    expect(loadHistory("u1")).toEqual(["dbt run", "dbt build"]);
+  });
+  it("is kept per user", () => {
+    pushHistory("u1", "dbt run");
+    expect(loadHistory("u2")).toEqual([]);
   });
   it("survives a corrupt entry", () => {
-    localStorage.setItem("egret:dbt:command-history", "{not json");
-    expect(loadHistory()).toEqual([]);
+    localStorage.setItem("egret:dbt:command-history:u1", "{not json");
+    expect(loadHistory("u1")).toEqual([]);
   });
 });

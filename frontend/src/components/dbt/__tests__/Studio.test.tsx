@@ -173,4 +173,177 @@ describe("dbt Studio", () => {
     expect(await screen.findByTestId("dbt-session-wait", undefined, LONG)).toBeTruthy();
     expect(screen.queryByTestId("dbt-studio")).toBeNull();
   });
+
+  /** Type into the open file's editor stub without saving. */
+  const editFile = async (path: string, text: string) => {
+    await openFile(path);
+    const box = (await editor(path)) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).not.toBe(""), LONG);
+    fireEvent.change(box, { target: { value: text } });
+    return box;
+  };
+
+  describe("protected branch on commit (422)", () => {
+    it("opens the create-branch dialog when the server refuses the commit", async () => {
+      // The status still says "not protected", so the primary button commits; the server answers 422.
+      renderStudio({ statusHidesProtection: true });
+      await editFile("README.md", "# changed");
+      runEditorCommand("save");
+      await waitFor(() => expect(server.files.get("README.md")).toBe("# changed"), LONG);
+      const git = await screen.findByRole("region", { name: "Git" });
+      await userEvent.click(await within(git).findByRole("button", { name: "Commit and sync" }, LONG));
+      const message = await screen.findByLabelText("Commit message", undefined, LONG);
+      await typeIn(message, "update readme");
+      await userEvent.click(screen.getByRole("button", { name: "Commit and sync", hidden: false }));
+      await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/git/commit"))).toBe(true), LONG);
+      expect(await screen.findByText(/is protected, so changes cannot be committed to it/, undefined, LONG)).toBeTruthy();
+      expect(screen.getByLabelText("Branch name")).toBeTruthy();
+      expect(server.committed.get("README.md")).not.toBe("# changed");
+    });
+  });
+
+  describe("save conflict (409 file_changed)", () => {
+    const path = "models/staging/stg_orders.sql";
+    const conflict = async () => {
+      const box = await editFile(path, "select mine");
+      server.editBehind(path, "select theirs");
+      runEditorCommand("save");
+      await screen.findByText(/changed on the server/, undefined, LONG);
+      return box;
+    };
+
+    it("Keep mine saves again without a base hash and overwrites theirs", async () => {
+      renderStudio();
+      await conflict();
+      await userEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+      await waitFor(() => expect(server.files.get(path)).toBe("select mine"), LONG);
+      const puts = server.calls.filter((c) => c.method === "PUT");
+      expect(puts).toHaveLength(2);
+      expect((puts[0].body as { base_sha256: string | null }).base_sha256).toMatch(/^sha/);
+      expect((puts[1].body as { base_sha256: string | null }).base_sha256).toBeNull();
+      await waitFor(() => expect(screen.queryByLabelText("Unsaved changes")).toBeNull(), LONG);
+    });
+
+    it("Load theirs discards my edits and drops the stored buffer", async () => {
+      renderStudio();
+      const box = await conflict();
+      expect(Object.keys(localStorage).some((k) => k.startsWith("egret:dbt:buffer:"))).toBe(true);
+      await userEvent.click(screen.getByRole("button", { name: "Load theirs" }));
+      await waitFor(() => expect(box.value).toBe("select theirs"), LONG);
+      expect(server.files.get(path)).toBe("select theirs");
+      expect(screen.queryByLabelText("Unsaved changes")).toBeNull();
+      expect(Object.keys(localStorage).some((k) => k.startsWith("egret:dbt:buffer:"))).toBe(false);
+      expect(server.calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    });
+  });
+
+  describe("unsaved buffers", () => {
+    it("come back when the file is closed and opened again", async () => {
+      renderStudio();
+      await editFile("README.md", "# draft");
+      await userEvent.click(screen.getByRole("button", { name: "Close README.md" }));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "Editor dbt:///README.md" })).toBeNull(), LONG);
+      await openFile("README.md");
+      const box = (await editor("README.md")) as HTMLTextAreaElement;
+      await waitFor(() => expect(box.value).toBe("# draft"), LONG);
+      expect(await screen.findByLabelText("Unsaved changes")).toBeTruthy();
+      expect(server.files.get("README.md")).toBe("# Shop\n\nA sample dbt project.\n");
+    });
+
+    it("come back after a reload of the page", async () => {
+      renderStudio();
+      await editFile("README.md", "# draft");
+      cleanup();
+      renderStudio();
+      await openFile("README.md");
+      const box = (await editor("README.md")) as HTMLTextAreaElement;
+      await waitFor(() => expect(box.value).toBe("# draft"), LONG);
+    });
+
+    it("are not shown to the next user of the same browser", async () => {
+      renderStudio({ userId: "u1" });
+      await editFile("README.md", "# private draft");
+      cleanup();
+      renderStudio({ userId: "u2" });
+      await openFile("README.md");
+      const box = (await editor("README.md")) as HTMLTextAreaElement;
+      await waitFor(() => expect(box.value).toContain("A sample dbt project"), LONG);
+      expect(screen.queryByLabelText("Unsaved changes")).toBeNull();
+    });
+
+    it("survive a save that fails with 409 session_not_ready", async () => {
+      renderStudio();
+      await editFile("README.md", "# draft");
+      server.sessionStates = ["provisioning"];
+      runEditorCommand("save");
+      expect(await screen.findByTestId("dbt-session-wait", undefined, LONG)).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+      const stored = Object.entries(localStorage).filter(([k]) => k.startsWith("egret:dbt:buffer:"));
+      expect(stored).toHaveLength(1);
+      expect(JSON.parse(stored[0][1]).text).toBe("# draft");
+    });
+  });
+
+  describe("command log stream", () => {
+    const run = async () => {
+      const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+      await typeIn(bar, "dbt build");
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/invocations") && c.method === "POST")).toBe(true), LONG);
+    };
+    const logCalls = () => server.calls.filter((c) => c.path.endsWith("/logs")).length;
+
+    it("does not retry a 404", async () => {
+      renderStudio();
+      server.failAlways.set("GET /session/invocations/inv1/logs", { status: 404, body: { error: "gone", code: "not_found" } });
+      await run();
+      await waitFor(() => expect(logCalls()).toBe(1), LONG);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(logCalls()).toBe(1);
+    });
+
+    it("does not retry a 403", async () => {
+      renderStudio();
+      server.failAlways.set("GET /session/invocations/inv1/logs", { status: 403, body: { error: "no", code: "forbidden" } });
+      await run();
+      await waitFor(() => expect(logCalls()).toBe(1), LONG);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(logCalls()).toBe(1);
+    });
+
+    it("backs off between retries of a server error instead of hammering it", async () => {
+      renderStudio();
+      server.failAlways.set("GET /session/invocations/inv1/logs", { status: 500, body: { error: "boom" } });
+      await run();
+      await waitFor(() => expect(logCalls()).toBe(1), LONG);
+      await new Promise((r) => setTimeout(r, 2500));
+      // Attempts at ~0s, ~1s (+~2s next): a flat 1s loop would have made four by now.
+      expect(logCalls()).toBeLessThanOrEqual(3);
+      expect(logCalls()).toBeGreaterThanOrEqual(2);
+    });
+
+    it("hands a 409 session_not_ready to the session (wait screen)", async () => {
+      renderStudio();
+      await run();
+      server.failAlways.set("GET /session/invocations/inv1/logs", { status: 409, body: { error: "not ready", code: "session_not_ready" } });
+      server.sessionStates = ["provisioning"];
+      expect(await screen.findByTestId("dbt-session-wait", undefined, { timeout: 9000 })).toBeTruthy();
+    });
+  });
+
+  it("starts from a clean slate when the branch changes", async () => {
+    renderStudio();
+    server.branches.add("feature/x"); // before the branch list is first read
+    await openFile("README.md");
+    await editor("README.md");
+    const git = await screen.findByRole("region", { name: "Git" });
+    await userEvent.click(within(git).getByRole("combobox", { name: "Branch" }));
+    const option = await screen.findByRole("option", { name: "feature/x" });
+    // Radix selects on pointer-up, which jsdom does not synthesise: use the keyboard.
+    option.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(server.branch).toBe("feature/x"), LONG);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Editor dbt:///README.md" })).toBeNull(), LONG);
+    expect(screen.getByText(/Open a file from the explorer/)).toBeTruthy();
+  });
 });

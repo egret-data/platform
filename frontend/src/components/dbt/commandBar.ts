@@ -111,13 +111,13 @@ export function formatCommand(command: DbtCommand, select?: string | null): stri
   return `dbt ${name}${select ? ` --select ${select}` : ""}`;
 }
 
-const HISTORY_KEY = "egret:dbt:command-history";
+const historyKey = (user: string) => `egret:dbt:command-history:${user}`;
 const HISTORY_MAX = 50;
 
 /** The command bar's history: a per-viewer preference (FE-DATA-3), every access wrapped. */
-export function loadHistory(): string[] {
+export function loadHistory(user: string): string[] {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
+    const raw = localStorage.getItem(historyKey(user));
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string").slice(0, HISTORY_MAX) : [];
   } catch {
@@ -126,13 +126,13 @@ export function loadHistory(): string[] {
 }
 
 /** Newest first, no consecutive duplicates, capped. Returns the new list. */
-export function pushHistory(line: string): string[] {
+export function pushHistory(user: string, line: string): string[] {
   const trimmed = line.trim();
-  const prev = loadHistory();
+  const prev = loadHistory(user);
   if (trimmed === "") return prev;
   const next = [trimmed, ...prev.filter((l) => l !== trimmed)].slice(0, HISTORY_MAX);
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    localStorage.setItem(historyKey(user), JSON.stringify(next));
   } catch {
     /* storage full or blocked: the history is a convenience */
   }

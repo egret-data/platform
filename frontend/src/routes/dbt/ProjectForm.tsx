@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -49,8 +49,9 @@ export default function ProjectForm() {
   const [error, setError] = useState<string | null>(null);
   const [probe, setProbe] = useState<DbtTestConnectionResponse | null>(null);
 
-  useEffect(() => {
-    if (!project) return;
+  const [loaded, setLoaded] = useState<typeof project>(undefined);
+  if (project && project !== loaded) {
+    setLoaded(project);
     setName(project.name);
     setRepoUrl(project.repo_url);
     setBranch(project.default_branch);
@@ -58,7 +59,7 @@ export default function ProjectForm() {
     setSecretId(project.git_secret_id ?? NO_SECRET);
     setEngineId(project.engine_database_id);
     setDevCatalog(project.dev_catalog);
-  }, [project]);
+  }
 
   const create = useDbtCreateProject();
   const update = useDbtUpdateProject();

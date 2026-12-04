@@ -4,10 +4,26 @@ import { useDbtGetProject } from "@/api/generated/dbt/dbt";
 import { useDatabases } from "@/api/databases";
 import { SessionGate } from "@/components/dbt/studio/SessionGate";
 import { StudioShell } from "@/components/dbt/studio/StudioShell";
+import { useMyWorkspaces } from "@/api/hooks";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden } from "@/routes/Forbidden";
 import { useStudioSession } from "@/components/dbt/studio/session";
 
 /** The dbt Studio: waits for the session, then shows the IDE. Fills the page below the header. */
 export default function StudioPage() {
+  const can = useWorkspacePermission();
+  // Until /me/workspaces has answered, "unknown" counts as allowed: wait for it
+  // rather than start a session request the server may refuse.
+  const known = useMyWorkspaces(true).data !== undefined;
+  if (!known) return <ListSkeleton rows={6} cols={3} />;
+  // Every session route needs `dbt:develop`: a `dbt:read` user who types the URL
+  // gets the refusal at once, without a session request the server would refuse.
+  if (!can("dbt:develop")) return <Forbidden reason="You need the dbt:develop permission to open the Studio." />;
+  return <StudioPageBody />;
+}
+
+function StudioPageBody() {
   const { workspace: ws = "", projectId = "" } = useParams();
   const session = useStudioSession(ws, projectId);
   const projectQ = useDbtGetProject(ws, projectId, { query: { retry: false } });

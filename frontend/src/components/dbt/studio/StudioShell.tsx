@@ -15,8 +15,27 @@ import { useStudioRuns } from "./useStudioRuns";
 
 const GUTTER = "bg-border transition-colors hover:bg-primary/60 active:bg-primary";
 
-/** The Studio once its session is `ready`: panes, toolbar, shortcuts and status bar. */
-export function StudioShell({
+/**
+ * The Studio once its session is `ready`: panes, toolbar, shortcuts and status bar.
+ * Keyed by branch: a checkout starts from a clean slate (no tabs from the old
+ * branch, no stale preview or compiled SQL).
+ */
+export function StudioShell(props: StudioShellProps) {
+  const branch = props.session.branch ?? props.session.git?.branch ?? "";
+  return <StudioShellBody key={branch} {...props} />;
+}
+
+type StudioShellProps = {
+  ws: string;
+  projectId: string;
+  session: DbtSessionDto;
+  project: DbtProjectDto | null;
+  engineName: string | null;
+  onRestart: () => void;
+  restarting: boolean;
+};
+
+function StudioShellBody({
   ws,
   projectId,
   session,
@@ -37,7 +56,9 @@ export function StudioShell({
   const filesRef = useRef<ReturnType<typeof useStudioFiles> | null>(null);
   const git = useStudioGit(ws, projectId, () => filesRef.current?.reloadClean());
   const files = useStudioFiles(ws, projectId, branch);
-  filesRef.current = files;
+  useEffect(() => {
+    filesRef.current = files;
+  });
   const runs = useStudioRuns(ws, projectId);
   const editor = useRef<EditorHandle>(null);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("results");

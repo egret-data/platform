@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_OPEN_FILES, isDirty, openFilesReducer as r, type OpenFilesAction, type OpenFilesState } from "../openFiles";
-import { bufferKey, clearBuffer, listBufferedPaths, readBuffer, writeBuffer } from "../buffers";
+import { bufferKey, clearBuffer, clearDbtStorage, listBufferedPaths, pruneBuffers, readBuffer, writeBuffer } from "../buffers";
 import { mergeLogLines, parseSseChunk } from "../sse";
 
 const run = (...actions: OpenFilesAction[]): OpenFilesState => actions.reduce(r, EMPTY_OPEN_FILES);
@@ -75,17 +75,44 @@ describe("open files", () => {
 describe("stored buffers", () => {
   it("round-trips, lists by project and branch, and clears", () => {
     localStorage.clear();
-    const k1 = bufferKey("ws", "p1", "main", "models/a.sql");
+    const k1 = bufferKey("u1", "ws", "p1", "main", "models/a.sql");
     writeBuffer(k1, { text: "select 1", base: "abc" });
-    writeBuffer(bufferKey("ws", "p1", "dev", "other.sql"), { text: "x", base: null });
+    writeBuffer(bufferKey("u1", "ws", "p1", "dev", "other.sql"), { text: "x", base: null });
+    writeBuffer(bufferKey("u2", "ws", "p1", "main", "theirs.sql"), { text: "y", base: null });
     expect(readBuffer(k1)).toMatchObject({ text: "select 1", base: "abc" });
-    expect(listBufferedPaths("ws", "p1", "main")).toEqual(["models/a.sql"]);
+    expect(listBufferedPaths("u1", "ws", "p1", "main")).toEqual(["models/a.sql"]);
     clearBuffer(k1);
     expect(readBuffer(k1)).toBeNull();
   });
   it("reads a corrupt entry as nothing", () => {
-    localStorage.setItem("egret:dbt:buffer:ws:p:b:x", "{oops");
-    expect(readBuffer("egret:dbt:buffer:ws:p:b:x")).toBeNull();
+    localStorage.setItem("egret:dbt:buffer:u:ws:p:b:x", "{oops");
+    expect(readBuffer("egret:dbt:buffer:u:ws:p:b:x")).toBeNull();
+  });
+  it("keeps one user's buffers apart from another's", () => {
+    localStorage.clear();
+    writeBuffer(bufferKey("u1", "ws", "p", "main", "a.sql"), { text: "mine", base: null });
+    expect(readBuffer(bufferKey("u2", "ws", "p", "main", "a.sql"))).toBeNull();
+  });
+  it("clearDbtStorage drops every dbt key and nothing else", () => {
+    localStorage.clear();
+    writeBuffer(bufferKey("u1", "ws", "p", "main", "a.sql"), { text: "x", base: null });
+    localStorage.setItem("egret:dbt:command-history:u1", '["dbt run"]');
+    localStorage.setItem("egret-theme", "dark");
+    clearDbtStorage();
+    expect(localStorage.length).toBe(1);
+    expect(localStorage.getItem("egret-theme")).toBe("dark");
+  });
+  it("pruneBuffers drops only buffers older than the limit", () => {
+    localStorage.clear();
+    const old = bufferKey("u1", "ws", "p", "main", "old.sql");
+    const fresh = bufferKey("u1", "ws", "p", "main", "fresh.sql");
+    writeBuffer(old, { text: "x", base: null });
+    writeBuffer(fresh, { text: "y", base: null });
+    pruneBuffers(1000, Date.now() + 5000); // both look 5s old...
+    expect(readBuffer(old)).toBeNull();
+    writeBuffer(fresh, { text: "y", base: null });
+    pruneBuffers(1000, Date.now());
+    expect(readBuffer(fresh)).not.toBeNull();
   });
 });
 

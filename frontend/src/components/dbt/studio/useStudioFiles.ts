@@ -8,11 +8,12 @@ import {
   dbtSaveFile,
   useDbtListFiles,
 } from "@/api/generated/dbt/dbt";
-import { clearBuffer, bufferKey, readBuffer, writeBuffer } from "../buffers";
+import { bufferKey, clearBuffer, listBufferedPaths, pruneBuffers, readBuffer, writeBuffer } from "../buffers";
 import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
 import { buildTree, duplicateName, joinPath } from "../fileTree";
 import { EMPTY_OPEN_FILES, isDirty, openFilesReducer } from "../openFiles";
 import { invalidateSession, useNotReadyRefresh } from "./session";
+import { useStorageUser } from "./useStorageUser";
 
 /** A save the server refused with 409 `file_changed`: the dialog resolves it. */
 export interface SaveConflict {
@@ -26,11 +27,14 @@ export interface SaveConflict {
  */
 export function useStudioFiles(ws: string, id: string, branch: string) {
   const qc = useQueryClient();
+  const user = useStorageUser();
   const notReady = useNotReadyRefresh(ws, id);
   const [state, dispatch] = useReducer(openFilesReducer, EMPTY_OPEN_FILES);
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  useEffect(() => {
+    stateRef.current = state;
+  });
 
   const list = useDbtListFiles(ws, id, { path: "", recursive: true }, { query: { retry: false } });
   const entries = useMemo(() => (list.data?.status === 200 ? list.data.data.entries : []), [list.data]);
@@ -40,7 +44,9 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
     if (list.error) notReady(list.error);
   }, [list.error, notReady]);
 
-  const key = useCallback((path: string) => bufferKey(ws, id, branch, path), [ws, id, branch]);
+  const key = useCallback((path: string) => bufferKey(user, ws, id, branch, path), [user, ws, id, branch]);
+
+  useEffect(() => pruneBuffers(), []);
 
   const afterWrite = useCallback(() => {
     void invalidateSession(qc, ws, id, "/files");
@@ -180,13 +186,12 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
       }
       try {
         await dbtMoveFile(ws, id, { from, to });
-        for (const t of stateRef.current.tabs) {
-          if (t.path === from || t.path.startsWith(`${from}/`)) {
-            const stored = readBuffer(key(t.path));
-            if (stored) {
-              clearBuffer(key(t.path));
-              writeBuffer(key(to + t.path.slice(from.length)), stored);
-            }
+        // Closed files keep their buffers too: move every one under the old path.
+        for (const p of listBufferedPaths(user, ws, id, branch)) {
+          if (p === from || p.startsWith(`${from}/`)) {
+            const stored = readBuffer(key(p));
+            clearBuffer(key(p));
+            if (stored) writeBuffer(key(to + p.slice(from.length)), stored);
           }
         }
         dispatch({ type: "renamed", from, to });
@@ -197,7 +202,7 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
         return false;
       }
     },
-    [ws, id, paths, key, afterWrite, notReady],
+    [user, ws, id, branch, paths, key, afterWrite, notReady],
   );
 
   const duplicate = useCallback(
@@ -218,8 +223,8 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
     async (path: string): Promise<boolean> => {
       try {
         await dbtDeleteFile(ws, id, { path });
-        for (const t of stateRef.current.tabs) {
-          if (t.path === path || t.path.startsWith(`${path}/`)) clearBuffer(key(t.path));
+        for (const p of listBufferedPaths(user, ws, id, branch)) {
+          if (p === path || p.startsWith(`${path}/`)) clearBuffer(key(p));
         }
         dispatch({ type: "removed", path });
         afterWrite();
@@ -229,7 +234,7 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
         return false;
       }
     },
-    [ws, id, key, afterWrite, notReady],
+    [user, ws, id, branch, key, afterWrite, notReady],
   );
 
   /** A checkout or revert changed the files under the tabs: re-read the clean ones. */
