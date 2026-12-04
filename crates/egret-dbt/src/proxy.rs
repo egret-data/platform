@@ -221,6 +221,7 @@ fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
     let msg = msg.to_string();
     match (status, code) {
         (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
+        (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
         (409, _) => Error::Conflict(msg).into(),
         (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),

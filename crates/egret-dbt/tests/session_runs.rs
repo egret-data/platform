@@ -272,6 +272,10 @@ async fn a_busy_session_refuses_and_leaves_no_running_row() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["code"], "session_busy",
+        "the client can tell busy from other conflicts"
+    );
     let (_, list) = r.call(&r.dev, "GET", "/invocations", "").await;
     assert_eq!(list[0]["status"], "error");
 }
@@ -441,7 +445,28 @@ async fn preview_and_compile_validate_before_the_pod() {
     ] {
         let (s, v) = r.call(&r.dev, "POST", rest, &body.to_string()).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{rest} {body} -> {v}");
+        // The generic 400 carries no machine-readable `code`, only the message.
+        assert!(
+            v.get("code").is_none_or(|c| c.is_null()),
+            "{rest} {body} -> {v}"
+        );
     }
+    let (s, v) = r
+        .call(
+            &r.dev,
+            "POST",
+            "/preview",
+            &json!({"sql": "select 1", "limit": 10001}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("limit must be between 1 and 10000"),
+        "{v}"
+    );
     assert!(pod.calls("POST", "/preview").is_empty() && pod.calls("POST", "/compile").is_empty());
 }
 
