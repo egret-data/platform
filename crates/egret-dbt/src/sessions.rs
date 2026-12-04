@@ -69,17 +69,22 @@ fn userinfo_at(s: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Names to try for a user's personal schema, in order: the readable one, then ones made unique
-/// by the user id. Only used the first time; afterwards the stored name is the schema.
+/// Longest schema name egret issues: inside every engine's identifier limit.
+pub const MAX_SCHEMA_LEN: usize = 63;
+
+/// The user's personal schema name: `dbt_<local part>_<6 hex of sha256(user id)>`, always. The
+/// suffix is never optional, so a user whose local part equals a shared schema (`analytics`)
+/// can never be granted that schema. A single name, derived from the user id; the local part
+/// is cut so the whole name fits [`MAX_SCHEMA_LEN`] and the suffix is kept. (Rows already in
+/// `dbt.personal_schemas` keep the name they were issued.)
 pub fn schema_candidates(email: &str, user: Uuid) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(user.as_bytes());
+    let suffix = &hex::encode(digest)[..6];
     let base = schema_base(email);
-    let id = user.simple().to_string();
-    vec![
-        base.clone(),
-        format!("{base}_{}", &id[..6]),
-        format!("{base}_{}", &id[..12]),
-        format!("{base}_{id}"),
-    ]
+    let keep = MAX_SCHEMA_LEN - 1 - suffix.len();
+    let base: String = base.chars().take(keep).collect();
+    vec![format!("{base}_{suffix}")]
 }
 
 /// `dbt_<local part of the email>`, restricted to what a Trino schema name can hold.
@@ -503,11 +508,40 @@ mod tests {
     }
 
     #[test]
-    fn schema_candidates_end_with_a_user_unique_name() {
+    fn the_schema_name_always_carries_a_user_hash_suffix() {
         let u = Uuid::new_v4();
         let c = schema_candidates("Alice@x.io", u);
-        assert_eq!(c[0], "dbt_alice");
-        assert!(c[3].ends_with(&u.simple().to_string()));
-        assert_eq!(c.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+        assert_eq!(c.len(), 1, "one deterministic name, no readable fallback");
+        let suffix = &c[0]["dbt_alice_".len()..];
+        assert!(c[0].starts_with("dbt_alice_"));
+        assert_eq!(suffix.len(), 6);
+        assert!(suffix.chars().all(|ch| matches!(ch, '0'..='9' | 'a'..='f')));
+        // Deterministic for the same user.
+        assert_eq!(c, schema_candidates("Alice@x.io", u));
+    }
+
+    #[test]
+    fn two_users_with_one_local_part_get_different_names() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_ne!(
+            schema_candidates("analytics@a.io", a),
+            schema_candidates("analytics@b.io", b)
+        );
+    }
+
+    #[test]
+    fn a_user_named_like_a_shared_schema_never_gets_that_schema() {
+        let c = schema_candidates("analytics@x.io", Uuid::new_v4());
+        assert_ne!(c[0], "dbt_analytics");
+        assert!(c[0].starts_with("dbt_analytics_"));
+    }
+
+    #[test]
+    fn a_long_local_part_is_cut_to_the_identifier_limit() {
+        let long = format!("{}@x.io", "a".repeat(200));
+        let name = &schema_candidates(&long, Uuid::new_v4())[0];
+        assert!(name.len() <= MAX_SCHEMA_LEN, "{} chars", name.len());
+        // The suffix survives the cut.
+        assert_eq!(name.rsplit('_').next().unwrap().len(), 6);
     }
 }
