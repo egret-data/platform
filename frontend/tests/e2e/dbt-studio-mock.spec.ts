@@ -127,6 +127,36 @@ test.describe("dbt Studio on the mock API", () => {
     await page.keyboard.type("x");
     await page.keyboard.press("ControlOrMeta+s");
     await expect(page.getByRole("region", { name: "Git" }).getByRole("button", { name: /Create branch/ })).toBeVisible();
+    await expect(page.getByTestId("dbt-status-branch")).toContainText("main");
+    await expect(page.getByTestId("dbt-status-branch")).toContainText("protected");
     await page.screenshot({ path: `${SHOTS}/protected-branch-light.png` });
+  });
+
+  test("a lineage node with no original_file_path still opens its file", async ({ page }) => {
+    const server = new FakeDbtServer(); // lineagePaths off: original_file_path is null
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+    await page.getByRole("tab", { name: "Lineage" }).click();
+    await page.locator(".react-flow__node").filter({ hasText: "stg_customers" }).dblclick();
+    await expect(page.getByRole("tab", { name: /stg_customers\.sql/ })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/lineage-fallback-light.png` });
+  });
+
+  test("project settings: git secret picker and the 403 explanation", async ({ page }) => {
+    const server = new FakeDbtServer();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await page.addInitScript(() => localStorage.setItem("egret-theme", "light"));
+    await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+    await page.getByRole("combobox", { name: "Git secret" }).click();
+    await expect(page.getByRole("option", { name: /github-pat · token/ })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/git-secret-picker-light.png` });
+    await page.getByRole("option", { name: /github-pat/ }).click();
+    server.failNext.set("PATCH ", { status: 403, body: { error: "forbidden" } });
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "secret:read" })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
   });
 });

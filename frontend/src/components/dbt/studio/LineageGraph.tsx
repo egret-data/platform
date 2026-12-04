@@ -11,12 +11,12 @@ function LineageCard({ data }: NodeProps<LineageNode>) {
   const { node, focus } = data;
   return (
     <div
-      title={node.path ? `${node.name} — double-click to open ${node.path}` : node.name}
+      title={`${node.name} — double-click to open its file`}
       style={{ width: NODE_W, height: NODE_H }}
       className={cn(
         "flex flex-col justify-center rounded-md border bg-card px-2 text-card-foreground",
         focus ? "border-2 border-primary" : "border-border",
-        node.path ? "cursor-pointer" : "opacity-80",
+        "cursor-pointer",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} className="!size-1 !border-0 !bg-transparent" />
@@ -40,7 +40,7 @@ export default function LineageGraph({
 }: {
   data: DbtLineageDto;
   focusId: string | null;
-  onOpen: (path: string) => void;
+  onOpen: (node: DbtLineageNodeDto) => void;
 }) {
   const laid = useMemo(() => layoutLineage(data), [data]);
   const nodes = useMemo<LineageNode[]>(
@@ -75,8 +75,7 @@ export default function LineageGraph({
           zoomOnDoubleClick={false}
           deleteKeyCode={null}
           onNodeDoubleClick={(_, n) => {
-            const path = (n.data as { node: DbtLineageNodeDto }).node.path;
-            if (path) onOpen(path);
+            onOpen((n.data as { node: DbtLineageNodeDto }).node);
           }}
           aria-label="Model lineage"
         >

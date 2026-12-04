@@ -1,6 +1,9 @@
+import { toast } from "sonner";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import type { DbtProjectDto, DbtSessionDto } from "@/api/generated/model";
+import type { DbtLineageNodeDto } from "@/api/generated/model";
+import { resolveLineageFile } from "../lineageTarget";
 import { parseCommandLine } from "../commandBar";
 import { shortcutFor, type StudioShortcut } from "../shortcuts";
 import { ConsolePanel, type ConsoleTab } from "./ConsolePanel";
@@ -114,6 +117,15 @@ function StudioShellBody({
     [files],
   );
 
+  const openNode = useCallback(
+    (node: DbtLineageNodeDto) => {
+      const path = resolveLineageFile(node, files.paths);
+      if (path) openFile(path);
+      else toast.info(`${node.name} has no file in this repository to open.`);
+    },
+    [files.paths, openFile],
+  );
+
   const commandLine = useCallback(
     async (line: string): Promise<string | null> => {
       const parsed = parseCommandLine(line);
@@ -177,7 +189,7 @@ function StudioShellBody({
                   tab={consoleTab}
                   onTab={setConsoleTab}
                   activePath={activePath}
-                  onOpenFile={openFile}
+                  onOpenNode={openNode}
                 />
               </Panel>
             </Group>

@@ -14,15 +14,15 @@ import {
   getDbtListProjectsQueryKey,
   useDbtCreateProject,
   useDbtGetProject,
+  useDbtListGitSecrets,
   useDbtTestProjectConnection,
   useDbtUpdateProject,
 } from "@/api/generated/dbt/dbt";
 import type { DbtTestConnectionResponse } from "@/api/generated/model";
 import { useDatabases } from "@/api/databases";
-import { useSecrets } from "@/api/secrets";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, GIT_SECRET_FORBIDDEN } from "@/components/dbt/dbtErrors";
 
 const NO_SECRET = "__none__";
 
@@ -37,7 +37,8 @@ export default function ProjectForm() {
   const existing = useDbtGetProject(ws, projectId ?? "", { query: { enabled: editing } });
   const project = existing.data?.status === 200 ? existing.data.data : undefined;
   const databases = useDatabases(ws);
-  const secrets = useSecrets(ws);
+  const secrets = useDbtListGitSecrets(ws, { query: { retry: false } });
+  const secretsForbidden = dbtErrorKind(secrets.error) === "forbidden";
 
   const [name, setName] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
@@ -114,7 +115,9 @@ export default function ProjectForm() {
         navigate(r.status === 201 ? `../${r.data.id}` : "..", { relative: "path" });
       }
     } catch (err) {
-      setError(dbtErrorMessage(err, "Could not save the project."));
+      // Attaching a secret needs secret:read, which dbt:manage (or ws_admin) does not imply.
+      if (dbtErrorKind(err) === "forbidden" && secretId !== NO_SECRET) setError(GIT_SECRET_FORBIDDEN);
+      else setError(dbtErrorMessage(err, "Could not save the project."));
     }
   }
 
@@ -130,7 +133,7 @@ export default function ProjectForm() {
   }
 
   const engines = databases.data ?? [];
-  const secretList = secrets.data ?? [];
+  const secretList = secrets.data?.status === 200 ? secrets.data.data : [];
 
   return (
     <ListPageShell
@@ -179,11 +182,22 @@ export default function ProjectForm() {
               <SelectItem value={NO_SECRET}>None (public repository)</SelectItem>
               {secretList.map((s) => (
                 <SelectItem key={s.id} value={s.id}>
-                  {s.name}
+                  {s.name} · {s.kind === "deploy_key" ? "deploy key (SSH)" : "token (HTTPS)"}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {secretsForbidden ? (
+            <p role="alert" className="text-xs text-destructive">
+              You need the dbt:develop permission to list git secrets. You can still save the project without one.
+            </p>
+          ) : secrets.isError ? (
+            <p role="alert" className="text-xs text-destructive">The git secrets could not be loaded. Reload the page to try again.</p>
+          ) : secretList.length === 0 && !secrets.isLoading ? (
+            <p className="text-xs text-muted-foreground">No git secrets in this workspace. Add one under Secrets for a private repository.</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">Attaching a secret also requires secret:read.</p>
+          )}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
