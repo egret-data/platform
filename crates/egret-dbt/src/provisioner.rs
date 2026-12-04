@@ -1,0 +1,208 @@
+//! The real personal-schema provisioner (spec §11): an explicit `perm.grants` allow for the
+//! developer on `<dev_catalog>.<personal schema>`, compiled into the engine's Ranger profile in
+//! the same transaction, then a bounded wait until a plugin reports holding that policy version.
+//!
+//! Ranger-only: OPA, the embedded catalog and iceberg-rest do not enforce `create`/`manage`, so
+//! a personal schema cannot be fenced there and the call fails instead of pretending.
+
+use crate::launcher::{PersonalSchemaProvisioner, ProvisionRequest};
+use egret_metastore::Db;
+use egret_perm::model::{
+    Action, Effect, Grant, GrantOrigin, Principal, PrincipalKind, PrincipalSet, Scope,
+};
+use egret_perm::store::create_grant_in_tx;
+use egret_policy::{plugins_hold_policy_version, PolicyStore};
+use sqlx::PgPool;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub struct RangerProvisioner {
+    pool: PgPool,
+    policy: PolicyStore,
+    audit: Option<egret_audit::AuditSink>,
+    /// How long to wait for the plugin to hold the new policy version.
+    wait: Duration,
+    poll: Duration,
+    /// A plugin silent for longer than this is not counted as holding anything.
+    recent: Duration,
+}
+
+impl RangerProvisioner {
+    pub fn new(db: Db, audit: Option<egret_audit::AuditSink>, wait: Duration) -> Self {
+        Self {
+            pool: db.pool.clone(),
+            policy: PolicyStore::new(db),
+            audit,
+            wait,
+            poll: Duration::from_secs(1),
+            recent: Duration::from_secs(90),
+        }
+    }
+
+    pub fn with_poll(mut self, poll: Duration) -> Self {
+        self.poll = poll;
+        self
+    }
+
+    /// Grant (idempotent) and recompile. Returns `(authz service id, policy version to await)`.
+    async fn grant(&self, req: &ProvisionRequest) -> Result<(i64, i64, Uuid, bool), String> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let row: Option<(Uuid, Option<i64>, Option<String>, Uuid)> = sqlx::query_as(
+            "SELECT d.workspace_id, e.authz_service_id, s.mechanism, e.id \
+               FROM query.databases d \
+               JOIN engine_mgmt.engines e ON e.id = d.engine_id \
+          LEFT JOIN policy.authz_services s ON s.id = e.authz_service_id \
+              WHERE d.id = $1",
+        )
+        .bind(req.engine_database_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some((ws, Some(service), Some(mechanism), engine_id)) = row else {
+            return Err("the engine has no access-control profile".into());
+        };
+        if ws != req.workspace_id {
+            return Err("the engine belongs to another workspace".into());
+        }
+        if mechanism != "ranger" {
+            return Err(format!(
+                "personal schemas need a Ranger-enforced engine (this one uses {mechanism})"
+            ));
+        }
+        let catalog_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT c.id FROM registry.catalogs c \
+               JOIN registry.engine_catalog_attachments a ON a.catalog_id = c.id \
+              WHERE c.name = $1 AND a.engine_id = $2",
+        )
+        .bind(&req.catalog)
+        .bind(engine_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(catalog_id) = catalog_id else {
+            return Err(format!(
+                "catalog {} is not attached to the engine",
+                req.catalog
+            ));
+        };
+        let username =
+            egret_auth::users::ensure_username_via(&mut tx, egret_core::UserId(req.user_id))
+                .await
+                .map_err(|e| format!("no username for the user: {e}"))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "dbt-personal-schema:{catalog_id}:{}:{username}",
+                req.schema
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT g.id FROM perm.grants g \
+               JOIN perm.grant_principals p ON p.grant_id = g.id \
+              WHERE g.catalog_id = $1 AND g.schema_name = $2 AND g.table_name IS NULL \
+                AND g.column_name IS NULL AND g.effect = 'allow'::perm.effect \
+                AND g.origin = 'explicit' \
+                AND g.actions @> ARRAY['read','write','create','manage']::text[] \
+                AND p.kind = 'user'::perm.principal_kind AND p.ref = $3 \
+                AND p.mode = 'include'::perm.principal_mode \
+              LIMIT 1",
+        )
+        .bind(catalog_id)
+        .bind(&req.schema)
+        .bind(&username)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let (grant_id, created) = match existing {
+            Some(id) => (id, false),
+            None => {
+                let id = create_grant_in_tx(
+                    &mut tx,
+                    &Grant {
+                        id: Uuid::nil(),
+                        effect: Effect::Allow,
+                        actions: vec![Action::Read, Action::Write, Action::Create, Action::Manage],
+                        scope: Scope {
+                            catalog_id,
+                            schema: Some(req.schema.clone()),
+                            table: None,
+                            column: None,
+                        },
+                        principals: PrincipalSet {
+                            include: vec![Principal {
+                                kind: PrincipalKind::User,
+                                r#ref: username,
+                            }],
+                            exclude: Vec::new(),
+                        },
+                        origin: GrantOrigin::Explicit,
+                    },
+                )
+                .await
+                .map_err(|e| format!("could not record the grant: {e}"))?;
+                (id, true)
+            }
+        };
+        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
+            .await
+            .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        let version: i64 =
+            sqlx::query_scalar("SELECT policy_version FROM policy.authz_services WHERE id = $1")
+                .bind(service)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok((service, version, grant_id, created))
+    }
+}
+
+fn db(e: sqlx::Error) -> String {
+    tracing::error!(error = %e, "personal schema provisioning: database error");
+    "database error".into()
+}
+
+#[async_trait::async_trait]
+impl PersonalSchemaProvisioner for RangerProvisioner {
+    async fn provision(&self, req: &ProvisionRequest) -> Result<(), String> {
+        let (service, version, grant_id, created) = self.grant(req).await?;
+        if created {
+            if let Some(sink) = &self.audit {
+                sink.emit(egret_audit::AuditEvent::Mutation {
+                    actor: None,
+                    impersonator: None,
+                    workspace_id: Some(req.workspace_id),
+                    action: "dbt_personal_schema:grant".into(),
+                    resource_type: "perm_grant".into(),
+                    resource_id: Some(grant_id.to_string()),
+                    detail: serde_json::json!({
+                        "actor": "system", "user_id": req.user_id,
+                        "catalog": req.catalog, "schema": req.schema,
+                        "actions": ["read", "write", "create", "manage"],
+                    }),
+                });
+            }
+        }
+        let deadline = tokio::time::Instant::now() + self.wait;
+        loop {
+            let held = plugins_hold_policy_version(&self.policy, service, version, self.recent)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = %e, "personal schema provisioning: ledger read");
+                    "database error".to_string()
+                })?;
+            if held.confirmed {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "the access policy was granted but the engine has not loaded it yet \
+                     (waiting on {}); try again shortly",
+                    held.waiting_on.join(", ")
+                ));
+            }
+            tokio::time::sleep(self.poll).await;
+        }
+    }
+}

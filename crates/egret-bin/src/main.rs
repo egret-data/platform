@@ -3913,9 +3913,23 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         match config.dbt.launcher.as_str() {
             "subprocess" => {
                 tracing::warn!(
-                    "dbt.launcher = subprocess: sessions run as host subprocesses and the personal \
-                     schema is NOT granted by egret (grant it out of band); dev use only"
+                    "dbt.launcher = \"subprocess\": dev only, the session server runs as an \
+                     unisolated host process"
                 );
+                let provisioner: std::sync::Arc<dyn egret_dbt::PersonalSchemaProvisioner> =
+                    if config.dbt.allow_dev_provisioner {
+                        tracing::warn!(
+                            "dbt.allow_dev_provisioner = true: the personal schema is NOT granted \
+                             by egret (grant it out of band); dev use only"
+                        );
+                        std::sync::Arc::new(egret_dbt::ExternallyGrantedProvisioner)
+                    } else {
+                        std::sync::Arc::new(egret_dbt::RangerProvisioner::new(
+                            db.clone(),
+                            Some(audit_sink.clone()),
+                            std::time::Duration::from_secs(config.dbt.policy_wait_secs),
+                        ))
+                    };
                 let launcher = std::sync::Arc::new(egret_dbt::SubprocessDbtLauncher::new(
                     config.dbt.command.clone(),
                     std::path::PathBuf::from(&config.dbt.data_dir),
@@ -3924,9 +3938,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 let m = egret_dbt::SessionManager::new(
                     egret_dbt::SessionRepo::new(db.clone()),
                     launcher,
-                    std::sync::Arc::new(egret_dbt::ExternallyGrantedProvisioner),
+                    provisioner,
                     std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
-                    std::time::Duration::from_secs(120),
+                    std::time::Duration::from_secs(config.dbt.policy_wait_secs + 30),
                 );
                 m.set_audit(audit_sink.clone());
                 if let Err(e) = m.reconcile().await {

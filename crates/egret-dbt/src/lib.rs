@@ -10,6 +10,7 @@ mod error;
 mod git;
 mod launcher;
 mod projects;
+mod provisioner;
 mod proxy;
 mod routes;
 mod session_store;
@@ -23,6 +24,7 @@ pub use launcher::{
     DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
     SubprocessDbtLauncher,
 };
+pub use provisioner::RangerProvisioner;
 pub use routes::{dbt_router, openapi, DbtState};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};

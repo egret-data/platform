@@ -591,6 +591,7 @@ pub struct Config {
 /// feature stays off per workspace until a platform admin enables it; `launcher = "none"` (the
 /// default) additionally starts no session even then (session routes answer 501).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct DbtConfig {
     /// `none` (default) or `subprocess` (dev/tests: a host directory per session).
     pub launcher: String,
@@ -602,10 +603,17 @@ pub struct DbtConfig {
     pub idle_minutes: u64,
     /// How long a started session may take to answer on its port.
     pub start_timeout_secs: u64,
-    /// Dev only. The subprocess launcher runs sessions on the host and egret does NOT grant the
-    /// personal schema (the operator did, out of band). It refuses to start unless this is true,
-    /// so a real deployment cannot end up with sessions and no grant by accident.
+    /// Dev only. Skips the real provisioner: egret does NOT grant the personal schema (the
+    /// operator did, out of band). Off by default, so a deployment grants through perm and
+    /// waits for the Ranger plugin (spec §11).
     pub allow_dev_provisioner: bool,
+    /// Dev only. `launcher = "subprocess"` runs the session server as a host process with no
+    /// isolation, so it is refused unless this is set. Off by default (production uses a
+    /// container launcher, not yet built). Setting it logs a warning at start.
+    pub allow_dev_launcher: bool,
+    /// How long session start waits for the engine's Ranger plugin to load the new personal
+    /// schema grant (the plugin polls about every 30 s).
+    pub policy_wait_secs: u64,
 }
 
 impl DbtConfig {
@@ -613,12 +621,16 @@ impl DbtConfig {
         match self.launcher.as_str() {
             "" | "none" => Ok(()),
             "subprocess" => {
-                if !self.allow_dev_provisioner {
+                if !self.allow_dev_launcher {
                     return Err(
-                        "dbt.launcher = \"subprocess\" needs dbt.allow_dev_provisioner = true: \
-                         it does not grant the personal schema (dev only)"
+                        "dbt.launcher = \"subprocess\" is dev only: it runs the session \
+                                server as an unisolated host process; set dbt.allow_dev_launcher = \
+                                true to use it"
                             .into(),
                     );
+                }
+                if self.policy_wait_secs == 0 {
+                    return Err("dbt.policy_wait_secs must be greater than 0".into());
                 }
                 if self.command.is_empty() {
                     return Err("dbt.launcher = \"subprocess\" requires dbt.command".into());
@@ -647,6 +659,8 @@ impl Default for DbtConfig {
             idle_minutes: 60,
             start_timeout_secs: 60,
             allow_dev_provisioner: false,
+            allow_dev_launcher: false,
+            policy_wait_secs: 90,
         }
     }
 }
@@ -4301,15 +4315,38 @@ values = { allowed-images = [] }
     }
 
     #[test]
-    fn dbt_subprocess_launcher_needs_the_dev_flag_and_sane_values() {
+    fn dbt_subprocess_launcher_needs_the_dev_launcher_flag() {
         let mut d = DbtConfig::default();
+        assert!(!d.allow_dev_launcher, "off by default");
         assert!(d.validate().is_ok(), "the default (none) is fine");
         d.launcher = "subprocess".into();
         d.command = vec!["python3".into()];
         let e = d.validate().unwrap_err();
-        assert!(e.contains("allow_dev_provisioner"), "{e}");
-        d.allow_dev_provisioner = true;
+        assert!(e.contains("allow_dev_launcher"), "{e}");
+        d.allow_dev_launcher = true;
+        assert!(
+            d.validate().is_ok(),
+            "with the flag the launcher is allowed"
+        );
+        // The flag does not stand in for the provisioner flag, and none stays valid either way.
+        assert!(!d.allow_dev_provisioner);
+        d.launcher = "none".into();
+        d.allow_dev_launcher = false;
         assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn dbt_subprocess_launcher_needs_sane_values() {
+        let mut d = DbtConfig {
+            launcher: "subprocess".into(),
+            allow_dev_launcher: true,
+            command: vec!["python3".into()],
+            ..DbtConfig::default()
+        };
+        assert!(d.validate().is_ok());
+        d.policy_wait_secs = 0;
+        assert!(d.validate().unwrap_err().contains("policy_wait_secs"));
+        d.policy_wait_secs = 90;
         d.idle_minutes = 0;
         assert!(d.validate().unwrap_err().contains("idle_minutes"));
         d.idle_minutes = 60;
