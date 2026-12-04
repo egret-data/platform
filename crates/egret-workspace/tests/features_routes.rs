@@ -667,6 +667,15 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
         .create(&uniq("perm-admin"), "Administered", creator)
         .await
         .unwrap();
+    let edited = st
+        .workspaces
+        .create(&uniq("perm-edit"), "Edited", creator)
+        .await
+        .unwrap();
+    st.members
+        .add(edited.id, "user", caller.0, "ws_editor", creator)
+        .await
+        .unwrap();
     st.members
         .add(viewed.id, "user", caller.0, "ws_viewer", creator)
         .await
@@ -709,10 +718,40 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     };
 
     assert_eq!(perms_of(viewed.id.0), Vec::<String>::new());
+    // dbt Studio: an editor reads and develops but does not manage; the UI gates the page on
+    // exactly these keys, so a missing one reads as 403 for everybody. (An editor also holds
+    // `workflow:read`.)
+    assert_eq!(
+        perms_of(edited.id.0),
+        vec![
+            "dbt:develop".to_string(),
+            "dbt:read".to_string(),
+            "workflow:read".to_string()
+        ]
+    );
     let mut every: Vec<String> = egret_workspace::routes::PAGE_PERMISSIONS
         .iter()
         .map(|p| p.to_string())
         .collect();
     every.sort();
     assert_eq!(perms_of(administered.id.0), every);
+    for dbt in ["dbt:read", "dbt:develop", "dbt:manage"] {
+        assert!(
+            every.iter().any(|p| p == dbt),
+            "admin must hold {dbt}: {every:?}"
+        );
+    }
+}
+
+/// The dbt Studio pages gate on these three keys (`Sidebar.tsx`, `SessionGate.tsx`,
+/// `DbtPermissions.test.tsx`); `/me/workspaces` can only report keys listed here, and a key
+/// that is not listed reads as "not held" for everybody, admins included.
+#[test]
+fn page_permissions_list_every_dbt_key_the_ui_gates_on() {
+    for key in ["dbt:read", "dbt:develop", "dbt:manage"] {
+        assert!(
+            egret_workspace::routes::PAGE_PERMISSIONS.contains(&key),
+            "PAGE_PERMISSIONS is missing {key}"
+        );
+    }
 }

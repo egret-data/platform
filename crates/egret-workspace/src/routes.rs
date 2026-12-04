@@ -100,6 +100,10 @@ pub struct WorkspaceDto {
 /// - `workflow:read`: every Workflows page (`egret-workflow`'s `WF_READ`).
 /// - `workspace:manage_members`: the Workspace settings sections Members,
 ///   Roles, Access requests, Shared objects, Engines and Notifications.
+/// - `dbt:read`, `dbt:develop`, `dbt:manage`: dbt Studio. The sidebar entry and the project list
+///   need `read`, the Studio session needs `develop`, creating or binding a project needs
+///   `manage` (`egret-dbt`'s `DBT_READ`, `DBT_DEVELOP`, `DBT_MANAGE`). The UI reads them from
+///   here, so a key missing from this list shows the page as forbidden to everybody.
 ///
 /// Literal strings, as `egret-bi`'s `kind_perms` does, to keep this crate free
 /// of a dependency on each module. `/api/me/workspaces` reports which of these
@@ -109,6 +113,9 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "service_account:read",
     "workflow:read",
     "workspace:manage_members",
+    "dbt:read",
+    "dbt:develop",
+    "dbt:manage",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {
