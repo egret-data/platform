@@ -1,0 +1,106 @@
+import type { ReactNode } from "react";
+import { Check, Loader2, TriangleAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Forbidden } from "@/routes/Forbidden";
+import { dbtErrorMessage } from "../dbtErrors";
+import type { SessionPhase } from "./session";
+
+const STEPS = [
+  { state: "starting", label: "Starting the workspace" },
+  { state: "provisioning", label: "Cloning the repository and preparing your personal schema" },
+  { state: "ready", label: "Ready" },
+] as const;
+
+/** Renders the Studio once the session is `ready`, a wait or recovery screen otherwise. */
+export function SessionGate({
+  phase,
+  onStart,
+  starting,
+  startError,
+  children,
+}: {
+  phase: SessionPhase;
+  onStart: () => void;
+  starting: boolean;
+  startError: unknown;
+  children: (session: Extract<SessionPhase, { kind: "session" }>["session"]) => ReactNode;
+}) {
+  if (phase.kind === "forbidden") {
+    return <Forbidden reason="You need the dbt:develop permission to open the Studio." />;
+  }
+  if (phase.kind === "unavailable") {
+    return (
+      <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="Could not reach the Studio">
+        <p>{dbtErrorMessage(phase.error, "The session could not be read.")}</p>
+      </Screen>
+    );
+  }
+  if (phase.kind === "loading" || phase.kind === "none") {
+    return (
+      <Screen icon={<Loader2 className="h-6 w-6 animate-spin" />} title="Opening the Studio" testId="dbt-session-wait">
+        <p>{phase.kind === "none" ? "Requesting a session…" : "Checking your session…"}</p>
+        {startError ? <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p> : null}
+      </Screen>
+    );
+  }
+  const s = phase.session;
+  if (s.state === "ready") return <>{children(s)}</>;
+
+  if (s.state === "failed") {
+    return (
+      <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="The session failed to start" testId="dbt-session-failed">
+        <p className="text-destructive">{s.error || "No reason was reported."}</p>
+        <Button onClick={onStart} disabled={starting}>
+          Try again
+        </Button>
+      </Screen>
+    );
+  }
+  if (s.state === "stopped") {
+    return (
+      <Screen icon={<TriangleAlert className="h-6 w-6 text-muted-foreground" />} title="Your session is stopped" testId="dbt-session-stopped">
+        <p>Unsaved edits in this browser are kept. Start a session to continue.</p>
+        <Button onClick={onStart} disabled={starting}>
+          Start session
+        </Button>
+      </Screen>
+    );
+  }
+  if (s.state === "stopping") {
+    return (
+      <Screen icon={<Loader2 className="h-6 w-6 animate-spin" />} title="Stopping the session" testId="dbt-session-wait">
+        <p>You can start it again once it has stopped.</p>
+      </Screen>
+    );
+  }
+
+  const at = STEPS.findIndex((x) => x.state === s.state);
+  return (
+    <Screen icon={<Loader2 className="h-6 w-6 animate-spin" />} title="Getting your session ready" testId="dbt-session-wait">
+      <ol className="space-y-2 text-left" aria-label="Session progress">
+        {STEPS.map((step, i) => (
+          <li key={step.state} className="flex items-center gap-2" aria-current={i === at ? "step" : undefined}>
+            {i < at ? (
+              <Check className="h-4 w-4 text-success" />
+            ) : i === at ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <span className="h-4 w-4 rounded-full border" />
+            )}
+            <span className={i > at ? "text-muted-foreground" : ""}>{step.label}</span>
+          </li>
+        ))}
+      </ol>
+    </Screen>
+  );
+}
+
+function Screen({ icon, title, testId, children }: { icon: ReactNode; title: string; testId?: string; children: ReactNode }) {
+  return (
+    <div data-testid={testId} role="status" className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 p-8 text-center text-sm">
+      {icon}
+      <h1 className="text-lg font-semibold">{title}</h1>
+      <div className="flex flex-col items-center gap-3 text-muted-foreground">{children}</div>
+    </div>
+  );
+}

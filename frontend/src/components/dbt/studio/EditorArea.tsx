@@ -1,0 +1,229 @@
+import { forwardRef, useImperativeHandle, useRef } from "react";
+import type { OnMount } from "@monaco-editor/react";
+import { ChevronRight, Circle, Save, X } from "lucide-react";
+import MonacoEditor, { MonacoDiffEditor } from "@/components/monaco/MonacoEditor";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { useDbtGitDiff } from "@/api/generated/dbt/dbt";
+import { baseName } from "../fileTree";
+import { languageFor } from "../fileTree";
+import { isDirty } from "../openFiles";
+import type { StudioShortcut } from "../shortcuts";
+import { setupDbtMonaco } from "./monacoDbt";
+import type { StudioFiles } from "./useStudioFiles";
+
+/** What the toolbar asks the editor: the selected text, for a selection-aware Preview. */
+export interface EditorHandle {
+  getSelection(): string;
+  focus(): void;
+}
+
+const OPTIONS = {
+  minimap: { enabled: false },
+  fontSize: 13,
+  scrollBeyondLastLine: false,
+  automaticLayout: true,
+  tabSize: 2,
+  renderWhitespace: "selection",
+} as const;
+
+export const EditorArea = forwardRef<
+  EditorHandle,
+  {
+    ws: string;
+    projectId: string;
+    files: StudioFiles;
+    /** A changed file open as a diff instead of a tab, until a tab is picked. */
+    diffPath: string | null;
+    onCloseDiff: () => void;
+    onShortcut: (s: StudioShortcut) => void;
+  }
+>(function EditorArea({ ws, projectId, files, diffPath, onCloseDiff, onShortcut }, ref) {
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const shortcut = useRef(onShortcut);
+  shortcut.current = onShortcut;
+
+  useImperativeHandle(ref, () => ({
+    getSelection: () => {
+      const ed = editorRef.current;
+      const sel = ed?.getSelection();
+      if (!ed || !sel || sel.isEmpty()) return "";
+      return ed.getModel()?.getValueInRange(sel) ?? "";
+    },
+    focus: () => editorRef.current?.focus(),
+  }));
+
+  const tab = files.activeTab;
+  const showDiff = diffPath !== null;
+
+  const onMount: OnMount = (editor, monaco) => {
+    editorRef.current = editor;
+    setupDbtMonaco(monaco);
+    const M = monaco.KeyMod;
+    editor.addCommand(M.CtrlCmd | monaco.KeyCode.KeyS, () => shortcut.current("save"));
+    editor.addCommand(M.CtrlCmd | monaco.KeyCode.Enter, () => shortcut.current("preview"));
+    editor.addCommand(M.CtrlCmd | M.Shift | monaco.KeyCode.Enter, () => shortcut.current("compile"));
+  };
+
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="dbt-editor-area">
+      <div role="tablist" aria-label="Open files" className="flex shrink-0 overflow-x-auto border-b bg-muted/30">
+        {files.tabs.map((t) => {
+          const active = !showDiff && t.path === files.active;
+          const dirty = isDirty(t);
+          return (
+            <div
+              key={t.path}
+              className={
+                "group flex shrink-0 items-center border-r text-sm " +
+                (active ? "bg-background font-medium" : "text-muted-foreground hover:bg-accent")
+              }
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={t.path}
+                onClick={() => {
+                  onCloseDiff();
+                  files.activate(t.path);
+                }}
+                className="flex items-center gap-1.5 py-1.5 pl-3 pr-1"
+              >
+                <span>{baseName(t.path)}</span>
+                {dirty ? <Circle className="h-2 w-2 fill-current" aria-label="Unsaved changes" /> : null}
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${baseName(t.path)}`}
+                title={dirty ? "Close (unsaved changes stay in this browser)" : "Close"}
+                onClick={() => files.close(t.path)}
+                className="mr-1 rounded p-0.5 hover:bg-accent"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          );
+        })}
+        {showDiff ? (
+          <div className="flex shrink-0 items-center border-r bg-background text-sm font-medium">
+            <span role="tab" aria-selected className="py-1.5 pl-3 pr-1">
+              {baseName(diffPath)} <span className="font-normal text-muted-foreground">(changes)</span>
+            </span>
+            <button type="button" aria-label="Close diff" onClick={onCloseDiff} className="mr-1 rounded p-0.5 hover:bg-accent">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {showDiff ? (
+        <DiffPane ws={ws} projectId={projectId} path={diffPath} />
+      ) : tab ? (
+        <>
+          <div className="flex shrink-0 items-center gap-1 border-b px-3 py-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
+            {tab.path.split("/").map((seg, i, all) => (
+              <span key={i} className="flex items-center gap-1">
+                {i > 0 ? <ChevronRight className="h-3 w-3" aria-hidden /> : null}
+                <span className={i === all.length - 1 ? "text-foreground" : ""}>{seg}</span>
+              </span>
+            ))}
+            <span className="flex-1" />
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 gap-1 px-2 text-xs"
+              disabled={!isDirty(tab)}
+              onClick={() => void files.save(tab.path)}
+              title="Save (Ctrl/Cmd-S)"
+            >
+              <Save className="h-3.5 w-3.5" /> Save
+            </Button>
+          </div>
+          <div className="relative min-h-0 flex-1">
+            {tab.status === "loading" ? (
+              <p className="p-4 text-sm text-muted-foreground">Loading {tab.path}…</p>
+            ) : tab.status === "error" ? (
+              <div role="alert" className="p-4 text-sm text-destructive">
+                {tab.error}
+                <Button size="sm" variant="outline" className="ml-3" onClick={() => files.open(tab.path)}>
+                  Retry
+                </Button>
+              </div>
+            ) : tab.binary ? (
+              <p className="p-4 text-sm text-muted-foreground">This is a binary file ({tab.path}); it cannot be edited here.</p>
+            ) : (
+              // Monaco sizes to its parent's height, which a flex item does not give a percentage: fill an absolute box.
+              <div className="absolute inset-0">
+                <MonacoEditor
+                  // One model per path: switching tabs keeps each file's undo stack and cursor.
+                  path={`dbt:///${tab.path}`}
+                  language={languageFor(tab.path) === "csv" ? "plaintext" : languageFor(tab.path)}
+                  value={tab.text}
+                  onChange={(v) => files.edit(tab.path, v ?? "")}
+                  onMount={onMount}
+                  options={OPTIONS}
+                />
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+          Open a file from the explorer to start editing.
+        </div>
+      )}
+
+      <AlertDialog open={files.conflict !== null} onOpenChange={(o) => !o && files.dismissConflict()}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{files.conflict ? baseName(files.conflict.path) : "File"} changed on the server</AlertDialogTitle>
+            <AlertDialogDescription>
+              Someone, or a Git pull, changed this file after you opened it. Keep your version and overwrite theirs, or
+              load theirs and drop your unsaved edits.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Decide later</AlertDialogCancel>
+            <Button variant="outline" onClick={() => files.conflict && void files.reloadFromServer(files.conflict.path)}>
+              Load theirs
+            </Button>
+            <AlertDialogAction onClick={() => files.conflict && void files.save(files.conflict.path, { overwrite: true })}>
+              Keep mine
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+});
+
+function DiffPane({ ws, projectId, path }: { ws: string; projectId: string; path: string }) {
+  const q = useDbtGitDiff(ws, projectId, { path }, { query: { retry: false } });
+  if (q.isLoading) return <p className="p-4 text-sm text-muted-foreground">Loading changes…</p>;
+  if (q.data?.status !== 200) {
+    return (
+      <div role="alert" className="p-4 text-sm text-destructive">
+        The changes of {path} could not be loaded.
+      </div>
+    );
+  }
+  const d = q.data.data;
+  return (
+    <div className="relative min-h-0 flex-1" data-testid="dbt-diff">
+      <div className="absolute inset-0">
+      <MonacoDiffEditor
+        original={d.old_text ?? ""}
+        modified={d.new_text ?? ""}
+        language={languageFor(path) === "csv" ? "plaintext" : languageFor(path)}
+        originalModelPath={`dbt-diff:///old/${path}`}
+        modifiedModelPath={`dbt-diff:///new/${path}`}
+        options={{ ...OPTIONS, readOnly: true, renderSideBySide: true }}
+      />
+      </div>
+    </div>
+  );
+}

@@ -15,7 +15,7 @@ import { EXPLORE_MODULES } from "@/lib/exploreModules";
  * them out of the landing-page choice in `useDefaultExplorePath`. Both still belong here because
  * this list has to name every key the backend can return.
  */
-export const ALL_FEATURE_KEYS: string[] = [...EXPLORE_MODULES.map((m) => m.key), "data_api", "workflows"];
+export const ALL_FEATURE_KEYS: string[] = [...EXPLORE_MODULES.map((m) => m.key), "data_api", "workflows", "dbt"];
 
 /**
  * The module keys the *current route's* workspace has switched on — the

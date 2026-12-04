@@ -1,0 +1,364 @@
+/**
+ * A stateful in-memory stand-in for the dbt Studio API (spec §6.1), for the
+ * Studio's tests and for the live check while the backend does not exist yet.
+ * It speaks the contract's shapes and error codes; it does not run dbt:
+ * Preview returns canned rows and a command "runs" for a few polls.
+ *
+ * Pure: `handle(method, url, body)` returns a reply. `installFetch` wires it
+ * into `fetch` (vitest); the Playwright spec routes requests into it.
+ */
+export interface Reply {
+  status: number;
+  body?: unknown;
+  /** Raw text body (the SSE log stream), instead of JSON. */
+  text?: string;
+}
+
+export interface FakeOptions {
+  /** Session states handed out by successive GETs of the session, then `ready`. */
+  sessionStates?: string[];
+  defaultBranch?: string;
+}
+
+const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
+
+const sha = (s: string) => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return `sha${(h >>> 0).toString(16)}`;
+};
+
+export const WS = "acme";
+export const PROJECT = "p1";
+const BASE = `/api/ws/${WS}/dbt/projects/${PROJECT}`;
+
+const SEED: Record<string, string> = {
+  "dbt_project.yml": "name: shop\nversion: '1.0.0'\nprofile: shop\nmodel-paths: ['models']\n",
+  "models/staging/stg_orders.sql": "select\n  id,\n  customer_id,\n  amount\nfrom {{ source('raw', 'orders') }}\n",
+  "models/staging/stg_customers.sql": "select id, name from {{ source('raw', 'customers') }}\n",
+  "models/marts/orders.sql":
+    "{{ config(materialized='table') }}\n\nselect o.id, c.name, o.amount\nfrom {{ ref('stg_orders') }} o\njoin {{ ref('stg_customers') }} c on c.id = o.customer_id\n",
+  "models/schema.yml": "version: 2\nmodels:\n  - name: orders\n    description: One row per order\n",
+  "seeds/countries.csv": "code,name\nVN,Vietnam\nSG,Singapore\n",
+  "README.md": "# Shop\n\nA sample dbt project.\n",
+};
+
+interface Inv {
+  id: string;
+  argv: string[];
+  kind: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  polls: number;
+}
+
+export class FakeDbtServer {
+  files = new Map<string, string>(Object.entries(SEED));
+  /** What the working tree held at the last commit: the base of the change list. */
+  committed = new Map<string, string>(Object.entries(SEED));
+  branch: string;
+  branches = new Set<string>();
+  defaultBranch: string;
+  ahead = 0;
+  sessionStates: string[];
+  sessionError: string | null = null;
+  invocations: Inv[] = [];
+  /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
+  failNext = new Map<string, Reply>();
+  calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
+  permissions: string[] = ["dbt:read", "dbt:manage", "dbt:develop"];
+  private nextId = 1;
+
+  constructor(opts: FakeOptions = {}) {
+    this.defaultBranch = opts.defaultBranch ?? "main";
+    this.branch = this.defaultBranch;
+    this.branches.add(this.branch);
+    this.sessionStates = opts.sessionStates ?? [];
+  }
+
+  /** An outside edit of a file (someone else pushed): makes the next save a 409. */
+  editBehind(path: string, content: string) {
+    this.files.set(path, content);
+    this.committed.set(path, content);
+  }
+
+  private changes() {
+    const out: { path: string; status: string; staged: boolean }[] = [];
+    for (const [p, c] of this.files) {
+      if (!this.committed.has(p)) out.push({ path: p, status: "A", staged: false });
+      else if (this.committed.get(p) !== c) out.push({ path: p, status: "M", staged: false });
+    }
+    for (const p of this.committed.keys()) if (!this.files.has(p)) out.push({ path: p, status: "D", staged: false });
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  private statusDto() {
+    return {
+      branch: this.branch,
+      upstream: `origin/${this.branch}`,
+      protected_branch: this.branch === this.defaultBranch,
+      ahead: this.ahead,
+      behind: 0,
+      changes: this.changes(),
+    };
+  }
+
+  private sessionDto(state: string) {
+    const ch = this.changes().length;
+    return {
+      id: "s1",
+      project_id: PROJECT,
+      state,
+      branch: state === "ready" ? this.branch : null,
+      personal_schema: state === "ready" ? "dbt_alice" : null,
+      error: state === "failed" ? (this.sessionError ?? "Could not clone the repository.") : null,
+      started_at: "2026-12-04T08:00:00Z",
+      last_activity_at: "2026-12-04T08:05:00Z",
+      git:
+        state === "ready"
+          ? { branch: this.branch, protected_branch: this.branch === this.defaultBranch, ahead: this.ahead, behind: 0, changed: ch }
+          : null,
+    };
+  }
+
+  private project() {
+    return {
+      id: PROJECT,
+      name: "shop",
+      repo_url: "https://git.example.com/acme/shop.git",
+      default_branch: this.defaultBranch,
+      subdirectory: "",
+      git_secret_id: null,
+      engine_database_id: "db1",
+      dev_catalog: "dev",
+      dbt_version: "1.9",
+      created_by: "alice",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    };
+  }
+
+  private models() {
+    return [...this.files.keys()].filter((p) => p.startsWith("models/") && p.endsWith(".sql"));
+  }
+
+  private lineage() {
+    const node = (p: string) => {
+      const name = p.replace(/^.*\//, "").replace(/\.sql$/, "");
+      return { unique_id: `model.shop.${name}`, name, resource_type: "model", path: p, materialized: p.includes("marts") ? "table" : "view" };
+    };
+    const nodes = this.models().map(node);
+    const raw = (n: string) => ({ unique_id: `source.shop.raw.${n}`, name: `raw.${n}`, resource_type: "source", path: null, materialized: null });
+    return {
+      nodes: [...nodes, raw("orders"), raw("customers")],
+      edges: [
+        { from: "source.shop.raw.orders", to: "model.shop.stg_orders" },
+        { from: "source.shop.raw.customers", to: "model.shop.stg_customers" },
+        { from: "model.shop.stg_orders", to: "model.shop.orders" },
+        { from: "model.shop.stg_customers", to: "model.shop.orders" },
+      ],
+      stale: false,
+    };
+  }
+
+  private invDto(i: Inv) {
+    const active = i.polls < 2;
+    i.status = active ? "running" : i.argv.includes("fail") ? "error" : "success";
+    i.finished_at = active ? null : "2026-12-04T08:06:10Z";
+    return {
+      id: i.id,
+      kind: i.kind,
+      argv: i.argv,
+      git_sha: "abc1234",
+      status: i.status,
+      started_at: i.started_at,
+      finished_at: i.finished_at,
+      summary: active ? null : { success: 3, error: 0, skipped: 0, warn: 0, pass: 0, fail: 0 },
+    };
+  }
+
+  handle(method: string, url: string, body?: unknown): Reply {
+    const [path, qs] = url.split("?");
+    const query = new URLSearchParams(qs ?? "");
+    this.calls.push({ method, path, body, query });
+    const key = `${method} ${path.replace(BASE, "")}`;
+    const forced = this.failNext.get(key);
+    if (forced) {
+      this.failNext.delete(key);
+      return forced;
+    }
+    const b = (body ?? {}) as Record<string, any>;
+    const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
+    if (rel === null) return { status: 404, body: { error: "not found" } };
+
+    if (rel === "" && method === "GET") return { status: 200, body: this.project() };
+    if (rel.startsWith("/session") && !this.permissions.includes("dbt:develop")) {
+      return err(403, "forbidden", "You need the dbt:develop permission.");
+    }
+
+    if (rel === "/session") {
+      if (method === "POST") return { status: 202, body: this.sessionDto("starting") };
+      if (method === "DELETE") return { status: 202, body: this.sessionDto("stopping") };
+      const state = this.sessionStates.length ? this.sessionStates.shift()! : "ready";
+      return { status: 200, body: this.sessionDto(state) };
+    }
+    if (this.sessionStates.length) return err(409, "session_not_ready", "The session is not ready.");
+
+    if (rel === "/session/files" && method === "GET") {
+      const entries: unknown[] = [];
+      const dirs = new Set<string>();
+      for (const [p] of [...this.files].sort(([a], [b2]) => a.localeCompare(b2))) {
+        const parts = p.split("/");
+        for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+      }
+      for (const d of [...dirs].sort()) entries.push({ path: d, name: d.split("/").pop(), kind: "dir" });
+      const flags = new Map(this.changes().map((c) => [c.path, c.status]));
+      for (const [p, c] of [...this.files].sort(([a], [b2]) => a.localeCompare(b2))) {
+        entries.push({ path: p, name: p.split("/").pop(), kind: "file", size: c.length, git_status: flags.get(p) ?? null });
+      }
+      return { status: 200, body: { path: "", entries } };
+    }
+    if (rel === "/session/file") {
+      const p = query.get("path") ?? "";
+      if (method === "GET") {
+        const c = this.files.get(p);
+        if (c === undefined) return err(404, "not_found", "No such file.");
+        return { status: 200, body: { path: p, content: c, encoding: "utf8", size: c.length, sha256: sha(c) } };
+      }
+      if (method === "PUT") {
+        const cur = this.files.get(p);
+        if (cur !== undefined && b.base_sha256 && b.base_sha256 !== sha(cur)) {
+          return err(409, "file_changed", "The file changed on disk since you opened it.");
+        }
+        this.files.set(p, String(b.content));
+        return { status: 200, body: { path: p, sha256: sha(String(b.content)), size: String(b.content).length } };
+      }
+      if (method === "DELETE") {
+        this.files.delete(p);
+        return { status: 204 };
+      }
+    }
+    if (rel === "/session/file/move" && method === "POST") {
+      const c = this.files.get(b.from);
+      if (c === undefined) return err(404, "not_found", "No such file.");
+      this.files.delete(b.from);
+      this.files.set(b.to, c);
+      return { status: 204 };
+    }
+
+    if (rel === "/session/git/status") return { status: 200, body: this.statusDto() };
+    if (rel === "/session/git/branches") {
+      return {
+        status: 200,
+        body: { current: this.branch, branches: [...this.branches].map((n) => ({ name: n, remote: false, current: n === this.branch, sha: "abc1234" })) },
+      };
+    }
+    if (rel === "/session/git/diff") {
+      const p = query.get("path") ?? "";
+      const ch = this.changes().find((c) => c.path === p);
+      return { status: 200, body: { path: p, status: ch?.status ?? "M", old_text: this.committed.get(p) ?? null, new_text: this.files.get(p) ?? null } };
+    }
+    if (rel === "/session/git/commit") {
+      if (this.branch === this.defaultBranch) {
+        return err(422, "protected_branch", `${this.branch} is protected. Commit on a branch of your own.`);
+      }
+      this.committed = new Map(this.files);
+      this.ahead += 1;
+      return { status: 200, body: { status: this.statusDto(), sha: "def5678", message: b.message } };
+    }
+    if (rel === "/session/git/push") {
+      this.ahead = 0;
+      return { status: 200, body: { status: this.statusDto() } };
+    }
+    if (rel === "/session/git/pull") return { status: 200, body: { status: this.statusDto() } };
+    if (rel === "/session/git/branch") {
+      this.branches.add(b.name);
+      this.branch = b.name;
+      return { status: 200, body: { status: this.statusDto() } };
+    }
+    if (rel === "/session/git/checkout") {
+      this.branch = b.branch;
+      return { status: 200, body: { status: this.statusDto() } };
+    }
+    if (rel === "/session/git/revert") {
+      const only = b.paths as string[] | null;
+      for (const c of this.changes()) {
+        if (only && !only.includes(c.path)) continue;
+        if (this.committed.has(c.path)) this.files.set(c.path, this.committed.get(c.path)!);
+        else this.files.delete(c.path);
+      }
+      return { status: 200, body: { status: this.statusDto() } };
+    }
+    if (rel === "/session/git/prune") return { status: 200, body: { status: this.statusDto() } };
+
+    if (rel === "/session/preview" && method === "POST") {
+      const limit = Math.min(Number(b.limit ?? 500), 10000);
+      const rows = Array.from({ length: Math.min(limit, 8) }, (_, i) => [i + 1, `Customer ${i + 1}`, (i + 1) * 12.5]);
+      return {
+        status: 200,
+        body: {
+          columns: [{ name: "id", type: "bigint" }, { name: "name", type: "varchar" }, { name: "amount", type: "double" }],
+          rows,
+          row_count: rows.length,
+          truncated: false,
+          compiled_sql: String(b.selection || b.sql).replace(/\{\{.*?\}\}/g, "dev.shop.t"),
+          elapsed_ms: 42,
+        },
+      };
+    }
+    if (rel === "/session/compile" && method === "POST") {
+      return { status: 200, body: { compiled_sql: String(b.sql).replace(/\{\{\s*ref\('(\w+)'\)\s*\}\}/g, "dev.dbt_alice.$1").replace(/\{\{[^}]*\}\}/g, "") } };
+    }
+    if (rel === "/session/manifest/lineage") return { status: 200, body: this.lineage() };
+    if (rel === "/session/manifest/index") return { status: 200, body: { nodes: [], macros: [] } };
+
+    if (rel === "/session/invocations" && method === "POST") {
+      const sel = b.select ? ["--select", b.select] : [];
+      const inv: Inv = {
+        id: `inv${this.nextId++}`,
+        argv: ["dbt", String(b.command).replace("_", " "), ...sel],
+        kind: "command",
+        status: "running",
+        started_at: "2026-12-04T08:06:00Z",
+        finished_at: null,
+        polls: 0,
+      };
+      this.invocations.unshift(inv);
+      return { status: 202, body: this.invDto(inv) };
+    }
+    if (rel === "/session/invocations" && method === "GET") {
+      for (const i of this.invocations) i.polls += 1;
+      return { status: 200, body: this.invocations.map((i) => this.invDto(i)) };
+    }
+    const m = /^\/session\/invocations\/([^/]+)(\/cancel|\/logs)?$/.exec(rel);
+    if (m) {
+      const inv = this.invocations.find((i) => i.id === m[1]);
+      if (!inv) return err(404, "not_found", "No such invocation.");
+      if (m[2] === "/cancel") {
+        inv.polls = 99;
+        inv.status = "cancelled";
+        return { status: 202 };
+      }
+      if (m[2] === "/logs") {
+        const lines = ["Running with dbt=1.9", "Found 3 models", "1 of 3 OK created view model dbt_alice.stg_orders", "Done. PASS=3 WARN=0 ERROR=0"];
+        return { status: 200, text: lines.map((message, i) => `data: ${JSON.stringify({ seq: i + 1, ts: "2026-12-04T08:06:0" + i + "Z", level: "info", message })}\n\n`).join("") };
+      }
+      inv.polls += 1;
+      return { status: 200, body: { ...this.invDto(inv), results: [] } };
+    }
+
+    return err(501, "not_implemented", `The fake dbt server does not handle ${key}.`);
+  }
+
+  /** Install into `fetch` (vitest). */
+  installFetch(stub: (name: "fetch", value: unknown) => void): void {
+    stub("fetch", async (input: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      const r = this.handle(method, String(input), body);
+      if (r.text !== undefined) return new Response(r.text, { status: r.status, headers: { "content-type": "text/event-stream" } });
+      return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
+    });
+  }
+}

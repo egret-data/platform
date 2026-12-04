@@ -1,0 +1,94 @@
+import type { ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Settings, TerminalSquare } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { DetailHeader } from "@/components/layout/DetailHeader";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import { useDbtGetProject } from "@/api/generated/dbt/dbt";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+
+/**
+ * A project's read-only page. `dbt:read` sees this and nothing more; the
+ * Studio button shows only for `dbt:develop` (every `/session/...` route
+ * needs it), Settings only for `dbt:manage`.
+ */
+export default function ProjectPage() {
+  const { workspace: ws = "", projectId = "" } = useParams();
+  const can = useWorkspacePermission();
+  const { data, isLoading, isError, error } = useDbtGetProject(ws, projectId, { query: { retry: false } });
+  const project = data?.status === 200 ? data.data : undefined;
+
+  if (isLoading) {
+    return (
+      <PageContainer>
+        <ListSkeleton rows={5} cols={2} />
+      </PageContainer>
+    );
+  }
+  if (isError && isForbidden(error)) {
+    return <Forbidden reason={refusalReason(error, "You need the dbt:read permission to see this project.")} />;
+  }
+  if (isError || !project) {
+    return (
+      <PageContainer>
+        <Alert variant="destructive">
+          <AlertDescription>{(error as Error | null)?.message || "Could not load this project."}</AlertDescription>
+        </Alert>
+      </PageContainer>
+    );
+  }
+
+  const mono = (v: string) => <span className="font-mono text-xs">{v}</span>;
+  const rows: [string, ReactNode][] = [
+    ["Repository", mono(project.repo_url)],
+    ["Default branch", mono(project.default_branch)],
+    ["Subdirectory", project.subdirectory ? mono(project.subdirectory) : "Repository root"],
+    ["Dev catalog", mono(project.dev_catalog)],
+    ["dbt version", mono(project.dbt_version)],
+    ["Updated", <RelativeTime key="u" iso={project.updated_at} />],
+  ];
+
+  return (
+    <PageContainer>
+      <DetailHeader
+        back={{ to: "..", label: "dbt projects" }}
+        title={project.name}
+        actions={
+          <>
+            {can("dbt:manage") ? (
+              <Button asChild variant="outline" size="sm">
+                <Link to="settings">
+                  <Settings className="mr-1 h-4 w-4" /> Settings
+                </Link>
+              </Button>
+            ) : null}
+            {can("dbt:develop") ? (
+              <Button asChild size="sm">
+                <Link to="studio">
+                  <TerminalSquare className="mr-1 h-4 w-4" /> Open Studio
+                </Link>
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+      <dl className="mt-4 grid max-w-2xl grid-cols-[10rem_1fr] gap-y-2 text-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-muted-foreground">{k}</dt>
+            <dd className="min-w-0 break-all">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {!can("dbt:develop") ? (
+        <p className="mt-6 text-sm text-muted-foreground">
+          You can view this project. Developing in it needs the dbt:develop permission.
+        </p>
+      ) : null}
+    </PageContainer>
+  );
+}

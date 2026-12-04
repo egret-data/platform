@@ -1,0 +1,350 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Ban, RotateCcw } from "lucide-react";
+import MonacoEditor from "@/components/monaco/MonacoEditor";
+import { ResultsGrid } from "@/components/sqllab/ResultsGrid";
+import type { ResultsPage } from "@/api/sqllab";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useDbtManifestLineage } from "@/api/generated/dbt/dbt";
+import type { DbtInvocationDto, DbtInvocationStatus } from "@/api/generated/model";
+import { modelNameFromPath } from "../modelRef";
+import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
+import { useInvocationLogs } from "./useInvocationLogs";
+
+/** The graph is its own chunk: xyflow and dagre load when the Lineage tab opens. */
+const LineageGraph = lazy(() => import("./LineageGraph"));
+
+export type ConsoleTab = "results" | "compiled" | "lineage" | "commands";
+
+const STATUS_TONE_OF: Record<DbtInvocationStatus, StatusTone> = {
+  queued: "neutral",
+  running: "primary",
+  success: "success",
+  error: "destructive",
+  cancelled: "inactive",
+};
+
+export function durationText(startIso: string, endIso?: string | null, now = Date.now()): string {
+  const start = Date.parse(startIso);
+  const end = endIso ? Date.parse(endIso) : now;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
+  const s = Math.max(0, Math.round((end - start) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+export function ConsolePanel({
+  ws,
+  projectId,
+  runs,
+  tab,
+  onTab,
+  activePath,
+  onOpenFile,
+}: {
+  ws: string;
+  projectId: string;
+  runs: StudioRuns;
+  tab: ConsoleTab;
+  onTab: (t: ConsoleTab) => void;
+  activePath: string | null;
+  onOpenFile: (path: string) => void;
+}) {
+  return (
+    <Tabs value={tab} onValueChange={(v) => onTab(v as ConsoleTab)} className="flex h-full min-h-0 flex-col" data-testid="dbt-console">
+      <TabsList variant="underline" aria-label="Console" className="shrink-0">
+        <TabsTrigger value="results">Results</TabsTrigger>
+        <TabsTrigger value="compiled">Compiled code</TabsTrigger>
+        <TabsTrigger value="lineage">Lineage</TabsTrigger>
+        <TabsTrigger value="commands">
+          Commands
+          {runs.anyRunning ? <span className="ml-1.5 h-2 w-2 animate-pulse rounded-full bg-primary" aria-label="A command is running" /> : null}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="results" className="mt-0 min-h-0 flex-1 overflow-hidden">
+        <ResultsTab runs={runs} />
+      </TabsContent>
+      <TabsContent value="compiled" className="relative mt-0 min-h-0 flex-1 overflow-hidden">
+        <CompiledTab runs={runs} />
+      </TabsContent>
+      <TabsContent value="lineage" className="mt-0 min-h-0 flex-1 overflow-hidden">
+        {tab === "lineage" ? <LineageTab ws={ws} projectId={projectId} activePath={activePath} onOpenFile={onOpenFile} /> : null}
+      </TabsContent>
+      <TabsContent value="commands" className="mt-0 min-h-0 flex-1 overflow-hidden">
+        <CommandsTab ws={ws} projectId={projectId} runs={runs} />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function ResultsTab({ runs }: { runs: StudioRuns }) {
+  const r = runs.preview;
+  const [draft, setDraft] = useState(String(runs.limit));
+  const page = useMemo<ResultsPage | null>(
+    () =>
+      r.status === "done"
+        ? {
+            columns: r.data.columns,
+            rows: r.data.rows as unknown[][],
+            page: 1,
+            page_size: Math.max(r.data.rows.length, 1),
+            row_count: r.data.row_count,
+            truncated: r.data.truncated,
+          }
+        : null,
+    [r],
+  );
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+        <label htmlFor="dbt-limit">Row limit</label>
+        <Input
+          id="dbt-limit"
+          type="number"
+          min={1}
+          max={MAX_LIMIT}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            runs.setLimit(Number(draft));
+            setDraft(String(Math.min(MAX_LIMIT, Math.max(1, Math.trunc(Number(draft)) || runs.limit))));
+          }}
+          className="h-6 w-20 px-1.5 text-xs"
+        />
+        <span>max {MAX_LIMIT.toLocaleString()}</span>
+        {r.status === "done" ? (
+          <span className="ml-auto" role="status">
+            {r.data.row_count.toLocaleString()} row{r.data.row_count === 1 ? "" : "s"} · {r.data.elapsed_ms} ms
+            {r.data.truncated ? ` · limited to ${runs.limit.toLocaleString()}` : ""}
+          </span>
+        ) : null}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {r.status === "idle" ? (
+          <p className="p-4 text-sm text-muted-foreground">
+            Run Preview (Ctrl/Cmd-Enter) to see the rows this model returns. Select part of the SQL to preview just that.
+          </p>
+        ) : (
+          <ResultsGrid
+            page={page}
+            csvHref={null}
+            truncated={r.status === "done" ? r.data.truncated : false}
+            loading={r.status === "running"}
+            error={r.status === "error" ? r.message : null}
+            errorTitle="Preview failed"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CompiledTab({ runs }: { runs: StudioRuns }) {
+  // The latest of the two sources the user asked for: Compile's own answer, or the SQL a Preview ran.
+  const sql =
+    runs.compiled.status === "done"
+      ? runs.compiled.data.compiled_sql
+      : runs.preview.status === "done"
+        ? runs.preview.data.compiled_sql
+        : null;
+  if (runs.compiled.status === "running") return <p className="p-4 text-sm text-muted-foreground">Compiling…</p>;
+  if (runs.compiled.status === "error") {
+    return (
+      <div role="alert" className="p-4 text-sm text-destructive">
+        {runs.compiled.message}
+      </div>
+    );
+  }
+  if (sql === null) {
+    return <p className="p-4 text-sm text-muted-foreground">Compile (Ctrl/Cmd-Shift-Enter) to see the SQL the engine receives.</p>;
+  }
+  return (
+    // Monaco sizes to its parent's height: a flex item has none a percentage can use, so fill an absolute box.
+    <div className="absolute inset-0">
+      <MonacoEditor
+        path="dbt-compiled:///compiled.sql"
+        language="sql"
+        value={sql}
+        options={{ readOnly: true, minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, automaticLayout: true }}
+      />
+    </div>
+  );
+}
+
+function LineageTab({
+  ws, projectId, activePath, onOpenFile,
+}: {
+  ws: string;
+  projectId: string;
+  activePath: string | null;
+  onOpenFile: (path: string) => void;
+}) {
+  const name = activePath ? modelNameFromPath(activePath) : null;
+  // `2+model+2`: two levels each way, the Studio's neighbourhood (spec §7).
+  const select = name ? `2+${name}+2` : undefined;
+  const q = useDbtManifestLineage(ws, projectId, select ? { select } : undefined, { query: { enabled: name !== null, retry: false } });
+  if (!name) return <p className="p-4 text-sm text-muted-foreground">Open a model to see what it depends on and what depends on it.</p>;
+  if (q.isLoading) return <p className="p-4 text-sm text-muted-foreground">Loading lineage…</p>;
+  if (q.data?.status !== 200) {
+    return (
+      <div role="alert" className="p-4 text-sm text-destructive">
+        The lineage could not be loaded. Run Compile or Parse so the project has a manifest.
+      </div>
+    );
+  }
+  const data = q.data.data;
+  const focus = data.nodes.find((n) => n.name === name && n.resource_type === "model")?.unique_id ?? null;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {data.stale ? (
+        <p role="status" className="shrink-0 border-b bg-highlight/15 px-3 py-1 text-xs">
+          This graph is from an older parse. Compile to refresh it.
+        </p>
+      ) : null}
+      <div className="relative min-h-0 flex-1">
+        {data.nodes.length === 0 ? (
+          <p className="p-4 text-sm text-muted-foreground">{name} is not in the manifest yet.</p>
+        ) : (
+          <Suspense fallback={<p className="p-4 text-sm text-muted-foreground">Loading graph…</p>}>
+            <LineageGraph data={data} focusId={focus} onOpen={onOpenFile} />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CommandsTab({ ws, projectId, runs }: { ws: string; projectId: string; runs: StudioRuns }) {
+  const sel = runs.selectedRow;
+  return (
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <ul aria-label="Command history" className="max-h-28 shrink-0 overflow-y-auto border-b md:max-h-none md:w-64 md:border-b-0 md:border-r">
+        {runs.invocations.length === 0 ? (
+          <li className="p-3 text-sm text-muted-foreground">No commands yet. Run one from Build or the command bar.</li>
+        ) : (
+          runs.invocations.map((i) => (
+            <li key={i.id}>
+              <button
+                type="button"
+                onClick={() => runs.select(i.id)}
+                aria-current={runs.selected === i.id ? "true" : undefined}
+                className={"flex w-full flex-col gap-0.5 px-3 py-1.5 text-left text-xs hover:bg-accent " + (runs.selected === i.id ? "bg-accent" : "")}
+              >
+                <span className="truncate font-mono">{commandText(i)}</span>
+                <span className="flex items-center gap-2 text-muted-foreground">
+                  <StatusBadge tone={STATUS_TONE_OF[i.status]}>{i.status}</StatusBadge>
+                  <span>{durationText(i.started_at, i.finished_at)}</span>
+                </span>
+              </button>
+            </li>
+          ))
+        )}
+      </ul>
+      <div className="min-h-0 min-w-0 flex-1">
+        {sel ? (
+          <InvocationView ws={ws} projectId={projectId} runs={runs} inv={sel} />
+        ) : (
+          <p className="p-4 text-sm text-muted-foreground">Select a command to see its log and results.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const commandText = (i: DbtInvocationDto) => (i.argv.length ? i.argv.join(" ") : i.kind);
+
+function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: string; runs: StudioRuns; inv: DbtInvocationDto }) {
+  const running = inv.status === "running" || inv.status === "queued";
+  const { lines, error } = useInvocationLogs(ws, projectId, inv.id, running);
+  const [filter, setFilter] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+
+  const q = filter.trim().toLowerCase();
+  const shown = q ? lines.filter((l) => l.message.toLowerCase().includes(q)) : lines;
+  const results = (runs.selectedDetail?.id === inv.id ? runs.selectedDetail.results : []).filter(
+    (r) => !q || r.name.toLowerCase().includes(q) || r.status.toLowerCase().includes(q),
+  );
+
+  // Follow the tail while a run is going, unless the reader scrolled up.
+  const box = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  useEffect(() => {
+    const el = box.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [shown.length]);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
+        <StatusBadge tone={STATUS_TONE_OF[inv.status]}>{inv.status}</StatusBadge>
+        <span className="font-mono">{commandText(inv)}</span>
+        <span className="text-muted-foreground">{durationText(inv.started_at, inv.finished_at, now)}</span>
+        {inv.summary ? (
+          <span className="text-muted-foreground">
+            {inv.summary.success} ok · {inv.summary.error} error · {inv.summary.skipped} skipped
+            {inv.summary.warn ? ` · ${inv.summary.warn} warn` : ""}
+          </span>
+        ) : null}
+        <span className="flex-1" />
+        <Input
+          aria-label="Filter nodes and log"
+          placeholder="Filter by node or text"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          className="h-7 w-44 text-xs"
+        />
+        {running ? (
+          <Button size="sm" variant="outline" className="h-7" onClick={() => void runs.cancel(inv.id)}>
+            <Ban className="mr-1 h-3.5 w-3.5" /> Cancel
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" className="h-7" disabled={inv.kind !== "command"} onClick={() => void runs.rerun(inv)} title={inv.kind !== "command" ? "Only commands can be re-run here" : undefined}>
+            <RotateCcw className="mr-1 h-3.5 w-3.5" /> Re-run
+          </Button>
+        )}
+      </div>
+      {results.length > 0 ? (
+        <ul aria-label="Node results" className="max-h-32 shrink-0 overflow-y-auto border-b text-xs">
+          {results.map((r) => (
+            <li key={r.unique_id} className="flex items-center gap-2 px-3 py-0.5">
+              <StatusBadge tone={r.status === "success" || r.status === "pass" ? "success" : r.status === "error" || r.status === "fail" ? "destructive" : "neutral"}>
+                {r.status}
+              </StatusBadge>
+              <span className="font-mono">{r.name}</span>
+              <span className="text-muted-foreground">{r.execution_time_s.toFixed(1)}s</span>
+              {r.message ? <span className="truncate text-muted-foreground">{r.message}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div
+        ref={box}
+        role="log"
+        aria-label="Command log"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+        className="min-h-0 flex-1 overflow-auto bg-muted/30 p-2 font-mono text-xs"
+      >
+        {shown.length === 0 ? (
+          <p className="text-muted-foreground">{running ? "Waiting for output…" : lines.length ? "No log line matches the filter." : "No output."}</p>
+        ) : (
+          shown.map((l) => (
+            <div key={l.seq} className={l.level === "error" ? "text-destructive" : l.level === "warn" ? "text-highlight-foreground" : ""}>
+              <span className="select-none text-muted-foreground">{l.ts.slice(11, 19)} </span>
+              {l.message}
+            </div>
+          ))
+        )}
+        {error ? <p className="mt-1 text-destructive">Log stream: {error}</p> : null}
+      </div>
+    </div>
+  );
+}

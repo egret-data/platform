@@ -1,0 +1,132 @@
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+
+/**
+ * The dbt Studio in a real browser, against an IN-MEMORY MOCK of the API (the backend does not
+ * exist yet): every `/api/**` request is answered by `FakeDbtServer`, the same fake the unit tests
+ * use. It proves the layout, Monaco and the panes work together; it proves nothing about the real
+ * backend. Opt-in, like the other specs here: EGRET_E2E_DBT_MOCK=1, with the Vite dev server up.
+ * Screenshots go to EGRET_E2E_SHOTS (default /tmp/dbt-studio-shots), never into the repo.
+ */
+const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
+const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-studio-shots";
+
+async function mockApi(page: Page, server: FakeDbtServer) {
+  // Only the API: Vite serves modules under /src/api/ too, which a "**/api/**" glob would swallow.
+  await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === "/api/auth/me") {
+      return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
+    }
+    if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
+    if (path === "/api/me/workspaces") {
+      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
+    }
+    if (path === `/api/ws/${WS}/databases`) return json([{ id: "db1", name: "StarRocks dev", kind: "starrocks" }]);
+    if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+      const raw = req.postData();
+      const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
+      if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: "text/event-stream", body: r.text });
+      return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
+    }
+    return json({ error: "not mocked" }, 404);
+  });
+}
+
+/** The tree opens its top level on its own: click a folder only when it is closed. */
+async function openPath(tree: Locator, parts: string[]) {
+  for (const [i, part] of parts.entries()) {
+    const row = tree.getByRole("treeitem").filter({ has: tree.page().getByText(part, { exact: true }) }).first();
+    const last = i === parts.length - 1;
+    // The top level opens a moment after the files arrive: give that a chance before toggling it shut.
+    const open = last
+      ? false
+      : await expect.poll(() => row.getAttribute("aria-expanded"), { timeout: 1500 }).toBe("true").then(() => true, () => false);
+    if (!open) await tree.getByText(part, { exact: true }).click();
+  }
+}
+
+async function openStudio(page: Page, theme: "light" | "dark") {
+  await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+  await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
+  await expect(page.getByTestId("dbt-studio")).toBeVisible();
+}
+
+test.describe("dbt Studio on the mock API", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
+  test.setTimeout(120_000);
+  mkdirSync(SHOTS, { recursive: true });
+
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`edit, preview and commit flow, ${theme} at ${vp.name}`, async ({ page }) => {
+        const server = new FakeDbtServer();
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await openStudio(page, theme);
+
+        const tree = page.getByRole("tree", { name: "Project files" });
+        await openPath(tree, ["models", "marts", "orders.sql"]);
+        const editor = page.locator(".monaco-editor").first();
+        await expect(editor).toBeVisible();
+        await expect(page.getByText("stg_customers").first()).toBeVisible();
+
+        // Edit, so the tab shows its unsaved dot, then save, so Git lists the change.
+        await editor.click();
+        await page.keyboard.type("-- note\n");
+        await expect(page.getByLabel("Unsaved changes")).toBeVisible();
+        await page.keyboard.press("ControlOrMeta+s");
+        await expect(page.getByLabel("Unsaved changes")).toHaveCount(0);
+        await expect(page.getByTestId("dbt-changes").getByText("orders.sql")).toBeVisible();
+
+        await page.keyboard.press("ControlOrMeta+Enter");
+        await expect(page.getByText("Customer 1")).toBeVisible();
+
+        // The page itself must not scroll sideways, and the status bar must be on screen.
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await expect(page.getByTestId("dbt-status-bar")).toBeInViewport();
+        await page.screenshot({ path: `${SHOTS}/studio-${theme}-${vp.name}.png` });
+      });
+    }
+  }
+
+  test("lineage tab and commands tab, light at 1440", async ({ page }) => {
+    const server = new FakeDbtServer();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+    await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Lineage" }).click();
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    await expect(page.locator(".react-flow__edge path.react-flow__edge-path").first()).toBeAttached();
+    await page.screenshot({ path: `${SHOTS}/lineage-light-1440.png` });
+
+    await page.getByLabel("dbt command").fill("dbt build --select orders+");
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByRole("tab", { name: /Commands/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("Done. PASS=3")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/commands-light-1440.png` });
+  });
+
+  test("a commit on the protected branch invites a new branch", async ({ page }) => {
+    const server = new FakeDbtServer();
+    await mockApi(page, server);
+    await openStudio(page, "light");
+    await page.getByRole("tree", { name: "Project files" }).getByText("README.md", { exact: true }).click();
+    await page.locator(".monaco-editor").first().click();
+    await page.keyboard.type("x");
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect(page.getByRole("region", { name: "Git" }).getByRole("button", { name: /Create branch/ })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/protected-branch-light.png` });
+  });
+});

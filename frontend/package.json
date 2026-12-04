@@ -11,6 +11,7 @@
     "test:bundle:xlsx": "node scripts/assert-xlsx-lazy.mjs",
     "test:bundle:csp": "node scripts/assert-csp-allows-entry.mjs",
     "test:bundle:monaco": "node scripts/assert-monaco-lazy.mjs",
+    "test:bundle:dbt": "node scripts/assert-dbt-lazy.mjs",
     "test:bundle:workflows": "node scripts/assert-workflows-lazy.mjs",
     "test:bundle:governance-data": "node scripts/assert-governance-data-lazy.mjs",
     "test:bundle:governance-people": "node scripts/assert-governance-people-lazy.mjs",
