@@ -1,0 +1,2 @@
+# Test-fixture PAT in the dbt git-probe redirect test (crates/egret-dbt/src/git.rs).
+246d3cc27ecdfad42be0c1ce05b17a4959be0984:crates/egret-dbt/src/git.rs:generic-api-key:405

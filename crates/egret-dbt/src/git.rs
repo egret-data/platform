@@ -402,7 +402,7 @@ mod tests {
         });
         let cred = GitCredential::Basic {
             username: "bot".into(),
-            password: "S3cretPAT-1234".into(),
+            password: "S3cretPAT-1234".into(), // gitleaks:allow (test fixture)
         };
         let r = ls_remote_with(
             &format!("http://127.0.0.1:{aport}/x.git"),
