@@ -2,7 +2,7 @@
 use super::{engine, Fixture, Studio, User};
 use axum::http::StatusCode;
 use egret_dbt::{
-    DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
+    Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +24,8 @@ pub struct FakeLauncher {
     pub endpoint: Mutex<Option<String>>,
     /// The bearer of the latest launch.
     pub bearer: Mutex<Option<String>>,
+    /// While true, `adopt` fails (the pod is gone or not ready after a restart).
+    pub adopt_fails: bool,
 }
 
 #[async_trait::async_trait]
@@ -60,6 +62,15 @@ impl DbtSessionLauncher for FakeLauncher {
     }
     fn survives_restart(&self) -> bool {
         self.survives
+    }
+    async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
+        if self.adopt_fails {
+            return Err(format!("{pod_ref}: not found"));
+        }
+        Ok(Adopted {
+            endpoint: "http://adopted.invalid:8080".into(),
+            bearer: "adopted-bearer".into(),
+        })
     }
 }
 

@@ -84,6 +84,7 @@ jobs:
           - egret-frontend
           - egret-renderer
           - egret-apps
+          - egret-dbt
           - egret-plugin-host
           - egret-task-helper
         arch: [amd64, arm64]
@@ -97,6 +98,7 @@ jobs:
           - { image: egret-frontend, context: frontend, dockerfile: frontend/Dockerfile, cache-mode: min }
           - { image: egret-renderer, context: renderer, dockerfile: renderer/Dockerfile, cache-mode: min }
           - { image: egret-apps, context: apps-image, dockerfile: apps-image/Dockerfile, cache-mode: max }
+          - { image: egret-dbt, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max }
           - { image: egret-plugin-host, context: plugin-host, dockerfile: deploy/docker/plugin-host.Dockerfile, cache-mode: max }
           - { image: egret-task-helper, context: deploy/docker, dockerfile: deploy/docker/task-helper.Dockerfile, cache-mode: max }
     env:
@@ -273,6 +275,7 @@ jobs:
           - egret-frontend
           - egret-renderer
           - egret-apps
+          - egret-dbt
           - egret-plugin-host
           - egret-task-helper
     steps:
@@ -371,6 +374,7 @@ jobs:
             args=(--version "$version" --app-version "$version")
           fi
           helm lint deploy/helm/egret
+          deploy/helm/test-dbt-render.sh
           helm package deploy/helm/egret "${args[@]}" --destination "$RUNNER_TEMP/chart"
           echo "tgz=$(ls "$RUNNER_TEMP"/chart/egret-*.tgz)" | tee -a "$GITHUB_OUTPUT"
       - name: Push oci://ghcr.io/egret-data/charts/egret

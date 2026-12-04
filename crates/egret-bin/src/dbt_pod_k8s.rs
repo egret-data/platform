@@ -1,0 +1,993 @@
+//! `dbt.launcher = "kubernetes"`: one hardened Pod per dbt Studio session, plus a PVC per
+//! (workspace, project, user) for the working copy. Implements `egret_dbt::DbtSessionLauncher`.
+//!
+//! Copied from and adapted to `apps_pod_k8s` (spec §11.7): nothing is shared on purpose until a
+//! second user of the helpers exists. What differs from the app pods:
+//!
+//! * **The session bearer is never in the Pod spec.** egret creates a per-session `Secret`; the
+//!   container reads `EGRET_DBT_TOKEN` through `secretKeyRef`, so `kubectl get pod -o yaml` and
+//!   the API audit log do not show it. The Secret is owned by the Pod (its deletion follows the
+//!   Pod's). The token is not in annotations, labels, errors or logs either.
+//! * **The working copy is a PVC, not owned by the Pod.** It is created on first use and kept
+//!   when the Pod is stopped, reaped or fails: the user's uncommitted edits survive. egret never
+//!   deletes it (an operator does, or the StorageClass reclaim policy); the PVC is named from a
+//!   hash of the volume key, so it is DNS-safe and stable.
+//! * **A fixed port** (8080, the image's `EGRET_DBT_PORT`) and an HTTP readiness probe on the
+//!   unauthenticated `/healthz`.
+//! * **Idle** is not tracked here: `SessionManager::reap_idle` reads `last_used` from the
+//!   database and calls `stop`. This launcher survives an egret restart (the pod and Secret are in
+//!   the cluster): startup reconcile ADOPTS a `ready` session's pod (`adopt`: Running and Ready,
+//!   bearer read back from its Secret, endpoint from the pod IP) and fails it only when the pod is
+//!   gone or unusable.
+//! * The root filesystem is read-only; `/workspace` (PVC), `/home/egret` and `/tmp` are writable;
+//!   an optional ConfigMap provides `/etc/egret-dbt/known_hosts` for ssh git remotes.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use egret_dbt::{Adopted, DbtSessionLauncher, LaunchSpec, Launched};
+use k8s_openapi::api::core::v1::{
+    Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
+    EnvVarSource, HTTPGetAction, KeyToPath, LocalObjectReference, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
+    Probe, ResourceRequirements, SeccompProfile, Secret, SecretKeySelector, SecurityContext,
+    Volume, VolumeMount, VolumeResourceRequirements,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use sha2::{Digest, Sha256};
+
+/// The image's `EGRET_DBT_PORT`.
+pub const DBT_PORT: i32 = 8080;
+pub const APP_LABEL: &str = "egret-dbt";
+const LABEL_VOLUME: &str = "egret.io/volume";
+const ANN_VOLUME_KEY: &str = "egret.io/volume-key";
+const ANN_SESSION: &str = "egret.io/session";
+const POD_PREFIX: &str = "dbt-s-";
+const KNOWN_HOSTS_DIR: &str = "/etc/egret-dbt";
+const WORKSPACE_DIR: &str = "/workspace";
+
+#[derive(Clone, Debug)]
+pub struct K8sDbtConfig {
+    pub namespace: String,
+    pub image: String,
+    pub image_pull_policy: String,
+    pub pull_secret: Option<String>,
+    pub cpu_request: String,
+    pub mem_request: String,
+    pub cpu_limit: String,
+    pub mem_limit: String,
+    pub storage_class: Option<String>,
+    pub pvc_size: String,
+    pub known_hosts_configmap: Option<String>,
+    /// How long `launch` waits for the pod to become ready (`dbt.start_timeout_secs`).
+    pub start_timeout: Duration,
+}
+
+/// `dbt-s-<session id>`: DNS-safe (hex and dashes only). Pod and Secret share it.
+pub fn pod_name(spec: &LaunchSpec) -> String {
+    format!("{POD_PREFIX}{}", spec.session_id.simple())
+}
+
+/// `dbt-wc-<40 hex of sha256(volume key)>`: stable per (workspace, project, user), DNS-safe, and
+/// short enough for a label value (the raw key is 98 characters).
+pub fn pvc_name(volume_key: &str) -> String {
+    format!("dbt-wc-{}", volume_hash(volume_key))
+}
+
+fn volume_hash(volume_key: &str) -> String {
+    hex::encode(Sha256::digest(volume_key.as_bytes()))[..40].to_string()
+}
+
+fn labels(spec: &LaunchSpec) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("app".to_string(), APP_LABEL.to_string()),
+        ("managed-by".to_string(), "egret".to_string()),
+        (LABEL_VOLUME.to_string(), volume_hash(&spec.volume_key)),
+    ])
+}
+
+/// The Secret holding the session bearer. `stringData`: the API server encodes it.
+pub fn build_secret(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Secret {
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(pod_name(spec)),
+            namespace: Some(cfg.namespace.clone()),
+            labels: Some(labels(spec)),
+            ..Default::default()
+        },
+        type_: Some("Opaque".to_string()),
+        string_data: Some(BTreeMap::from([(
+            "EGRET_DBT_TOKEN".to_string(),
+            spec.bearer.clone(),
+        )])),
+        ..Default::default()
+    }
+}
+
+/// The working-copy claim. Not owned by the Pod; kept across sessions.
+pub fn build_pvc(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> PersistentVolumeClaim {
+    PersistentVolumeClaim {
+        metadata: ObjectMeta {
+            name: Some(pvc_name(&spec.volume_key)),
+            namespace: Some(cfg.namespace.clone()),
+            labels: Some(BTreeMap::from([
+                ("app".to_string(), APP_LABEL.to_string()),
+                ("managed-by".to_string(), "egret".to_string()),
+                (LABEL_VOLUME.to_string(), volume_hash(&spec.volume_key)),
+            ])),
+            annotations: Some(BTreeMap::from([(
+                ANN_VOLUME_KEY.to_string(),
+                spec.volume_key.clone(),
+            )])),
+            ..Default::default()
+        },
+        spec: Some(PersistentVolumeClaimSpec {
+            access_modes: Some(vec!["ReadWriteOnce".to_string()]),
+            storage_class_name: cfg.storage_class.clone(),
+            resources: Some(VolumeResourceRequirements {
+                requests: Some(BTreeMap::from([(
+                    "storage".to_string(),
+                    Quantity(cfg.pvc_size.clone()),
+                )])),
+                limits: None,
+            }),
+            ..Default::default()
+        }),
+        status: None,
+    }
+}
+
+fn plain(name: &str, value: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_string(),
+        value: Some(value.to_string()),
+        value_from: None,
+    }
+}
+
+fn from_secret(name: &str, key: &str) -> EnvVar {
+    EnvVar {
+        name: key.to_string(),
+        value: None,
+        value_from: Some(EnvVarSource {
+            secret_key_ref: Some(SecretKeySelector {
+                name: name.to_string(),
+                key: key.to_string(),
+                optional: Some(false),
+            }),
+            ..Default::default()
+        }),
+    }
+}
+
+fn empty_dir(name: &str, limit: &str) -> Volume {
+    Volume {
+        name: name.to_string(),
+        empty_dir: Some(EmptyDirVolumeSource {
+            medium: None,
+            size_limit: Some(Quantity(limit.to_string())),
+        }),
+        ..Default::default()
+    }
+}
+
+fn mount(name: &str, path: &str, read_only: bool) -> VolumeMount {
+    VolumeMount {
+        name: name.to_string(),
+        mount_path: path.to_string(),
+        read_only: read_only.then_some(true),
+        ..Default::default()
+    }
+}
+
+/// The hardened Pod. Pure (unit-tested without a cluster).
+pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
+    let name = pod_name(spec);
+    let mut volumes = vec![
+        Volume {
+            name: "workspace".to_string(),
+            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                claim_name: pvc_name(&spec.volume_key),
+                read_only: None,
+            }),
+            ..Default::default()
+        },
+        empty_dir("home", "256Mi"),
+        empty_dir("tmp", "1Gi"),
+    ];
+    let mut mounts = vec![
+        mount("workspace", WORKSPACE_DIR, false),
+        mount("home", "/home/egret", false),
+        mount("tmp", "/tmp", false),
+    ];
+    if let Some(cm) = &cfg.known_hosts_configmap {
+        volumes.push(Volume {
+            name: "known-hosts".to_string(),
+            config_map: Some(ConfigMapVolumeSource {
+                name: cm.clone(),
+                items: Some(vec![KeyToPath {
+                    key: "known_hosts".to_string(),
+                    path: "known_hosts".to_string(),
+                    mode: None,
+                }]),
+                default_mode: Some(0o444),
+                optional: Some(false),
+            }),
+            ..Default::default()
+        });
+        mounts.push(mount("known-hosts", KNOWN_HOSTS_DIR, true));
+    }
+    let container = Container {
+        name: "dbt".to_string(),
+        image: Some(cfg.image.clone()),
+        image_pull_policy: Some(cfg.image_pull_policy.clone()),
+        // The image's ENTRYPOINT is `tini --` and its CMD `python -m egret_dbt_server`.
+        ports: Some(vec![ContainerPort {
+            container_port: DBT_PORT,
+            protocol: Some("TCP".to_string()),
+            ..Default::default()
+        }]),
+        env: Some(vec![
+            plain("EGRET_DBT_PORT", &DBT_PORT.to_string()),
+            plain("EGRET_DBT_HOST", "0.0.0.0"),
+            plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+            from_secret(&name, "EGRET_DBT_TOKEN"),
+        ]),
+        resources: Some(ResourceRequirements {
+            requests: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity(cfg.cpu_request.clone())),
+                ("memory".to_string(), Quantity(cfg.mem_request.clone())),
+            ])),
+            limits: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity(cfg.cpu_limit.clone())),
+                ("memory".to_string(), Quantity(cfg.mem_limit.clone())),
+            ])),
+            claims: None,
+        }),
+        readiness_probe: Some(Probe {
+            http_get: Some(HTTPGetAction {
+                path: Some("/healthz".to_string()),
+                port: IntOrString::Int(DBT_PORT),
+                ..Default::default()
+            }),
+            initial_delay_seconds: Some(1),
+            period_seconds: Some(2),
+            failure_threshold: Some(3),
+            ..Default::default()
+        }),
+        security_context: Some(SecurityContext {
+            allow_privilege_escalation: Some(false),
+            read_only_root_filesystem: Some(true),
+            capabilities: Some(Capabilities {
+                add: None,
+                drop: Some(vec!["ALL".to_string()]),
+            }),
+            ..Default::default()
+        }),
+        volume_mounts: Some(mounts),
+        ..Default::default()
+    };
+    Pod {
+        metadata: ObjectMeta {
+            name: Some(name),
+            namespace: Some(cfg.namespace.clone()),
+            labels: Some(labels(spec)),
+            annotations: Some(BTreeMap::from([(
+                ANN_SESSION.to_string(),
+                spec.session_id.to_string(),
+            )])),
+            ..Default::default()
+        },
+        spec: Some(PodSpec {
+            // A dbt session is stateful; the kubelet must not restart it behind egret's back.
+            restart_policy: Some("Never".to_string()),
+            termination_grace_period_seconds: Some(10),
+            automount_service_account_token: Some(false),
+            enable_service_links: Some(false),
+            image_pull_secrets: cfg
+                .pull_secret
+                .as_ref()
+                .map(|n| vec![LocalObjectReference { name: n.clone() }]),
+            security_context: Some(PodSecurityContext {
+                run_as_non_root: Some(true),
+                run_as_user: Some(1000),
+                run_as_group: Some(1000),
+                fs_group: Some(1000),
+                seccomp_profile: Some(SeccompProfile {
+                    type_: "RuntimeDefault".to_string(),
+                    localhost_profile: None,
+                }),
+                ..Default::default()
+            }),
+            containers: vec![container],
+            volumes: Some(volumes),
+            ..Default::default()
+        }),
+        status: None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PodState {
+    Spawning,
+    Ready(String),
+    Failed(String),
+}
+
+fn pod_state(p: &Pod) -> PodState {
+    if p.metadata.deletion_timestamp.is_some() {
+        return PodState::Failed("the dbt pod is being deleted".into());
+    }
+    let Some(status) = &p.status else {
+        return PodState::Spawning;
+    };
+    for cs in status.container_statuses.iter().flatten() {
+        if let Some(t) = cs.state.as_ref().and_then(|s| s.terminated.as_ref()) {
+            return PodState::Failed(format!(
+                "the dbt session server exited with status {}",
+                t.exit_code
+            ));
+        }
+        if let Some(reason) = cs
+            .state
+            .as_ref()
+            .and_then(|s| s.waiting.as_ref())
+            .and_then(|w| w.reason.as_deref())
+        {
+            if matches!(
+                reason,
+                "ImagePullBackOff"
+                    | "ErrImagePull"
+                    | "CrashLoopBackOff"
+                    | "CreateContainerConfigError"
+                    | "CreateContainerError"
+                    | "InvalidImageName"
+            ) {
+                return PodState::Failed(format!("the dbt pod cannot start ({reason})"));
+            }
+        }
+        if cs.ready {
+            if let Some(ip) = &status.pod_ip {
+                return PodState::Ready(ip.clone());
+            }
+        }
+    }
+    if status.phase.as_deref() == Some("Failed") {
+        return PodState::Failed(
+            status
+                .reason
+                .clone()
+                .unwrap_or_else(|| "the dbt pod failed".into()),
+        );
+    }
+    PodState::Spawning
+}
+
+fn api_err(what: &str, e: kube::Error) -> String {
+    format!("{what}: {e}")
+}
+
+fn is_status(e: &kube::Error, code: u16) -> bool {
+    matches!(e, kube::Error::Api(r) if r.code == code)
+}
+
+/// `stop` only ever touches names it could have generated.
+fn is_our_pod_ref(r: &str) -> bool {
+    r.strip_prefix(POD_PREFIX)
+        .is_some_and(|h| h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// A Secret with the dbt labels but no Pod of the same name, older than `min_age`, is a leftover
+/// (a crash between creating the Secret and the Pod, or a Pod deleted behind egret's back whose
+/// owner-reference GC did not run). The age guard keeps a launch in flight, whose Secret exists a
+/// moment before its Pod, from being removed.
+fn orphan_secrets(
+    secrets: &[Secret],
+    pods: &[Pod],
+    now: DateTime<Utc>,
+    min_age: chrono::Duration,
+) -> Vec<String> {
+    secrets
+        .iter()
+        .filter_map(|s| {
+            let name = s.metadata.name.as_deref()?;
+            if !is_our_pod_ref(name) {
+                return None;
+            }
+            if pods
+                .iter()
+                .any(|p| p.metadata.name.as_deref() == Some(name))
+            {
+                return None;
+            }
+            let created = s.metadata.creation_timestamp.as_ref()?.0;
+            (now - created >= min_age).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Rebuild how to reach a session pod found again after an egret restart. Refuses a pod that is
+/// not Running and Ready, or a Secret without the token.
+fn adopt_from(pod: &Pod, secret: Option<&Secret>) -> Result<Adopted, String> {
+    let ip = match pod_state(pod) {
+        PodState::Ready(ip) => ip,
+        PodState::Spawning => return Err("the dbt pod is not ready".into()),
+        PodState::Failed(why) => return Err(why),
+    };
+    let bearer = secret
+        .and_then(|s| {
+            s.data
+                .as_ref()
+                .and_then(|d| d.get("EGRET_DBT_TOKEN"))
+                .map(|b| String::from_utf8_lossy(&b.0).into_owned())
+                .or_else(|| {
+                    s.string_data
+                        .as_ref()
+                        .and_then(|d| d.get("EGRET_DBT_TOKEN").cloned())
+                })
+        })
+        .filter(|t| !t.is_empty())
+        .ok_or("the session Secret is missing or has no token")?;
+    Ok(Adopted {
+        endpoint: format!("http://{ip}:{DBT_PORT}"),
+        bearer,
+    })
+}
+
+pub struct KubernetesDbtLauncher {
+    client: kube::Client,
+    cfg: K8sDbtConfig,
+}
+
+impl KubernetesDbtLauncher {
+    pub fn new(client: kube::Client, cfg: K8sDbtConfig) -> Self {
+        Self { client, cfg }
+    }
+
+    fn pods(&self) -> Api<Pod> {
+        Api::namespaced(self.client.clone(), &self.cfg.namespace)
+    }
+
+    fn secrets(&self) -> Api<Secret> {
+        Api::namespaced(self.client.clone(), &self.cfg.namespace)
+    }
+
+    fn pvcs(&self) -> Api<PersistentVolumeClaim> {
+        Api::namespaced(self.client.clone(), &self.cfg.namespace)
+    }
+
+    async fn delete_pod_and_secret(&self, name: &str) {
+        let _ = self.pods().delete(name, &DeleteParams::default()).await;
+        let _ = self.secrets().delete(name, &DeleteParams::default()).await;
+    }
+
+    async fn ensure_pvc(&self, spec: &LaunchSpec) -> Result<(), String> {
+        let name = pvc_name(&spec.volume_key);
+        match self.pvcs().get(&name).await {
+            Ok(_) => Ok(()),
+            Err(e) if is_status(&e, 404) => {
+                match self
+                    .pvcs()
+                    .create(&PostParams::default(), &build_pvc(spec, &self.cfg))
+                    .await
+                {
+                    Ok(_) => Ok(()),
+                    Err(e) if is_status(&e, 409) => Ok(()), // another replica created it
+                    Err(e) => Err(api_err("create the working-copy volume", e)),
+                }
+            }
+            Err(e) => Err(api_err("read the working-copy volume", e)),
+        }
+    }
+
+    /// A pod of an earlier session still holding this (ReadWriteOnce) volume cannot be live:
+    /// egret starts one session per (workspace, project, user) at a time. Remove it, or the new
+    /// pod would sit in ContainerCreating until the start timeout.
+    async fn remove_stale_holders(&self, spec: &LaunchSpec) {
+        let sel = format!(
+            "app={APP_LABEL},managed-by=egret,{LABEL_VOLUME}={}",
+            volume_hash(&spec.volume_key)
+        );
+        if let Ok(list) = self.pods().list(&ListParams::default().labels(&sel)).await {
+            let mine = pod_name(spec);
+            for p in list.items {
+                if let Some(n) = p.metadata.name.filter(|n| *n != mine) {
+                    tracing::warn!(pod = %n, "dbt: removing a stale pod that holds the volume");
+                    self.delete_pod_and_secret(&n).await;
+                }
+            }
+        }
+    }
+
+    /// Delete Secrets left behind without a Pod (see `orphan_secrets`). Best effort.
+    async fn sweep_orphan_secrets(&self) {
+        let sel = format!("app={APP_LABEL},managed-by=egret");
+        let lp = ListParams::default().labels(&sel);
+        let (Ok(secrets), Ok(pods)) = (self.secrets().list(&lp).await, self.pods().list(&lp).await)
+        else {
+            return;
+        };
+        for name in orphan_secrets(
+            &secrets.items,
+            &pods.items,
+            Utc::now(),
+            chrono::Duration::minutes(5),
+        ) {
+            tracing::warn!(secret = %name, "dbt: removing an orphan session Secret");
+            let _ = self.secrets().delete(&name, &DeleteParams::default()).await;
+        }
+    }
+
+    async fn create(&self, spec: &LaunchSpec, name: &str) -> Result<(), String> {
+        let secret = build_secret(spec, &self.cfg);
+        match self.secrets().create(&PostParams::default(), &secret).await {
+            Ok(_) => {}
+            Err(e) if is_status(&e, 409) => {
+                // The name holds a session id that is unique per launch: a leftover. Replace it.
+                let _ = self.secrets().delete(name, &DeleteParams::default()).await;
+                self.secrets()
+                    .create(&PostParams::default(), &secret)
+                    .await
+                    .map_err(|e| api_err("create the session Secret", e))?;
+            }
+            Err(e) => return Err(api_err("create the session Secret", e)),
+        }
+        let created = match self
+            .pods()
+            .create(&PostParams::default(), &build_pod(spec, &self.cfg))
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.delete_pod_and_secret(name).await;
+                return Err(api_err("create the dbt pod", e));
+            }
+        };
+        // The Pod owns the Secret from now on: deleting the Pod garbage-collects it.
+        if let Some(uid) = created.metadata.uid {
+            let owner = serde_json::json!({
+                "metadata": { "ownerReferences": [OwnerReference {
+                    api_version: "v1".into(),
+                    kind: "Pod".into(),
+                    name: name.to_string(),
+                    uid,
+                    block_owner_deletion: Some(true),
+                    controller: None,
+                }]}
+            });
+            if let Err(e) = self
+                .secrets()
+                .patch(name, &PatchParams::default(), &Patch::Merge(&owner))
+                .await
+            {
+                tracing::warn!(error = %e, pod = name, "dbt: could not make the Pod own its Secret");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DbtSessionLauncher for KubernetesDbtLauncher {
+    async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
+        if spec.volume_key.is_empty() || spec.bearer.is_empty() {
+            return Err("invalid launch spec".into());
+        }
+        let name = pod_name(spec);
+        self.ensure_pvc(spec).await?;
+        self.remove_stale_holders(spec).await;
+        self.sweep_orphan_secrets().await;
+        self.create(spec, &name).await?;
+
+        let deadline = tokio::time::Instant::now() + self.cfg.start_timeout;
+        loop {
+            match self.pods().get(&name).await {
+                Ok(p) => match pod_state(&p) {
+                    PodState::Ready(ip) => {
+                        return Ok(Launched {
+                            endpoint: format!("http://{ip}:{DBT_PORT}"),
+                            pod_ref: name,
+                            volume_ref: pvc_name(&spec.volume_key),
+                        });
+                    }
+                    PodState::Spawning => {}
+                    PodState::Failed(why) => {
+                        self.delete_pod_and_secret(&name).await;
+                        return Err(why);
+                    }
+                },
+                Err(e) if is_status(&e, 404) => {} // created, not visible yet
+                Err(e) => {
+                    self.delete_pod_and_secret(&name).await;
+                    return Err(api_err("read the dbt pod", e));
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                self.delete_pod_and_secret(&name).await;
+                return Err(format!(
+                    "the dbt pod was not ready within {}s",
+                    self.cfg.start_timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    async fn stop(&self, pod_ref: &str) -> Result<(), String> {
+        if !is_our_pod_ref(pod_ref) {
+            return Err("not a dbt pod reference".into());
+        }
+        match self.pods().delete(pod_ref, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(e) if is_status(&e, 404) => {}
+            Err(e) => return Err(api_err("delete the dbt pod", e)),
+        }
+        // Owned by the Pod, but deleted explicitly in case the owner reference was never set.
+        match self
+            .secrets()
+            .delete(pod_ref, &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if is_status(&e, 404) => {}
+            Err(e) => return Err(api_err("delete the session Secret", e)),
+        }
+        Ok(())
+    }
+
+    fn survives_restart(&self) -> bool {
+        true
+    }
+
+    async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
+        if !is_our_pod_ref(pod_ref) {
+            return Err("not a dbt pod reference".into());
+        }
+        let pod = self
+            .pods()
+            .get(pod_ref)
+            .await
+            .map_err(|e| api_err("read the dbt pod", e))?;
+        let secret = match self.secrets().get(pod_ref).await {
+            Ok(s) => Some(s),
+            Err(e) if is_status(&e, 404) => None,
+            Err(e) => return Err(api_err("read the session Secret", e)),
+        };
+        adopt_from(&pod, secret.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn spec() -> LaunchSpec {
+        LaunchSpec {
+            session_id: Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap(),
+            volume_key: format!(
+                "{}-{}-{}",
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple()
+            ),
+            bearer: "s3cret-bearer-value".into(),
+        }
+    }
+
+    fn cfg() -> K8sDbtConfig {
+        K8sDbtConfig {
+            namespace: "egret-dbt".into(),
+            image: "ghcr.io/egret-data/egret-dbt:1".into(),
+            image_pull_policy: "IfNotPresent".into(),
+            pull_secret: None,
+            cpu_request: "250m".into(),
+            mem_request: "512Mi".into(),
+            cpu_limit: "2".into(),
+            mem_limit: "2Gi".into(),
+            storage_class: None,
+            pvc_size: "5Gi".into(),
+            known_hosts_configmap: None,
+            start_timeout: Duration::from_secs(60),
+        }
+    }
+
+    fn json(v: &impl serde::Serialize) -> serde_json::Value {
+        serde_json::to_value(v).unwrap()
+    }
+
+    #[test]
+    fn names_are_dns_safe_and_stable() {
+        let s = spec();
+        assert_eq!(pod_name(&s), "dbt-s-11111111222233334444555555555555");
+        let pvc = pvc_name(&s.volume_key);
+        assert_eq!(pvc, pvc_name(&s.volume_key), "stable per volume key");
+        assert_ne!(pvc, pvc_name("other-key"));
+        assert!(pvc.len() <= 63);
+        assert!(pvc
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        // The label value (the raw key is 98 characters) fits the 63-character limit.
+        assert!(volume_hash(&s.volume_key).len() <= 63);
+    }
+
+    #[test]
+    fn the_bearer_is_only_in_the_secret_and_reaches_the_container_by_reference() {
+        let (s, c) = (spec(), cfg());
+        let secret = build_secret(&s, &c);
+        assert_eq!(
+            secret.string_data.unwrap()["EGRET_DBT_TOKEN"],
+            "s3cret-bearer-value"
+        );
+        let pod = json(&build_pod(&s, &c));
+        let text = pod.to_string();
+        assert!(
+            !text.contains("s3cret-bearer-value"),
+            "token in the pod spec"
+        );
+        let env = pod["spec"]["containers"][0]["env"].as_array().unwrap();
+        let tok = env.iter().find(|e| e["name"] == "EGRET_DBT_TOKEN").unwrap();
+        assert!(tok.get("value").is_none());
+        assert_eq!(
+            tok["valueFrom"]["secretKeyRef"]["name"],
+            pod["metadata"]["name"]
+        );
+        assert_eq!(tok["valueFrom"]["secretKeyRef"]["optional"], false);
+        // Neither the PVC nor any label or annotation carries it.
+        assert!(!json(&build_pvc(&s, &c)).to_string().contains("s3cret"));
+    }
+
+    #[test]
+    fn the_pod_is_hardened() {
+        let pod = json(&build_pod(&spec(), &cfg()));
+        let ps = &pod["spec"];
+        assert_eq!(ps["restartPolicy"], "Never");
+        assert_eq!(ps["automountServiceAccountToken"], false);
+        assert_eq!(ps["enableServiceLinks"], false);
+        let sc = &ps["securityContext"];
+        assert_eq!(sc["runAsNonRoot"], true);
+        assert_eq!(sc["runAsUser"], 1000);
+        assert_eq!(sc["fsGroup"], 1000);
+        assert_eq!(sc["seccompProfile"]["type"], "RuntimeDefault");
+        let c = &ps["containers"][0];
+        let csc = &c["securityContext"];
+        assert_eq!(csc["readOnlyRootFilesystem"], true);
+        assert_eq!(csc["allowPrivilegeEscalation"], false);
+        assert_eq!(csc["capabilities"]["drop"][0], "ALL");
+        assert!(ps.get("hostNetwork").is_none() && csc.get("privileged").is_none());
+    }
+
+    #[test]
+    fn labels_port_probe_and_resources() {
+        let (s, c) = (spec(), cfg());
+        let pod = json(&build_pod(&s, &c));
+        assert_eq!(pod["metadata"]["labels"]["app"], "egret-dbt");
+        assert_eq!(pod["metadata"]["labels"]["managed-by"], "egret");
+        assert_eq!(pod["metadata"]["namespace"], "egret-dbt");
+        assert_eq!(
+            pod["metadata"]["annotations"]["egret.io/session"],
+            s.session_id.to_string()
+        );
+        let ct = &pod["spec"]["containers"][0];
+        assert_eq!(ct["ports"][0]["containerPort"], 8080);
+        assert_eq!(ct["readinessProbe"]["httpGet"]["path"], "/healthz");
+        assert_eq!(ct["readinessProbe"]["httpGet"]["port"], 8080);
+        assert_eq!(ct["resources"]["requests"]["memory"], "512Mi");
+        assert_eq!(ct["resources"]["limits"]["cpu"], "2");
+        assert_eq!(ct["image"], "ghcr.io/egret-data/egret-dbt:1");
+        let env: Vec<_> = ct["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            env,
+            [
+                "EGRET_DBT_PORT",
+                "EGRET_DBT_HOST",
+                "EGRET_DBT_WORKSPACE",
+                "EGRET_DBT_TOKEN"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_working_copy_is_a_pvc_the_pod_does_not_own() {
+        let (s, mut c) = (spec(), cfg());
+        c.storage_class = Some("fast-ssd".into());
+        c.pvc_size = "20Gi".into();
+        let pvc = json(&build_pvc(&s, &c));
+        assert_eq!(pvc["metadata"]["name"], pvc_name(&s.volume_key));
+        assert!(pvc["metadata"].get("ownerReferences").is_none());
+        assert_eq!(pvc["spec"]["accessModes"][0], "ReadWriteOnce");
+        assert_eq!(pvc["spec"]["storageClassName"], "fast-ssd");
+        assert_eq!(pvc["spec"]["resources"]["requests"]["storage"], "20Gi");
+        assert_eq!(
+            pvc["metadata"]["annotations"]["egret.io/volume-key"],
+            s.volume_key
+        );
+        // No class set = the cluster default (the field is omitted, not "").
+        assert!(json(&build_pvc(&s, &cfg()))["spec"]
+            .get("storageClassName")
+            .is_none());
+
+        let pod = json(&build_pod(&s, &c));
+        let vols = pod["spec"]["volumes"].as_array().unwrap();
+        let ws = vols.iter().find(|v| v["name"] == "workspace").unwrap();
+        assert_eq!(
+            ws["persistentVolumeClaim"]["claimName"],
+            pvc_name(&s.volume_key)
+        );
+        let mounts = pod["spec"]["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap();
+        let paths: Vec<_> = mounts
+            .iter()
+            .map(|m| m["mountPath"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["/workspace", "/home/egret", "/tmp"]);
+        // Scratch dirs are bounded.
+        for n in ["home", "tmp"] {
+            let v = vols.iter().find(|v| v["name"] == n).unwrap();
+            assert!(v["emptyDir"]["sizeLimit"].is_string(), "{n} unbounded");
+        }
+    }
+
+    #[test]
+    fn known_hosts_are_mounted_read_only_only_when_configured() {
+        let s = spec();
+        let none = json(&build_pod(&s, &cfg()));
+        assert!(!none.to_string().contains("known_hosts"));
+        let mut c = cfg();
+        c.known_hosts_configmap = Some("egret-dbt-known-hosts".into());
+        let pod = json(&build_pod(&s, &c));
+        let v = pod["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "known-hosts")
+            .unwrap();
+        assert_eq!(v["configMap"]["name"], "egret-dbt-known-hosts");
+        assert_eq!(v["configMap"]["items"][0]["key"], "known_hosts");
+        assert_eq!(v["configMap"]["optional"], false);
+        let m = pod["spec"]["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "known-hosts")
+            .unwrap();
+        assert_eq!(m["mountPath"], "/etc/egret-dbt");
+        assert_eq!(m["readOnly"], true);
+    }
+
+    #[test]
+    fn a_pull_secret_is_referenced_by_name() {
+        let mut c = cfg();
+        c.pull_secret = Some("ghcr-pull".into());
+        let pod = json(&build_pod(&spec(), &c));
+        assert_eq!(pod["spec"]["imagePullSecrets"][0]["name"], "ghcr-pull");
+        assert!(json(&build_pod(&spec(), &cfg()))["spec"]
+            .get("imagePullSecrets")
+            .is_none());
+    }
+
+    #[test]
+    fn stop_refuses_names_it_did_not_generate() {
+        assert!(is_our_pod_ref("dbt-s-11111111222233334444555555555555"));
+        for bad in [
+            "",
+            "kube-dns",
+            "dbt-s-",
+            "dbt-s-xyz",
+            "dbt-wc-11111111222233334444555555555555",
+            "dbt-s-11111111222233334444555555555555/../x",
+        ] {
+            assert!(!is_our_pod_ref(bad), "{bad}");
+        }
+    }
+
+    fn status(v: serde_json::Value) -> Pod {
+        serde_json::from_value(serde_json::json!({ "metadata": { "name": "p" }, "status": v }))
+            .unwrap()
+    }
+
+    #[test]
+    fn pod_states_from_the_cluster() {
+        assert_eq!(
+            pod_state(&status(serde_json::json!({ "phase": "Pending" }))),
+            PodState::Spawning
+        );
+        let ready = status(serde_json::json!({
+            "phase": "Running", "podIP": "10.0.0.7",
+            "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }]
+        }));
+        assert_eq!(pod_state(&ready), PodState::Ready("10.0.0.7".into()));
+        let not_ready = status(serde_json::json!({
+            "phase": "Running", "podIP": "10.0.0.7",
+            "containerStatuses": [{ "name": "dbt", "ready": false, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }]
+        }));
+        assert_eq!(pod_state(&not_ready), PodState::Spawning);
+        let pull = status(serde_json::json!({
+            "phase": "Pending",
+            "containerStatuses": [{ "name": "dbt", "ready": false, "image": "i", "imageID": "", "restartCount": 0, "state": { "waiting": { "reason": "ImagePullBackOff" } } }]
+        }));
+        assert!(matches!(pod_state(&pull), PodState::Failed(w) if w.contains("ImagePullBackOff")));
+        let exited = status(serde_json::json!({
+            "phase": "Failed",
+            "containerStatuses": [{ "name": "dbt", "ready": false, "image": "i", "imageID": "", "restartCount": 0, "state": { "terminated": { "exitCode": 1 } } }]
+        }));
+        assert!(matches!(pod_state(&exited), PodState::Failed(w) if w.contains("status 1")));
+        let deleting: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": { "name": "p", "deletionTimestamp": "2026-12-04T00:00:00Z" }
+        }))
+        .unwrap();
+        assert!(matches!(pod_state(&deleting), PodState::Failed(_)));
+    }
+
+    fn pod_ready(name: &str, ip: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "name": name },
+            "status": { "phase": "Running", "podIP": ip,
+              "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }] }
+        })).unwrap()
+    }
+
+    fn secret_with(name: &str, token: Option<&str>, created: &str) -> Secret {
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "name": name, "creationTimestamp": created },
+            "data": token.map(|t| serde_json::json!({
+                "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t)
+            })).unwrap_or(serde_json::json!({}))
+        })).unwrap()
+    }
+
+    const NAME: &str = "dbt-s-0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_ready_pod_with_its_secret_is_adopted() {
+        let a = adopt_from(
+            &pod_ready(NAME, "10.0.0.7"),
+            Some(&secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z")),
+        )
+        .unwrap();
+        assert_eq!(a.endpoint, "http://10.0.0.7:8080");
+        assert_eq!(a.bearer, "tok");
+    }
+
+    #[test]
+    fn a_pod_that_is_not_ready_or_has_no_token_is_not_adopted() {
+        let s = secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z");
+        let pending: Pod = status(serde_json::json!({ "phase": "Pending" }));
+        assert!(adopt_from(&pending, Some(&s)).is_err());
+        assert!(adopt_from(&pod_ready(NAME, "10.0.0.7"), None).is_err());
+        assert!(adopt_from(
+            &pod_ready(NAME, "10.0.0.7"),
+            Some(&secret_with(NAME, None, "2026-12-04T00:00:00Z"))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_old_secrets_without_a_pod_are_orphans() {
+        let now: DateTime<Utc> = "2026-12-04T12:00:00Z".parse().unwrap();
+        let other = "dbt-s-ffffffffffffffffffffffffffffffff";
+        let old = secret_with(NAME, Some("t"), "2026-12-04T11:00:00Z");
+        let fresh = secret_with(other, Some("t"), "2026-12-04T11:59:00Z");
+        let min = chrono::Duration::minutes(5);
+        assert_eq!(
+            orphan_secrets(&[old.clone(), fresh.clone()], &[], now, min),
+            vec![NAME.to_string()]
+        );
+        // a pod of the same name keeps its secret
+        assert!(orphan_secrets(&[old], &[pod_ready(NAME, "10.0.0.7")], now, min).is_empty());
+        // a foreign name is never touched
+        let foreign = secret_with("something-else", Some("t"), "2026-12-04T01:00:00Z");
+        assert!(orphan_secrets(&[foreign], &[], now, min).is_empty());
+    }
+}

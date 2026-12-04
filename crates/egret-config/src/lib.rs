@@ -593,7 +593,8 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct DbtConfig {
-    /// `none` (default) or `subprocess` (dev/tests: a host directory per session).
+    /// `none` (default), `subprocess` (dev/tests: a host directory per session) or `kubernetes`
+    /// (one hardened Pod per session plus a PVC per (user, project); see [`DbtPodConfig`]).
     pub launcher: String,
     /// Subprocess launcher: the session server command, e.g. `["dbt-image/.venv/bin/egret-dbt-session"]`.
     pub command: Vec<String>,
@@ -617,9 +618,173 @@ pub struct DbtConfig {
     /// Lifetime of the per-invocation engine token a dbt command runs with. A command still
     /// running when it expires is stopped (a dbt run cannot refresh its token). Max 14400.
     pub engine_token_ttl_s: u64,
+    /// `launcher = "kubernetes"`: the session pods (`EGRET_DBT__POD__<KEY>`).
+    pub pod: DbtPodConfig,
+}
+
+/// `[dbt.pod]` — the Kubernetes session pods. One hardened Pod per session; the working copy
+/// lives on a PVC per (workspace, project, user) that is **kept** when the pod is stopped or
+/// reaped (the user's uncommitted edits survive) and is never deleted by egret: an operator
+/// reclaims it (delete the PVC, or set a `Delete` reclaim policy on the storage class).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DbtPodConfig {
+    /// Namespace of the pods, PVCs and per-session Secrets. Chart-managed, not egret's own.
+    pub namespace: String,
+    /// The session image (`dbt-image/Dockerfile`). Required for `launcher = "kubernetes"`.
+    pub image: String,
+    pub image_pull_policy: String,
+    /// An existing `kubernetes.io/dockerconfigjson` Secret in `namespace` for pulling `image`.
+    pub pull_secret: Option<String>,
+    pub cpu_request: String,
+    pub mem_request: String,
+    pub cpu_limit: String,
+    pub mem_limit: String,
+    /// StorageClass of the working-copy PVC; unset = the cluster default.
+    pub storage_class: Option<String>,
+    /// Size of each working-copy PVC.
+    pub pvc_size: String,
+    /// An existing ConfigMap in `namespace` with a `known_hosts` key, mounted at
+    /// `/etc/egret-dbt/known_hosts`. Without it ssh git remotes are refused.
+    pub known_hosts_configmap: Option<String>,
+}
+
+impl Default for DbtPodConfig {
+    fn default() -> Self {
+        Self {
+            namespace: "egret-dbt".into(),
+            image: String::new(),
+            image_pull_policy: "IfNotPresent".into(),
+            pull_secret: None,
+            cpu_request: "250m".into(),
+            mem_request: "512Mi".into(),
+            cpu_limit: "2".into(),
+            mem_limit: "2Gi".into(),
+            storage_class: None,
+            pvc_size: "5Gi".into(),
+            known_hosts_configmap: None,
+        }
+    }
+}
+
+/// A Kubernetes DNS-1123 label (what a namespace, StorageClass-less name or Secret name must be).
+fn is_dns_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 63
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A DNS-1123 subdomain (StorageClass, ConfigMap and Secret names).
+fn is_dns_subdomain(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 253 && s.split('.').all(is_dns_label)
+}
+
+/// A plain positive Kubernetes quantity: `250m`, `2`, `512Mi`, `1.5Gi`.
+fn is_quantity(s: &str) -> bool {
+    let (num, suffix) = match s.find(|c: char| !(c.is_ascii_digit() || c == '.')) {
+        Some(i) => s.split_at(i),
+        None => (s, ""),
+    };
+    let ok_suffix = matches!(
+        suffix,
+        "" | "m" | "k" | "M" | "G" | "T" | "Ki" | "Mi" | "Gi" | "Ti"
+    );
+    ok_suffix
+        && num.parse::<f64>().is_ok_and(|n| n > 0.0)
+        && !num.starts_with('.')
+        && !num.ends_with('.')
+}
+
+/// A validated quantity in base units (cores / bytes), for comparing a request to a limit.
+fn quantity_value(s: &str) -> f64 {
+    let i = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (num, suffix) = s.split_at(i);
+    let mult = match suffix {
+        "m" => 1e-3,
+        "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        "Ki" => 1024.0,
+        "Mi" => 1024.0 * 1024.0,
+        "Gi" => 1024.0 * 1024.0 * 1024.0,
+        "Ti" => 1024.0_f64.powi(4),
+        _ => 1.0,
+    };
+    num.parse::<f64>().unwrap_or(0.0) * mult
+}
+
+impl DbtPodConfig {
+    fn validate(&self) -> Result<(), String> {
+        if self.image.trim().is_empty() {
+            return Err("dbt.launcher = \"kubernetes\" requires dbt.pod.image".into());
+        }
+        if !is_dns_label(&self.namespace) {
+            return Err("dbt.pod.namespace must be a valid namespace name".into());
+        }
+        if !matches!(
+            self.image_pull_policy.as_str(),
+            "Always" | "IfNotPresent" | "Never"
+        ) {
+            return Err("dbt.pod.image_pull_policy must be Always, IfNotPresent or Never".into());
+        }
+        for (key, v) in [
+            ("pull_secret", &self.pull_secret),
+            ("storage_class", &self.storage_class),
+            ("known_hosts_configmap", &self.known_hosts_configmap),
+        ] {
+            if let Some(v) = v {
+                if !is_dns_subdomain(v) {
+                    return Err(format!("dbt.pod.{key} must be a valid object name"));
+                }
+            }
+        }
+        for (key, v) in [
+            ("cpu_request", &self.cpu_request),
+            ("mem_request", &self.mem_request),
+            ("cpu_limit", &self.cpu_limit),
+            ("mem_limit", &self.mem_limit),
+            ("pvc_size", &self.pvc_size),
+        ] {
+            if !is_quantity(v) {
+                return Err(format!("dbt.pod.{key} must be a quantity such as 512Mi"));
+            }
+        }
+        // A request above its limit is rejected by the API server only when the pod is created:
+        // every session start would fail at runtime.
+        for (res, req, lim) in [
+            ("cpu", &self.cpu_request, &self.cpu_limit),
+            ("mem", &self.mem_request, &self.mem_limit),
+        ] {
+            if quantity_value(req) > quantity_value(lim) {
+                return Err(format!(
+                    "dbt.pod.{res}_request must not exceed dbt.pod.{res}_limit"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl DbtConfig {
+    fn validate_timing(&self) -> Result<(), String> {
+        if self.policy_wait_secs == 0 {
+            return Err("dbt.policy_wait_secs must be greater than 0".into());
+        }
+        if self.idle_minutes == 0 {
+            return Err("dbt.idle_minutes must be greater than 0".into());
+        }
+        if self.start_timeout_secs == 0 {
+            return Err("dbt.start_timeout_secs must be greater than 0".into());
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.engine_token_ttl_s == 0 || self.engine_token_ttl_s > 14_400 {
             return Err("dbt.engine_token_ttl_s must be between 1 and 14400".into());
@@ -635,22 +800,17 @@ impl DbtConfig {
                             .into(),
                     );
                 }
-                if self.policy_wait_secs == 0 {
-                    return Err("dbt.policy_wait_secs must be greater than 0".into());
-                }
                 if self.command.is_empty() {
                     return Err("dbt.launcher = \"subprocess\" requires dbt.command".into());
                 }
-                if self.idle_minutes == 0 {
-                    return Err("dbt.idle_minutes must be greater than 0".into());
-                }
-                if self.start_timeout_secs == 0 {
-                    return Err("dbt.start_timeout_secs must be greater than 0".into());
-                }
-                Ok(())
+                self.validate_timing()
+            }
+            "kubernetes" => {
+                self.pod.validate()?;
+                self.validate_timing()
             }
             other => Err(format!(
-                "dbt.launcher {other:?} is not one of \"none\", \"subprocess\""
+                "dbt.launcher {other:?} is not one of \"none\", \"subprocess\", \"kubernetes\""
             )),
         }
     }
@@ -668,6 +828,7 @@ impl Default for DbtConfig {
             allow_dev_launcher: false,
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
+            pod: DbtPodConfig::default(),
         }
     }
 }
@@ -4367,6 +4528,121 @@ values = { allowed-images = [] }
         d.command = vec!["x".into()];
         d.launcher = "k8s".into();
         assert!(d.validate().unwrap_err().contains("dbt.launcher"));
+    }
+
+    fn dbt_k8s() -> DbtConfig {
+        DbtConfig {
+            launcher: "kubernetes".into(),
+            pod: DbtPodConfig {
+                image: "ghcr.io/egret-data/egret-dbt:1".into(),
+                ..DbtPodConfig::default()
+            },
+            ..DbtConfig::default()
+        }
+    }
+
+    #[test]
+    fn dbt_kubernetes_launcher_needs_an_image_and_has_safe_defaults() {
+        let p = DbtPodConfig::default();
+        assert_eq!(p.namespace, "egret-dbt");
+        assert_eq!(p.image_pull_policy, "IfNotPresent");
+        assert!(p.storage_class.is_none() && p.known_hosts_configmap.is_none());
+        assert_eq!(p.pvc_size, "5Gi");
+        let mut d = DbtConfig {
+            launcher: "kubernetes".into(),
+            ..DbtConfig::default()
+        };
+        assert!(d.validate().unwrap_err().contains("dbt.pod.image"));
+        d = dbt_k8s();
+        assert!(d.validate().is_ok());
+        assert!(
+            !d.allow_dev_launcher,
+            "the dev flag is not needed (nor used) for kubernetes"
+        );
+    }
+
+    #[test]
+    fn dbt_kubernetes_launcher_checks_names_and_quantities() {
+        let bad_names = ["", "Bad_Name", "-x", "x-", "a.b"];
+        for n in bad_names {
+            let mut d = dbt_k8s();
+            d.pod.namespace = n.into();
+            assert!(
+                d.validate().unwrap_err().contains("dbt.pod.namespace"),
+                "{n}"
+            );
+        }
+        let mut d = dbt_k8s();
+        d.pod.storage_class = Some("Not Valid".into());
+        assert!(d.validate().unwrap_err().contains("storage_class"));
+        d = dbt_k8s();
+        d.pod.known_hosts_configmap = Some("UPPER".into());
+        assert!(d.validate().unwrap_err().contains("known_hosts_configmap"));
+        d = dbt_k8s();
+        d.pod.pull_secret = Some("x y".into());
+        assert!(d.validate().unwrap_err().contains("pull_secret"));
+        for (field, v) in [
+            ("pvc_size", "lots"),
+            ("pvc_size", "0Gi"),
+            ("cpu_limit", ""),
+            ("mem_request", "1 Gi"),
+        ] {
+            let mut d = dbt_k8s();
+            match field {
+                "pvc_size" => d.pod.pvc_size = v.into(),
+                "cpu_limit" => d.pod.cpu_limit = v.into(),
+                _ => d.pod.mem_request = v.into(),
+            }
+            assert!(d.validate().unwrap_err().contains(field), "{field}={v}");
+        }
+        d = dbt_k8s();
+        d.pod.cpu_request = "2".into();
+        d.pod.cpu_limit = "500m".into();
+        assert!(d.validate().unwrap_err().contains("cpu_request"));
+        d = dbt_k8s();
+        d.pod.mem_request = "3Gi".into();
+        d.pod.mem_limit = "2048Mi".into();
+        assert!(d.validate().unwrap_err().contains("mem_request"));
+        d = dbt_k8s();
+        d.pod.mem_request = "2Gi".into();
+        d.pod.mem_limit = "2048Mi".into();
+        d.pod.cpu_request = "1000m".into();
+        d.pod.cpu_limit = "1".into();
+        assert!(d.validate().is_ok(), "equal quantities in different units");
+        d = dbt_k8s();
+        d.pod.image_pull_policy = "Sometimes".into();
+        assert!(d.validate().unwrap_err().contains("image_pull_policy"));
+        d = dbt_k8s();
+        d.pod.storage_class = Some("fast-ssd".into());
+        d.pod.known_hosts_configmap = Some("egret-dbt-known-hosts".into());
+        d.pod.pvc_size = "20Gi".into();
+        assert!(d.validate().is_ok());
+    }
+
+    #[test]
+    fn dbt_kubernetes_launcher_shares_the_timing_checks() {
+        let mut d = dbt_k8s();
+        d.idle_minutes = 0;
+        assert!(d.validate().unwrap_err().contains("idle_minutes"));
+        d = dbt_k8s();
+        d.start_timeout_secs = 0;
+        assert!(d.validate().unwrap_err().contains("start_timeout_secs"));
+        d = dbt_k8s();
+        d.policy_wait_secs = 0;
+        assert!(d.validate().unwrap_err().contains("policy_wait_secs"));
+    }
+
+    #[test]
+    fn dbt_pod_config_reads_from_toml_with_defaults() {
+        use figment::providers::{Format, Toml};
+        let d: DbtConfig = figment::Figment::from(Toml::string(
+            "launcher = \"kubernetes\"\n[pod]\nimage = \"i:1\"\nstorage_class = \"gp3\"\n",
+        ))
+        .extract()
+        .unwrap();
+        assert_eq!(d.pod.image, "i:1");
+        assert_eq!(d.pod.storage_class.as_deref(), Some("gp3"));
+        assert_eq!(d.pod.namespace, "egret-dbt");
     }
 
     #[test]

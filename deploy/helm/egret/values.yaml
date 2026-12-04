@@ -215,6 +215,54 @@ workflow:
       # IPv4 only: on a dual-stack cluster IPv6 egress is therefore DENIED
       # (fail-closed), not open.
 
+# dbt Studio: the per-session pods that run a user's dbt project (spec 2026-12-04-dbt-studio-design).
+# Needs the `dbt` workspace feature too (off until a platform admin enables it per workspace).
+dbt:
+  launcher: none            # "kubernetes" starts one hardened Pod per session + a PVC per (user, project)
+  pod:
+    namespace: egret-dbt    # chart-managed; Pod Security `restricted` is enforced there
+    image: ""               # empty = ghcr.io/egret-data/egret-dbt:<appVersion> (dbt-image/Dockerfile)
+    imagePullPolicy: IfNotPresent
+    imagePullSecret: ""     # an existing dockerconfigjson Secret in the dbt namespace
+    resources: { cpuRequest: 250m, memRequest: 512Mi, cpuLimit: "2", memLimit: 2Gi }
+    # Working copy: one PVC per (workspace, project, user), created on first use and KEPT when the
+    # pod is stopped or reaped (uncommitted edits survive). egret never deletes it: remove the PVC
+    # (label app=egret-dbt) or use a StorageClass with reclaimPolicy Delete to reclaim the space.
+    storageClass: ""        # empty = the cluster's default StorageClass
+    pvcSize: 5Gi
+    # An existing ConfigMap in the dbt namespace with a `known_hosts` key, mounted at
+    # /etc/egret-dbt/known_hosts. Without it ssh git remotes are refused (https remotes work).
+    knownHostsConfigMap: ""
+    idleMinutes: 60         # a session unused this long is stopped (dbt.idle_minutes)
+    startTimeoutSecs: 120   # cold start incl. image pull and PVC attach (dbt.start_timeout_secs)
+    engineTokenTtlS: 3600   # lifetime of the per-command engine token; a longer command is stopped
+    networkPolicy:
+      enabled: true
+      # REQUIRED (the render fails without them): the cluster's pod and service CIDRs, excepted from
+      # the "outside the cluster" egress rule so in-cluster traffic is judged only by the namespace
+      # rules. kind: 10.244.0.0/16 and 10.96.0.0/12.
+      podCidr: ""
+      serviceCidr: ""
+      # The Kubernetes API server's endpoint addresses (see workflow.tasks.networkPolicy); looked up
+      # at install, but `helm template` cannot, so set them there. Empty after both: render fails.
+      apiServerCidrs: []
+      # Addresses the pods must not reach even though they are "public" to the pod/service CIDRs
+      # above: the private ranges (RFC1918), CGNAT and link-local (incl. cloud metadata). A dbt pod
+      # runs user code, so the node network, other VPC hosts and the metadata service stay
+      # unreachable by default. Replace the list only to narrow it deliberately.
+      deniedCidrs:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 100.64.0.0/10
+        - 169.254.0.0/16
+      # Engines OUTSIDE the cluster on a private address (so inside deniedCidrs): TCP 8443 is
+      # opened to exactly these CIDRs, e.g. ["10.20.30.0/24"]. In-cluster engines need nothing
+      # here (the engine namespace rule covers them). Public engines are reached on 443/extraPorts.
+      engineCidrs: []
+      # Egress TCP ports to public addresses besides 443 (https git, dbt hub) and 22 (ssh git).
+      extraPorts: []
+
 ranger:
   enabled: false
   # How egret's Ranger plugin surface (`/ranger/service/...`) treats a request

@@ -1,9 +1,10 @@
-//! A launcher whose pods survive an egret restart: reconcile must leave their sessions alone.
+//! A launcher whose pods survive an egret restart: reconcile adopts the pods it can still reach.
+//! `reconcile` is global, so this case has its own test binary (see sessions_reconcile_gone.rs).
 mod common;
 use common::rig::*;
 
 #[tokio::test]
-async fn reconcile_keeps_sessions_a_surviving_launcher_can_still_reach() {
+async fn reconcile_adopts_a_pod_that_is_still_there() {
     let r = rig_with(
         FakeLauncher {
             survives: true,
@@ -13,11 +14,16 @@ async fn reconcile_keeps_sessions_a_surviving_launcher_can_still_reach() {
         "ranger",
     )
     .await;
-    r.start(&r.dev).await;
+    let (_, started) = r.start(&r.dev).await;
     r.settle(&r.dev).await;
-    let n = r.fx.studio.clone().unwrap().reconcile().await.unwrap();
-    assert_eq!(n, 0);
+    let id: uuid::Uuid = started["id"].as_str().unwrap().parse().unwrap();
+    let studio = r.fx.studio.clone().unwrap();
+    assert_eq!(studio.reconcile().await.unwrap(), 0);
     let (_, v) = r.get(&r.dev).await;
     assert_eq!(v["state"], "ready");
     assert!(r.launcher.stops.lock().unwrap().is_empty());
+    // The runtime was rebuilt from what the launcher found, not kept from before.
+    let rt = studio.runtime(id).expect("runtime restored");
+    assert_eq!(rt.endpoint, "http://adopted.invalid:8080");
+    assert_eq!(rt.bearer, "adopted-bearer");
 }

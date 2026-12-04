@@ -27,7 +27,7 @@ pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use invocation_store::InvocationRepo;
 pub use launcher::{
-    DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
+    Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
     SubprocessDbtLauncher,
 };
 pub use provisioner::RangerProvisioner;
