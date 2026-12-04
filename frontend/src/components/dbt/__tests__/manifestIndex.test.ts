@@ -75,3 +75,51 @@ describe("resolveDefinition", () => {
     expect(resolveDefinition(null, { kind: "ref", name: "orders", package: null }, files)).toMatchObject({ ok: false });
   });
 });
+
+describe("a package's file is never the project's file of the same relative path", () => {
+  const files = new Set(["macros/utils.sql", "dbt_packages/dbt_utils/macros/utils.sql", "dbt_packages/other/macros/utils.sql", "models/a.sql"]);
+  const idx: DbtManifestIndexDto = {
+    nodes: [
+      { unique_id: "model.shop.a", name: "a", resource_type: "model", path: "a.sql", schema: null, columns: [] },
+      { unique_id: "model.shop.b", name: "b", resource_type: "model", path: "b.sql", schema: null, columns: [] },
+    ],
+    macros: [
+      { name: "mine", package: "shop", path: "macros/utils.sql", arguments: [] },
+      { name: "theirs", package: "dbt_utils", path: "macros/utils.sql", arguments: [] },
+      { name: "gone", package: "missing_pkg", path: "macros/utils.sql", arguments: [] },
+    ],
+  };
+  const v = buildIndexView(idx);
+
+  it("a package macro opens dbt_packages/<package>/<path>, the project's own opens the project file", () => {
+    expect(resolveDefinition(v, { kind: "macro", name: "theirs", package: null }, files)).toEqual({ ok: true, path: "dbt_packages/dbt_utils/macros/utils.sql" });
+    expect(resolveDefinition(v, { kind: "macro", name: "mine", package: null }, files)).toEqual({ ok: true, path: "macros/utils.sql" });
+  });
+
+  it("a package that is not installed says there is no file, rather than opening the project's", () => {
+    const r = resolveDefinition(v, { kind: "macro", name: "gone", package: null }, files);
+    expect(r).toEqual({ ok: false, message: "gone has no file in this repository to open." });
+  });
+
+  it("resolveIndexPath takes the package into account: exact, already-prefixed and unique-suffix paths", () => {
+    expect(resolveIndexPath("macros/utils.sql", files, "other")).toBe("dbt_packages/other/macros/utils.sql");
+    expect(resolveIndexPath("dbt_packages/other/macros/utils.sql", files, "other")).toBe("dbt_packages/other/macros/utils.sql");
+    expect(resolveIndexPath("macros/utils.sql", files, "nope")).toBeNull();
+    expect(resolveIndexPath("macros/utils.sql", files)).toBe("macros/utils.sql");
+  });
+});
+
+describe("source names", () => {
+  const node = (unique_id: string, name: string) => ({ unique_id, name, resource_type: "source", path: null, schema: null, columns: [] });
+  it("keeps a dot that belongs to the source or the table name", () => {
+    const v = buildIndexView({ nodes: [node("source.shop.raw.v1.orders", "orders"), node("source.shop.raw.daily.2024", "daily.2024")], macros: [] });
+    expect(v.sources.map((s) => [s.source, s.table])).toEqual([
+      ["raw", "daily.2024"],
+      ["raw.v1", "orders"],
+    ]);
+  });
+  it("still splits the plain shape, and records the package", () => {
+    const v = buildIndexView({ nodes: [node("source.shop.raw.orders", "orders")], macros: [] });
+    expect(v.sources).toMatchObject([{ package: "shop", source: "raw", table: "orders" }]);
+  });
+});

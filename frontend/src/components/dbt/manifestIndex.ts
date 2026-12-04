@@ -12,6 +12,7 @@ export interface RefEntry {
 }
 
 export interface SourceEntry {
+  package: string | null;
   source: string;
   table: string;
   path: string | null;
@@ -29,17 +30,29 @@ export interface IndexView {
   refs: RefEntry[];
   sources: SourceEntry[];
   macros: MacroEntry[];
+  /** The project's own package: the one most models belong to. Everything else lives under `dbt_packages/`. */
+  project: string | null;
 }
 
 const REFABLE = new Set(["model", "seed", "snapshot"]);
 const BUILTIN_PACKAGES = new Set(["dbt", "egret"]);
 
-/** `source.<package>.<source>.<table>` → its two names; the server's `name` is a fallback. */
-function sourceNames(uniqueId: string, name: string): { source: string; table: string } | null {
+/**
+ * `source.<package>.<source>.<table>` → its two names. dbt's node `name` is the table, so the
+ * source is what sits between the package and that table: a dot inside either name stays inside it.
+ * Without that shape, a `source.table` `name` is split at its first dot.
+ */
+function sourceNames(uniqueId: string, name: string): { package: string | null; source: string; table: string } | null {
   const parts = uniqueId.split(".");
-  if (parts[0] === "source" && parts.length >= 4) return { source: parts[2], table: parts.slice(3).join(".") };
+  if (parts[0] === "source" && parts.length >= 4) {
+    const rest = parts.slice(2).join(".");
+    if (name && rest.endsWith(`.${name}`) && rest.length > name.length + 1) {
+      return { package: parts[1], source: rest.slice(0, rest.length - name.length - 1), table: name };
+    }
+    return { package: parts[1], source: parts[2], table: parts.slice(3).join(".") };
+  }
   const dot = name.indexOf(".");
-  return dot > 0 ? { source: name.slice(0, dot), table: name.slice(dot + 1) } : null;
+  return dot > 0 ? { package: null, source: name.slice(0, dot), table: name.slice(dot + 1) } : null;
 }
 
 export function buildIndexView(index: DbtManifestIndexDto): IndexView {
@@ -77,7 +90,7 @@ export function buildIndexView(index: DbtManifestIndexDto): IndexView {
     .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
   refs.sort((a, b) => a.name.localeCompare(b.name));
   sources.sort((a, b) => a.source.localeCompare(b.source) || a.table.localeCompare(b.table));
-  return { refs, sources, macros };
+  return { refs, sources, macros, project };
 }
 
 export const sourceNameList = (v: IndexView): string[] => [...new Set(v.sources.map((s) => s.source))];
@@ -100,9 +113,21 @@ export function findMacro(v: IndexView, name: string, pkg: string | null): Macro
  * The repository file for an index `path`. dbt reports it relative to the package, so a `models/`
  * prefix may be missing: take an exact match, else the one file that ends with it. Ambiguous is
  * `null` (opening the wrong file is worse than saying there is none).
+ *
+ * A node of an installed package (`pkg` set, not the project's own) lives under
+ * `dbt_packages/<pkg>/`: its path is looked up there only, never among the project's own files,
+ * where a same-named relative path (`macros/utils.sql`) is a different file.
  */
-export function resolveIndexPath(path: string | null, files: ReadonlySet<string>): string | null {
+export function resolveIndexPath(path: string | null, files: ReadonlySet<string>, pkg: string | null = null): string | null {
   if (!path) return null;
+  if (pkg) {
+    const root = `dbt_packages/${pkg}/`;
+    const inPackage = path.startsWith(root) ? path : root + path.replace(/^\//, "");
+    if (files.has(inPackage)) return inPackage;
+    const suffix = `/${path}`;
+    const hits = [...files].filter((f) => f.startsWith(root) && f.endsWith(suffix));
+    return hits.length === 1 ? hits[0] : null;
+  }
   if (files.has(path)) return path;
   const suffix = `/${path}`;
   const hits = [...files].filter((f) => f.endsWith(suffix));
@@ -123,23 +148,29 @@ export function resolveDefinition(
   let label: string;
   let path: string | null;
   let found: boolean;
+  // Set for a node of an installed package; null for the project's own (and when the index does not say).
+  let pkg: string | null;
   if (target.kind === "ref") {
     const e = findRef(view, target.name, target.package);
     label = `ref('${target.name}')`;
     found = e !== null;
     path = e?.path ?? null;
+    pkg = e && e.package !== view.project ? e.package : null;
   } else if (target.kind === "source") {
     const e = findSource(view, target.source, target.table);
     label = `source('${target.source}', '${target.table}')`;
     found = e !== null;
     path = e?.path ?? null;
+    pkg = e && e.package !== view.project ? e.package : null;
   } else {
     const e = findMacro(view, target.name, target.package);
     label = `${target.package ? `${target.package}.` : ""}${target.name}`;
     found = e !== null;
     path = e?.path ?? null;
+    // dbt and egret built-ins have no files here: only an installed package's macro maps to dbt_packages/.
+    pkg = e && e.rank === 1 ? e.package : null;
   }
   if (!found) return { ok: false, message: `${label} is not in the manifest. Run dbt parse to refresh it.` };
-  const file = resolveIndexPath(path, files);
+  const file = resolveIndexPath(path, files, pkg);
   return file ? { ok: true, path: file } : { ok: false, message: `${label} has no file in this repository to open.` };
 }
