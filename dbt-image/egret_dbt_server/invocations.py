@@ -111,6 +111,11 @@ def read_results(project_dir, since, secret=None):
     return out
 
 
+def _line_size(message):
+    """What a line costs against MAX_LOG_BYTES: its UTF-8 bytes (not characters) plus overhead."""
+    return len(message.encode("utf-8", "replace")) + LINE_OVERHEAD
+
+
 class Invocation:
     def __init__(self, inv_id, command, argv, git_sha):
         self.id = inv_id
@@ -138,11 +143,11 @@ class Invocation:
         self.seq += 1
         line = {"seq": self.seq, "ts": _now(), "level": level, "message": msg[:MAX_LINE]}
         self.lines.append(line)
-        self.log_bytes += len(line["message"]) + LINE_OVERHEAD
+        self.log_bytes += _line_size(line["message"])
 
     def add(self, level, msg):
         with self.lock:
-            size = min(len(msg), MAX_LINE) + LINE_OVERHEAD
+            size = _line_size(msg[:MAX_LINE])
             full = len(self.lines) >= MAX_LINES or self.log_bytes + size > MAX_LOG_BYTES
             if full:
                 self.dropped += 1
@@ -156,7 +161,7 @@ class Invocation:
             self._append(level, msg)
             while self.lines and (len(self.lines) > MAX_LINES or self.log_bytes > MAX_LOG_BYTES):
                 gone = self.lines.pop(0)
-                self.log_bytes -= len(gone["message"]) + LINE_OVERHEAD
+                self.log_bytes -= _line_size(gone["message"])
 
     def snapshot(self, after):
         with self.lock:

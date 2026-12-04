@@ -253,7 +253,7 @@ class LogBudget(unittest.TestCase):
         for _ in range(3000):  # ~24 MB of lines, far fewer than MAX_LINES
             inv.add("info", big)
         self.assertLessEqual(inv.log_bytes, inv_mod.MAX_LOG_BYTES)
-        self.assertEqual(inv.log_bytes, sum(len(l["message"]) + inv_mod.LINE_OVERHEAD
+        self.assertEqual(inv.log_bytes, sum(len(l["message"].encode("utf-8")) + inv_mod.LINE_OVERHEAD
                                             for l in inv.lines))
         notes = [l for l in inv.lines if "log truncated" in l["message"]]
         self.assertLessEqual(len(notes), 1)
@@ -263,6 +263,16 @@ class LogBudget(unittest.TestCase):
         # seq keeps rising across the eviction, so a poller resuming with ?after= misses nothing
         seqs = [l["seq"] for l in inv.lines]
         self.assertEqual(seqs, sorted(seqs))
+
+    def test_multibyte_text_counts_utf8_bytes_not_characters(self):
+        from egret_dbt_server import invocations as inv_mod
+        inv = inv_mod.Invocation(ID1, "run", ["run"], None)
+        wide = "\u20ac" * inv_mod.MAX_LINE  # 3 bytes per character
+        for _ in range(2000):  # ~48 MB of UTF-8; ~16M characters would pass a character count
+            inv.add("info", wide)
+        real = sum(len(l["message"].encode("utf-8")) + inv_mod.LINE_OVERHEAD for l in inv.lines)
+        self.assertEqual(inv.log_bytes, real)
+        self.assertLessEqual(real, inv_mod.MAX_LOG_BYTES)
 
     def test_debug_lines_are_dropped_first_once_full(self):
         from egret_dbt_server import invocations as inv_mod

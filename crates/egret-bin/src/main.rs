@@ -3915,28 +3915,26 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let dbt_replica = egret_dbt::Replica::register(db.clone(), uuid::Uuid::new_v4())
         .await
         .expect("registering the dbt replica");
-    let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> = match config
-        .dbt
-        .launcher
-        .as_str()
-    {
-        launcher_kind @ ("subprocess" | "kubernetes") => {
-            let provisioner: std::sync::Arc<dyn egret_dbt::PersonalSchemaProvisioner> =
-                if config.dbt.allow_dev_provisioner {
-                    tracing::warn!(
-                        "dbt.allow_dev_provisioner = true: the personal schema is NOT granted \
+    let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> =
+        match config.dbt.launcher.as_str() {
+            launcher_kind @ ("subprocess" | "kubernetes") => {
+                let provisioner: std::sync::Arc<dyn egret_dbt::PersonalSchemaProvisioner> =
+                    if config.dbt.allow_dev_provisioner {
+                        tracing::warn!(
+                            "dbt.allow_dev_provisioner = true: the personal schema is NOT granted \
                              by egret (grant it out of band); dev use only"
-                    );
-                    std::sync::Arc::new(egret_dbt::ExternallyGrantedProvisioner)
-                } else {
-                    std::sync::Arc::new(egret_dbt::RangerProvisioner::new(
-                        db.clone(),
-                        Some(audit_sink.clone()),
-                        std::time::Duration::from_secs(config.dbt.policy_wait_secs),
-                    ))
-                };
-            let launcher: std::sync::Arc<dyn egret_dbt::DbtSessionLauncher> =
-                if launcher_kind == "kubernetes" {
+                        );
+                        std::sync::Arc::new(egret_dbt::ExternallyGrantedProvisioner)
+                    } else {
+                        std::sync::Arc::new(egret_dbt::RangerProvisioner::new(
+                            db.clone(),
+                            Some(audit_sink.clone()),
+                            std::time::Duration::from_secs(config.dbt.policy_wait_secs),
+                        ))
+                    };
+                let launcher: std::sync::Arc<dyn egret_dbt::DbtSessionLauncher> = if launcher_kind
+                    == "kubernetes"
+                {
                     let pod = &config.dbt.pod;
                     let client = kube::Client::try_default()
                         .await
@@ -3972,67 +3970,73 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                         std::time::Duration::from_secs(config.dbt.start_timeout_secs),
                     ))
                 };
-            let m = egret_dbt::SessionManager::new(
-                egret_dbt::SessionRepo::new(db.clone()).owned_by(dbt_replica.id()),
-                launcher,
-                provisioner,
-                std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
-                std::time::Duration::from_secs(config.dbt.policy_wait_secs + 30),
-            );
-            m.set_audit(audit_sink.clone());
-            if let Err(e) = m.reconcile().await {
-                tracing::warn!(error = %e, "dbt: session reconcile failed");
-            }
-            // Commands whose owner is gone have no watcher any more: cancel them at their
-            // pod (the sessions were just adopted) and end the rows.
-            let orphans = egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id());
-            match egret_dbt::reclaim_orphans(&orphans, &m, true).await {
-                Ok(0) => {}
-                Ok(n) => tracing::warn!(commands = n, "dbt: orphaned commands ended"),
-                Err(e) => tracing::warn!(error = %e, "dbt: invocation reconcile failed"),
-            }
-            let reaper = m.clone();
-            let beat = dbt_replica.clone();
-            tokio::spawn(async move {
-                let mut t = tokio::time::interval(egret_dbt::BEAT_EVERY);
-                let mut tick = 0u64;
-                loop {
-                    t.tick().await;
-                    if let Err(e) = beat.beat().await {
-                        tracing::warn!(error = %e, "dbt: replica heartbeat failed");
+                let m = egret_dbt::SessionManager::new(
+                    egret_dbt::SessionRepo::new(db.clone()).owned_by(dbt_replica.id()),
+                    launcher,
+                    provisioner,
+                    std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
+                    std::time::Duration::from_secs(config.dbt.policy_wait_secs + 30),
+                );
+                m.set_audit(audit_sink.clone());
+                if let Err(e) = m.reconcile().await {
+                    tracing::warn!(error = %e, "dbt: session reconcile failed");
+                }
+                // Commands whose owner is gone have no watcher any more: cancel them at their
+                // pod (the sessions were just adopted) and end the rows.
+                let orphans = egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id());
+                match egret_dbt::reclaim_orphans(&orphans, &m, true).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::warn!(commands = n, "dbt: orphaned commands ended"),
+                    Err(e) => tracing::warn!(error = %e, "dbt: invocation reconcile failed"),
+                }
+                let reaper = m.clone();
+                // The heartbeat has its own task: the sweeps below call the cluster and can run for
+                // longer than the 30 s lease, which must not make a live replica look dead.
+                let beat = dbt_replica.clone();
+                tokio::spawn(async move {
+                    let mut t = tokio::time::interval(egret_dbt::BEAT_EVERY);
+                    loop {
+                        t.tick().await;
+                        if let Err(e) = beat.beat().await {
+                            tracing::warn!(error = %e, "dbt: replica heartbeat failed");
+                        }
                     }
-                    tick += 1;
-                    // Take over rows of a replica that stopped heart-beating (every 30 s).
-                    if tick.is_multiple_of(3) {
+                });
+                tokio::spawn(async move {
+                    let mut t = tokio::time::interval(std::time::Duration::from_secs(30));
+                    let mut tick = 0u64;
+                    loop {
+                        t.tick().await;
+                        tick += 1;
+                        // Take over rows of a replica that stopped heart-beating.
                         if let Err(e) = reaper.sweep().await {
                             tracing::warn!(error = %e, "dbt: session sweep failed");
                         }
                         if let Err(e) = egret_dbt::reclaim_orphans(&orphans, &reaper, false).await {
                             tracing::warn!(error = %e, "dbt: command sweep failed");
                         }
-                    }
-                    if tick.is_multiple_of(6) {
-                        match reaper.reap_idle().await {
-                            Ok(0) => {}
-                            Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
-                            Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                        if tick.is_multiple_of(2) {
+                            match reaper.reap_idle().await {
+                                Ok(0) => {}
+                                Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
+                                Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                            }
                         }
                     }
-                }
-            });
-            Some(m)
-        }
-        "none" | "" => None,
-        other => {
-            // `Config::validate` refuses this at startup; kept so a future caller that
-            // skips it still gets sessions off, not a panic.
-            tracing::error!(
-                launcher = other,
-                "dbt.launcher: unknown value, sessions disabled"
-            );
-            None
-        }
-    };
+                });
+                Some(m)
+            }
+            "none" | "" => None,
+            other => {
+                // `Config::validate` refuses this at startup; kept so a future caller that
+                // skips it still gets sessions off, not a panic.
+                tracing::error!(
+                    launcher = other,
+                    "dbt.launcher: unknown value, sessions disabled"
+                );
+                None
+            }
+        };
     let dbt = Some(egret_dbt::DbtState {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
