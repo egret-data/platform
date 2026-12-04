@@ -96,6 +96,21 @@ All under `/api/ws/{workspace}/dbt`. Session-scoped calls return 409 `session_no
 | `GET .../manifest/index` | Models, sources, macros, columns for autocomplete |
 | `POST .../lint`, `POST .../format` | sqlfluff lint (diagnostics) / fix; sqlfmt or prettier format of one file (P2) |
 
+### 6.1 Locked contract (2026-12-04, PR `feat/dbt-api-contract`, contract only)
+
+The table above is the intent; the locked shapes live in `openapi.json` (35 operations, tag `dbt`, every handler except the permission gate answers 501 `not_implemented` until P1a step 2+). Refinements made while locking:
+
+- **Schema names** are prefixed `Dbt` (component names are global). Orval hooks are `dbt` + PascalCase operationId, e.g. `dbtListProjects`.
+- **Permissions per endpoint:** `dbt:read` = project list/get only; `dbt:manage` = project create/update/delete/test-connection (seeded to `ws_admin` only); `dbt:develop` = every `/session/...` route including the session GETs (seeded to `ws_editor` and `ws_admin`). A read-only user therefore cannot open a session. Migration is `0249_dbt_permissions.sql`.
+- **Feature off** (the default) answers 403 `feature_disabled` on every `/dbt` route, before any permission check.
+- **Error codes:** 401; 403; 404; 409 `session_not_ready`; 409 `file_changed` (save with stale `base_sha256`); 422 `protected_branch`; 422 `personal_schema_unsupported`; 501 `not_implemented`. Bodies are `{error, code}`.
+- **Projects:** `PATCH` accepts `clear_git_secret: bool` to detach the credential. `test-connection` returns `{git, remote_default_branch, engine, personal_schema_supported}`.
+- **Files:** `GET .../session/files` returns a flat list of `{path, kind: file|dir, git_status: M|A|D|?|null, size}` (`recursive` query flag), not a nested tree. Read returns `{content, encoding: utf8|base64, sha256}`; save takes `{content, base_sha256}` and returns the new sha256.
+- **Git:** `POST .../git/branch` creates a branch (`{name, from?}`); `git/diff` returns `{path, old_text, new_text}`.
+- **Preview:** result is `{columns: ColumnMeta[], rows: any[][], row_count, truncated, compiled_sql, elapsed_ms}`, the same columns+rows shape as SQL Lab (`egret_core::ColumnMeta`).
+- **Logs (SSE):** `GET .../invocations/{id}/logs?after=<seq>` is `text/event-stream`; each event is `{seq, ts, level, message}`, so a client can resume after a reconnect.
+- **operationIds:** list_projects, create_project, get_project, update_project, delete_project, test_project_connection, start_session, get_session, stop_session, list_files, read_file, save_file, delete_file, move_file, git_status, git_diff, git_branches, git_pull, git_commit, git_push, git_checkout, git_create_branch, git_revert, git_prune, preview, compile, start_invocation, list_invocations, get_invocation, invocation_logs, cancel_invocation, manifest_lineage, manifest_index, lint, format.
+
 ## 7. UI (P1)
 
 Route `/dbt` (list of projects) and `/dbt/{projectId}` (Studio). Layout follows the dbt Studio IDE:
