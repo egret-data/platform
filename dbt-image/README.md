@@ -8,4 +8,4 @@ One container per (user, project) session. `egret_dbt_server` is a stdlib-only H
 - `packages/egret_overrides`: egret-owned dbt package, copied into `<project>/dbt_packages/` and
   excluded from `git status`.
 - Tests: `python3 -m unittest discover -s tests -t .` (needs `git`; no dbt required).
-- Dev without a cluster: `dbt.launcher = "subprocess"` with `dbt.command = ["env", "PYTHONPATH=/abs/dbt-image", "EGRET_DBT_OVERRIDES=/abs/dbt-image/packages/egret_overrides", "python3", "-m", "egret_dbt_server"]`
+- Dev without a cluster: `dbt.launcher = "subprocess"` and `dbt.allow_dev_launcher = true` (config validation refuses subprocess otherwise) with `dbt.command = ["env", "PYTHONPATH=/abs/dbt-image", "EGRET_DBT_OVERRIDES=/abs/dbt-image/packages/egret_overrides", "python3", "-m", "egret_dbt_server"]`

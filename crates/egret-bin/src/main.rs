@@ -3912,6 +3912,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> =
         match config.dbt.launcher.as_str() {
             "subprocess" => {
+                tracing::warn!(
+                    "dbt.launcher = \"subprocess\": dev only, the session server runs as an \
+                     unisolated host process"
+                );
                 let provisioner: std::sync::Arc<dyn egret_dbt::PersonalSchemaProvisioner> =
                     if config.dbt.allow_dev_provisioner {
                         tracing::warn!(
