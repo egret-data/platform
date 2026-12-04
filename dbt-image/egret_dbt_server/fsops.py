@@ -4,11 +4,17 @@ import hashlib
 import os
 import shutil
 import tempfile
+import time
 
 from .errors import ApiError
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 HIDDEN = {".git"}
+MAX_ENTRIES = 5000
+
+
+def _hidden(name):
+    return name.lower() in HIDDEN
 
 
 def clean_rel(raw):
@@ -20,7 +26,7 @@ def clean_rel(raw):
     if raw.startswith("/"):
         raise ApiError(400, "invalid_path", "path must be relative")
     parts = [p for p in raw.split("/") if p not in ("", ".")]
-    if any(p == ".." or p in HIDDEN for p in parts):
+    if any(p == ".." or _hidden(p) for p in parts):
         raise ApiError(400, "invalid_path", "invalid path")
     return "/".join(parts)
 
@@ -29,15 +35,43 @@ class Root:
     def __init__(self, path):
         self.path = os.path.realpath(path)
 
-    def resolve(self, rel, must_exist=True):
-        rel = clean_rel(rel)
-        full = os.path.realpath(os.path.join(self.path, rel))
-        # realpath follows symlinks: a link pointing outside the root fails here.
+    def _inside(self, full):
         if full != self.path and not full.startswith(self.path + os.sep):
+            return False
+        tail = full[len(self.path):].split(os.sep)
+        return not any(_hidden(t) for t in tail)
+
+    def resolve(self, rel, must_exist=True, follow=True):
+        """Return (rel, absolute path). With follow=False the last component is not resolved
+        (delete/move act on a link itself); its parent must still be inside the root."""
+        rel = clean_rel(rel)
+        joined = os.path.join(self.path, rel)
+        if follow or not rel:
+            full = os.path.realpath(joined)
+            ok = self._inside(full)
+        else:
+            parent = os.path.realpath(os.path.dirname(joined))
+            full = os.path.join(parent, os.path.basename(joined))
+            ok = self._inside(parent)
+        # realpath follows symlinks: a link pointing outside the root (or into .git) fails.
+        if not ok:
             raise ApiError(400, "invalid_path", "path escapes the project")
         if must_exist and not os.path.lexists(full):
             raise ApiError(404, "not_found", "no such path")
         return rel, full
+
+
+def _sweep_stale(parent, max_age=3600):
+    """Remove temp files a crashed save left behind."""
+    now = time.time()
+    try:
+        for n in os.listdir(parent):
+            if n.startswith(".egret-save-"):
+                p = os.path.join(parent, n)
+                if now - os.lstat(p).st_mtime > max_age:
+                    os.unlink(p)
+    except OSError:
+        pass
 
 
 def sha256(data):
@@ -56,8 +90,10 @@ def list_dir(root, rel, recursive, git_status):
         except OSError:
             return
         for name in names:
-            if name in HIDDEN:
+            if _hidden(name):
                 continue
+            if len(entries) >= MAX_ENTRIES:
+                return
             p = os.path.join(dir_full, name)
             r = f"{dir_rel}/{name}" if dir_rel else name
             is_link = os.path.islink(p)
@@ -142,9 +178,9 @@ def save_file(root, rel, body):
     parent = os.path.dirname(full)
     os.makedirs(parent, exist_ok=True)
     # makedirs may have followed a link; the parent must still be inside the root.
-    real_parent = os.path.realpath(parent)
-    if real_parent != root.path and not real_parent.startswith(root.path + os.sep):
+    if not root._inside(os.path.realpath(parent)):
         raise ApiError(400, "invalid_path", "path escapes the project")
+    _sweep_stale(parent)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".egret-save-")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -162,7 +198,7 @@ def save_file(root, rel, body):
 
 
 def delete_path(root, rel):
-    rel, full = root.resolve(rel)
+    rel, full = root.resolve(rel, follow=False)
     if not rel:
         raise ApiError(400, "invalid_path", "cannot delete the project root")
     if os.path.islink(full) or os.path.isfile(full):
@@ -172,8 +208,8 @@ def delete_path(root, rel):
 
 
 def move_path(root, src, dst):
-    src, sfull = root.resolve(src)
-    dst, dfull = root.resolve(dst, must_exist=False)
+    src, sfull = root.resolve(src, follow=False)
+    dst, dfull = root.resolve(dst, must_exist=False, follow=False)
     if not src or not dst:
         raise ApiError(400, "invalid_path", "path is required")
     if os.path.lexists(dfull):
@@ -181,15 +217,14 @@ def move_path(root, src, dst):
     if dst == src or dst.startswith(src + "/"):
         raise ApiError(400, "invalid_path", "cannot move a path into itself")
     os.makedirs(os.path.dirname(dfull), exist_ok=True)
-    real_parent = os.path.realpath(os.path.dirname(dfull))
-    if real_parent != root.path and not real_parent.startswith(root.path + os.sep):
+    if not root._inside(os.path.realpath(os.path.dirname(dfull))):
         raise ApiError(400, "invalid_path", "path escapes the project")
     os.rename(sfull, dfull)
-    is_dir = os.path.isdir(dfull)
+    is_dir = os.path.isdir(dfull) and not os.path.islink(dfull)
     return {
         "path": dst,
         "name": dst.rsplit("/", 1)[-1],
         "kind": "dir" if is_dir else "file",
-        "size": None if is_dir else os.path.getsize(dfull),
+        "size": None if is_dir else os.lstat(dfull).st_size,
         "git_status": None,
     }

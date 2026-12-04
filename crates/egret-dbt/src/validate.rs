@@ -28,6 +28,52 @@ pub fn name(raw: &str) -> Result<String, Error> {
 /// `https://host/path.git`, `ssh://git@host/path.git` or scp-like `git@host:path.git`.
 /// Credentials never go in the URL (they live in a workspace secret), and no scheme that git
 /// treats as a transport helper (`ext::`, `file:`, `fd::`) is accepted.
+/// `host`, `host:port` or `[v6]`/`[v6]:port`. Only DNS-label characters: the host later reaches
+/// an ssh command line, so shell metacharacters must never get through.
+fn host_port_ok(hp: &str) -> bool {
+    let (host, port) = if let Some(rest) = hp.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((v6, tail)) => {
+                let v6_ok = !v6.is_empty()
+                    && v6
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+                match (v6_ok, tail) {
+                    (true, "") => return true,
+                    (true, t) if t.starts_with(':') => ("v6", &t[1..]),
+                    _ => return false,
+                }
+            }
+            None => return false,
+        }
+    } else {
+        match hp.split_once(':') {
+            Some((h, p)) => (h, p),
+            None => (hp, ""),
+        }
+    };
+    let host_ok = host == "v6" || name_ok(host);
+    let port_ok = !hp.contains(':') && port.is_empty()
+        || (!port.is_empty() && port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit()));
+    host_ok && port_ok
+}
+
+fn name_ok(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && !h.starts_with(['-', '.'])
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+fn user_ok(u: &str) -> bool {
+    !u.is_empty()
+        && u.len() <= 64
+        && !u.starts_with('-')
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 pub fn repo_url(raw: &str) -> Result<String, Error> {
     let u = raw.trim();
     if u.is_empty() || u.len() > 512 {
@@ -48,18 +94,25 @@ pub fn repo_url(raw: &str) -> Result<String, Error> {
             Some((user, _)) => is_ssh && !user.is_empty() && !user.contains(':'),
         };
         let host = authority.rsplit('@').next().unwrap_or("");
-        if !userinfo_ok || host.is_empty() || !rest.contains('/') {
+        if !userinfo_ok
+            || host.is_empty()
+            || !rest.contains('/')
+            || authority.split_once('@').is_some_and(|(u, _)| !user_ok(u))
+        {
             return Err(bad(
                 "repo_url must not embed credentials; attach a workspace secret instead",
             ));
+        }
+        if !host_port_ok(host) {
+            return Err(bad("repo_url has an invalid host"));
         }
         return Ok(u.to_string());
     }
     // scp-like: user@host:path (no scheme, no `::`).
     if let Some((left, path)) = u.split_once(':') {
         if let Some((user, host)) = left.split_once('@') {
-            let valid = !user.is_empty()
-                && !host.is_empty()
+            let valid = user_ok(user)
+                && name_ok(host)
                 && !path.is_empty()
                 && !user.contains(['/', ':'])
                 && !host.contains(['/', ':'])
@@ -157,6 +210,9 @@ mod tests {
             "https://github.com/acme/shop.git",
             "ssh://git@github.com/acme/shop.git",
             "git@github.com:acme/shop.git",
+            "https://git.example.com:8443/a/b.git",
+            "ssh://git@[2001:db8::1]:2222/a/b.git",
+            "https://[::1]/a/b.git",
         ] {
             assert_eq!(repo_url(ok).unwrap(), ok);
         }
@@ -178,6 +234,17 @@ mod tests {
             "https://github.com",
             "git@host",
             "https://github.com/a b.git",
+            "https://a;touch${IFS}x/r.git",
+            "ssh://git@a$(id)/r.git",
+            "ssh://git@a`id`/r.git",
+            "ssh://git@a;b/r.git",
+            "ssh://git@-oProxyCommand=x/r.git",
+            "ssh://g;x@host/r.git",
+            "git@a;b:r.git",
+            "git@a$(id):r.git",
+            "git@host'x:r.git",
+            "https://host:port/r.git",
+            "https://[::1/r.git",
         ] {
             assert!(repo_url(bad_url).is_err(), "{bad_url:?} must be refused");
         }

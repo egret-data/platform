@@ -20,8 +20,13 @@ def ensure_overrides(project_dir, repo_dir):
     of `git status`. Idempotent; `dbt deps` wipes the directory, so call before each run."""
     if not os.path.isdir(OVERRIDES_SRC):
         return False
-    dest = os.path.join(project_dir, "dbt_packages", "egret_overrides")
-    if os.path.isdir(dest):
+    pk = os.path.join(project_dir, "dbt_packages")
+    if os.path.islink(pk):  # a committed link must not redirect the copy
+        os.unlink(pk)
+    dest = os.path.join(pk, "egret_overrides")
+    if os.path.islink(dest):
+        os.unlink(dest)
+    elif os.path.isdir(dest):
         shutil.rmtree(dest)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copytree(OVERRIDES_SRC, dest)

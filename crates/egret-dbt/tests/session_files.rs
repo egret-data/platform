@@ -343,13 +343,75 @@ async fn pod_errors_become_the_documented_api_errors() {
 }
 
 #[tokio::test]
-async fn an_unreachable_pod_is_a_server_error_without_the_endpoint() {
+async fn a_dead_pod_fails_the_session_and_answers_not_ready_without_the_endpoint() {
     let r = rig().await; // the fake launcher points at a closed port
     r.start(&r.dev).await;
     r.settle(&r.dev).await;
     let (s, b) = r.call(&r.dev, "GET", "/git/status", "").await;
-    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("session_not_ready")),
+        "{b}"
+    );
     assert!(!b.to_string().contains("127.0.0.1"), "{b}");
+    // The session is no longer `ready`: the UI offers a restart.
+    let (_, v) = r.get(&r.dev).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    let (s, _) = r.start(&r.dev).await;
+    assert!(s.is_success());
+}
+
+#[tokio::test]
+async fn polling_the_session_does_not_count_as_activity() {
+    let (r, pod) = ready_rig().await;
+    pod.reply("GET /git/status", 200, status_body());
+    pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
+    let (s, _) = r.call(&r.dev, "GET", "/files", "").await; // user action: clones, touches
+    assert_eq!(s, StatusCode::OK);
+    let (_, v1) = r.get(&r.dev).await;
+    assert!(
+        v1["git"].is_object(),
+        "the poll still fills the summary: {v1}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let (_, v2) = r.get(&r.dev).await;
+    let (_, v3) = r.get(&r.dev).await;
+    assert_eq!(v1["last_activity_at"], v2["last_activity_at"]);
+    assert_eq!(v1["last_activity_at"], v3["last_activity_at"]);
+    let (s, _) = r.call(&r.dev, "GET", "/files", "").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v4) = r.get(&r.dev).await;
+    assert_ne!(v1["last_activity_at"], v4["last_activity_at"]);
+}
+
+#[tokio::test]
+async fn changing_where_the_code_comes_from_stops_the_live_session() {
+    let (r, _pod) = ready_rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    // A harmless rename leaves the session alone.
+    let (s, b) =
+        r.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", r.project),
+            Some(&admin),
+            true,
+            &json!({"name": "Shop 2"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(r.get(&r.dev).await.1["state"], "ready");
+    // A different subdirectory (or repo, branch, credential) invalidates the clone.
+    let (s, b) =
+        r.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", r.project),
+            Some(&admin),
+            true,
+            &json!({"subdirectory": "analytics"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(r.get(&r.dev).await.1["state"], "stopped");
 }
 
 #[tokio::test]
@@ -435,6 +497,10 @@ async fn the_git_credential_reaches_the_pod_for_remote_calls_only_and_never_the_
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{b}");
+    // Attaching a credential retired the session that was cloned without it.
+    assert_eq!(r.get(&r.dev).await.1["state"], "stopped");
+    r.start(&r.dev).await;
+    assert_eq!(r.settle(&r.dev).await["state"], "ready");
 
     pod.reply(
         "POST /git/pull",

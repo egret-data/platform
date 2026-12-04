@@ -30,7 +30,14 @@ class App:
 
     def project_dir(self, sub):
         sub = fsops.clean_rel(sub)
-        return os.path.join(self.repo_dir, sub) if sub else self.repo_dir
+        pdir = os.path.join(self.repo_dir, sub) if sub else self.repo_dir
+        # A committed symlink must not move the project root outside the repository.
+        real, repo = os.path.realpath(pdir), os.path.realpath(self.repo_dir)
+        if real != repo and not real.startswith(repo + os.sep):
+            raise ApiError(400, "invalid_path", "the project subdirectory leaves the repository")
+        if any(fsops._hidden(t) for t in real[len(repo):].split(os.sep)):
+            raise ApiError(400, "invalid_path", "invalid project subdirectory")
+        return pdir
 
     def ctx(self, header):
         try:
@@ -97,9 +104,11 @@ def routes(app):
         ("PUT", "/fs/file"): lambda g, r, q, b: fsops.save_file(r, one(q, "path"), b),
         ("DELETE", "/fs/file"): lambda g, r, q, b: fsops.delete_path(r, one(q, "path")),
         ("POST", "/fs/move"): lambda g, r, q, b: fsops.move_path(r, b.get("from"), b.get("to")),
-        ("GET", "/git/status"): locked(lambda g, r, q, b: g.status()),
-        ("GET", "/git/diff"): locked(lambda g, r, q, b: g.diff(one(q, "path"))),
-        ("GET", "/git/branches"): locked(lambda g, r, q, b: g.branches()),
+        # Read-only: never queue behind a pull/push (up to minutes); GIT_OPTIONAL_LOCKS=0 keeps
+        # them from taking the index lock.
+        ("GET", "/git/status"): lambda g, r, q, b: g.status(),
+        ("GET", "/git/diff"): lambda g, r, q, b: g.diff(one(q, "path")),
+        ("GET", "/git/branches"): lambda g, r, q, b: g.branches(),
         ("POST", "/git/pull"): locked(lambda g, r, q, b: g.pull(bool(b.get("rebase")), remote_of(b))),
         ("POST", "/git/commit"): locked(lambda g, r, q, b: g.commit(b.get("message"), b.get("paths"))),
         ("POST", "/git/push"): locked(
@@ -145,7 +154,12 @@ def make_handler(app):
                 if not hmac.compare_digest(got.encode(), want.encode()):
                     return self._send(401, {"error": "unauthorized", "code": "unauthorized"})
                 body = {}
-                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if n < 0:
+                    raise ApiError(400, "invalid_input", "bad Content-Length")
                 if n > MAX_BODY:
                     raise ApiError(413, "file_too_large", "request too large")
                 if n:
@@ -188,4 +202,5 @@ def serve(host, port, workspace, token):
     app = App(workspace, token)
     srv = ThreadingHTTPServer((host, port), make_handler(app))
     srv.daemon_threads = True
+    srv.app = app
     return srv

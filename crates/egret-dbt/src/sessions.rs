@@ -384,6 +384,30 @@ impl SessionManager {
         Ok(true)
     }
 
+    /// The pod refused the connection although the session is `ready`: it is gone. Mark the
+    /// session failed (the user can start a new one), drop the runtime and stop the pod if the
+    /// launcher still knows it. Does nothing if the session already left `ready`.
+    pub async fn mark_unreachable(&self, id: Uuid) -> Result<()> {
+        let pod = self.repo.get(id).await?.and_then(|r| r.pod_ref);
+        if !self
+            .repo
+            .transition(
+                id,
+                &[S::Ready],
+                S::Failed,
+                Some("the session server is unreachable"),
+            )
+            .await?
+        {
+            return Ok(());
+        }
+        self.runtimes.lock().unwrap().remove(&id);
+        if let Some(p) = pod {
+            let _ = self.launcher.stop(&p).await;
+        }
+        Ok(())
+    }
+
     /// Stop every live session of a project (project delete), retrying ones stuck `stopping`.
     pub async fn stop_project(&self, project: Uuid) -> Result<()> {
         for rec in self.repo.live_for_project(project).await? {

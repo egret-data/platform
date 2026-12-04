@@ -246,5 +246,116 @@ class GitOps(Base):
         self.assertEqual((s, b["code"]), (422, "ssh_host_unverified"))
 
 
+class Hardening(Base):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.repo = os.path.join(self.ws, "repo")
+
+    def test_ssh_pin_values_are_shell_quoted(self):
+        import shlex
+        from egret_dbt_server.gitops import Git, Remote
+
+        g = Git(self.repo, self.repo, "main")
+        for bad in ["a;touch /tmp/pwn", "$(id)", "`id`", "a${IFS}b", "a b", "a'b"]:
+            r = Remote({"pin": {"ssh": True, "ip": "10.0.0.1", "host": bad, "port": 22},
+                        "credential": {"kind": "ssh", "key": "k"}})
+            d = tempfile.mkdtemp()
+            env = g._env(r, d)
+            toks = shlex.split(env["GIT_SSH_COMMAND"])
+            self.assertIn(f"HostKeyAlias={bad}", toks, bad)
+            self.assertNotIn("touch", [t for t in toks if not t.startswith("HostKeyAlias")])
+
+    def test_dotgit_is_refused_in_any_case_and_through_symlinks(self):
+        for p in [".GIT/config", ".Git/HEAD", "models/.gIt/x"]:
+            s, b = self.call("GET", "/fs/file?path=" + urllib.request.quote(p))
+            self.assertEqual((s, b["code"]), (400, "invalid_path"), p)
+        # project at the repo root: a link to .git must not expose it
+        self.ctx["subdirectory"] = ""
+        os.symlink(".git", os.path.join(self.repo, "g"))
+        s, b = self.call("GET", "/fs/file?path=g/config")
+        self.assertEqual((s, b["code"]), (400, "invalid_path"))
+        s, _ = self.call("PUT", "/fs/file?path=g/hooks/pre-commit", {"content": "x"})
+        self.assertEqual(s, 400)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "hooks", "pre-commit")))
+        s, _ = self.call("DELETE", "/fs/file?path=g/config")
+        self.assertEqual(s, 400)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "config")))
+
+    def test_delete_and_move_act_on_the_link_not_its_target(self):
+        proj = os.path.join(self.repo, "proj")
+        os.symlink("models", os.path.join(proj, "m"))
+        self.assertEqual(self.call("POST", "/fs/move", {"from": "m", "to": "m2"})[0], 200)
+        self.assertTrue(os.path.islink(os.path.join(proj, "m2")))
+        self.assertTrue(os.path.isfile(os.path.join(proj, "models", "a.sql")))
+        self.assertEqual(self.call("DELETE", "/fs/file?path=m2")[0], 204)
+        self.assertFalse(os.path.lexists(os.path.join(proj, "m2")))
+        self.assertTrue(os.path.isfile(os.path.join(proj, "models", "a.sql")))
+
+    def test_subdirectory_symlink_out_of_the_repo_is_refused(self):
+        os.symlink("/etc", os.path.join(self.repo, "out"))
+        self.ctx["subdirectory"] = "out"
+        s, b = self.call("GET", "/fs/list")
+        self.assertIn(s, (400, 404))
+
+    def test_diff_does_not_read_through_a_symlink(self):
+        secret = os.path.join(self.tmp, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("TOPSECRET")
+        a = os.path.join(self.repo, "proj", "models", "a.sql")
+        os.unlink(a)
+        os.symlink(secret, a)
+        s, b = self.call("GET", "/git/diff?path=models/a.sql")
+        self.assertNotIn("TOPSECRET", json.dumps(b))
+
+    def test_status_does_not_wait_for_a_long_network_operation(self):
+        got = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            with self.srv.app.git_lock:  # a pull/push in flight
+                got.set()
+                release.wait(30)
+
+        t = threading.Thread(target=hold, daemon=True)
+        t.start()
+        got.wait(5)
+        try:
+            import socket
+
+            socket.setdefaulttimeout(5)
+            for path in ["/git/status", "/git/branches", "/fs/list"]:
+                s, _ = self.call("GET", path)
+                self.assertEqual(s, 200, path)
+        finally:
+            socket.setdefaulttimeout(None)
+            release.set()
+            t.join()
+
+    def test_bad_content_length_is_400(self):
+        import http.client
+
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+        c.putrequest("POST", "/git/commit")
+        c.putheader("Authorization", f"Bearer {TOKEN}")
+        c.putheader("Content-Length", "-5")
+        c.endheaders()
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 400)
+
+    def test_list_is_capped(self):
+        from egret_dbt_server import fsops
+
+        d = os.path.join(self.repo, "proj", "many")
+        os.makedirs(d)
+        for i in range(fsops.MAX_ENTRIES + 5):
+            open(os.path.join(d, f"f{i}"), "w").close()
+        s, b = self.call("GET", "/fs/list?path=many")
+        self.assertEqual(s, 200)
+        self.assertEqual(len(b["entries"]), fsops.MAX_ENTRIES)
+
+
 if __name__ == "__main__":
     unittest.main()

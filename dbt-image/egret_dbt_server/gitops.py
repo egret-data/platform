@@ -8,6 +8,7 @@ the repository config, never the response.
 import base64
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,7 @@ import tempfile
 from .errors import ApiError
 from .fsops import clean_rel
 
+MAX_DIFF_BYTES = 5 * 1024 * 1024
 TIMEOUT_LOCAL = 60
 TIMEOUT_REMOTE = 180
 KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_hosts")
@@ -80,6 +82,7 @@ class Git:
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_ALLOW_PROTOCOL": os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh"),
             "GIT_LITERAL_PATHSPECS": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
             "LC_ALL": "C",
         }
         conf = [("http.followRedirects", "false")]
@@ -88,7 +91,9 @@ class Git:
             ssh_pin = ""
             if pin:
                 if pin.get("ssh"):
-                    ssh_pin = f" -o HostName={pin['ip']} -o HostKeyAlias={pin['host']}"
+                    ssh_pin = " -o " + shlex.quote(f"HostName={pin['ip']}") + " -o " + shlex.quote(
+                        f"HostKeyAlias={pin['host']}"
+                    )
                 elif not _is_ip(pin["host"]):
                     conf.append(
                         (
@@ -99,7 +104,7 @@ class Git:
             cred = remote.cred
             ssh_base = (
                 "ssh -o BatchMode=yes -o ProxyCommand=none -o ProxyJump=none "
-                f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={KNOWN_HOSTS}"
+                f"-o StrictHostKeyChecking=yes -o {shlex.quote('UserKnownHostsFile=' + KNOWN_HOSTS)}"
                 f"{ssh_pin}"
             )
             if cred and cred.get("kind") == "basic":
@@ -115,7 +120,7 @@ class Git:
                 fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w") as f:
                     f.write(body)
-                env["GIT_SSH_COMMAND"] = f"{ssh_base} -i {keyfile} -o IdentitiesOnly=yes"
+                env["GIT_SSH_COMMAND"] = f"{ssh_base} -i {shlex.quote(keyfile)} -o IdentitiesOnly=yes"
             elif ssh_pin:
                 env["GIT_SSH_COMMAND"] = ssh_base
         env["GIT_CONFIG_COUNT"] = str(len(conf))
@@ -285,11 +290,16 @@ class Git:
         if flag != "?" and flag != "A":
             r = subprocess_show(self, f"HEAD:{prefix}{rel}")
             old = r
-        full = os.path.join(self.cwd, rel)
         new = None
-        if flag != "D" and os.path.isfile(full):
-            with open(full, "rb") as f:
-                new = f.read().decode("utf-8", "replace")
+        if flag != "D":
+            # Never follow a link: a typechange to a symlink must not reveal its target.
+            full = os.path.join(os.path.realpath(self.cwd), rel)
+            parent = os.path.realpath(os.path.dirname(full))
+            top = os.path.realpath(self.cwd)
+            inside = parent == top or parent.startswith(top + os.sep)
+            if inside and os.path.isfile(full) and not os.path.islink(full):
+                with open(full, "rb") as f:
+                    new = f.read(MAX_DIFF_BYTES).decode("utf-8", "replace")
         return {"path": rel, "status": flag, "old_text": old, "new_text": new}
 
     def branches(self):

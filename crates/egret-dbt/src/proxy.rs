@@ -31,6 +31,7 @@ pub struct Target {
     client: reqwest::Client,
     ws: Uuid,
     user_email: String,
+    mgr: std::sync::Arc<SessionManager>,
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -54,7 +55,14 @@ fn manager(st: &DbtState) -> DbtResult<&std::sync::Arc<SessionManager>> {
 }
 
 /// Resolve and (once per session) clone the working copy.
-pub async fn resolve(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> DbtResult<Target> {
+/// `touch` = count this call as user activity. Background polling passes `false`, so an open
+/// but idle tab does not keep the pod alive.
+async fn resolve(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    touch: bool,
+) -> DbtResult<Target> {
     let mgr = manager(st)?;
     let ws = ctx.workspace_id.0;
     let p = st.projects.get(ws, project).await?;
@@ -66,7 +74,9 @@ pub async fn resolve(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> Db
         return Err(not_ready());
     }
     let rt = mgr.runtime(session.id).ok_or_else(not_ready)?;
-    let _ = mgr.touch(session.id).await;
+    if touch {
+        let _ = mgr.touch(session.id).await;
+    }
     let t = Target {
         session,
         project: p,
@@ -74,6 +84,7 @@ pub async fn resolve(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> Db
         client: mgr.client(),
         ws,
         user_email: ctx.principal.email.clone(),
+        mgr: mgr.clone(),
     };
     let mut done = t.rt.init.lock().await;
     if !*done {
@@ -155,13 +166,23 @@ impl Target {
         if let Some(b) = body {
             rb = rb.json(&b);
         }
-        let resp = rb.send().await.map_err(|e| {
-            // The pod is gone or hung; the message must not carry the endpoint.
-            Error::Internal(anyhow::anyhow!(
-                "session server unreachable: {}",
-                e.without_url()
-            ))
-        })?;
+        let resp = match rb.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                // Nothing listens any more: the pod died. Fail the session so the UI offers a
+                // restart instead of a ready session that never answers.
+                let _ = self.mgr.mark_unreachable(self.session.id).await;
+                return Err(not_ready());
+            }
+            Err(e) => {
+                // Hung or broken mid-call; the message must not carry the endpoint.
+                return Err(Error::Internal(anyhow::anyhow!(
+                    "session server unreachable: {}",
+                    e.without_url()
+                ))
+                .into());
+            }
+        };
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
@@ -207,6 +228,8 @@ pub struct Call<'a> {
     pub body: Option<Value>,
     /// Add the decrypted credential and pin (`remote`) to the body.
     pub remote: bool,
+    /// Counts as user activity (default). Polling sets `false`.
+    pub touch: bool,
 }
 
 impl<'a> Call<'a> {
@@ -217,7 +240,12 @@ impl<'a> Call<'a> {
             query: vec![],
             body: None,
             remote: false,
+            touch: true,
         }
+    }
+    pub fn passive(mut self) -> Self {
+        self.touch = false;
+        self
     }
     pub fn with(mut self, method: Method) -> Self {
         self.method = method;
@@ -256,7 +284,7 @@ pub async fn forward_raw(
     project: Uuid,
     call: Call<'_>,
 ) -> DbtResult<Value> {
-    let t = resolve(st, ctx, project).await?;
+    let t = resolve(st, ctx, project, call.touch).await?;
     let mut body = call.body;
     if call.remote {
         let r = remote_spec(st, &t).await?;
@@ -299,7 +327,8 @@ pub async fn fill_summary(st: &DbtState, ctx: &WorkspaceContext, dto: &mut DbtSe
         return;
     }
     if let Ok(status) =
-        forward::<DbtGitStatusDto>(st, ctx, dto.project_id, Call::get("/git/status")).await
+        forward::<DbtGitStatusDto>(st, ctx, dto.project_id, Call::get("/git/status").passive())
+            .await
     {
         dto.branch = Some(status.branch.clone());
         dto.git = Some(DbtGitSummaryDto {

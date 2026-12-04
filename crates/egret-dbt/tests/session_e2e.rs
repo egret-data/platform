@@ -123,10 +123,9 @@ async fn files_and_git_through_the_real_session_server() {
     // in place before the first call so `/init` finds it. The volume dir is the only entry.
     let vol = std::fs::read_dir(&data)
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .expect("the volume dir");
     git(&vol, &["clone", "-q", origin.to_str().unwrap(), "repo"]);
     git(
         &vol.join("repo"),
