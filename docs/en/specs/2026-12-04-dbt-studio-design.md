@@ -15,9 +15,9 @@ A dbt Studio inside egret: a user opens a dbt project that lives in git, edits i
 | Egret has no dbt code and no git library (`git2`/`gix` absent) | `git grep`, `Cargo.lock` |
 | Per-user engine JWT (`aud: engine`, 15 min TTL) is minted for any `users` row; Trino gets it as bearer, StarRocks as `authentication_jwt` password | `egret-bin/src/engine_minter.rs`, `egret-query/src/execution/mod.rs:50` |
 | Service accounts are first-class principals (`users.provider='service'`) and can run SQL (`execute_as`) | `migrations/0229`, `egret-query-api/src/port.rs:158` |
-| A grant of `write, create, manage` on `catalog.schema` is expressible; Ranger enforces create/manage, OPA/embedded catalog do **not** enforce create/manage | `egret-perm-ir/src/matrix.rs:720-770` |
-| Per-user long-lived editor pods already exist for Apps (`AppPodLauncher`, subprocess + Kubernetes, idle reaper, per-pod Secret, proxy with route policy) but are marimo-specific and have no egress to engines | `egret-apps/src/launcher.rs`, `egret-bin/src/apps_pod_k8s.rs`, `networkpolicy-apps.yaml` |
-| Workflow task pods (W5a) are keyed by (run, attempt) and their NetworkPolicy blocks cluster CIDRs (so in-cluster Trino is unreachable from them) | `worker/k8s/pod_spec.rs`, `networkpolicy-tasks.yaml` |
+| A grant of `write, create, manage` on `catalog.schema` is expressible; Ranger enforces create/manage; OPA, the embedded catalog and iceberg-rest do **not** (so personal-schema mode is Ranger-only, §11.5) | `egret-perm-ir/src/matrix.rs:720-770` |
+| Per-user long-lived editor pods already exist for Apps (`AppPodLauncher`, subprocess + Kubernetes, idle reaper, per-pod Secret, proxy with route policy) but are marimo-specific (no PVC, fixed port) and have no egress to engines; copy and adapt, do not lift (§11.7) | `egret-apps/src/launcher.rs`, `egret-bin/src/apps_pod_k8s.rs`, `networkpolicy-apps.yaml` |
+| Workflow task pods (W5a) are keyed by (run, attempt); any new pod is kept out of the engines by the engine **ingress** allow-list (`networkpolicy-engines.yaml`), §11.6 | `worker/k8s/pod_spec.rs`, `networkpolicy-tasks.yaml` |
 | Monaco (+ `monaco-yaml`) is the editor in SQL Lab, workflows and namespace files; no LSP anywhere | `frontend/src/components/monaco/MonacoEditor.tsx` |
 | Workspace secrets support `kubernetes.io/basic-auth` (PAT) and `kubernetes.io/ssh-auth` (deploy key) types but have no workspace-level CRUD route | `egret-secrets/src/secret_type.rs`, `workspace_secrets.rs` |
 | Latest migration on main: `0248` | `migrations/` |
@@ -50,25 +50,28 @@ egret-server ── crate egret-dbt ─────────────► d
   - launcher: subprocess | kubernetes
 ```
 
-- **New crates:** `egret-dbt-api` (port types, OpenAPI schemas) and `egret-dbt` (store, routes, session manager, launcher impls). Launcher abstraction copied from `egret-apps` (`DbtSessionLauncher` trait; `SubprocessDbtLauncher` for dev/tests, `KubernetesDbtLauncher` for prod). Shared code with Apps is extracted only if it is a clean lift; no forced generalisation in P1.
-- **Session pod contract (internal, not public):** HTTP on a pod-local port, authenticated with a per-session bearer secret held by egret. Endpoints: `fs/*` (tree, read, write, move, delete), `git/*`, `dbt/invoke` (argv + env, streams log lines), `dbt/preview`, `dbt/compile`, `manifest`. The server never executes user SQL itself; it only forwards requests from egret.
-- **Image `egret-dbt`:** Python 3.12, `dbt-core` 1.10.x, `dbt-trino` (pinned), `sqlfluff` + `sqlfluff-templater-dbt`, `shandy-sqlfmt`, `git`, `openssh-client`. Non-root, read-only root FS except `/workspace`, `/tmp`, `~/.dbt`. Built in CI like `apps-image`.
-- **Network:** a new NetworkPolicy `networkpolicy-dbt.yaml`: egress to DNS, egret, the configured engine endpoints, and the git remote / dbt hub (public internet, metadata and cluster CIDRs denied except the engine endpoints). Configured, not authored by users.
+- **New crates:** `egret-dbt-api` (port types, OpenAPI schemas) and `egret-dbt` (store, routes, session manager, launcher impls). Launcher copied and adapted from `egret-apps` (`DbtSessionLauncher` trait; `SubprocessDbtLauncher` with a host directory for dev/tests, `KubernetesDbtLauncher` with a PVC per (user, project) **not owned by the Pod** for prod). Shared pod/secret helpers are extracted only after both users exist.
+- **Session pod contract (internal, not public):** HTTP on a pod-local port, authenticated with a per-session bearer secret held by egret. The server holds **one persistent in-process `dbtRunner`** (re-parse 0.4–0.7 s vs ~5 s per CLI spawn, §11.3). Endpoints: `fs/*` (tree, read, write, move, delete), `git/*`, `dbt/invoke` (argv + env, streams log lines), `dbt/preview`, `dbt/compile`, `manifest`. The server never executes user SQL itself; it only forwards requests from egret.
+- **Image `egret-dbt`:** Python 3.12, `dbt-core>=1.10.23,<1.11` + `dbt-trino>=1.10.6,<1.11` (move to the next pair once dbt-trino supports it), `sqlfluff` + `sqlfluff-templater-dbt`, `shandy-sqlfmt`, `git`, `openssh-client`. Non-root, read-only root FS except `/workspace`, `/tmp`, `~/.dbt`. Built in CI like `apps-image`.
+- **Network:** two parts (§11.6): (a) `networkpolicy-dbt.yaml`, pod egress to DNS, egret, engine TCP 8443 and public 443/22 (pod/service/API-server/metadata CIDRs excepted); (b) one ingress rule added to `networkpolicy-engines.yaml` admitting `app: egret-dbt` on 8443. Configured, not authored by users.
+- **Engine TLS:** Trino JWT mode serves HTTPS 8443 only; the generated profile uses `http_scheme: https`, port 8443 and the engine CA bundle mounted from config (`cert: false` only in the demo stack).
+- **Relation listing:** dbt-trino reads `system.metadata.materialized_views`, which non-admin users cannot read. The image ships a `trino__list_relations_without_caching` override macro installed as an egret-owned package (not in the user's repo).
 - **Credentials into the pod:** never stored in the image or PVC. Per command, egret passes `EGRET_ENGINE_TOKEN` (fresh JWT) and, for git operations only, the git credential via a short-lived askpass/ssh-agent socket. `profiles.yml` is generated by egret and reads `env_var('EGRET_ENGINE_TOKEN')`.
-- **Token lifetime:** engine JWTs live 15 min. A `dbt build` longer than that would fail mid-run. P0 spike measures whether `dbt-trino` re-reads the token per query; if not, the dbt session gets its own minter TTL (config `dbt.engine_token_ttl_s`, default 3600, capped) with the same claims.
-- **Personal schema provisioning:** on first session for (user, project): create schema `<dev_catalog>.dbt_<username>` through egret's admin connection to the engine, then add a perm grant (`write, create, manage` on that schema) for the user, recompile permissions. Idempotent; shown on the project settings page. Requires the dev catalog's engine to enforce create/manage (Ranger); on OPA-only profiles the schema is still created but the UI warns that create/manage are not enforced there.
+- **Token lifetime:** dbt-trino renders the profile once per invocation, so a token expiring mid-run fails the next statement (§11.4). Each invocation gets a fresh token minted with its own TTL (config `dbt.engine_token_ttl_s`, default 3600, max 14400) and the same claims; invocations are cancelled at that TTL. A refreshing in-pod proxy is a later option.
+- **Personal schema provisioning:** on first session for (user, project): add a perm grant (`write, create, manage` on `<dev_catalog>.dbt_<username>`; `manage` is required because dbt drops/renames) for the user and recompile permissions; dbt then creates the schema itself. Idempotent; shown in the session status. Supported **only** when the project's engine is on a Ranger-compiled profile; project creation is refused (422 `personal_schema_unsupported`) for OPA, embedded-catalog or iceberg-rest profiles. The session reports `provisioning` until the Ranger policy refresh has applied the grant.
+- **Preview of models:** `dbt show` needs upstream models built in the personal schema (or `--defer` from P3); the UI says so when a preview fails on a missing relation.
 
 ## 5. Data model (migrations 0249+)
 
 - `dbt.projects` — id, workspace_id, name, repo_url, default_branch, subdirectory (project root inside the repo), git_secret_id → workspace_secrets, engine_database_id → query registry connection (Trino), dev_catalog, dbt_version, created_by, timestamps.
-- `dbt.sessions` — id, project_id, user_id, state (`starting|ready|stopping|stopped|failed`), pod_ref, volume_ref, branch, last_activity_at, started_at, error.
+- `dbt.sessions` — id, project_id, user_id, state (`starting|provisioning|ready|stopping|stopped|failed`), pod_ref, volume_ref, branch, last_activity_at, started_at, error.
 - `dbt.invocations` — id, session_id, kind (`preview|compile|command`), argv (text[]), git_sha, status (`queued|running|success|error|cancelled`), started_at, finished_at, log object key, run_results object key, summary jsonb (node counts by status).
 - Permissions (rbac catalog + role seeding migration): `dbt:read` (see projects, open read-only), `dbt:develop` (sessions, edit, run in personal), `dbt:manage` (create/edit projects, git binding, prod binding in P3).
 - Workspace feature key `dbt` (default off), depends on nothing in P1.
 
 ## 6. Public API (P1) — to be locked in `openapi.json` before FE/BE work in parallel
 
-All under `/api/ws/{workspace}/dbt`. Session-scoped calls return 409 `session_not_ready` while the pod starts.
+All under `/api/ws/{workspace}/dbt`. Session-scoped calls return 409 `session_not_ready` while the pod starts or the personal-schema grant is being applied.
 
 | Method & path | Purpose |
 |---|---|
@@ -123,7 +126,8 @@ AI agent (dbt Wizard, Copilot), Semantic Layer/MetricFlow, dbt v2 (Fusion) engin
 
 ## 10. Risks
 
-- **Token lifetime vs long runs** (section 4) — settled by P0.
+- **Token lifetime vs long runs** — per-invocation token with `dbt.engine_token_ttl_s` (§11.4); a run longer than the TTL is cancelled with a clear message.
+- **dbt 1.10 deprecation** — the pinned pair is behind upstream (1.12); track dbt-trino releases and bump the image.
 - **Pod start-up latency** — W5a pods start in ~3–6 s on kind; plus dbt parse. Sessions are long-lived to hide it; first open shows a progress state.
 - **Privilege via personal schema** — the grant is scoped to one schema and to the user; schema names are derived from the egret username and validated as identifiers.
 - **Git credential exposure** — never written to disk in the pod; askpass socket per git command; secret read audited.
