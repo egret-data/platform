@@ -98,6 +98,9 @@ pub struct AppState {
     /// Data Apps management API (`/api/ws/{workspace}/apps…`): cookie session,
     /// behind CSRF; `None` in unit tests.
     pub apps_api: Option<egret_apps::AppsApiState>,
+    /// dbt Studio API (`/api/ws/{workspace}/dbt…`): cookie session, behind CSRF; gated by the
+    /// `dbt` workspace feature (default off); `None` in unit tests.
+    pub dbt: Option<egret_dbt::DbtState>,
     /// Data Apps pod API (`/api/apps/pod/…`): a pod token, no cookie, so no CSRF
     /// layer; `None` in unit tests.
     pub apps_pod: Option<egret_apps::PodApiState>,
@@ -136,6 +139,7 @@ impl AppState {
             workflow_webhooks_enabled: false,
             apps: None,
             apps_api: None,
+            dbt: None,
             apps_pod: None,
             pdp_source: None,
             cedar_grant: None,
@@ -202,6 +206,12 @@ impl AppState {
         self
     }
 
+    /// Attach the dbt Studio API to an otherwise-empty test state.
+    pub fn with_dbt(mut self, dbt: egret_dbt::DbtState) -> Self {
+        self.dbt = Some(dbt);
+        self
+    }
+
     /// Attach the Data Apps pod API to an otherwise-empty test state, so a test can
     /// prove through the COMPOSED router that it is mounted and is NOT behind the CSRF
     /// layer (its callers hold a pod token, not a cookie).
@@ -264,6 +274,7 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     doc.merge(egret_dataapi::openapi());
     doc.merge(egret_workflow::openapi());
     doc.merge(egret_apps::openapi());
+    doc.merge(egret_dbt::openapi());
     // A SECOND document from the same crate, kept as its own line rather than
     // folded into the one above: the management surface is a browser-session API
     // under `/api/ws/{workspace}/…` and the serving surface is a machine API
@@ -489,6 +500,16 @@ pub fn build_router(state: AppState) -> Router {
             .nest("/api", egret_apps::apps_router())
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
             .with_state(apps_api);
+        router = router.merge(group);
+    }
+
+    if let Some(dbt) = state.dbt.clone() {
+        // dbt Studio: browser-session routes, CSRF-protected like every other cookie-session
+        // group here. The `dbt` feature gate runs in `WsContext`.
+        let group = Router::new()
+            .nest("/api", egret_dbt::dbt_router())
+            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+            .with_state(dbt);
         router = router.merge(group);
     }
 

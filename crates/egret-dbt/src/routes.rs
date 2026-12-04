@@ -1,0 +1,1263 @@
+//! Route table, OpenAPI fragment and (for now) 501 handlers.
+//!
+//! Every handler authorises first and only then answers 501, so the permission and feature
+//! contracts are real and tested while the behaviour lands route by route.
+
+use axum::extract::{FromRef, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use egret_auth::session::SessionService;
+use egret_core::authz::Pdp;
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::WorkspacePath;
+use egret_dbt_api::*;
+use egret_workspace::context::WsContext;
+use egret_workspace::rbac::Authorizer;
+use egret_workspace::workspaces::WorkspaceRepo;
+use std::sync::Arc;
+
+use crate::error::{DbtHttpError, DbtResult};
+use crate::{DBT_DEVELOP, DBT_MANAGE, DBT_READ};
+
+/// State of [`dbt_router`]. Grows (db, launcher, audit) as handlers land.
+#[derive(Clone)]
+pub struct DbtState {
+    pub sessions: SessionService,
+    pub workspaces: WorkspaceRepo,
+    pub authz: Authorizer,
+    pub pdp: Arc<dyn Pdp>,
+}
+
+impl FromRef<DbtState> for SessionService {
+    fn from_ref(s: &DbtState) -> Self {
+        s.sessions.clone()
+    }
+}
+impl FromRef<DbtState> for WorkspaceRepo {
+    fn from_ref(s: &DbtState) -> Self {
+        s.workspaces.clone()
+    }
+}
+impl FromRef<DbtState> for Authorizer {
+    fn from_ref(s: &DbtState) -> Self {
+        s.authz.clone()
+    }
+}
+
+fn not_implemented<T>() -> DbtResult<T> {
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+/// Mounted under `/api` by `egret-server`, behind the CSRF layer.
+pub fn dbt_router() -> Router<DbtState> {
+    Router::new()
+        .route(
+            "/ws/{workspace}/dbt/projects",
+            get(list_projects).post(create_project),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}",
+            get(get_project)
+                .patch(update_project)
+                .delete(delete_project),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/test-connection",
+            post(test_project_connection),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session",
+            post(start_session).get(get_session).delete(stop_session),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/files",
+            get(list_files),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/file",
+            get(read_file).put(save_file).delete(delete_file),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/file/move",
+            post(move_file),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/status",
+            get(git_status),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/diff",
+            get(git_diff),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/branches",
+            get(git_branches),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/pull",
+            post(git_pull),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/commit",
+            post(git_commit),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/push",
+            post(git_push),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/checkout",
+            post(git_checkout),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/branch",
+            post(git_create_branch),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/revert",
+            post(git_revert),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/git/prune",
+            post(git_prune),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/preview",
+            post(preview),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/compile",
+            post(compile),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/invocations",
+            post(start_invocation).get(list_invocations),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}",
+            get(get_invocation),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}/logs",
+            get(invocation_logs),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}/cancel",
+            post(cancel_invocation),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/manifest/lineage",
+            get(manifest_lineage),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/manifest/index",
+            get(manifest_index),
+        )
+        .route("/ws/{workspace}/dbt/projects/{id}/session/lint", post(lint))
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/session/format",
+            post(format),
+        )
+}
+
+// ── Handlers (contract only) ────────────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects",
+    summary = "List dbt projects",
+    description = "Projects of the workspace, newest first.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    responses(
+        (status = 200, description = "OK", body = Vec<DbtProjectDto>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_projects(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<Vec<DbtProjectDto>>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects",
+    summary = "Create dbt project",
+    description = "A project with this name exists.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    request_body = DbtCreateProjectRequest,
+    responses(
+        (status = 201, description = "OK", body = DbtProjectDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "A project with this name already exists", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn create_project(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtProjectDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}",
+    summary = "Get dbt project",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtProjectDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_project(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtProjectDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/ws/{workspace}/dbt/projects/{id}",
+    summary = "Update dbt project",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtUpdateProjectRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtProjectDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "A project with this name already exists", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn update_project(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtProjectDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/projects/{id}",
+    summary = "Delete dbt project",
+    description = "Sessions of the project are stopped first; working copies are removed.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 204, description = "Done"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn delete_project(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<StatusCode> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/test-connection",
+    summary = "Test dbt project connection",
+    description = "Clone dry-run with the project's git credential, and engine reachability as the caller.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtTestConnectionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn test_project_connection(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtTestConnectionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session",
+    summary = "Start or resume dbt session",
+    description = "Idempotent: returns the caller's existing session when one is live. 422 `personal_schema_unsupported` when the project's engine cannot enforce a personal schema.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtSessionDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 422, description = "`personal_schema_unsupported`: the project's engine cannot enforce a personal schema", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn start_session(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtSessionDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session",
+    summary = "Get dbt session",
+    description = "State, branch and git summary of the caller's session. 404 when the caller has none.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtSessionDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "The project does not exist, or the caller has no session", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_session(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtSessionDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session",
+    summary = "Stop dbt session",
+    description = "Stops the pod; the working copy volume stays. Restart is stop then start.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtSessionDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn stop_session(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtSessionDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/files",
+    summary = "List dbt project files",
+    description = "Flat listing with git status flags; the client builds the tree.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("path" = Option<String>, Query, description = "Directory to list; empty is the project root"),
+        ("recursive" = Option<bool>, Query, description = "List the whole subtree; default false"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtFileTreeDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_files(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtFileTreeDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/file",
+    summary = "Read dbt project file",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("path" = String, Query, description = "File path relative to the project root"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtFileContentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn read_file(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtFileContentDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/file",
+    summary = "Save dbt project file",
+    description = "Creates the file when it does not exist. 409 `file_changed` when `base_sha256` no longer matches.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("path" = String, Query, description = "File path relative to the project root"),
+    ),
+    request_body = DbtSaveFileRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtSaveFileResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`, or `file_changed` when the file changed since `base_sha256`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn save_file(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtSaveFileResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/file",
+    summary = "Delete dbt project file",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("path" = String, Query, description = "File path relative to the project root"),
+    ),
+    responses(
+        (status = 204, description = "Done"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`, or the target path already exists", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn delete_file(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<StatusCode> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/file/move",
+    summary = "Rename or move dbt project file",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtMoveFileRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtFileEntryDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`, or the target path already exists", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn move_file(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtFileEntryDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/status",
+    summary = "Get git status",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtGitStatusDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_status(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitStatusDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/diff",
+    summary = "Get git diff of a file",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("path" = String, Query, description = "File path relative to the project root"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtGitDiffDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_diff(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitDiffDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/branches",
+    summary = "List git branches",
+    description = "Local and remote-tracking branches.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtGitBranchesDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_branches(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitBranchesDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/pull",
+    summary = "Pull from the git remote",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitPullRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_pull(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/commit",
+    summary = "Commit changes",
+    description = "422 `protected_branch` on the project's default branch: create a branch first.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitCommitRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_commit(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/push",
+    summary = "Push the current branch",
+    description = "422 `protected_branch` on the project's default branch.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitPushRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_push(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/checkout",
+    summary = "Check out a git branch",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitCheckoutRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`, or the checkout would overwrite uncommitted changes", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_checkout(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/branch",
+    summary = "Create and check out a git branch",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitCreateBranchRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_create_branch(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/revert",
+    summary = "Discard working-tree changes",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtGitRevertRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_revert(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/prune",
+    summary = "Prune merged and stale git branches",
+    description = "Removes local branches already merged into the default branch and stale remote-tracking refs.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtGitActionResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn git_prune(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtGitActionResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/preview",
+    summary = "Preview a model or SQL",
+    description = "Compiles and runs the SQL with the caller's engine identity. Upstream models must exist in the personal schema (build them first).",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtPreviewRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtPreviewResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn preview(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtPreviewResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/compile",
+    summary = "Compile a model or SQL",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtCompileRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtCompileResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn compile(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtCompileResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/invocations",
+    summary = "Run a dbt command",
+    description = "argv is built server-side from an allowlist; the run is queued and returned immediately.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtStartInvocationRequest,
+    responses(
+        (status = 202, description = "OK", body = DbtInvocationDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn start_invocation(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtInvocationDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/invocations",
+    summary = "List dbt invocations",
+    description = "Newest first.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("limit" = Option<u32>, Query, description = "Page size, default 50, at most 200"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = Vec<DbtInvocationDto>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_invocations(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<Vec<DbtInvocationDto>>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}",
+    summary = "Get dbt invocation",
+    description = "Summary and per-node results.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("invocation_id" = Uuid, Path, description = "Invocation id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtInvocationDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_invocation(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtInvocationDetailDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}/logs",
+    summary = "Stream dbt invocation logs",
+    description = "`text/event-stream`, one event per log line; after completion the full log is replayed and the stream closes.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("invocation_id" = Uuid, Path, description = "Invocation id"),
+        ("after" = Option<u64>, Query, description = "Resume after this `seq`"),
+    ),
+    responses(
+        (status = 200, description = "A `text/event-stream` of log lines (`DbtLogLineDto` as JSON data)", content_type = "text/event-stream", body = DbtLogLineDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn invocation_logs(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtLogLineDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/invocations/{invocation_id}/cancel",
+    summary = "Cancel a dbt invocation",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("invocation_id" = Uuid, Path, description = "Invocation id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtInvocationDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn cancel_invocation(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtInvocationDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/manifest/lineage",
+    summary = "Get dbt lineage graph",
+    description = "Nodes and edges from `manifest.json`.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("select" = Option<String>, Query, description = "dbt node selection with graph operators, e.g. `2+model+2`"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtLineageDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn manifest_lineage(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtLineageDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/manifest/index",
+    summary = "Get dbt manifest index",
+    description = "Models, sources, macros and columns for editor autocomplete.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtManifestIndexDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn manifest_index(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtManifestIndexDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/lint",
+    summary = "Lint a SQL file",
+    description = "sqlfluff with the dbt templater.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtLintRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtLintResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn lint(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtLintResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/format",
+    summary = "Format a SQL file",
+    description = "sqlfmt.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtFormatRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtFormatResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn format(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<DbtFormatResponse>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    not_implemented()
+}
+
+/// OpenAPI fragment for `/api/ws/{workspace}/dbt…`. Component schemas carry a `Dbt` prefix
+/// because component names are global once the fragments merge.
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        list_projects,
+        create_project,
+        get_project,
+        update_project,
+        delete_project,
+        test_project_connection,
+        start_session,
+        get_session,
+        stop_session,
+        list_files,
+        read_file,
+        save_file,
+        delete_file,
+        move_file,
+        git_status,
+        git_diff,
+        git_branches,
+        git_pull,
+        git_commit,
+        git_push,
+        git_checkout,
+        git_create_branch,
+        git_revert,
+        git_prune,
+        preview,
+        compile,
+        start_invocation,
+        list_invocations,
+        get_invocation,
+        invocation_logs,
+        cancel_invocation,
+        manifest_lineage,
+        manifest_index,
+        lint,
+        format,
+    ),
+    components(schemas(
+        DbtProjectDto,
+        DbtCreateProjectRequest,
+        DbtUpdateProjectRequest,
+        DbtProbeResult,
+        DbtTestConnectionResponse,
+        DbtSessionState,
+        DbtSessionDto,
+        DbtGitSummaryDto,
+        DbtFileKind,
+        DbtGitStatusFlag,
+        DbtFileEntryDto,
+        DbtFileTreeDto,
+        DbtFileEncoding,
+        DbtFileContentDto,
+        DbtSaveFileRequest,
+        DbtSaveFileResponse,
+        DbtMoveFileRequest,
+        DbtGitChangeDto,
+        DbtGitStatusDto,
+        DbtGitDiffDto,
+        DbtGitBranchDto,
+        DbtGitBranchesDto,
+        DbtGitPullRequest,
+        DbtGitCommitRequest,
+        DbtGitPushRequest,
+        DbtGitCheckoutRequest,
+        DbtGitCreateBranchRequest,
+        DbtGitRevertRequest,
+        DbtGitActionResponse,
+        DbtPreviewRequest,
+        DbtPreviewResponse,
+        DbtCompileRequest,
+        DbtCompileResponse,
+        DbtCommand,
+        DbtStartInvocationRequest,
+        DbtInvocationKind,
+        DbtInvocationStatus,
+        DbtInvocationSummaryDto,
+        DbtInvocationDto,
+        DbtNodeResultDto,
+        DbtInvocationDetailDto,
+        DbtLogLineDto,
+        DbtLineageNodeDto,
+        DbtLineageEdgeDto,
+        DbtLineageDto,
+        DbtIndexColumnDto,
+        DbtIndexNodeDto,
+        DbtIndexMacroDto,
+        DbtManifestIndexDto,
+        DbtLintRequest,
+        DbtLintDiagnosticDto,
+        DbtLintResponse,
+        DbtFormatRequest,
+        DbtFormatResponse,
+        egret_core::ColumnMeta,
+        ErrorBody,
+    )),
+    tags((name = "dbt", description = "dbt Studio: projects, per-user sessions, files, git, preview, runs, lineage")),
+)]
+struct DbtApi;
+
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    use utoipa::OpenApi;
+    DbtApi::openapi()
+}

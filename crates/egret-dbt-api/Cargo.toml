@@ -1,0 +1,17 @@
+[package]
+name = "egret-dbt-api"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# Leaf contract crate for dbt Studio (`docs/en/specs/2026-12-04-dbt-studio-design.md` §6):
+# the request/response types of `/api/ws/{workspace}/dbt/...` and nothing else. No
+# axum, sqlx or other egret-* deps beyond `egret-core` (for the shared tabular column type),
+# so the future session-server and launcher crates can speak the same vocabulary.
+[dependencies]
+egret-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+chrono.workspace = true

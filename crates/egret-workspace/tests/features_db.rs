@@ -66,7 +66,7 @@ async fn absent_row_means_enabled() {
     );
     assert_eq!(
         disabled,
-        ["workflow_containers", "workflow_kestra_plugins"]
+        ["workflow_containers", "workflow_kestra_plugins", "dbt"]
             .into_iter()
             .map(String::from)
             .collect(),
@@ -94,10 +94,11 @@ async fn workflow_containers_is_turned_on_by_an_explicit_row() {
     repo.set_features(ws, &[("workflow_containers".into(), true)], None)
         .await
         .unwrap();
-    // W5b's `workflow_kestra_plugins` stays at its own default (off).
-    let only_plugins: std::collections::HashSet<String> = ["workflow_kestra_plugins".to_string()]
-        .into_iter()
-        .collect();
+    // W5b's `workflow_kestra_plugins` and `dbt` stay at their own default (off).
+    let only_plugins: std::collections::HashSet<String> =
+        ["workflow_kestra_plugins".to_string(), "dbt".to_string()]
+            .into_iter()
+            .collect();
     assert_eq!(repo.disabled_features(ws).await.unwrap(), only_plugins);
     assert_eq!(
         repo.disabled_features_for(&[ws.0])
