@@ -79,7 +79,7 @@ def summarize(results):
     return s
 
 
-def read_results(project_dir, since):
+def read_results(project_dir, since, secret=None):
     path = os.path.join(project_dir, "target", "run_results.json")
     try:
         if os.stat(path).st_mtime < since - 1:
@@ -100,9 +100,10 @@ def read_results(project_dir, since):
             "resource_type": parts[0],
             "status": str(r.get("status", "")),
             "execution_time_s": float(r.get("execution_time") or 0),
-            "message": r.get("message"),
+            "message": profile.redact(r.get("message"), secret),
             "rows_affected": rows if isinstance(rows, int) and rows >= 0 else None,
-            "compiled_sql": (r.get("compiled_code") or None) and r["compiled_code"][:20000],
+            "compiled_sql": (r.get("compiled_code") or None)
+            and profile.redact(r["compiled_code"], secret)[:20000],
         })
     return out
 
@@ -226,7 +227,7 @@ class Invocations:
                 inv.exit_code = rc
             results = []
             if inv.command in RESULT_COMMANDS:
-                results = read_results(project_dir, inv.started)
+                results = read_results(project_dir, inv.started, token)
             with inv.lock:
                 inv.results = results
                 inv.summary = summarize(results) if results else None

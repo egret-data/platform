@@ -27,7 +27,7 @@ _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 def check_branch(name, what="branch"):
     if (
         not isinstance(name, str)
-        or not _BRANCH_RE.match(name)
+        or not _BRANCH_RE.fullmatch(name)
         or ".." in name
         or name.endswith("/")
         or name.endswith(".lock")

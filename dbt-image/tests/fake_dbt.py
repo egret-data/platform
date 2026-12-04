@@ -18,7 +18,8 @@ def opt(name):
 
 
 log("ARGV " + json.dumps(argv))
-log("TOKEN_SEEN " + str("EGRET_ENGINE_TOKEN" in os.environ))
+log("TOKEN_SEEN " + str("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN" in os.environ))
+log("PLAIN_TOKEN_SEEN " + str("EGRET_ENGINE_TOKEN" in os.environ))
 log("SESSION_TOKEN_SEEN " + str("EGRET_DBT_TOKEN" in os.environ))
 prof = os.path.join(opt("--profiles-dir"), "profiles.yml")
 log("PROFILE " + open(prof).read())

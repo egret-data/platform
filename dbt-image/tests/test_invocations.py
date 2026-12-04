@@ -36,6 +36,14 @@ class Allowlist(unittest.TestCase):
                     self.assertEqual(build_argv(c["command"], c.get("select"), c.get("flags")),
                                      c["argv"])
 
+    def test_a_trailing_newline_is_not_allowed(self):
+        # `$` matches before a final "\n"; the Rust mirror refuses it, so Python must too.
+        for sel in ["model\n", "a\n", "\n"]:
+            with self.assertRaises(ApiError, msg=repr(sel)):
+                build_argv("build", sel)
+        with self.assertRaises(ApiError):
+            build_argv("build", None, {"exclude": "b\n"})
+
     def test_no_option_can_be_smuggled(self):
         for sel in ["a -x", "a --target prod", "a;b", "a|b", "a`b`", "a&&b", "a\tb", "a\x00b"]:
             with self.assertRaises(ApiError, msg=sel):
@@ -55,10 +63,60 @@ class Engine(unittest.TestCase):
         with profile.ProfileDir(tmp, profile.parse_engine(ENGINE)) as pd:
             text = open(os.path.join(pd.path, "profiles.yml")).read()
             self.assertNotIn(ENGINE["token"], text)
-            self.assertIn("EGRET_ENGINE_TOKEN", text)
+            self.assertIn("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", text)
+            # only the secret-prefixed name: dbt refuses it in models, macros and inline SQL
+            self.assertEqual(list(pd.env), ["DBT_ENV_SECRET_EGRET_ENGINE_TOKEN"])
+            self.assertNotIn("'EGRET_ENGINE_TOKEN'", text)
             self.assertEqual(os.stat(pd.path).st_mode & 0o777, 0o700)
             p = pd.path
         self.assertFalse(os.path.exists(p))
+
+
+class Redaction(unittest.TestCase):
+    def test_read_results_never_returns_the_token(self):
+        from egret_dbt_server.invocations import read_results
+        tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(tmp, "target"))
+        tok = ENGINE["token"]
+        with open(os.path.join(tmp, "target", "run_results.json"), "w") as f:
+            json.dump({"results": [{
+                "unique_id": "model.p.m", "status": "success", "execution_time": 1,
+                "message": f"error near {tok}", "adapter_response": {},
+                "compiled_code": f"select '{tok}' as t"}]}, f)
+        out = read_results(tmp, 0, tok)
+        self.assertNotIn(tok, json.dumps(out))
+        self.assertEqual(out[0]["compiled_sql"], "select '***' as t")
+        self.assertEqual(out[0]["message"], "error near ***")
+        # without a secret nothing changes (and a missing message stays None)
+        self.assertEqual(read_results(tmp, 0)[0]["compiled_sql"], f"select '{tok}' as t")
+
+    def test_redact_deep_covers_nested_values(self):
+        got = profile.redact_deep({"a": ["x-T-y", ("T", 3)], "b": {"c": "T"}, "d": 1}, "T")
+        self.assertEqual(got, {"a": ["x-***-y", ("***", 3)], "b": {"c": "***"}, "d": 1})
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("dbt"), "dbt is not installed")
+    def test_real_dbt_refuses_the_token_in_user_sql(self):
+        """The point of the DBT_ENV_SECRET_ name, against the real dbt (skipped without it)."""
+        import subprocess
+        ws = tempfile.mkdtemp()
+        proj = os.path.join(ws, "proj")
+        os.makedirs(proj)
+        with open(os.path.join(proj, "dbt_project.yml"), "w") as f:
+            f.write("name: t\nversion: '1.0'\nprofile: egret\n")
+        with profile.ProfileDir(ws, profile.parse_engine(ENGINE)) as pd:
+            env = dict(os.environ, **pd.env)
+            for name in ("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", "EGRET_ENGINE_TOKEN"):
+                p = subprocess.run(
+                    [sys.executable, "-m", "dbt.cli.main", "compile", "--inline",
+                     "select '{{ env_var(\"" + name + "\") }}'", "--project-dir", proj,
+                     "--profiles-dir", pd.path, "--profile", profile.PROFILE_NAME,
+                     "--target", profile.TARGET, "--no-use-colors"],
+                    env=env, capture_output=True, text=True, timeout=120)
+                out = p.stdout + p.stderr
+                self.assertNotIn(ENGINE["token"], out)
+                self.assertNotEqual(p.returncode, 0, name)
+                if name.startswith("DBT_ENV_SECRET"):
+                    self.assertIn("Secret env vars are allowed only in profiles.yml", out)
 
 
 class Invocations(Base):
@@ -114,6 +172,7 @@ class Invocations(Base):
         # the engine token reaches dbt, the session bearer never does, and the token is not logged
         self.assertEqual(msgs["TOKEN_SEEN"], "TOKEN_SEEN True")
         self.assertEqual(msgs["SESSION_TOKEN_SEEN"], "SESSION_TOKEN_SEEN False")
+        self.assertEqual(msgs["PLAIN_TOKEN_SEEN"], "PLAIN_TOKEN_SEEN False")
         self.assertNotIn(ENGINE["token"], json.dumps(d))
 
     def test_injection_attempts_never_start_a_process(self):
@@ -214,11 +273,11 @@ class Preview(Base):
                 outer.calls.append(args)
                 if outer.fail:
                     return Res(False, exc=Exception(outer.fail))
-                node = types.SimpleNamespace(compiled_code="select 1 as x /*compiled*/", raw_code="r")
+                node = types.SimpleNamespace(compiled_code=outer.code, raw_code="r")
                 n = outer.nrows
                 table = FakeTable(["id", "name", "ok", "amt", "d"],
                                   [Number(), Text(), Boolean(), Number(), Text()],
-                                  [[i, f"n{i}", True, decimal.Decimal("1.5"),
+                                  [[i, f"{outer.prefix}{i}", True, decimal.Decimal("1.5"),
                                     datetime.date(2026, 1, 2)] for i in range(n)])
                 if args[0] == "compile":
                     r = types.SimpleNamespace(node=node)
@@ -233,6 +292,7 @@ class Preview(Base):
         self._saved = {k: sys.modules.get(k) for k in ("dbt", "dbt.cli", "dbt.cli.main")}
         sys.modules.update({"dbt": pkg, "dbt.cli": cli, "dbt.cli.main": main})
         self.fail, self.nrows = None, 3
+        self.code, self.prefix = "select 1 as x /*compiled*/", "n"
 
     def tearDown(self):
         for k, v in self._saved.items():
@@ -258,6 +318,18 @@ class Preview(Base):
         self.assertEqual(args[:3], ["show", "--limit", "501"])
         self.assertEqual(args[3:5], ["--inline", "\nselect 1 as x"])  # unsaved text, `;` trimmed
         self.assertEqual(args[args.index("--profile") + 1], "egret")
+
+    def test_the_token_is_redacted_from_preview_and_compile_results(self):
+        tok = ENGINE["token"]
+        self.code, self.prefix = f"select '{tok}' as t", f"leak-{tok}-"
+        s, b = self.pv(sql="select 1")
+        self.assertEqual(s, 200, b)
+        self.assertNotIn(tok, json.dumps(b))
+        self.assertIn("***", b["compiled_sql"])
+        self.assertEqual(b["rows"][0][1], "leak-***-0")
+        s, b = self.call("POST", "/compile", {"engine": ENGINE, "sql": "select 1"})
+        self.assertEqual(s, 200, b)
+        self.assertNotIn(tok, json.dumps(b))
 
     def test_limit_truncates_and_is_bounded(self):
         self.nrows = 11

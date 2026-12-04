@@ -122,7 +122,7 @@ def select(ents, edges, expr):
     for token in expr.split():
         inter = None
         for part in token.split(","):
-            g = _GRAPH.match(part)
+            g = _GRAPH.fullmatch(part)
             if not g:
                 raise ApiError(400, "invalid_input", "invalid selector")
             at, nup, body, ndown = g.groups()

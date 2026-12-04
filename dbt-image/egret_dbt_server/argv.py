@@ -51,7 +51,7 @@ def _bad(msg):
 
 
 def check_select(value, what="select"):
-    if not isinstance(value, str) or not _SELECT_RE.match(value):
+    if not isinstance(value, str) or not _SELECT_RE.fullmatch(value):
         raise _bad(f"invalid {what}: only letters, digits and _ . : + @ * / , - and spaces")
     if value.startswith("-") or any(t.startswith("-") for t in value.split()):
         raise _bad(f"invalid {what}: a selector cannot start with '-'")

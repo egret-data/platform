@@ -95,7 +95,7 @@ def _clean_sql(sql):
 
 
 def _clean_path(path):
-    if not isinstance(path, str) or not _PATH_RE.match(path) or path.startswith(("-", "/")) \
+    if not isinstance(path, str) or not _PATH_RE.fullmatch(path) or path.startswith(("-", "/")) \
             or ".." in path.split("/"):
         raise ApiError(400, "invalid_path", "invalid path")
     return path
@@ -173,7 +173,7 @@ class Runner:
             self.gate.release()
         if not res.success:
             self._fail(res, "compile", eng["token"])
-        return {"compiled_sql": _compiled(res)}
+        return {"compiled_sql": profile.redact(_compiled(res), eng["token"])}
 
     def preview(self, project_dir, repo_dir, workspace, body):
         sql, path, sel = body.get("sql"), body.get("path"), body.get("selection")
@@ -218,10 +218,10 @@ class Runner:
         rows = [[_cell(c) for c in row] for row in table.rows]
         truncated = len(rows) > limit
         rows = rows[:limit]
-        return {
+        return profile.redact_deep({
             "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
             "compiled_sql": _compiled(res), "elapsed_ms": int((time.monotonic() - t0) * 1000),
-        }
+        }, eng["token"])
 
 
 def _first(res):

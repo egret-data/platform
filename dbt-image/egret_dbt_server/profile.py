@@ -1,6 +1,6 @@
 """The dbt profile, generated per invocation from what egret sends (never authored by users).
 
-The JWT travels in the environment (`EGRET_ENGINE_TOKEN`), not in the file. The profile lives in a
+The JWT travels in the environment (`DBT_ENV_SECRET_EGRET_ENGINE_TOKEN`), not in the file. The profile lives in a
 private directory outside the repository and is removed when the run ends. Every value that lands
 in the file is restricted to a plain-identifier alphabet: profiles are Jinja-rendered, so a `{{`
 in a hostname must not be able to execute anything.
@@ -30,7 +30,7 @@ def parse_engine(engine):
     out = {}
     for key, rx in (("host", _HOST), ("user", _IDENT), ("catalog", _IDENT), ("schema", _IDENT)):
         v = engine.get(key)
-        if not isinstance(v, str) or not rx.match(v):
+        if not isinstance(v, str) or not rx.fullmatch(v):
             raise _bad(f"engine.{key} is missing or invalid")
         out[key] = v
     port = engine.get("port")
@@ -53,8 +53,29 @@ def parse_engine(engine):
     return out
 
 
+# dbt lets `env_var()` read a `DBT_ENV_SECRET_*` variable only inside profiles.yml / packages.yml
+# (it refuses it in a model, macro or inline SQL) and scrubs it from its logs. A plain name would
+# let the user's own SQL print the token (`{{ env_var('...') }}` ends up in compiled SQL and rows).
+TOKEN_ENV = "DBT_ENV_SECRET_EGRET_ENGINE_TOKEN"
+
+
 def redact(text, secret):
-    return text.replace(secret, "***") if secret else text
+    return text.replace(secret, "***") if secret and isinstance(text, str) else text
+
+
+def redact_deep(value, secret):
+    """`value` with the secret replaced in every string inside lists, dicts and tuples."""
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, "***")
+    if isinstance(value, list):
+        return [redact_deep(v, secret) for v in value]
+    if isinstance(value, tuple):
+        return tuple(redact_deep(v, secret) for v in value)
+    if isinstance(value, dict):
+        return {k: redact_deep(v, secret) for k, v in value.items()}
+    return value
 
 
 class ProfileDir:
@@ -77,7 +98,7 @@ class ProfileDir:
         out = {
             "type": "trino",
             "method": "jwt",
-            "jwt_token": "{{ env_var('EGRET_ENGINE_TOKEN') }}",
+            "jwt_token": "{{ env_var('" + TOKEN_ENV + "') }}",
             "user": e["user"],
             "host": e["host"],
             "port": e["port"],
@@ -92,7 +113,7 @@ class ProfileDir:
         # JSON is valid YAML: no hand-written quoting.
         with open(os.path.join(self.path, "profiles.yml"), "w") as f:
             json.dump(doc, f)
-        self.env = {"EGRET_ENGINE_TOKEN": e["token"]}
+        self.env = {TOKEN_ENV: e["token"]}
 
     def close(self):
         shutil.rmtree(self.path, ignore_errors=True)

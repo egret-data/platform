@@ -203,6 +203,16 @@
   "error": true
  },
  {
+  "command": "build",
+  "select": "a\n",
+  "error": true
+ },
+ {
+  "command": "build",
+  "select": "model\n",
+  "error": true
+ },
+ {
   "command": 7,
   "error": true
  }
