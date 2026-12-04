@@ -9,9 +9,9 @@ RUN apt-get update \
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt \
  && pip freeze > /opt/egret-dbt-freeze.txt
-# The session server (stdlib only) and the egret-owned dbt package that overrides
+# The session server (stdlib only) and the egret-owned override of
 # trino__list_relations_without_caching (P0: the stock macro reads system.metadata, which
-# Ranger-compiled profiles do not grant).
+# Ranger-compiled profiles do not grant). The server copies it into the project's macro path.
 COPY egret_dbt_server /opt/egret-dbt/egret_dbt_server
 COPY packages /opt/egret-dbt/packages
 RUN useradd --uid 1000 --create-home --home-dir /home/egret egret \

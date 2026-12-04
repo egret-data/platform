@@ -99,14 +99,18 @@ class Files(Base):
         super().setUp()
         self.init()
 
-    def test_init_clones_once_and_hides_the_override_package(self):
+    def test_init_clones_once_and_hides_the_override_macro(self):
         self.assertFalse(self.init()["cloned"])
         s, b = self.call("GET", "/fs/list?recursive=true")
         names = [e["path"] for e in b["entries"]]
         self.assertIn("models/a.sql", names)
-        self.assertTrue(any(n.startswith("dbt_packages") for n in names))  # on disk...
+        self.assertFalse(any("egret_overrides" in n for n in names))  # not in the tree...
+        on_disk = os.path.join(self.ws, "repo", "proj", "macros", "egret_overrides.sql")
+        self.assertTrue(os.path.isfile(on_disk))  # ...but installed
         s, st = self.call("GET", "/git/status")
-        self.assertEqual(st["changes"], [])  # ...but excluded from git
+        self.assertEqual(st["changes"], [])  # and excluded from git
+        s, b = self.call("GET", "/fs/file?path=macros/egret_overrides.sql")
+        self.assertEqual(s, 400)  # nor readable through the file API
 
     def test_read_save_conflict_delete_move(self):
         s, f = self.call("GET", "/fs/file?path=models/a.sql")

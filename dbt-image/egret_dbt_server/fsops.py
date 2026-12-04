@@ -9,7 +9,7 @@ import time
 from .errors import ApiError
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
-HIDDEN = {".git"}
+HIDDEN = {".git", "egret_overrides.sql"}  # the second is egret's runtime macro (runner.py)
 MAX_ENTRIES = 5000
 
 

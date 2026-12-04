@@ -1,6 +1,0 @@
-# egret-owned dbt package. The session server copies it into <project>/dbt_packages/ so its
-# macros override adapter defaults without the user's project listing it in packages.yml.
-name: egret_overrides
-version: "1.0.0"
-config-version: 2
-macro-paths: ["macros"]

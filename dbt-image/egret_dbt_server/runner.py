@@ -37,24 +37,83 @@ def dbt_version():
         return None
 
 
+OVERRIDE_FILE = "egret_overrides.sql"  # also hidden from the file tree (fsops.HIDDEN)
+_USER_OVERRIDES = re.compile(r"macro\s+trino__list_relations_without_caching\s*\(")
+
+
+def _macro_paths(project_dir):
+    """The project's `macro-paths` (default `macros`), only the safe relative ones."""
+    paths = []
+    try:
+        with open(os.path.join(project_dir, "dbt_project.yml"), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"^macro-paths\s*:\s*\[([^\]]*)\]", text, re.M)
+        if m:
+            paths = [x.strip().strip("'\"") for x in m.group(1).split(",")]
+        else:
+            m = re.search(r"^macro-paths\s*:\s*\n((?:[ \t]+-[^\n]*\n?)+)", text, re.M)
+            if m:
+                paths = [ln.split("-", 1)[1].strip().strip("'\"") for ln in m.group(1).splitlines()
+                         if "-" in ln]
+    except OSError:
+        pass
+    safe = [p for p in paths if p and not os.path.isabs(p) and ".." not in p.split("/")]
+    return safe or ["macros"]
+
+
 def ensure_overrides(project_dir, repo_dir):
-    """Install the egret-owned override package under <project>/dbt_packages and keep it out
-    of `git status`. Idempotent; `dbt deps` wipes the directory, so call before each run."""
+    """Make the egret override of `trino__list_relations_without_caching` take effect.
+
+    dbt resolves an adapter macro through `adapter.dispatch`, and only the root project's macros
+    (and the adapter's own) are searched unless the root `dbt_project.yml` carries a `dispatch:`
+    entry. The user's project has none and we must not edit it, so the macro is copied into the
+    first `macro-paths` directory of the root project at run time and kept out of `git status`
+    (`.git/info/exclude`). A root-project macro of the same name written by the user wins: then
+    nothing is copied. Idempotent; call before each dbt run."""
     if not os.path.isdir(OVERRIDES_SRC):
         return False
-    pk = os.path.join(project_dir, "dbt_packages")
-    if os.path.islink(pk):  # a committed link must not redirect the copy
-        os.unlink(pk)
-    dest = os.path.join(pk, "egret_overrides")
-    if os.path.islink(dest):
-        os.unlink(dest)
-    elif os.path.isdir(dest):
-        shutil.rmtree(dest)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copytree(OVERRIDES_SRC, dest)
+    src = os.path.join(OVERRIDES_SRC, "macros", "trino_list_relations.sql")
+    if not os.path.isfile(src):
+        return False
+    _drop_legacy_package(project_dir)
+    paths = _macro_paths(project_dir)
+    real_proj = os.path.realpath(project_dir)
+    for rel in paths:  # a user's own override of this macro takes precedence
+        base = os.path.join(project_dir, rel)
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in files:
+                if fn.endswith(".sql") and fn != OVERRIDE_FILE:
+                    try:
+                        with open(os.path.join(dirpath, fn), encoding="utf-8") as f:
+                            if _USER_OVERRIDES.search(f.read()):
+                                return False
+                    except (OSError, UnicodeDecodeError):
+                        pass
+    mdir = os.path.join(project_dir, paths[0])
+    if os.path.islink(mdir) or not os.path.realpath(mdir).startswith(real_proj + os.sep):
+        return False  # a committed link must not redirect the write outside the project
+    os.makedirs(mdir, exist_ok=True)
+    dest = os.path.join(mdir, OVERRIDE_FILE)
+    if os.path.islink(dest) or os.path.isdir(dest):
+        if os.path.isdir(dest) and not os.path.islink(dest):
+            shutil.rmtree(dest)
+        else:
+            os.unlink(dest)
+    shutil.copyfile(src, dest)
+    _exclude(repo_dir, os.path.relpath(dest, repo_dir))
+    return True
+
+
+def _drop_legacy_package(project_dir):
+    """Earlier sessions copied the macros to dbt_packages/egret_overrides, which dbt never used."""
+    dest = os.path.join(project_dir, "dbt_packages", "egret_overrides")
+    if os.path.isdir(dest) and not os.path.islink(dest):
+        shutil.rmtree(dest, ignore_errors=True)
+
+
+def _exclude(repo_dir, rel):
     exclude = os.path.join(repo_dir, ".git", "info", "exclude")
     try:
-        rel = os.path.relpath(dest, repo_dir) + "/"
         cur = ""
         if os.path.exists(exclude):
             with open(exclude) as f:
@@ -65,7 +124,6 @@ def ensure_overrides(project_dir, repo_dir):
                 f.write(("" if cur.endswith("\n") or not cur else "\n") + rel + "\n")
     except OSError:
         pass
-    return True
 
 
 class Gate:
