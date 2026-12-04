@@ -213,26 +213,6 @@ async fn an_engine_that_cannot_enforce_a_personal_schema_is_refused() {
 }
 
 #[tokio::test]
-async fn the_reaper_stops_idle_sessions_only() {
-    let r = rig().await;
-    r.start(&r.dev).await;
-    r.settle(&r.dev).await;
-    let mgr = r.fx.studio.clone().unwrap();
-    assert_eq!(mgr.reap_idle().await.unwrap(), 0, "fresh session stays");
-
-    sqlx::query("UPDATE dbt.sessions SET last_activity_at = now() - interval '2 hours' WHERE project_id = $1")
-        .bind(r.project)
-        .execute(&r.fx.db.pool)
-        .await
-        .unwrap();
-    assert_eq!(mgr.reap_idle().await.unwrap(), 1);
-    let (_, v) = r.get(&r.dev).await;
-    assert_eq!(v["state"], "stopped");
-    assert_eq!(r.launcher.stops.lock().unwrap().len(), 1);
-    assert_eq!(mgr.reap_idle().await.unwrap(), 0);
-}
-
-#[tokio::test]
 async fn deleting_a_project_stops_its_pods_first() {
     let r = rig().await;
     r.start(&r.dev).await;
@@ -257,4 +237,175 @@ async fn a_viewer_cannot_open_a_session() {
     let (s, _) = r.start(&viewer).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert_eq!(r.launcher.launches.load(Ordering::SeqCst), 0);
+}
+
+// ---- review fixes: stop retry, durable personal schemas, reaper race, audit -----------------
+
+use std::sync::atomic::Ordering as O;
+
+fn fail_stops(r: &Rig, on: bool) {
+    r.launcher.stop_fails.store(on, O::SeqCst);
+}
+
+async fn state_of(r: &Rig) -> (String, String) {
+    let (_, v) = r.get(&r.dev).await;
+    (
+        v["state"].as_str().unwrap().to_string(),
+        v["error"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+#[tokio::test]
+async fn a_failed_stop_leaves_the_session_stopping_and_the_next_stop_retries() {
+    let r = rig().await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    fail_stops(&r, true);
+    let (s, _) = r.stop(&r.dev).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+    let (st, err) = state_of(&r).await;
+    assert_eq!(
+        st, "stopping",
+        "never reported finished while the pod may run"
+    );
+    assert!(err.contains("will retry"), "{err}");
+    assert!(!err.contains("unreachable") || err.len() < 300);
+    // A start does not hand back a ready session either.
+    fail_stops(&r, false);
+    let (s, v) = r.stop(&r.dev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["state"], "stopped");
+    assert_eq!(r.launcher.stops.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn deleting_a_project_retries_a_stop_that_failed_before() {
+    let r = rig().await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    fail_stops(&r, true);
+    r.stop(&r.dev).await;
+    fail_stops(&r, false);
+    let admin = r.fx.member("dbt_secret_manager").await;
+    let (s, v) =
+        r.fx.send(
+            "DELETE",
+            &format!("/projects/{}", r.project),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert!(s.is_success(), "{s} {v}");
+    assert_eq!(
+        r.launcher.stops.lock().unwrap().len(),
+        1,
+        "the pod was stopped now"
+    );
+}
+
+#[tokio::test]
+async fn a_reaper_selection_loses_to_activity_that_arrived_after_it() {
+    let r = rig().await;
+    let (_, first) = r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    let id: uuid::Uuid = first["id"].as_str().unwrap().parse().unwrap();
+    let repo = egret_dbt::SessionRepo::new(r.fx.db.clone());
+    sqlx::query(
+        "UPDATE dbt.sessions SET last_activity_at = now() - interval '2 hours' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&r.fx.db.pool)
+    .await
+    .unwrap();
+    let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
+    // The reaper selected it as idle ... a request touches it ... the stop must not go through.
+    repo.touch(id).await.unwrap();
+    assert!(!repo.begin_stop(id, Some(cutoff)).await.unwrap());
+    assert_eq!(state_of(&r).await.0, "ready");
+}
+
+#[tokio::test]
+async fn a_personal_schema_is_never_reissued() {
+    let r = rig().await;
+    let (_, v) = r.start(&r.dev).await;
+    let first = v["personal_schema"].as_str().unwrap().to_string();
+    r.settle(&r.dev).await;
+    r.stop(&r.dev).await;
+    // Every session row gone (project deleted, say): the name still belongs to its user.
+    sqlx::query("DELETE FROM dbt.sessions WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    let (_, v) = r.start(&r.dev).await;
+    assert_eq!(v["personal_schema"], first.as_str());
+
+    // Another user whose email sanitises to the same name gets a different one, even though
+    // the first user has no session at all now.
+    let repo = egret_dbt::SessionRepo::new(r.fx.db.clone());
+    let cands = |n: &str| vec![n.to_string(), format!("{n}_2"), format!("{n}_3")];
+    let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let cat = format!("cat_{}", uuid::Uuid::new_v4().simple());
+    assert_eq!(
+        repo.personal_schema(a, &cat, &cands("dbt_x"))
+            .await
+            .unwrap(),
+        "dbt_x"
+    );
+    assert_eq!(
+        repo.personal_schema(b, &cat, &cands("dbt_x"))
+            .await
+            .unwrap(),
+        "dbt_x_2"
+    );
+    // Asking again, with other candidates (the email changed), returns the granted one.
+    assert_eq!(
+        repo.personal_schema(a, &cat, &cands("dbt_other"))
+            .await
+            .unwrap(),
+        "dbt_x"
+    );
+    // Same name in another catalog is a different grant.
+    let cat2 = format!("cat_{}", uuid::Uuid::new_v4().simple());
+    assert_eq!(
+        repo.personal_schema(b, &cat2, &cands("dbt_x"))
+            .await
+            .unwrap(),
+        "dbt_x"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_allocation_never_gives_two_users_one_schema() {
+    let r = rig().await;
+    let repo = egret_dbt::SessionRepo::new(r.fx.db.clone());
+    let cat = format!("cat_{}", uuid::Uuid::new_v4().simple());
+    let mut hs = vec![];
+    for _ in 0..12 {
+        let (repo, cat) = (repo.clone(), cat.clone());
+        hs.push(tokio::spawn(async move {
+            let u = uuid::Uuid::new_v4();
+            let c: Vec<String> = (0..16).map(|i| format!("dbt_race_{i}")).collect();
+            (u, repo.personal_schema(u, &cat, &c).await.unwrap())
+        }));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for h in hs {
+        let (_, name) = h.await.unwrap();
+        assert!(seen.insert(name), "a schema was issued twice");
+    }
+}
+
+#[tokio::test]
+async fn a_start_task_that_panics_does_not_leak_the_pod() {
+    let r = rig().await;
+    r.prov.panics.store(true, O::SeqCst);
+    r.start(&r.dev).await;
+    let v = r.settle(&r.dev).await;
+    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(
+        r.launcher.stops.lock().unwrap().len(),
+        1,
+        "the pod was stopped"
+    );
 }

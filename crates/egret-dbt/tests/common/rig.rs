@@ -17,6 +17,9 @@ pub struct FakeLauncher {
     /// While set, `launch` waits for it (a slow pod).
     pub gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub fail: bool,
+    /// While true, `stop` fails (the pod cannot be killed).
+    pub stop_fails: std::sync::atomic::AtomicBool,
+    pub survives: bool,
 }
 
 #[async_trait::async_trait]
@@ -38,16 +41,21 @@ impl DbtSessionLauncher for FakeLauncher {
         })
     }
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
+        if self.stop_fails.load(Ordering::SeqCst) {
+            return Err("api server unreachable".into());
+        }
         self.stops.lock().unwrap().push(pod_ref.to_string());
         Ok(())
     }
     fn survives_restart(&self) -> bool {
-        false
+        self.survives
     }
 }
 
 pub struct Prov {
     pub fail: bool,
+    /// Set before a start to make the grant task panic after the pod exists.
+    pub panics: std::sync::atomic::AtomicBool,
     pub seen: Mutex<Vec<ProvisionRequest>>,
 }
 
@@ -55,6 +63,9 @@ pub struct Prov {
 impl PersonalSchemaProvisioner for Prov {
     async fn provision(&self, req: &ProvisionRequest) -> Result<(), String> {
         self.seen.lock().unwrap().push(req.clone());
+        if self.panics.load(Ordering::SeqCst) {
+            panic!("provisioner bug");
+        }
         if self.fail {
             Err("grant refused".into())
         } else {
@@ -75,6 +86,7 @@ pub async fn rig_with(launcher: FakeLauncher, prov_fail: bool, mechanism: &str) 
     let launcher = Arc::new(launcher);
     let prov = Arc::new(Prov {
         fail: prov_fail,
+        panics: Default::default(),
         seen: Mutex::new(vec![]),
     });
     let fx = Fixture::with_studio(Some(Studio {

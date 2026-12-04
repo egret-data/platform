@@ -141,14 +141,17 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
+        let sink = audit_tx.clone();
         let manager = studio.map(|s| {
-            egret_dbt::SessionManager::new(
+            let m = egret_dbt::SessionManager::new(
                 egret_dbt::SessionRepo::new(db.clone()),
                 s.launcher,
                 s.provisioner,
                 s.idle,
                 std::time::Duration::from_secs(5),
-            )
+            );
+            m.set_audit(sink.clone());
+            m
         });
         let st = DbtState {
             sessions: sessions(&db),
@@ -157,7 +160,7 @@ impl Fixture {
             pdp,
             projects: egret_dbt::ProjectRepo::new(db.clone()),
             secrets: secrets.clone(),
-            audit: audit_tx,
+            audit: audit_tx.clone(),
             egress_policy: egret_egress::SsrfPolicy {
                 allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
             },

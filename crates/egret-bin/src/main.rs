@@ -3928,6 +3928,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
                     std::time::Duration::from_secs(120),
                 );
+                m.set_audit(audit_sink.clone());
                 if let Err(e) = m.reconcile().await {
                     tracing::warn!(error = %e, "dbt: session reconcile failed");
                 }
@@ -3947,6 +3948,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             }
             "none" | "" => None,
             other => {
+                // `Config::validate` refuses this at startup; kept so a future caller that
+                // skips it still gets sessions off, not a panic.
                 tracing::error!(
                     launcher = other,
                     "dbt.launcher: unknown value, sessions disabled"

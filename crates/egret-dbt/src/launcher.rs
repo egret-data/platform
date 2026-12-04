@@ -3,6 +3,11 @@
 //! [`DbtSessionLauncher`] is the seam; [`SubprocessDbtLauncher`] (host directory, dev and tests)
 //! is the first implementation, the Kubernetes one (PVC per (user, project), not owned by the
 //! Pod) follows in P1a-5. The bearer is passed to the server in its environment, never in argv.
+//!
+//! The subprocess launcher is **dev only**: it runs the server on the host, it does not grant the
+//! personal schema (egret starts it only with `dbt.allow_dev_provisioner = true`, which pairs it
+//! with the no-op [`crate::ExternallyGrantedProvisioner`]), and its children are lost when egret
+//! restarts (startup reconcile fails their sessions; it assumes one egret process).
 
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -59,6 +64,32 @@ impl SubprocessDbtLauncher {
     }
 }
 
+impl SubprocessDbtLauncher {
+    fn is_our_group_leader(&self, pid: u32) -> bool {
+        let ps = |field: &str| {
+            std::process::Command::new("ps")
+                .args(["-o", field, "-p", &pid.to_string()])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let leader = ps("pgid=").is_some_and(|g| g == pid.to_string());
+        let program = self.command.first().map(|c| {
+            std::path::Path::new(c)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| c.clone())
+        });
+        let ours = match (program, ps("command=")) {
+            // Case-insensitive: a launcher shim may re-exec the real binary under another name.
+            (Some(p), Some(cmd)) => cmd.to_lowercase().contains(&p.to_lowercase()),
+            _ => false,
+        };
+        leader && ours
+    }
+}
+
 /// Only characters that cannot climb out of `data_dir`.
 fn safe_key(k: &str) -> bool {
     !k.is_empty()
@@ -78,17 +109,18 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .ok_or_else(|| "dbt.command is empty".to_string())?;
         let dir = self.data_dir.join(&spec.volume_key);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create working dir: {e}"))?;
-        // Reserve a port; the server binds it right after we release it.
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-            l.local_addr().map_err(|e| e.to_string())?.port()
-        };
+        // The server binds the port itself (port 0) and reports it in this file, so the bearer
+        // can only ever reach the process we started, never a stranger that grabbed a port
+        // between "reserve" and "bind".
+        let port_file = self.data_dir.join(format!("{}.port", spec.volume_key));
+        let _ = std::fs::remove_file(&port_file);
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &dir)
-            .env("EGRET_DBT_PORT", port.to_string())
+            .env("EGRET_DBT_PORT", "0")
+            .env("EGRET_DBT_PORT_FILE", &port_file)
             .env("EGRET_DBT_TOKEN", &spec.bearer)
             .env("EGRET_DBT_WORKSPACE", &dir)
             .stdin(Stdio::null())
@@ -106,15 +138,20 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
 
         let deadline = tokio::time::Instant::now() + self.start_timeout;
         loop {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_ok()
-            {
-                return Ok(Launched {
-                    endpoint: format!("http://127.0.0.1:{port}"),
-                    pod_ref,
-                    volume_ref: dir.display().to_string(),
-                });
+            let port = std::fs::read_to_string(&port_file)
+                .ok()
+                .and_then(|t| t.trim().parse::<u16>().ok());
+            if let Some(port) = port {
+                if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .is_ok()
+                {
+                    return Ok(Launched {
+                        endpoint: format!("http://127.0.0.1:{port}"),
+                        pod_ref,
+                        volume_ref: dir.display().to_string(),
+                    });
+                }
             }
             let exited = {
                 let mut g = self.children.lock().unwrap();
@@ -136,12 +173,19 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
     }
 
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
-        let key = pod_ref.split('|').next().unwrap_or_default();
+        let (key, pid) = pod_ref.split_once('|').unwrap_or((pod_ref, ""));
         let child = self.children.lock().unwrap().remove(key);
         if let Some(mut c) = child {
             crate::git::kill_group(c.id());
             let _ = c.kill().await;
             let _ = c.wait().await;
+        } else if let Ok(pid) = pid.parse::<u32>() {
+            // Not ours in memory (egret restarted, or the entry was lost): fall back to the pid
+            // recorded in the pod ref, but only if it is still a process-group leader running
+            // our command, so a recycled pid is not killed.
+            if pid > 1 && self.is_our_group_leader(pid) {
+                crate::git::kill_group(Some(pid));
+            }
         }
         Ok(())
     }
@@ -193,13 +237,14 @@ mod tests {
             return;
         }
         let dir = std::env::temp_dir().join(format!("egret-dbt-l-{}", Uuid::new_v4().simple()));
-        // Listens on EGRET_DBT_PORT, writes the token it was given into its working dir, and
+        // Binds port 0, reports it in EGRET_DBT_PORT_FILE, writes the token it was given into its working dir, and
         // forks a sleeper so the group kill has something to prove.
         let script = "import os,socket,subprocess,time\n\
             open(os.environ['EGRET_DBT_WORKSPACE']+'/seen','w').write(os.environ['EGRET_DBT_TOKEN'])\n\
             p=subprocess.Popen(['sleep','300'])\n\
             open(os.environ['EGRET_DBT_WORKSPACE']+'/child','w').write(str(p.pid))\n\
-            s=socket.socket(); s.bind(('127.0.0.1',int(os.environ['EGRET_DBT_PORT']))); s.listen()\n\
+            s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            open(os.environ['EGRET_DBT_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
             time.sleep(300)";
         let l = SubprocessDbtLauncher::new(
             vec!["python3".into(), "-c".into(), script.into()],
@@ -254,5 +299,58 @@ mod tests {
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 only checks existence.
         unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// After an egret restart the child is not in memory: `stop` falls back to the recorded pid,
+    /// and only for a process group leader running our command.
+    #[tokio::test]
+    async fn stop_after_restart_kills_by_recorded_pid() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("egret-dbt-l-{}", Uuid::new_v4().simple()));
+        let script = "import os,socket,time\n\
+            s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            open(os.environ['EGRET_DBT_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            time.sleep(300)";
+        let cmd = vec!["python3".to_string(), "-c".into(), script.into()];
+        let first = SubprocessDbtLauncher::new(cmd.clone(), dir.clone(), Duration::from_secs(20));
+        let spec = LaunchSpec {
+            session_id: Uuid::new_v4(),
+            volume_key: "k".into(),
+            bearer: "t".into(),
+        };
+        let got = first.launch(&spec).await.expect("launch");
+        let pid: i32 = got.pod_ref.split('|').nth(1).unwrap().parse().unwrap();
+        assert!(alive(pid));
+        // A new launcher: same command, empty children map (the restarted process).
+        let second = SubprocessDbtLauncher::new(cmd, dir.clone(), Duration::from_secs(20));
+        second.stop(&got.pod_ref).await.unwrap();
+        for _ in 0..40 {
+            if !alive_not_zombie(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive_not_zombie(pid), "killed through the recorded pid");
+        // A pod_ref whose pid is not our process (here: this test process) is left alone.
+        let me = std::process::id();
+        second.stop(&format!("other|{me}")).await.unwrap();
+        assert!(alive(me as i32));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `kill(pid, 0)` also succeeds for a zombie that its parent has not reaped yet.
+    fn alive_not_zombie(pid: i32) -> bool {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let st = String::from_utf8_lossy(&out.stdout);
+        !st.trim().is_empty() && !st.trim().starts_with('Z')
     }
 }

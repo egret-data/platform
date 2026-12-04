@@ -74,10 +74,15 @@ pub async fn stop(
 ) -> DbtResult<DbtSessionDto> {
     let mgr = manager(st)?;
     st.projects.get(ctx.workspace_id.0, project).await?;
-    let s = mgr
-        .stop(project, ctx.principal.user_id.0)
+    let user = ctx.principal.user_id.0;
+    // Only a live session is a stop action; stopping a stopped one changes nothing.
+    let was_live = mgr
+        .current(project, user)
         .await?
-        .ok_or_else(no_session)?;
-    audit(st, ctx, "dbt_session:stop", &s);
+        .is_some_and(|c| crate::session_store::is_live(c.state));
+    let s = mgr.stop(project, user).await?.ok_or_else(no_session)?;
+    if was_live {
+        audit(st, ctx, "dbt_session:stop", &s);
+    }
     Ok(s)
 }

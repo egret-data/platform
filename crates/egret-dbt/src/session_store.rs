@@ -146,16 +146,46 @@ impl SessionRepo {
         Ok(r.map(Into::into))
     }
 
-    /// Whether a different user already holds `schema` as their personal schema.
-    pub async fn schema_taken_by_other(&self, schema: &str, user: Uuid) -> Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM dbt.sessions WHERE personal_schema = $1 AND user_id <> $2)",
-        )
-        .bind(schema)
-        .bind(user)
-        .fetch_one(&self.db.pool)
-        .await
-        .map_err(internal)
+    /// The user's personal schema in `catalog`: the one already granted, else a fresh one. Names
+    /// come from `candidates` in order; a name is never issued to two users (UNIQUE), so a
+    /// collision, a race or a leftover from a deleted user just moves on to the next candidate.
+    pub async fn personal_schema(
+        &self,
+        user: Uuid,
+        catalog: &str,
+        candidates: &[String],
+    ) -> Result<String> {
+        for name in candidates {
+            let got: Option<String> = sqlx::query_scalar(
+                "INSERT INTO dbt.personal_schemas (user_id, catalog, schema_name) \
+                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING schema_name",
+            )
+            .bind(user)
+            .bind(catalog)
+            .bind(name)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)?;
+            if let Some(n) = got {
+                return Ok(n);
+            }
+            // Either this user already has one (a concurrent start, or an earlier session), or
+            // the name belongs to someone else.
+            let mine: Option<String> = sqlx::query_scalar(
+                "SELECT schema_name FROM dbt.personal_schemas WHERE user_id = $1 AND catalog = $2",
+            )
+            .bind(user)
+            .bind(catalog)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)?;
+            if let Some(n) = mine {
+                return Ok(n);
+            }
+        }
+        Err(Error::Internal(anyhow::anyhow!(
+            "no free personal schema name"
+        )))
     }
 
     /// Compare-and-set the state: `false` when the session is no longer in one of `from`
@@ -180,6 +210,33 @@ impl SessionRepo {
         .map_err(internal)?
         .rows_affected();
         Ok(n == 1)
+    }
+
+    /// Move a session to `stopping` (also from `stopping`, so a failed stop can be retried).
+    /// With `idle_before`, a live session is only taken when it is STILL idle then: a request
+    /// that arrived after the reaper selected it wins. `false` when nothing changed.
+    pub async fn begin_stop(&self, id: Uuid, idle_before: Option<DateTime<Utc>>) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE dbt.sessions SET state = 'stopping', error = NULL, stopping_at = now() \
+             WHERE id = $1 AND state IN ('starting','provisioning','ready','stopping') \
+             AND ($2::timestamptz IS NULL OR state = 'stopping' OR last_activity_at < $2)",
+        )
+        .bind(id)
+        .bind(idle_before)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    /// Workspace of a project (for system-actor audit rows).
+    pub async fn workspace_of(&self, project: Uuid) -> Result<Option<Uuid>> {
+        sqlx::query_scalar("SELECT workspace_id FROM dbt.projects WHERE id = $1")
+            .bind(project)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
     }
 
     pub async fn set_pod(&self, id: Uuid, pod_ref: &str, volume_ref: &str) -> Result<()> {
@@ -212,20 +269,27 @@ impl SessionRepo {
         Ok(())
     }
 
-    /// Live sessions idle since before `cutoff`. Not workspace-scoped: the reaper is a system
-    /// task that only ever stops sessions.
-    pub async fn idle_before(&self, cutoff: DateTime<Utc>) -> Result<Vec<(Uuid, SessionRecord)>> {
+    /// What the reaper acts on: live sessions idle since before `idle_before`, and `stopping`
+    /// ones whose last stop attempt began before `retry_before` (the stop failed or was lost).
+    /// Not workspace-scoped: the reaper is a system task that only ever stops sessions.
+    pub async fn reapable(
+        &self,
+        idle_before: DateTime<Utc>,
+        retry_before: DateTime<Utc>,
+    ) -> Result<Vec<SessionRecord>> {
         let rows: Vec<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
-            " FROM dbt.sessions WHERE state IN ('starting','provisioning','ready') \
-             AND last_activity_at < $1"
+            " FROM dbt.sessions WHERE \
+             (state IN ('starting','provisioning','ready') AND last_activity_at < $1) \
+             OR (state = 'stopping' AND coalesce(stopping_at, started_at) < $2)"
         ))
-        .bind(cutoff)
+        .bind(idle_before)
+        .bind(retry_before)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
-        Ok(rows.into_iter().map(|r| (r.project_id, r.into())).collect())
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// Live sessions of one project, all users (project delete stops them first).
@@ -234,7 +298,7 @@ impl SessionRepo {
             "SELECT ",
             cols!(),
             " FROM dbt.sessions WHERE project_id = $1 \
-             AND state IN ('starting','provisioning','ready')"
+             AND state IN ('starting','provisioning','ready','stopping')"
         ))
         .bind(project)
         .fetch_all(&self.db.pool)
