@@ -1,0 +1,6 @@
+# P0 spike pins. dbt-trino 1.10.x declares dbt-core>=1.8 (1.12.0 would force dbt-core>=1.12).
+dbt-core>=1.10.23,<1.11
+dbt-trino>=1.10.6,<1.11
+sqlfluff>=3.4,<4
+sqlfluff-templater-dbt>=3.4,<4
+shandy-sqlfmt[jinjafmt]>=0.26,<1

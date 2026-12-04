@@ -1,0 +1,73 @@
+{{- /*
+P0 DRAFT (not wired into the chart): NetworkPolicies for dbt session pods, namespace `dbt.pod.namespace`.
+
+A dbt session pod runs the user's own dbt project (macros, run_query) with the user's own engine
+token. It needs: DNS; the engine's TLS port (a JWT-mode Trino listens on 8443 only; 8080 is plain HTTP
+and refuses bearer tokens over HTTP); a git remote (443 / 22) and the dbt hub / GitHub (443).
+It must NOT reach: egret's Postgres, the Kubernetes API, cloud metadata, other pods' ports in egret's
+own namespace (egret itself needs no inbound call from the pod: the pod is driven by egret).
+
+Two policies are needed because Trino's side is default-deny too: `egret-engine-isolation`
+(networkpolicy-engines.yaml) admits only the engine namespace, `app: egret` pods and the listed peers,
+so the dbt namespace must be admitted there on 8443 (second document).
+*/ -}}
+{{- if .Values.dbt.pod.networkPolicy.enabled }}
+{{- $np := .Values.dbt.pod.networkPolicy }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: egret-dbt-pod-isolation, namespace: {{ .Values.dbt.pod.namespace }} }
+spec:
+  podSelector:
+    matchLabels: { app: egret-dbt }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Only egret drives the pod; the session server's port.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} }
+          podSelector:
+            matchLabels: { app: egret }
+      ports:
+        - { protocol: TCP, port: 8099 }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # Engines egret provisions (in-cluster): TLS port only.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.engineNamespace }} }
+      ports:
+        - { protocol: TCP, port: 8443 }
+    # Git remote, dbt hub, GitHub, and engines OUTSIDE the cluster: public addresses only.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - {{ $np.podCidr }}
+              - {{ $np.serviceCidr }}
+              {{- range $np.apiServerCidrs }}
+              - {{ . }}
+              {{- end }}
+              {{- range $np.deniedCidrs }}
+              - {{ . }}
+              {{- end }}
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 22 }
+        {{- range $np.extraPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+---
+# Add as one more `ingress` rule of egret-engine-isolation (engine namespace), after the egret one:
+#   - from:
+#       - namespaceSelector:
+#           matchLabels: { kubernetes.io/metadata.name: {{ .Values.dbt.pod.namespace }} }
+#         podSelector:
+#           matchLabels: { app: egret-dbt }
+#     ports:
+#       - { protocol: TCP, port: 8443 }
+{{- end }}

@@ -1,0 +1,9 @@
+version: 2
+sources:
+  - name: tpch
+    database: demo_warehouse
+    schema: raw
+    tables:
+      - name: orders
+      - name: customer
+      - name: nation
