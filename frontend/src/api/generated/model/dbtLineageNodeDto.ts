@@ -13,6 +13,12 @@ export interface DbtLineageNodeDto {
   resource_type: string;
   /** @nullable */
   path?: string | null;
+  /**
+     * Path of the defining file relative to the repository (dbt `original_file_path`), so the
+     * editor can open the node's file. `None` for nodes with no file (e.g. some sources).
+     * @nullable
+     */
+  original_file_path?: string | null;
   /** @nullable */
   materialized?: string | null;
 }

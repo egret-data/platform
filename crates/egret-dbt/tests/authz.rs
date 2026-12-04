@@ -135,10 +135,12 @@ async fn every_documented_operation_is_mounted() {
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
             if path.contains("/session") {
-                assert_eq!(
-                    status,
-                    StatusCode::NOT_IMPLEMENTED,
-                    "{method} {path}: {body}"
+                // launcher = none: 501; a route with a typed body is refused 400 for the empty
+                // body the probe sends (parsed after authz). Never 404/405/403 for an admin.
+                assert!(
+                    status == StatusCode::NOT_IMPLEMENTED
+                        || (status == StatusCode::BAD_REQUEST && body.get("error").is_some()),
+                    "{method} {path}: {status} {body}"
                 );
             } else {
                 // Project routes are real now: they answer with their own status, and an
@@ -153,5 +155,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 35, "the contract declares 35 operations");
+    assert_eq!(checked, 36, "the contract declares 36 operations");
 }

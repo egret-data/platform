@@ -4,7 +4,7 @@
 //! contracts are real and tested while the behaviour lands route by route.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRef, State};
+use axum::extract::{FromRef, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -20,10 +20,12 @@ use std::sync::Arc;
 
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::projects;
+use crate::proxy::{self, Call};
 use crate::sessions_api;
 use crate::store::ProjectRepo;
 use crate::{DBT_DEVELOP, DBT_MANAGE, DBT_READ};
 use axum::extract::Path;
+use reqwest::Method;
 use uuid::Uuid;
 
 /// State of [`dbt_router`]. Grows (db, launcher, audit) as handlers land.
@@ -64,6 +66,19 @@ fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
+#[derive(serde::Deserialize)]
+struct PathQuery {
+    /// Missing is answered by the session server (400) so the query is never rejected before authz.
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FilesQuery {
+    path: Option<String>,
+    recursive: Option<bool>,
+}
+
 fn not_implemented<T>() -> DbtResult<T> {
     Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
@@ -75,6 +90,7 @@ pub fn dbt_router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/projects",
             get(list_projects).post(create_project),
         )
+        .route("/ws/{workspace}/dbt/git-secrets", get(list_git_secrets))
         .route(
             "/ws/{workspace}/dbt/projects/{id}",
             get(get_project)
@@ -205,6 +221,53 @@ async fn list_projects(
 ) -> DbtResult<Json<Vec<DbtProjectDto>>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
     Ok(Json(st.projects.list(ctx.workspace_id.0).await?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/git-secrets",
+    summary = "List git credentials a project can use",
+    description = "Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:read) so the editor can show a picker; attaching one to a project still needs secret:read.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    responses(
+        (status = 200, description = "OK", body = Vec<DbtGitSecretDto>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn list_git_secrets(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+) -> DbtResult<Json<Vec<DbtGitSecretDto>>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    let all = st
+        .secrets
+        .list(Some(ctx.workspace_id.0))
+        .await
+        .map_err(|e| egret_core::Error::Internal(e.into()))?;
+    Ok(Json(
+        all.into_iter()
+            .filter(|m| !m.system_managed)
+            .filter_map(|m| {
+                let kind = if m.r#type == egret_secrets::secret_type::BASIC_AUTH {
+                    "token"
+                } else if m.r#type == egret_secrets::secret_type::SSH_AUTH {
+                    "deploy_key"
+                } else {
+                    return None;
+                };
+                Some(DbtGitSecretDto {
+                    id: m.id,
+                    name: m.name,
+                    kind: kind.into(),
+                })
+            })
+            .collect(),
+    ))
 }
 
 #[utoipa::path(
@@ -469,9 +532,15 @@ async fn stop_session(
 async fn list_files(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<FilesQuery>,
 ) -> DbtResult<Json<DbtFileTreeDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let mut c = Call::get("/fs/list").q("path", q.path.unwrap_or_default());
+    if q.recursive == Some(true) {
+        c = c.q("recursive", "true");
+    }
+    Ok(Json(proxy::forward(&st, &ctx, id, c).await?))
 }
 
 #[utoipa::path(
@@ -497,9 +566,12 @@ async fn list_files(
 async fn read_file(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PathQuery>,
 ) -> DbtResult<Json<DbtFileContentDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let c = Call::get("/fs/file").q("path", q.path);
+    Ok(Json(proxy::forward(&st, &ctx, id, c).await?))
 }
 
 #[utoipa::path(
@@ -527,9 +599,17 @@ async fn read_file(
 async fn save_file(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PathQuery>,
+    body: Result<Json<DbtSaveFileRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtSaveFileResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/fs/file")
+        .with(Method::PUT)
+        .q("path", q.path)
+        .body(&req);
+    Ok(Json(proxy::forward(&st, &ctx, id, c).await?))
 }
 
 #[utoipa::path(
@@ -555,9 +635,22 @@ async fn save_file(
 async fn delete_file(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PathQuery>,
 ) -> DbtResult<StatusCode> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let c = Call::get("/fs/file")
+        .with(Method::DELETE)
+        .q("path", q.path.clone());
+    proxy::forward_raw(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_file:delete",
+        id,
+        serde_json::json!({ "path": q.path }),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -583,9 +676,21 @@ async fn delete_file(
 async fn move_file(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtMoveFileRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtFileEntryDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/fs/move").with(Method::POST).body(&req);
+    let out = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_file:move",
+        id,
+        serde_json::json!({ "from": req.from, "to": req.to }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -610,9 +715,12 @@ async fn move_file(
 async fn git_status(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtGitStatusDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(
+        proxy::forward(&st, &ctx, id, Call::get("/git/status")).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -638,9 +746,12 @@ async fn git_status(
 async fn git_diff(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PathQuery>,
 ) -> DbtResult<Json<DbtGitDiffDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let c = Call::get("/git/diff").q("path", q.path);
+    Ok(Json(proxy::forward(&st, &ctx, id, c).await?))
 }
 
 #[utoipa::path(
@@ -666,9 +777,12 @@ async fn git_diff(
 async fn git_branches(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtGitBranchesDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(
+        proxy::forward(&st, &ctx, id, Call::get("/git/branches")).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -694,9 +808,18 @@ async fn git_branches(
 async fn git_pull(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitPullRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/pull")
+        .with(Method::POST)
+        .body(&req)
+        .remote();
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(&st, &ctx, "dbt_git:pull", id, serde_json::json!({}));
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -724,9 +847,21 @@ async fn git_pull(
 async fn git_commit(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitCommitRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/commit").with(Method::POST).body(&req);
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_git:commit",
+        id,
+        serde_json::json!({ "sha": out.sha, "paths": req.paths.as_ref().map(|p| p.len()) }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -754,9 +889,24 @@ async fn git_commit(
 async fn git_push(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitPushRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/push")
+        .with(Method::POST)
+        .body(&req)
+        .remote();
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_git:push",
+        id,
+        serde_json::json!({ "branch": out.status.branch }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -782,9 +932,21 @@ async fn git_push(
 async fn git_checkout(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitCheckoutRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/checkout").with(Method::POST).body(&req);
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_git:checkout",
+        id,
+        serde_json::json!({ "branch": req.branch }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -810,9 +972,21 @@ async fn git_checkout(
 async fn git_create_branch(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitCreateBranchRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/branch").with(Method::POST).body(&req);
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_git:create_branch",
+        id,
+        serde_json::json!({ "name": req.name, "from": req.from }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -838,9 +1012,21 @@ async fn git_create_branch(
 async fn git_revert(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtGitRevertRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let c = Call::get("/git/revert").with(Method::POST).body(&req);
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(
+        &st,
+        &ctx,
+        "dbt_git:revert",
+        id,
+        serde_json::json!({ "paths": req.paths.as_ref().map(|p| p.len()) }),
+    );
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -866,9 +1052,13 @@ async fn git_revert(
 async fn git_prune(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let c = Call::get("/git/prune").with(Method::POST).remote();
+    let out: DbtGitActionResponse = proxy::forward(&st, &ctx, id, c).await?;
+    proxy::audit(&st, &ctx, "dbt_git:prune", id, serde_json::json!({}));
+    Ok(Json(out))
 }
 
 #[utoipa::path(
@@ -1199,6 +1389,7 @@ async fn format(
 #[openapi(
     paths(
         list_projects,
+        list_git_secrets,
         create_project,
         get_project,
         update_project,
@@ -1236,6 +1427,7 @@ async fn format(
     ),
     components(schemas(
         DbtProjectDto,
+        DbtGitSecretDto,
         DbtCreateProjectRequest,
         DbtUpdateProjectRequest,
         DbtProbeResult,

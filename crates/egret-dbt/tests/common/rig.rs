@@ -20,6 +20,10 @@ pub struct FakeLauncher {
     /// While true, `stop` fails (the pod cannot be killed).
     pub stop_fails: std::sync::atomic::AtomicBool,
     pub survives: bool,
+    /// Where the "pod" listens; defaults to a closed port.
+    pub endpoint: Mutex<Option<String>>,
+    /// The bearer of the latest launch.
+    pub bearer: Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
@@ -34,8 +38,15 @@ impl DbtSessionLauncher for FakeLauncher {
             return Err("image pull failed".into());
         }
         assert_eq!(spec.bearer.len(), 64, "a 32-byte random bearer");
+        *self.bearer.lock().unwrap() = Some(spec.bearer.clone());
+        let endpoint = self
+            .endpoint
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "http://127.0.0.1:9".into());
         Ok(Launched {
-            endpoint: "http://127.0.0.1:9".into(),
+            endpoint,
             pod_ref: format!("pod-{}", spec.session_id),
             volume_ref: format!("vol-{}", spec.volume_key),
         })

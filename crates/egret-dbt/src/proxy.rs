@@ -1,0 +1,342 @@
+//! Forwarding the file and git routes to the session server.
+//!
+//! The route has already checked `dbt:develop`. Here the project is resolved inside the
+//! caller's workspace, the session is the CALLER's own (another user's is simply absent), and
+//! the call carries that session's bearer, which only egret holds. Credentials are decrypted
+//! per call, only for the routes that talk to the remote (init, pull, push, prune), and are
+//! sent in the request body, never logged.
+
+use egret_core::http::ApiError;
+use egret_core::{Error, WorkspaceContext};
+use egret_dbt_api::*;
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::time::Duration;
+use uuid::Uuid;
+
+use crate::error::{DbtHttpError, DbtResult};
+use crate::git::{self, GitCredential};
+use crate::projects;
+use crate::routes::DbtState;
+use crate::sessions::{Runtime, SessionManager};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// The caller's ready session, the project it belongs to and how to reach it.
+pub struct Target {
+    session: DbtSessionDto,
+    project: DbtProjectDto,
+    rt: Runtime,
+    client: reqwest::Client,
+    ws: Uuid,
+    user_email: String,
+    mgr: std::sync::Arc<SessionManager>,
+}
+
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        // Session traffic goes straight to the pod, whatever HTTP(S)_PROXY says.
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(CALL_TIMEOUT)
+        .build()
+        .expect("static client config")
+}
+
+fn not_ready() -> ApiError<DbtHttpError> {
+    ApiError::Domain(DbtHttpError::SessionNotReady)
+}
+
+fn manager(st: &DbtState) -> DbtResult<&std::sync::Arc<SessionManager>> {
+    st.studio
+        .as_ref()
+        .ok_or(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+/// Resolve and (once per session) clone the working copy.
+/// `touch` = count this call as user activity. Background polling passes `false`, so an open
+/// but idle tab does not keep the pod alive.
+async fn resolve(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    touch: bool,
+) -> DbtResult<Target> {
+    let mgr = manager(st)?;
+    let ws = ctx.workspace_id.0;
+    let p = st.projects.get(ws, project).await?;
+    let session = mgr
+        .current(project, ctx.principal.user_id.0)
+        .await?
+        .ok_or_else(|| Error::NotFound("no dbt session for this project".into()))?;
+    if session.state != DbtSessionState::Ready {
+        return Err(not_ready());
+    }
+    let rt = mgr.runtime(session.id).ok_or_else(not_ready)?;
+    if touch {
+        let _ = mgr.touch(session.id).await;
+    }
+    let t = Target {
+        session,
+        project: p,
+        rt,
+        client: mgr.client(),
+        ws,
+        user_email: ctx.principal.email.clone(),
+        mgr: mgr.clone(),
+    };
+    let mut done = t.rt.init.lock().await;
+    if !*done {
+        let remote = remote_spec(st, &t).await?;
+        let body = json!({
+            "repo_url": t.project.repo_url,
+            "branch": t.project.default_branch,
+            "subdirectory": t.project.subdirectory,
+            "remote": remote,
+        });
+        let v = t
+            .send(Method::POST, "/init", &[], Some(body), false)
+            .await?;
+        if let Some(ver) = v.get("dbt_version").and_then(Value::as_str) {
+            let _ = mgr.record_version(t.session.id, ver).await;
+        }
+        *done = true;
+    }
+    drop(done);
+    Ok(t)
+}
+
+/// The credential and the address the egress guard approved, both for the session server's git.
+async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
+    let pin = match git::vet_remote(&t.project.repo_url, &st.egress_policy, &*st.resolver).await {
+        Ok(p) => p,
+        Err(git::VetError::Blocked) => {
+            return Err(ApiError::Domain(DbtHttpError::RepoHostBlocked));
+        }
+        Err(git::VetError::Unresolvable) => {
+            return Err(Error::InvalidInput("the repository host does not resolve".into()).into());
+        }
+    };
+    let credential = match t.project.git_secret_id {
+        None => Value::Null,
+        Some(sid) => match projects::credential(st, t.ws, sid).await {
+            Ok(Some(GitCredential::Basic { username, password })) => {
+                json!({"kind": "basic", "username": username, "password": password})
+            }
+            Ok(Some(GitCredential::SshKey(key))) => json!({"kind": "ssh", "key": key}),
+            Ok(None) => Value::Null,
+            Err(e) => return Err(Error::InvalidInput(e).into()),
+        },
+    };
+    Ok(json!({
+        "credential": credential,
+        "pin": {"ip": pin.ip.to_string(), "host": pin.host.host, "port": pin.host.port, "ssh": pin.host.ssh},
+    }))
+}
+
+impl Target {
+    fn ctx_header(&self) -> String {
+        use base64::Engine as _;
+        let name = self.user_email.split('@').next().unwrap_or("dbt");
+        let c = json!({
+            "default_branch": self.project.default_branch,
+            "subdirectory": self.project.subdirectory,
+            "author": {"name": name, "email": self.user_email},
+        });
+        base64::engine::general_purpose::STANDARD.encode(c.to_string())
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+        ctx_header: bool,
+    ) -> DbtResult<Value> {
+        let mut rb = self
+            .client
+            .request(method, format!("{}{}", self.rt.endpoint, path))
+            .bearer_auth(&self.rt.bearer)
+            .query(query);
+        if ctx_header {
+            rb = rb.header("X-Egret-Ctx", self.ctx_header());
+        }
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let resp = match rb.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                // Nothing listens any more: the pod died. Fail the session so the UI offers a
+                // restart instead of a ready session that never answers.
+                let _ = self.mgr.mark_unreachable(self.session.id).await;
+                return Err(not_ready());
+            }
+            Err(e) => {
+                // Hung or broken mid-call; the message must not carry the endpoint.
+                return Err(Error::Internal(anyhow::anyhow!(
+                    "session server unreachable: {}",
+                    e.without_url()
+                ))
+                .into());
+            }
+        };
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| Error::Internal(anyhow::anyhow!("session server read failed: {e}")))?;
+        let v: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        if (200..300).contains(&status) {
+            return Ok(v);
+        }
+        Err(map_error(
+            status,
+            v.get("code").and_then(Value::as_str).unwrap_or(""),
+            v.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("request failed"),
+        ))
+    }
+}
+
+/// A session-server failure as the API error the route contract documents.
+fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
+    let msg = msg.to_string();
+    match (status, code) {
+        (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
+        (409, "not_initialised") => not_ready(),
+        (409, _) => Error::Conflict(msg).into(),
+        (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),
+        (404, _) => Error::NotFound(msg).into(),
+        (400 | 413 | 422, _) => Error::InvalidInput(msg).into(),
+        // 401 here is egret's own bug (wrong bearer), 5xx is the pod's: neither is the caller's.
+        _ => Error::Internal(anyhow::anyhow!("session server answered {status} {code}")).into(),
+    }
+}
+
+pub struct Call<'a> {
+    pub method: Method,
+    pub path: &'a str,
+    pub query: Vec<(&'a str, String)>,
+    pub body: Option<Value>,
+    /// Add the decrypted credential and pin (`remote`) to the body.
+    pub remote: bool,
+    /// Counts as user activity (default). Polling sets `false`.
+    pub touch: bool,
+}
+
+impl<'a> Call<'a> {
+    pub fn get(path: &'a str) -> Self {
+        Self {
+            method: Method::GET,
+            path,
+            query: vec![],
+            body: None,
+            remote: false,
+            touch: true,
+        }
+    }
+    pub fn passive(mut self) -> Self {
+        self.touch = false;
+        self
+    }
+    pub fn with(mut self, method: Method) -> Self {
+        self.method = method;
+        self
+    }
+    pub fn q(mut self, k: &'a str, v: impl Into<String>) -> Self {
+        self.query.push((k, v.into()));
+        self
+    }
+    pub fn body<T: serde::Serialize>(mut self, b: &T) -> Self {
+        self.body = Some(serde_json::to_value(b).unwrap_or(Value::Null));
+        self
+    }
+    pub fn remote(mut self) -> Self {
+        self.remote = true;
+        self
+    }
+}
+
+/// Run one call against the caller's session and decode the answer.
+pub async fn forward<T: DeserializeOwned>(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    call: Call<'_>,
+) -> DbtResult<T> {
+    let v = forward_raw(st, ctx, project, call).await?;
+    serde_json::from_value(v).map_err(|e| {
+        Error::Internal(anyhow::anyhow!("unexpected session server reply: {e}")).into()
+    })
+}
+
+pub async fn forward_raw(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    call: Call<'_>,
+) -> DbtResult<Value> {
+    let t = resolve(st, ctx, project, call.touch).await?;
+    let mut body = call.body;
+    if call.remote {
+        let r = remote_spec(st, &t).await?;
+        let mut b = body.unwrap_or_else(|| json!({}));
+        if let Some(o) = b.as_object_mut() {
+            o.insert("remote".into(), r);
+        }
+        body = Some(b);
+    }
+    t.send(call.method, call.path, &call.query, body, true)
+        .await
+}
+
+/// Audit a mutation of the working copy or the remote.
+pub fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, project: Uuid, detail: Value) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_project",
+        Some(project.to_string()),
+        detail,
+    ));
+}
+
+/// Fill `branch` and `git` of a ready session from the pod's git status. Best effort: a pod
+/// that is not cloned yet or does not answer leaves them empty rather than failing the poll.
+pub async fn fill_summary(st: &DbtState, ctx: &WorkspaceContext, dto: &mut DbtSessionDto) {
+    if dto.state != DbtSessionState::Ready {
+        return;
+    }
+    let Some(mgr) = st.studio.as_ref() else {
+        return;
+    };
+    let Some(rt) = mgr.runtime(dto.id) else {
+        return;
+    };
+    // Only after the first proxied call cloned the working copy; polling must not clone.
+    if !rt.init.try_lock().map(|g| *g).unwrap_or(false) {
+        return;
+    }
+    if let Ok(status) =
+        forward::<DbtGitStatusDto>(st, ctx, dto.project_id, Call::get("/git/status").passive())
+            .await
+    {
+        dto.branch = Some(status.branch.clone());
+        dto.git = Some(DbtGitSummaryDto {
+            branch: status.branch,
+            protected_branch: status.protected_branch,
+            ahead: status.ahead,
+            behind: status.behind,
+            changed: status.changes.len() as u32,
+        });
+    }
+}

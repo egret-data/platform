@@ -195,6 +195,19 @@ pub async fn update(
         }
     }
     let updated = st.projects.update(ws, id, &next).await?;
+    // A live session holds a clone of the OLD repo/branch/subdirectory (and was handed the
+    // OLD credential); keeping it would show one thing and push another.
+    let session_inputs = [
+        "repo_url",
+        "git_secret_id",
+        "subdirectory",
+        "default_branch",
+    ];
+    if changed.iter().any(|c| session_inputs.contains(c)) {
+        if let Some(m) = &st.studio {
+            m.stop_project(id).await?;
+        }
+    }
     audit(
         st,
         ctx,
@@ -223,7 +236,7 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
     Ok(())
 }
 
-async fn credential(
+pub(crate) async fn credential(
     st: &DbtState,
     ws: Uuid,
     secret: Uuid,

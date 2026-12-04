@@ -1,0 +1,361 @@
+"""Session server tests: a real server on a loopback port over real git repos."""
+import base64
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+os.environ["EGRET_DBT_GIT_PROTOCOLS"] = "file:https:ssh"  # tests clone local bare repos
+os.environ["EGRET_DBT_OVERRIDES"] = os.path.join(
+    os.path.dirname(__file__), "..", "packages", "egret_overrides"
+)
+
+from egret_dbt_server.server import serve  # noqa: E402
+
+TOKEN = "t" * 32
+PW = "hunter" + "2hunter2"  # split: not a real credential
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@x",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@x",
+    "PATH": os.environ["PATH"],
+    "HOME": tempfile.gettempdir(),
+}
+
+
+def sh(*args, cwd=None):
+    subprocess.run(args, cwd=cwd, env=GIT_ENV, check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    sub = "proj"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        # origin: bare repo seeded with a dbt-ish project in `proj/`
+        seed = os.path.join(self.tmp, "seed")
+        os.makedirs(os.path.join(seed, "proj", "models"))
+        for rel, txt in [("proj/dbt_project.yml", "name: p\n"),
+                         ("proj/models/a.sql", "select 1\n"), ("README.md", "hi\n")]:
+            with open(os.path.join(seed, rel), "w") as f:
+                f.write(txt)
+        sh("git", "init", "-q", "-b", "main", cwd=seed)
+        sh("git", "add", "-A", cwd=seed)
+        sh("git", "commit", "-qm", "init", cwd=seed)
+        self.origin = os.path.join(self.tmp, "origin.git")
+        sh("git", "clone", "-q", "--bare", seed, self.origin)
+        self.ws = os.path.join(self.tmp, "ws")
+        os.makedirs(self.ws)
+        self.srv = serve("127.0.0.1", 0, self.ws, TOKEN)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.ctx = {"default_branch": "main", "subdirectory": self.sub,
+                    "author": {"name": "Ann", "email": "ann@x.io"}}
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def call(self, method, path, body=None, token=TOKEN, ctx=True):
+        h = {"Content-Type": "application/json"}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        if ctx:
+            h["X-Egret-Ctx"] = base64.b64encode(json.dumps(self.ctx).encode()).decode()
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def init(self):
+        s, b = self.call("POST", "/init", {"repo_url": self.origin, "branch": "main",
+                                            "subdirectory": self.sub}, ctx=False)
+        self.assertEqual(s, 200, b)
+        return b
+
+
+class Auth(Base):
+    def test_bearer_is_required_and_healthz_is_open(self):
+        self.assertEqual(self.call("GET", "/healthz", token=None)[0], 200)
+        self.assertEqual(self.call("GET", "/fs/list", token=None)[0], 401)
+        self.assertEqual(self.call("GET", "/fs/list", token="x" * 32)[0], 401)
+
+    def test_not_cloned_yet_is_409(self):
+        s, b = self.call("GET", "/fs/list")
+        self.assertEqual((s, b["code"]), (409, "not_initialised"))
+
+
+class Files(Base):
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def test_init_clones_once_and_hides_the_override_package(self):
+        self.assertFalse(self.init()["cloned"])
+        s, b = self.call("GET", "/fs/list?recursive=true")
+        names = [e["path"] for e in b["entries"]]
+        self.assertIn("models/a.sql", names)
+        self.assertTrue(any(n.startswith("dbt_packages") for n in names))  # on disk...
+        s, st = self.call("GET", "/git/status")
+        self.assertEqual(st["changes"], [])  # ...but excluded from git
+
+    def test_read_save_conflict_delete_move(self):
+        s, f = self.call("GET", "/fs/file?path=models/a.sql")
+        self.assertEqual((s, f["content"], f["encoding"]), (200, "select 1\n", "utf8"))
+        s, r = self.call("PUT", "/fs/file?path=models/a.sql",
+                         {"content": "select 2\n", "base_sha256": f["sha256"]})
+        self.assertEqual(s, 200)
+        s, r2 = self.call("PUT", "/fs/file?path=models/a.sql",
+                          {"content": "select 3\n", "base_sha256": f["sha256"]})
+        self.assertEqual((s, r2["code"]), (409, "file_changed"))
+        s, _ = self.call("PUT", "/fs/file?path=models/new/b.sql", {"content": "x"})
+        self.assertEqual(s, 200)
+        s, e = self.call("POST", "/fs/move", {"from": "models/new/b.sql", "to": "models/c.sql"})
+        self.assertEqual((s, e["path"]), (200, "models/c.sql"))
+        s, e = self.call("POST", "/fs/move", {"from": "models/c.sql", "to": "models/a.sql"})
+        self.assertEqual((s, e["code"]), (409, "path_exists"))
+        self.assertEqual(self.call("DELETE", "/fs/file?path=models/c.sql")[0], 204)
+        self.assertEqual(self.call("GET", "/fs/file?path=models/c.sql")[0], 404)
+
+    def test_binary_roundtrips_as_base64(self):
+        raw = bytes([0, 159, 146, 150])
+        enc = base64.b64encode(raw).decode()
+        s, _ = self.call("PUT", "/fs/file?path=seeds/x.bin", {"content": enc, "encoding": "base64"})
+        self.assertEqual(s, 200)
+        s, f = self.call("GET", "/fs/file?path=seeds/x.bin")
+        self.assertEqual((f["encoding"], f["content"]), ("base64", enc))
+
+    def test_paths_cannot_escape_or_touch_git(self):
+        for p in ["../README.md", "/etc/passwd", "models/../../README.md", ".git/config", "a\\b"]:
+            s, b = self.call("GET", "/fs/file?path=" + urllib.request.quote(p))
+            self.assertEqual((s, b["code"]), (400, "invalid_path"), p)
+            s, _ = self.call("PUT", "/fs/file?path=" + urllib.request.quote(p), {"content": "x"})
+            self.assertEqual(s, 400, p)
+        s, _ = self.call("POST", "/fs/move", {"from": "models/a.sql", "to": "../out.sql"})
+        self.assertEqual(s, 400)
+
+    def test_a_symlink_out_of_the_project_is_refused(self):
+        proj = os.path.join(self.ws, "repo", "proj")
+        os.symlink("/etc", os.path.join(proj, "leak"))
+        s, b = self.call("GET", "/fs/file?path=leak/hosts")
+        self.assertEqual((s, b["code"]), (400, "invalid_path"))
+        s, _ = self.call("PUT", "/fs/file?path=leak/pwn", {"content": "x"})
+        self.assertEqual(s, 400)
+        self.assertFalse(os.path.exists("/etc/pwn"))
+
+    def test_tree_carries_git_status(self):
+        self.call("PUT", "/fs/file?path=models/a.sql", {"content": "select 9\n"})
+        self.call("PUT", "/fs/file?path=models/n.sql", {"content": "select 1\n"})
+        s, t = self.call("GET", "/fs/list?recursive=true")
+        by = {e["path"]: e["git_status"] for e in t["entries"]}
+        self.assertEqual((by["models/a.sql"], by["models/n.sql"], by["models"]), ("M", "?", "M"))
+
+
+class GitOps(Base):
+    def setUp(self):
+        super().setUp()
+        self.init()
+
+    def test_status_diff_commit_is_refused_on_the_protected_branch(self):
+        self.call("PUT", "/fs/file?path=models/a.sql", {"content": "select 2\n"})
+        s, st = self.call("GET", "/git/status")
+        self.assertEqual((st["branch"], st["protected_branch"]), ("main", True))
+        self.assertEqual([(c["path"], c["status"]) for c in st["changes"]], [("models/a.sql", "M")])
+        s, d = self.call("GET", "/git/diff?path=models/a.sql")
+        self.assertEqual((d["old_text"], d["new_text"]), ("select 1\n", "select 2\n"))
+        s, b = self.call("POST", "/git/commit", {"message": "m"})
+        self.assertEqual((s, b["code"]), (422, "protected_branch"))
+        s, b = self.call("POST", "/git/push", {})
+        self.assertEqual((s, b["code"]), (422, "protected_branch"))
+
+    def test_branch_commit_push_and_pull(self):
+        self.call("POST", "/git/branch", {"name": "feat/x"})
+        self.call("PUT", "/fs/file?path=models/n.sql", {"content": "select 1\n"})
+        s, r = self.call("POST", "/git/commit", {"message": "add n", "paths": ["models/n.sql"]})
+        self.assertEqual(s, 200, r)
+        self.assertTrue(r["sha"])
+        self.assertEqual(r["status"]["changes"], [])
+        s, r = self.call("POST", "/git/push", {})
+        self.assertEqual(s, 200, r)
+        self.assertTrue(r["status"]["upstream"].endswith("feat/x"))
+        out = subprocess.run(["git", "log", "--format=%an <%ae>", "-1", "feat/x"],
+                             cwd=self.origin, capture_output=True, text=True, env=GIT_ENV)
+        self.assertEqual(out.stdout.strip(), "Ann <ann@x.io>")
+        # nothing left to commit
+        s, b = self.call("POST", "/git/commit", {"message": "again"})
+        self.assertEqual((s, b["code"]), (422, "nothing_to_commit"))
+        s, r = self.call("POST", "/git/pull", {})
+        self.assertEqual(s, 200, r)
+
+    def test_checkout_branches_revert_prune(self):
+        self.call("POST", "/git/branch", {"name": "feat/y"})
+        s, bs = self.call("GET", "/git/branches")
+        self.assertEqual(bs["current"], "feat/y")
+        self.assertEqual(sorted(b["name"] for b in bs["branches"] if not b["remote"]),
+                         ["feat/y", "main"])
+        self.call("PUT", "/fs/file?path=models/a.sql", {"content": "junk"})
+        self.call("PUT", "/fs/file?path=models/u.sql", {"content": "junk"})
+        s, r = self.call("POST", "/git/revert", {})
+        self.assertEqual(r["status"]["changes"], [])
+        s, f = self.call("GET", "/fs/file?path=models/a.sql")
+        self.assertEqual(f["content"], "select 1\n")
+        self.assertEqual(self.call("GET", "/fs/file?path=models/u.sql")[0], 404)
+        s, r = self.call("POST", "/git/checkout", {"branch": "main"})
+        self.assertEqual(r["status"]["branch"], "main")
+        # a branch deleted upstream is pruned locally
+        self.call("POST", "/git/branch", {"name": "old"})
+        self.call("PUT", "/fs/file?path=models/o.sql", {"content": "select 1\n"})
+        self.call("POST", "/git/commit", {"message": "o"})
+        self.assertEqual(self.call("POST", "/git/push", {})[0], 200)
+        self.call("POST", "/git/checkout", {"branch": "main"})
+        sh("git", "branch", "-D", "old", cwd=self.origin)
+        s, r = self.call("POST", "/git/prune", {})
+        self.assertEqual(s, 200, r)
+        self.assertIn("old", r["message"])
+        s, b = self.call("GET", "/git/branches")
+        self.assertNotIn("old", [x["name"] for x in b["branches"]])
+
+    def test_branch_names_cannot_inject_options(self):
+        for bad in ["--orphan", "-f", "a..b", "x y", "a;b", "", "x.lock"]:
+            s, _ = self.call("POST", "/git/branch", {"name": bad})
+            self.assertEqual(s, 400, bad)
+            s, _ = self.call("POST", "/git/checkout", {"branch": bad})
+            self.assertEqual(s, 400, bad)
+
+    def test_git_errors_never_echo_the_credential(self):
+        s, b = self.call("POST", "/git/pull", {
+            "remote": {"credential": {"kind": "basic", "username": "u", "password": PW}}})
+        # the local origin ignores the header; force a failure on a bad remote url instead
+        sh("git", "-C", os.path.join(self.ws, "repo"), "remote", "set-url", "origin", "/nonexistent")
+        s, b = self.call("POST", "/git/pull", {
+            "remote": {"credential": {"kind": "basic", "username": "u", "password": PW}}})
+        self.assertEqual((s, b["code"]), (422, "git_failed"))
+        self.assertNotIn(PW[:7], json.dumps(b))
+
+    def test_ssh_remotes_need_a_known_hosts_file(self):
+        s, b = self.call("POST", "/git/pull", {"remote": {"credential": {"kind": "ssh", "key": "k"}}})
+        self.assertEqual((s, b["code"]), (422, "ssh_host_unverified"))
+
+
+class Hardening(Base):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.repo = os.path.join(self.ws, "repo")
+
+    def test_ssh_pin_values_are_shell_quoted(self):
+        import shlex
+        from egret_dbt_server.gitops import Git, Remote
+
+        g = Git(self.repo, self.repo, "main")
+        for bad in ["a;touch /tmp/pwn", "$(id)", "`id`", "a${IFS}b", "a b", "a'b"]:
+            r = Remote({"pin": {"ssh": True, "ip": "10.0.0.1", "host": bad, "port": 22},
+                        "credential": {"kind": "ssh", "key": "k"}})
+            d = tempfile.mkdtemp()
+            env = g._env(r, d)
+            toks = shlex.split(env["GIT_SSH_COMMAND"])
+            self.assertIn(f"HostKeyAlias={bad}", toks, bad)
+            self.assertNotIn("touch", [t for t in toks if not t.startswith("HostKeyAlias")])
+
+    def test_dotgit_is_refused_in_any_case_and_through_symlinks(self):
+        for p in [".GIT/config", ".Git/HEAD", "models/.gIt/x"]:
+            s, b = self.call("GET", "/fs/file?path=" + urllib.request.quote(p))
+            self.assertEqual((s, b["code"]), (400, "invalid_path"), p)
+        # project at the repo root: a link to .git must not expose it
+        self.ctx["subdirectory"] = ""
+        os.symlink(".git", os.path.join(self.repo, "g"))
+        s, b = self.call("GET", "/fs/file?path=g/config")
+        self.assertEqual((s, b["code"]), (400, "invalid_path"))
+        s, _ = self.call("PUT", "/fs/file?path=g/hooks/pre-commit", {"content": "x"})
+        self.assertEqual(s, 400)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "hooks", "pre-commit")))
+        s, _ = self.call("DELETE", "/fs/file?path=g/config")
+        self.assertEqual(s, 400)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "config")))
+
+    def test_delete_and_move_act_on_the_link_not_its_target(self):
+        proj = os.path.join(self.repo, "proj")
+        os.symlink("models", os.path.join(proj, "m"))
+        self.assertEqual(self.call("POST", "/fs/move", {"from": "m", "to": "m2"})[0], 200)
+        self.assertTrue(os.path.islink(os.path.join(proj, "m2")))
+        self.assertTrue(os.path.isfile(os.path.join(proj, "models", "a.sql")))
+        self.assertEqual(self.call("DELETE", "/fs/file?path=m2")[0], 204)
+        self.assertFalse(os.path.lexists(os.path.join(proj, "m2")))
+        self.assertTrue(os.path.isfile(os.path.join(proj, "models", "a.sql")))
+
+    def test_subdirectory_symlink_out_of_the_repo_is_refused(self):
+        os.symlink("/etc", os.path.join(self.repo, "out"))
+        self.ctx["subdirectory"] = "out"
+        s, b = self.call("GET", "/fs/list")
+        self.assertIn(s, (400, 404))
+
+    def test_diff_does_not_read_through_a_symlink(self):
+        secret = os.path.join(self.tmp, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("TOPSECRET")
+        a = os.path.join(self.repo, "proj", "models", "a.sql")
+        os.unlink(a)
+        os.symlink(secret, a)
+        s, b = self.call("GET", "/git/diff?path=models/a.sql")
+        self.assertNotIn("TOPSECRET", json.dumps(b))
+
+    def test_status_does_not_wait_for_a_long_network_operation(self):
+        got = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            with self.srv.app.git_lock:  # a pull/push in flight
+                got.set()
+                release.wait(30)
+
+        t = threading.Thread(target=hold, daemon=True)
+        t.start()
+        got.wait(5)
+        try:
+            import socket
+
+            socket.setdefaulttimeout(5)
+            for path in ["/git/status", "/git/branches", "/fs/list"]:
+                s, _ = self.call("GET", path)
+                self.assertEqual(s, 200, path)
+        finally:
+            socket.setdefaulttimeout(None)
+            release.set()
+            t.join()
+
+    def test_bad_content_length_is_400(self):
+        import http.client
+
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+        c.putrequest("POST", "/git/commit")
+        c.putheader("Authorization", f"Bearer {TOKEN}")
+        c.putheader("Content-Length", "-5")
+        c.endheaders()
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 400)
+
+    def test_list_is_capped(self):
+        from egret_dbt_server import fsops
+
+        d = os.path.join(self.repo, "proj", "many")
+        os.makedirs(d)
+        for i in range(fsops.MAX_ENTRIES + 5):
+            open(os.path.join(d, f"f{i}"), "w").close()
+        s, b = self.call("GET", "/fs/list?path=many")
+        self.assertEqual(s, 200)
+        self.assertEqual(len(b["entries"]), fsops.MAX_ENTRIES)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -61,10 +61,12 @@ pub async fn start(
 pub async fn get(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> DbtResult<DbtSessionDto> {
     let mgr = manager(st)?;
     st.projects.get(ctx.workspace_id.0, project).await?;
-    Ok(mgr
+    let mut s = mgr
         .current(project, ctx.principal.user_id.0)
         .await?
-        .ok_or_else(no_session)?)
+        .ok_or_else(no_session)?;
+    crate::proxy::fill_summary(st, ctx, &mut s).await;
+    Ok(s)
 }
 
 pub async fn stop(

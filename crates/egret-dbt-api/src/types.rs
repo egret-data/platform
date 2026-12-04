@@ -32,6 +32,15 @@ pub struct DbtProjectDto {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A workspace secret a project can use as its git credential. Never carries the value.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtGitSecretDto {
+    pub id: Uuid,
+    pub name: String,
+    /// `token` (basic-auth: username + PAT) or `deploy_key` (ssh-auth).
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCreateProjectRequest {
     pub name: String,
@@ -460,6 +469,9 @@ pub struct DbtLineageNodeDto {
     /// `model`, `source`, `seed`, `snapshot`, `test`, `exposure`, ...
     pub resource_type: String,
     pub path: Option<String>,
+    /// Path of the defining file relative to the repository (dbt `original_file_path`), so the
+    /// editor can open the node's file. `None` for nodes with no file (e.g. some sources).
+    pub original_file_path: Option<String>,
     pub materialized: Option<String>,
 }
 

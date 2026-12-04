@@ -121,6 +121,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .env("HOME", &dir)
             .env("EGRET_DBT_PORT", "0")
             .env("EGRET_DBT_PORT_FILE", &port_file)
+            .env("EGRET_DBT_HOST", "127.0.0.1")
             .env("EGRET_DBT_TOKEN", &spec.bearer)
             .env("EGRET_DBT_WORKSPACE", &dir)
             .stdin(Stdio::null())

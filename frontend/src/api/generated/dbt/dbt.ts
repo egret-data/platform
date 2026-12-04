@@ -44,6 +44,7 @@ import type {
   DbtGitPullRequest,
   DbtGitPushRequest,
   DbtGitRevertRequest,
+  DbtGitSecretDto,
   DbtGitStatusDto,
   DbtInvocationDetailDto,
   DbtInvocationDto,
@@ -92,6 +93,136 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   }
   return result;
 };
+
+export type dbtListGitSecretsResponse200 = {
+  data: DbtGitSecretDto[]
+  status: 200
+}
+
+export type dbtListGitSecretsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListGitSecretsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListGitSecretsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListGitSecretsResponseSuccess = (dbtListGitSecretsResponse200) & {
+  headers: Headers;
+};
+export type dbtListGitSecretsResponseError = (dbtListGitSecretsResponse401 | dbtListGitSecretsResponse403 | dbtListGitSecretsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtListGitSecretsResponse = (dbtListGitSecretsResponseSuccess | dbtListGitSecretsResponseError)
+
+export const getDbtListGitSecretsUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/git-secrets`
+}
+
+/**
+ * Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:read) so the editor can show a picker; attaching one to a project still needs secret:read.
+ * @summary List git credentials a project can use
+ */
+export const dbtListGitSecrets = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtListGitSecretsResponse> => {
+
+  return customInstance<dbtListGitSecretsResponse>(getDbtListGitSecretsUrl(workspace),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListGitSecretsQueryKey = (workspace: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/git-secrets`
+    ] as const;
+    }
+
+
+export const getDbtListGitSecretsQueryOptions = <TData = Awaited<ReturnType<typeof dbtListGitSecrets>>, TError = ErrorBody>(workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListGitSecretsQueryKey(workspace);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListGitSecrets>>> = ({ signal }) => dbtListGitSecrets(workspace, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListGitSecretsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListGitSecrets>>>
+export type DbtListGitSecretsQueryError = ErrorBody
+
+
+export function useDbtListGitSecrets<TData = Awaited<ReturnType<typeof dbtListGitSecrets>>, TError = ErrorBody>(
+ workspace: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListGitSecrets>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListGitSecrets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListGitSecrets<TData = Awaited<ReturnType<typeof dbtListGitSecrets>>, TError = ErrorBody>(
+ workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListGitSecrets>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListGitSecrets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListGitSecrets<TData = Awaited<ReturnType<typeof dbtListGitSecrets>>, TError = ErrorBody>(
+ workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List git credentials a project can use
+ */
+
+export function useDbtListGitSecrets<TData = Awaited<ReturnType<typeof dbtListGitSecrets>>, TError = ErrorBody>(
+ workspace: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListGitSecrets>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListGitSecretsQueryOptions(workspace,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
 
 export type dbtListProjectsResponse200 = {
   data: DbtProjectDto[]
