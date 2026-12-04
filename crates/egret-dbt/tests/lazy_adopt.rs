@@ -156,3 +156,36 @@ async fn a_command_is_finished_once_when_both_replicas_see_its_end() {
     assert_eq!(x.get::<Option<Uuid>, _>(1), cmd_owner);
     assert_eq!(x.get::<i64, _>(2), 3, "each log line stored once");
 }
+
+#[tokio::test]
+async fn a_session_started_again_on_another_pod_is_adopted_afresh() {
+    let (r, pod) = ready_rig_with(survivor()).await;
+    pod.reply("GET /git/status", 200, git_status());
+    let (router_b, lb) = replica_b(&r, survivor());
+    let path = format!("/projects/{}/session/git/status", r.project);
+    for _ in 0..2 {
+        let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    assert_eq!(
+        lb.adopts.load(Ordering::SeqCst),
+        1,
+        "cached for the first pod"
+    );
+    // The session was stopped and started again elsewhere: the row names a new pod while it is
+    // still `ready`. B must not keep talking to the old endpoint and bearer.
+    sqlx::query("UPDATE dbt.sessions SET pod_ref = 'pod-restarted' WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    assert_eq!(
+        lb.adopts.load(Ordering::SeqCst),
+        2,
+        "adopted the new pod once"
+    );
+}

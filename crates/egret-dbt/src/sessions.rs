@@ -22,6 +22,9 @@ use crate::session_store::{is_live, SessionRecord, SessionRepo};
 pub struct Runtime {
     pub endpoint: String,
     pub bearer: String,
+    /// The pod these belong to. A row that now names another pod (the session was started
+    /// again) makes a cached runtime stale.
+    pub pod_ref: String,
     /// The working copy has been cloned (first proxied call does it, once).
     pub init: Arc<tokio::sync::Mutex<bool>>,
 }
@@ -185,16 +188,25 @@ impl SessionManager {
     /// is not retried for `ADOPT_BACKOFF`. Other launchers keep the single-node behaviour: no
     /// runtime means `None`.
     pub async fn runtime_or_adopt(&self, id: Uuid) -> Option<Runtime> {
-        if let Some(rt) = self.runtime(id) {
-            return Some(rt);
-        }
         if !self.launcher.survives_restart() {
-            return None;
+            return self.runtime(id);
+        }
+        // The row says which pod is current: a runtime cached for another pod (the session was
+        // stopped and started again on another replica) is dropped and adopted afresh.
+        let rec = self.repo.get(id).await.ok().flatten()?;
+        if let Some(rt) = self.runtime(id) {
+            if rec.pod_ref.as_deref() == Some(rt.pod_ref.as_str()) {
+                return Some(rt);
+            }
+            self.forget(id);
         }
         let mut last_failed = self.adopting.lock().await;
         // Another request adopted it while this one waited for the gate.
         if let Some(rt) = self.runtime(id) {
-            return Some(rt);
+            if rec.pod_ref.as_deref() == Some(rt.pod_ref.as_str()) {
+                return Some(rt);
+            }
+            self.forget(id);
         }
         if last_failed
             .get(&id)
@@ -202,7 +214,6 @@ impl SessionManager {
         {
             return None;
         }
-        let rec = self.repo.get(id).await.ok().flatten()?;
         let pod = rec.pod_ref.as_deref().filter(|_| rec.dto.state == S::Ready);
         let adopted = match pod {
             Some(p) => self.launcher.adopt(p).await,
@@ -214,6 +225,7 @@ impl SessionManager {
                 let rt = Runtime {
                     endpoint: a.endpoint,
                     bearer: a.bearer,
+                    pod_ref: pod.unwrap_or_default().to_string(),
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
                     init: Arc::new(tokio::sync::Mutex::new(false)),
@@ -365,6 +377,7 @@ impl SessionManager {
             Runtime {
                 endpoint: launched.endpoint.clone(),
                 bearer: bearer.clone(),
+                pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
             },
         );
@@ -565,6 +578,7 @@ impl SessionManager {
                                 Runtime {
                                     endpoint: a.endpoint,
                                     bearer: a.bearer,
+                                    pod_ref: p.clone(),
                                     // Not known to be cloned: the first call re-runs /init,
                                     // which is a no-op on an existing working copy.
                                     init: Arc::new(tokio::sync::Mutex::new(false)),
