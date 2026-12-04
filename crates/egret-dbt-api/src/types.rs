@@ -107,6 +107,8 @@ pub struct DbtSessionDto {
     pub branch: Option<String>,
     /// The caller's personal schema, e.g. `dbt_alice`.
     pub personal_schema: Option<String>,
+    /// dbt-core version the session reports at runtime; `None` until `ready`.
+    pub dbt_version: Option<String>,
     /// Set when `state` is `failed`.
     pub error: Option<String>,
     pub started_at: DateTime<Utc>,

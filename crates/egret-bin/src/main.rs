@@ -3909,6 +3909,51 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     // dbt Studio API: contract only for now (handlers answer 501); gated by the `dbt`
     // workspace feature, which is OFF unless a platform admin turns it on.
+    let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> =
+        match config.dbt.launcher.as_str() {
+            "subprocess" => {
+                tracing::warn!(
+                    "dbt.launcher = subprocess: sessions run as host subprocesses and the personal \
+                     schema is NOT granted by egret (grant it out of band); dev use only"
+                );
+                let launcher = std::sync::Arc::new(egret_dbt::SubprocessDbtLauncher::new(
+                    config.dbt.command.clone(),
+                    std::path::PathBuf::from(&config.dbt.data_dir),
+                    std::time::Duration::from_secs(config.dbt.start_timeout_secs),
+                ));
+                let m = egret_dbt::SessionManager::new(
+                    egret_dbt::SessionRepo::new(db.clone()),
+                    launcher,
+                    std::sync::Arc::new(egret_dbt::ExternallyGrantedProvisioner),
+                    std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
+                    std::time::Duration::from_secs(120),
+                );
+                if let Err(e) = m.reconcile().await {
+                    tracing::warn!(error = %e, "dbt: session reconcile failed");
+                }
+                let reaper = m.clone();
+                tokio::spawn(async move {
+                    let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+                    loop {
+                        t.tick().await;
+                        match reaper.reap_idle().await {
+                            Ok(0) => {}
+                            Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
+                            Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                        }
+                    }
+                });
+                Some(m)
+            }
+            "none" | "" => None,
+            other => {
+                tracing::error!(
+                    launcher = other,
+                    "dbt.launcher: unknown value, sessions disabled"
+                );
+                None
+            }
+        };
     let dbt = Some(egret_dbt::DbtState {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
@@ -3921,6 +3966,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             allow_hosts: config.automation.webhook_allow_hosts.clone(),
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        studio: dbt_studio.clone(),
     });
 
     let app_state = AppState {

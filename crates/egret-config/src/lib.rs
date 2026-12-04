@@ -582,6 +582,38 @@ pub struct Config {
     /// deployment's TOML predates the section.
     #[serde(default)]
     pub governance: GovernanceConfig,
+    /// dbt Studio session launcher. Serde-defaulted: a deployment's TOML predates the section.
+    #[serde(default)]
+    pub dbt: DbtConfig,
+}
+
+/// `[dbt]` — how dbt Studio sessions are started. Env: `EGRET_DBT__<KEY>`. The `dbt` workspace
+/// feature stays off per workspace until a platform admin enables it; `launcher = "none"` (the
+/// default) additionally starts no session even then (session routes answer 501).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DbtConfig {
+    /// `none` (default) or `subprocess` (dev/tests: a host directory per session).
+    pub launcher: String,
+    /// Subprocess launcher: the session server command, e.g. `["dbt-image/.venv/bin/egret-dbt-session"]`.
+    pub command: Vec<String>,
+    /// Subprocess launcher: parent directory of the per-(user, project) working copies.
+    pub data_dir: String,
+    /// A session with no activity for this long is reaped (the working copy stays).
+    pub idle_minutes: u64,
+    /// How long a started session may take to answer on its port.
+    pub start_timeout_secs: u64,
+}
+
+impl Default for DbtConfig {
+    fn default() -> Self {
+        Self {
+            launcher: "none".into(),
+            command: Vec::new(),
+            data_dir: "data/dbt".into(),
+            idle_minutes: 60,
+            start_timeout_secs: 60,
+        }
+    }
 }
 
 /// `[governance]` — deployment-level switches for how egret enforces policy.
@@ -2357,6 +2389,7 @@ impl Default for Config {
             workflow: default_workflow(),
             starrocks: default_starrocks(),
             apps: default_apps(),
+            dbt: DbtConfig::default(),
             engines: EnginesConfig::default(),
             governance: GovernanceConfig::default(),
             audit: AuditConfig {

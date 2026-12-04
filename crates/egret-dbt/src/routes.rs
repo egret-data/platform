@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::projects;
+use crate::sessions_api;
 use crate::store::ProjectRepo;
 use crate::{DBT_DEVELOP, DBT_MANAGE, DBT_READ};
 use axum::extract::Path;
@@ -38,6 +39,9 @@ pub struct DbtState {
     /// Operator egress policy (`automation.webhook_allow_hosts`) for repository hosts.
     pub egress_policy: egret_egress::SsrfPolicy,
     pub resolver: Arc<dyn egret_egress::Resolver>,
+    /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
+    /// routes at 501 after their permission check.
+    pub studio: Option<Arc<crate::sessions::SessionManager>>,
 }
 
 impl FromRef<DbtState> for SessionService {
@@ -378,9 +382,10 @@ async fn test_project_connection(
 async fn start_session(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtSessionDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(sessions_api::start(&st, &ctx, id).await?))
 }
 
 #[utoipa::path(
@@ -405,9 +410,10 @@ async fn start_session(
 async fn get_session(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtSessionDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(sessions_api::get(&st, &ctx, id).await?))
 }
 
 #[utoipa::path(
@@ -432,9 +438,10 @@ async fn get_session(
 async fn stop_session(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtSessionDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(sessions_api::stop(&st, &ctx, id).await?))
 }
 
 #[utoipa::path(

@@ -1,0 +1,271 @@
+//! `dbt.sessions` access. A session row is keyed by (project, user); every read the routes make
+//! filters on both, so another user's session is a 404, never a read. The project itself is
+//! workspace-checked by the caller before any of these run.
+
+use chrono::{DateTime, Utc};
+use egret_core::{Error, Result};
+use egret_dbt_api::{DbtSessionDto, DbtSessionState};
+use egret_metastore::Db;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct SessionRepo {
+    db: Db,
+}
+
+#[derive(FromRow)]
+struct Row {
+    id: Uuid,
+    project_id: Uuid,
+    user_id: Uuid,
+    state: String,
+    pod_ref: Option<String>,
+    branch: Option<String>,
+    personal_schema: Option<String>,
+    dbt_version: Option<String>,
+    error: Option<String>,
+    last_activity_at: DateTime<Utc>,
+    started_at: DateTime<Utc>,
+}
+
+macro_rules! cols {
+    () => {
+        "id, project_id, user_id, state, pod_ref, branch, personal_schema, dbt_version, error, \
+         last_activity_at, started_at"
+    };
+}
+
+/// A session row with the internal fields the API never shows.
+#[derive(Debug, Clone)]
+pub struct SessionRecord {
+    pub dto: DbtSessionDto,
+    pub user_id: Uuid,
+    pub pod_ref: Option<String>,
+}
+
+pub fn state_str(s: DbtSessionState) -> &'static str {
+    match s {
+        DbtSessionState::Starting => "starting",
+        DbtSessionState::Provisioning => "provisioning",
+        DbtSessionState::Ready => "ready",
+        DbtSessionState::Stopping => "stopping",
+        DbtSessionState::Stopped => "stopped",
+        DbtSessionState::Failed => "failed",
+    }
+}
+
+fn parse_state(s: &str) -> DbtSessionState {
+    match s {
+        "starting" => DbtSessionState::Starting,
+        "provisioning" => DbtSessionState::Provisioning,
+        "ready" => DbtSessionState::Ready,
+        "stopping" => DbtSessionState::Stopping,
+        "stopped" => DbtSessionState::Stopped,
+        // The column is CHECK-constrained; anything else is a corrupt row: fail closed.
+        _ => DbtSessionState::Failed,
+    }
+}
+
+/// States in which a pod may exist (the partial unique index `dbt_sessions_one_live`).
+pub fn is_live(s: DbtSessionState) -> bool {
+    matches!(
+        s,
+        DbtSessionState::Starting
+            | DbtSessionState::Provisioning
+            | DbtSessionState::Ready
+            | DbtSessionState::Stopping
+    )
+}
+
+impl From<Row> for SessionRecord {
+    fn from(r: Row) -> Self {
+        SessionRecord {
+            user_id: r.user_id,
+            pod_ref: r.pod_ref,
+            dto: DbtSessionDto {
+                id: r.id,
+                project_id: r.project_id,
+                state: parse_state(&r.state),
+                branch: r.branch,
+                personal_schema: r.personal_schema,
+                dbt_version: r.dbt_version,
+                error: r.error,
+                started_at: r.started_at,
+                last_activity_at: r.last_activity_at,
+                git: None,
+            },
+        }
+    }
+}
+
+fn internal(e: sqlx::Error) -> Error {
+    Error::Internal(e.into())
+}
+
+impl SessionRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    /// The caller's newest session for the project (live, or the last stopped/failed one).
+    pub async fn latest(&self, project: Uuid, user: Uuid) -> Result<Option<SessionRecord>> {
+        let r: Option<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE project_id = $1 AND user_id = $2 \
+             ORDER BY started_at DESC LIMIT 1"
+        ))
+        .bind(project)
+        .bind(user)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.map(Into::into))
+    }
+
+    /// Insert a `starting` session. `None` when the user already has a live one for the project
+    /// (the partial unique index), which the caller turns into "return the existing one".
+    pub async fn insert(
+        &self,
+        project: Uuid,
+        user: Uuid,
+        personal_schema: &str,
+    ) -> Result<Option<SessionRecord>> {
+        let r: Option<Row> = sqlx::query_as(concat!(
+            "INSERT INTO dbt.sessions (project_id, user_id, personal_schema) VALUES ($1, $2, $3) \
+             ON CONFLICT DO NOTHING RETURNING ",
+            cols!()
+        ))
+        .bind(project)
+        .bind(user)
+        .bind(personal_schema)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.map(Into::into))
+    }
+
+    /// Whether a different user already holds `schema` as their personal schema.
+    pub async fn schema_taken_by_other(&self, schema: &str, user: Uuid) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.sessions WHERE personal_schema = $1 AND user_id <> $2)",
+        )
+        .bind(schema)
+        .bind(user)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Compare-and-set the state: `false` when the session is no longer in one of `from`
+    /// (someone stopped it meanwhile), in which case nothing changed.
+    pub async fn transition(
+        &self,
+        id: Uuid,
+        from: &[DbtSessionState],
+        to: DbtSessionState,
+        error: Option<&str>,
+    ) -> Result<bool> {
+        let from: Vec<&str> = from.iter().map(|s| state_str(*s)).collect();
+        let n = sqlx::query(
+            "UPDATE dbt.sessions SET state = $3, error = $4 WHERE id = $1 AND state = ANY($2)",
+        )
+        .bind(id)
+        .bind(&from)
+        .bind(state_str(to))
+        .bind(error)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    pub async fn set_pod(&self, id: Uuid, pod_ref: &str, volume_ref: &str) -> Result<()> {
+        sqlx::query("UPDATE dbt.sessions SET pod_ref = $2, volume_ref = $3 WHERE id = $1")
+            .bind(id)
+            .bind(pod_ref)
+            .bind(volume_ref)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn set_version(&self, id: Uuid, version: &str) -> Result<()> {
+        sqlx::query("UPDATE dbt.sessions SET dbt_version = $2 WHERE id = $1")
+            .bind(id)
+            .bind(version)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn touch(&self, id: Uuid) -> Result<()> {
+        sqlx::query("UPDATE dbt.sessions SET last_activity_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Live sessions idle since before `cutoff`. Not workspace-scoped: the reaper is a system
+    /// task that only ever stops sessions.
+    pub async fn idle_before(&self, cutoff: DateTime<Utc>) -> Result<Vec<(Uuid, SessionRecord)>> {
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE state IN ('starting','provisioning','ready') \
+             AND last_activity_at < $1"
+        ))
+        .bind(cutoff)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(|r| (r.project_id, r.into())).collect())
+    }
+
+    /// Live sessions of one project, all users (project delete stops them first).
+    pub async fn live_for_project(&self, project: Uuid) -> Result<Vec<SessionRecord>> {
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE project_id = $1 \
+             AND state IN ('starting','provisioning','ready')"
+        ))
+        .bind(project)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Every non-terminal session (startup reconciliation).
+    pub async fn all_live(&self) -> Result<Vec<SessionRecord>> {
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE state IN ('starting','provisioning','ready','stopping')"
+        ))
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Option<SessionRecord>> {
+        let r: Option<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE id = $1"
+        ))
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.map(Into::into))
+    }
+}

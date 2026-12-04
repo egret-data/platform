@@ -26,6 +26,11 @@ export interface DbtSessionDto {
      */
   personal_schema?: string | null;
   /**
+     * dbt-core version the session reports at runtime; `None` until `ready`.
+     * @nullable
+     */
+  dbt_version?: string | null;
+  /**
      * Set when `state` is `failed`.
      * @nullable
      */

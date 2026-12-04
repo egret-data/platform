@@ -1,0 +1,151 @@
+//! Fakes and the session rig shared by the session test binaries.
+use super::{engine, Fixture, Studio, User};
+use axum::http::StatusCode;
+use egret_dbt::{
+    DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub struct FakeLauncher {
+    pub launches: AtomicUsize,
+    pub stops: Mutex<Vec<String>>,
+    /// While set, `launch` waits for it (a slow pod).
+    pub gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub fail: bool,
+}
+
+#[async_trait::async_trait]
+impl DbtSessionLauncher for FakeLauncher {
+    async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(g) = gate {
+            g.notified().await;
+        }
+        if self.fail {
+            return Err("image pull failed".into());
+        }
+        assert_eq!(spec.bearer.len(), 64, "a 32-byte random bearer");
+        Ok(Launched {
+            endpoint: "http://127.0.0.1:9".into(),
+            pod_ref: format!("pod-{}", spec.session_id),
+            volume_ref: format!("vol-{}", spec.volume_key),
+        })
+    }
+    async fn stop(&self, pod_ref: &str) -> Result<(), String> {
+        self.stops.lock().unwrap().push(pod_ref.to_string());
+        Ok(())
+    }
+    fn survives_restart(&self) -> bool {
+        false
+    }
+}
+
+pub struct Prov {
+    pub fail: bool,
+    pub seen: Mutex<Vec<ProvisionRequest>>,
+}
+
+#[async_trait::async_trait]
+impl PersonalSchemaProvisioner for Prov {
+    async fn provision(&self, req: &ProvisionRequest) -> Result<(), String> {
+        self.seen.lock().unwrap().push(req.clone());
+        if self.fail {
+            Err("grant refused".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub struct Rig {
+    pub fx: Fixture,
+    pub launcher: Arc<FakeLauncher>,
+    pub prov: Arc<Prov>,
+    pub dev: User,
+    pub project: Uuid,
+}
+
+pub async fn rig_with(launcher: FakeLauncher, prov_fail: bool, mechanism: &str) -> Rig {
+    let launcher = Arc::new(launcher);
+    let prov = Arc::new(Prov {
+        fail: prov_fail,
+        seen: Mutex::new(vec![]),
+    });
+    let fx = Fixture::with_studio(Some(Studio {
+        launcher: launcher.clone(),
+        provisioner: prov.clone(),
+        idle: Duration::from_secs(3600),
+    }))
+    .await;
+    fx.set_feature(true).await;
+    let admin = fx.member("dbt_secret_manager").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some(mechanism), 1).await;
+    let body = json!({
+        "name": "Shop",
+        "repo_url": "https://git.example.test:1/acme/shop.git",
+        "engine_database_id": eng,
+        "dev_catalog": "dbt_dev",
+    });
+    let (s, p) = fx
+        .send_json("POST", "/projects", Some(&admin), true, &body.to_string())
+        .await;
+    // A non-Ranger engine cannot even create a project; those tests make it Ranger first and
+    // flip the profile afterwards.
+    let project = if s == StatusCode::CREATED {
+        p["id"].as_str().unwrap().parse().unwrap()
+    } else {
+        let ranger = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+        let b = json!({"name":"Shop","repo_url":"https://git.example.test:1/acme/shop.git",
+                       "engine_database_id": ranger,"dev_catalog":"dbt_dev"});
+        let (s, p) = fx
+            .send_json("POST", "/projects", Some(&admin), true, &b.to_string())
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        p["id"].as_str().unwrap().parse().unwrap()
+    };
+    let dev = fx.member("ws_editor").await;
+    Rig {
+        fx,
+        launcher,
+        prov,
+        dev,
+        project,
+    }
+}
+
+pub async fn rig() -> Rig {
+    rig_with(FakeLauncher::default(), false, "ranger").await
+}
+
+impl Rig {
+    pub fn path(&self) -> String {
+        format!("/projects/{}/session", self.project)
+    }
+    pub async fn start(&self, who: &User) -> (StatusCode, Value) {
+        self.fx.send("POST", &self.path(), Some(who), true).await
+    }
+    pub async fn get(&self, who: &User) -> (StatusCode, Value) {
+        self.fx.send("GET", &self.path(), Some(who), false).await
+    }
+    pub async fn stop(&self, who: &User) -> (StatusCode, Value) {
+        self.fx.send("DELETE", &self.path(), Some(who), true).await
+    }
+    /// Poll until the session leaves `starting`/`provisioning`.
+    pub async fn settle(&self, who: &User) -> Value {
+        for _ in 0..200 {
+            let (s, v) = self.get(who).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            if !matches!(v["state"].as_str(), Some("starting" | "provisioning")) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("session never settled");
+    }
+}

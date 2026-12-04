@@ -8,6 +8,8 @@
 //! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
+pub mod rig;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use egret_auth::session::SessionService;
@@ -88,6 +90,7 @@ pub struct Fixture {
     pub slug: String,
     pub audit: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
     pub secrets: egret_secrets::WorkspaceSecretStore,
+    pub studio: Option<Arc<egret_dbt::SessionManager>>,
 }
 
 pub fn sessions(db: &Db) -> SessionService {
@@ -98,8 +101,19 @@ pub fn sessions(db: &Db) -> SessionService {
     )
 }
 
+/// Session-launcher wiring for a test; `None` leaves the session routes at 501.
+pub struct Studio {
+    pub launcher: Arc<dyn egret_dbt::DbtSessionLauncher>,
+    pub provisioner: Arc<dyn egret_dbt::PersonalSchemaProvisioner>,
+    pub idle: std::time::Duration,
+}
+
 impl Fixture {
     pub async fn new() -> Self {
+        Self::with_studio(None).await
+    }
+
+    pub async fn with_studio(studio: Option<Studio>) -> Self {
         let url = egret_test_db::url()
             .await
             .expect("test database (DATABASE_URL)");
@@ -127,6 +141,15 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
+        let manager = studio.map(|s| {
+            egret_dbt::SessionManager::new(
+                egret_dbt::SessionRepo::new(db.clone()),
+                s.launcher,
+                s.provisioner,
+                s.idle,
+                std::time::Duration::from_secs(5),
+            )
+        });
         let st = DbtState {
             sessions: sessions(&db),
             workspaces: WorkspaceRepo::new(db.clone()),
@@ -139,6 +162,7 @@ impl Fixture {
                 allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
             },
             resolver: Arc::new(FakeResolver),
+            studio: manager.clone(),
         };
         // Mounted as production mounts it: under `/api`, behind the CSRF layer.
         let router = axum::Router::new()
@@ -153,6 +177,7 @@ impl Fixture {
             slug,
             audit: tokio::sync::Mutex::new(audit_rx),
             secrets,
+            studio: manager,
         }
     }
 
@@ -247,4 +272,61 @@ impl Fixture {
         }
         out
     }
+}
+
+/// Insert an engine connection in `ws`. `mechanism`: `Some("ranger"|"opa")` links a provisioned
+/// engine under that policy profile; `None` is a plain registered connection (no engine).
+pub async fn engine(
+    fx: &Fixture,
+    ws: Uuid,
+    kind: &str,
+    mechanism: Option<&str>,
+    port: i32,
+) -> Uuid {
+    let tag = Uuid::new_v4().simple().to_string();
+    let engine_id: Option<Uuid> = match mechanism {
+        None => None,
+        Some(m) => {
+            // The `trino` service type is normally seeded at boot; make it exist here.
+            sqlx::query(
+                "INSERT INTO policy.authz_service_defs (id, name, def_jsonb) \
+                 VALUES (7700001, 'trino', '{}'::jsonb) ON CONFLICT DO NOTHING",
+            )
+            .execute(&fx.db.pool)
+            .await
+            .expect("service def");
+            let svc: i64 = sqlx::query_scalar(
+                "INSERT INTO policy.authz_services (name, type, mechanism) \
+                 VALUES ($1, 'trino', $2) RETURNING id",
+            )
+            .bind(format!("dbt-svc-{tag}"))
+            .bind(m)
+            .fetch_one(&fx.db.pool)
+            .await
+            .expect("authz service");
+            Some(
+                sqlx::query_scalar(
+                    "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+                     VALUES ($1,'trino','egret','{}'::jsonb,$2) RETURNING id",
+                )
+                .bind(format!("dbt-eng-{tag}"))
+                .bind(svc)
+                .fetch_one(&fx.db.pool)
+                .await
+                .expect("engine"),
+            )
+        }
+    };
+    sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id, engine_id) \
+         VALUES ($1,$2,'127.0.0.1',$3,$4,$5) RETURNING id",
+    )
+    .bind(format!("dbt-db-{tag}"))
+    .bind(kind)
+    .bind(port)
+    .bind(ws)
+    .bind(engine_id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .expect("database")
 }

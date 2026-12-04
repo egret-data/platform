@@ -35228,6 +35228,14 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -35326,6 +35334,14 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -35437,6 +35453,14 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -66594,6 +66618,13 @@
               "null"
             ],
             "description": "The caller's personal schema, e.g. `dbt_alice`."
+          },
+          "dbt_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "dbt-core version the session reports at runtime; `None` until `ready`."
           },
           "error": {
             "type": [
