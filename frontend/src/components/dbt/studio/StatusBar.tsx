@@ -1,4 +1,4 @@
-import { ChevronUp } from "lucide-react";
+import { ChevronUp, GitBranch, Lock } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -30,6 +30,7 @@ export function StatusBar({
   onClean: () => void;
   busy: boolean;
 }) {
+  const branch = session.branch ?? session.git?.branch ?? "";
   return (
     <div role="status" aria-label="Session status" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-t bg-muted/40 px-3 py-1 text-xs text-muted-foreground" data-testid="dbt-status-bar">
       <DropdownMenu>
@@ -53,8 +54,20 @@ export function StatusBar({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <span title="Current git branch" className="flex items-center gap-1" data-testid="dbt-status-branch">
+        <GitBranch className="h-3 w-3" aria-hidden />
+        <span className="font-mono text-foreground">{branch || "—"}</span>
+        {session.git?.protected_branch ? (
+          <span className="flex items-center gap-0.5" title="Protected branch: commits go on a branch of your own">
+            <Lock className="h-3 w-3" aria-hidden />
+            protected
+          </span>
+        ) : null}
+      </span>
       <span title="Engine of this project">Engine: <span className="text-foreground">{engineName ?? project?.engine_database_id ?? "—"}</span></span>
-      <span title="The dbt version the project is configured for">dbt {project?.dbt_version ?? "—"}</span>
+      <span title="The dbt-core version the session server is running" data-testid="dbt-status-version">
+        dbt {session.dbt_version ?? "—"}
+      </span>
       <span title="Where your models are built while you develop">
         Schema:{" "}
         <span className="font-mono text-foreground">

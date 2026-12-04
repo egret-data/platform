@@ -8,6 +8,8 @@ export type DbtErrorKind =
   | "session_not_ready"
   | "file_changed"
   | "protected_branch"
+  | "path_exists"
+  | "repo_host_blocked"
   | "personal_schema_unsupported"
   | "feature_disabled"
   | "not_implemented"
@@ -21,6 +23,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "session_not_ready":
     case "file_changed":
     case "protected_branch":
+    case "path_exists":
+    case "repo_host_blocked":
     case "personal_schema_unsupported":
     case "feature_disabled":
     case "not_implemented":
@@ -37,11 +41,15 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
 export function dbtErrorMessage(error: unknown, fallback: string): string {
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
-      return "The session is still starting. Wait for it to be ready, then try again.";
+      return "The session is still starting. It will be ready in a moment; then try again.";
     case "file_changed":
       return "This file changed on the server after you opened it. Reload it, or overwrite it with your version.";
     case "protected_branch":
       return "This branch is protected, so you cannot commit to it. Create a new branch and commit there.";
+    case "path_exists":
+      return "Something with that name already exists there. Choose another name, or open the existing file.";
+    case "repo_host_blocked":
+      return "This repository address points to an internal network, which dbt Studio does not allow. Use the repository's public HTTPS or SSH address.";
     case "personal_schema_unsupported":
       return "This engine cannot give you a personal schema. Choose a Trino engine that Ranger controls.";
     case "not_implemented":
@@ -52,3 +60,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return (error instanceof Error && error.message) || fallback;
   }
 }
+
+/** Attaching a git secret needs `secret:read` on top of `dbt:manage`; a workspace admin does not imply it. */
+export const GIT_SECRET_FORBIDDEN =
+  "You do not have permission to use workspace secrets (secret:read), so a git secret cannot be attached. Ask a workspace admin to grant it, or choose \"None\" for a public repository.";

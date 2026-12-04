@@ -168,6 +168,7 @@ export function useStudioFiles(ws: string, id: string, branch: string) {
         afterWrite();
         return path;
       } catch (e) {
+        if (dbtErrorKind(e) === "path_exists") afterWrite();
         if (!notReady(e)) toast.error(dbtErrorMessage(e, "The file could not be created."));
         return null;
       }

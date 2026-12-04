@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useDbtManifestLineage } from "@/api/generated/dbt/dbt";
-import type { DbtInvocationDto, DbtInvocationStatus } from "@/api/generated/model";
+import type { DbtInvocationDto, DbtInvocationStatus, DbtLineageNodeDto } from "@/api/generated/model";
 import { modelNameFromPath } from "../modelRef";
 import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
 import { useInvocationLogs } from "./useInvocationLogs";
@@ -41,7 +41,7 @@ export function ConsolePanel({
   tab,
   onTab,
   activePath,
-  onOpenFile,
+  onOpenNode,
 }: {
   ws: string;
   projectId: string;
@@ -49,7 +49,7 @@ export function ConsolePanel({
   tab: ConsoleTab;
   onTab: (t: ConsoleTab) => void;
   activePath: string | null;
-  onOpenFile: (path: string) => void;
+  onOpenNode: (node: DbtLineageNodeDto) => void;
 }) {
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as ConsoleTab)} className="flex h-full min-h-0 flex-col" data-testid="dbt-console">
@@ -69,7 +69,7 @@ export function ConsolePanel({
         <CompiledTab runs={runs} />
       </TabsContent>
       <TabsContent value="lineage" className="mt-0 min-h-0 flex-1 overflow-hidden">
-        {tab === "lineage" ? <LineageTab ws={ws} projectId={projectId} activePath={activePath} onOpenFile={onOpenFile} /> : null}
+        {tab === "lineage" ? <LineageTab ws={ws} projectId={projectId} activePath={activePath} onOpenNode={onOpenNode} /> : null}
       </TabsContent>
       <TabsContent value="commands" className="mt-0 min-h-0 flex-1 overflow-hidden">
         <CommandsTab ws={ws} projectId={projectId} runs={runs} />
@@ -173,12 +173,12 @@ function CompiledTab({ runs }: { runs: StudioRuns }) {
 }
 
 function LineageTab({
-  ws, projectId, activePath, onOpenFile,
+  ws, projectId, activePath, onOpenNode,
 }: {
   ws: string;
   projectId: string;
   activePath: string | null;
-  onOpenFile: (path: string) => void;
+  onOpenNode: (node: DbtLineageNodeDto) => void;
 }) {
   const name = activePath ? modelNameFromPath(activePath) : null;
   // `2+model+2`: two levels each way, the Studio's neighbourhood (spec §7).
@@ -207,7 +207,7 @@ function LineageTab({
           <p className="p-4 text-sm text-muted-foreground">{name} is not in the manifest yet.</p>
         ) : (
           <Suspense fallback={<p className="p-4 text-sm text-muted-foreground">Loading graph…</p>}>
-            <LineageGraph data={data} focusId={focus} onOpen={onOpenFile} />
+            <LineageGraph data={data} focusId={focus} onOpen={onOpenNode} />
           </Suspense>
         )}
       </div>

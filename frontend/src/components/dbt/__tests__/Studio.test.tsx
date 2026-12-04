@@ -67,6 +67,33 @@ const typeIn = async (el: HTMLElement, text: string) => {
 const editor = (path: string) => screen.findByRole("textbox", { name: `Editor dbt:///${path}` }, LONG);
 
 describe("dbt Studio", () => {
+  it("shows the current branch and the protected flag in the status bar", async () => {
+    renderStudio();
+    const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);
+    expect(within(branch).getByText("main")).toBeTruthy();
+    expect(within(branch).getByText("protected")).toBeTruthy();
+  });
+
+  it("shows the dbt version the session reports, not the one the project is configured for", async () => {
+    renderStudio();
+    const v = await screen.findByTestId("dbt-status-version", undefined, LONG);
+    expect(v.textContent).toBe("dbt 1.9.4");
+  });
+
+  it("shows a dash while the session has not reported a dbt version", async () => {
+    renderStudio({ runtimeDbtVersion: null });
+    const v = await screen.findByTestId("dbt-status-version", undefined, LONG);
+    expect(v.textContent).toBe("dbt —");
+  });
+
+  it("does not flag an unprotected branch", async () => {
+    renderStudio({ defaultBranch: "main" });
+    server.branch = "feature/x";
+    const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);
+    expect(within(branch).getByText("feature/x")).toBeTruthy();
+    expect(within(branch).queryByText("protected")).toBeNull();
+  });
+
   it("waits for a provisioning session, then shows the IDE", async () => {
     renderStudio({ sessionStates: ["starting", "provisioning"] });
     expect(await screen.findByTestId("dbt-session-wait", undefined, LONG)).toBeTruthy();

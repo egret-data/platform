@@ -23,8 +23,12 @@ export interface FakeOptions {
   /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
   features?: string[];
   userId?: string;
+  /** What the session server reports as its dbt-core version once ready (default `1.9.4`; `null` = not reported). */
+  runtimeDbtVersion?: string | null;
   /** The git status claims the branch is not protected, while a commit on it still gets 422. */
   statusHidesProtection?: boolean;
+  /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
+  lineagePaths?: boolean;
 }
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
@@ -80,7 +84,13 @@ export class FakeDbtServer {
   features: string[];
   userId: string;
   statusHidesProtection: boolean;
+  lineagePaths: boolean;
+  gitSecrets = [
+    { id: "sec1", name: "github-pat", kind: "token" },
+    { id: "sec2", name: "deploy-key", kind: "deploy_key" },
+  ];
   private nextId = 1;
+  runtimeDbtVersion: string | null;
 
   constructor(opts: FakeOptions = {}) {
     this.defaultBranch = opts.defaultBranch ?? "main";
@@ -90,7 +100,9 @@ export class FakeDbtServer {
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
     this.features = opts.features ?? ["sql_lab", "dbt"];
     this.userId = opts.userId ?? "u1";
+    this.runtimeDbtVersion = opts.runtimeDbtVersion === undefined ? "1.9.4" : opts.runtimeDbtVersion;
     this.statusHidesProtection = opts.statusHidesProtection ?? false;
+    this.lineagePaths = opts.lineagePaths ?? false;
   }
 
   /** An outside edit of a file (someone else pushed): makes the next save a 409. */
@@ -128,6 +140,7 @@ export class FakeDbtServer {
       state,
       branch: state === "ready" ? this.branch : null,
       personal_schema: state === "ready" ? "dbt_alice" : null,
+      dbt_version: state === "ready" ? this.runtimeDbtVersion : null,
       error: state === "failed" ? (this.sessionError ?? "Could not clone the repository.") : null,
       started_at: "2026-12-04T08:00:00Z",
       last_activity_at: "2026-12-04T08:05:00Z",
@@ -162,7 +175,7 @@ export class FakeDbtServer {
   private lineage() {
     const node = (p: string) => {
       const name = p.replace(/^.*\//, "").replace(/\.sql$/, "");
-      return { unique_id: `model.shop.${name}`, name, resource_type: "model", path: p, materialized: p.includes("marts") ? "table" : "view" };
+      return { unique_id: `model.shop.${name}`, name, resource_type: "model", path: p, original_file_path: this.lineagePaths ? p : null, materialized: p.includes("marts") ? "table" : "view" };
     };
     const nodes = this.models().map(node);
     const raw = (n: string) => ({ unique_id: `source.shop.raw.${n}`, name: `raw.${n}`, resource_type: "source", path: null, materialized: null });
@@ -214,6 +227,10 @@ export class FakeDbtServer {
       return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: [], permissions: [] } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
+    if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {
+      if (!this.permissions.includes("dbt:develop")) return err(403, "forbidden", "You need the dbt:develop permission.");
+      return { status: 200, body: this.gitSecrets };
+    }
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
@@ -267,6 +284,7 @@ export class FakeDbtServer {
     if (rel === "/session/file/move" && method === "POST") {
       const c = this.files.get(b.from);
       if (c === undefined) return err(404, "not_found", "No such file.");
+      if (this.files.has(b.to)) return err(409, "path_exists", "The target already exists.");
       this.files.delete(b.from);
       this.files.set(b.to, c);
       return { status: 204 };
