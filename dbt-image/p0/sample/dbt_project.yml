@@ -1,0 +1,11 @@
+name: egret_p0_sample
+version: "1.0.0"
+config-version: 2
+profile: egret
+model-paths: ["models"]
+models:
+  egret_p0_sample:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table
