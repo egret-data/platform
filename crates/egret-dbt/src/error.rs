@@ -18,6 +18,8 @@ pub enum DbtHttpError {
     ProtectedBranch,
     /// 422: the engine profile cannot enforce a personal schema.
     PersonalSchemaUnsupported,
+    /// 422: the repository host resolves to a blocked (internal) address.
+    RepoHostBlocked,
 }
 
 impl DbtHttpError {
@@ -25,7 +27,7 @@ impl DbtHttpError {
         match self {
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::SessionNotReady | Self::FileChanged => StatusCode::CONFLICT,
-            Self::ProtectedBranch | Self::PersonalSchemaUnsupported => {
+            Self::ProtectedBranch | Self::PersonalSchemaUnsupported | Self::RepoHostBlocked => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
         }
@@ -38,6 +40,7 @@ impl DbtHttpError {
             Self::FileChanged => codes::FILE_CHANGED,
             Self::ProtectedBranch => codes::PROTECTED_BRANCH,
             Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
+            Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
         }
     }
 
@@ -47,6 +50,7 @@ impl DbtHttpError {
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::FileChanged => "the file changed since it was read",
             Self::ProtectedBranch => "the current branch is protected; create a branch first",
+            Self::RepoHostBlocked => "the repository host is not allowed",
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -81,6 +85,7 @@ mod tests {
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::FileChanged, 409, "file_changed"),
             (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
+            (DbtHttpError::RepoHostBlocked, 422, "repo_host_blocked"),
             (
                 DbtHttpError::PersonalSchemaUnsupported,
                 422,

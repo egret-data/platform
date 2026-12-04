@@ -6,6 +6,8 @@
 //! before this function returns. Any secret that git echoes back in an error is redacted.
 
 use base64::Engine as _;
+use egret_egress::{DestinationError, Resolver, SsrfPolicy};
+use std::net::IpAddr;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -57,12 +59,79 @@ pub fn redact(msg: &str, secrets: &[&str]) -> String {
     }
 }
 
+/// Where a remote lives, as far as the egress guard and the pin are concerned.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct RemoteHost {
+    pub host: String,
+    pub port: u16,
+    pub ssh: bool,
+}
+
+/// Host and port of a validated `repo_url` (https, ssh:// or scp-like).
+pub fn remote_host(raw: &str) -> Option<RemoteHost> {
+    if raw.starts_with("https://") || raw.starts_with("ssh://") {
+        let ssh = raw.starts_with("ssh://");
+        let u = url::Url::parse(raw).ok()?;
+        let host = u.host_str()?.trim_matches(['[', ']']).to_string();
+        let port = u.port().unwrap_or(if ssh { 22 } else { 443 });
+        return Some(RemoteHost { host, port, ssh });
+    }
+    let (left, _) = raw.split_once(':')?;
+    let host = left.rsplit('@').next()?.trim_matches(['[', ']']);
+    (!host.is_empty()).then(|| RemoteHost {
+        host: host.to_string(),
+        port: 22,
+        ssh: true,
+    })
+}
+
+/// An address the egress guard approved for `host`; git is made to dial exactly this.
+#[derive(Debug, Clone)]
+pub struct Pin {
+    pub host: RemoteHost,
+    pub ip: IpAddr,
+}
+
+/// Why the remote could not be vetted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum VetError {
+    /// Resolves into internal address space (loopback, private, link-local, metadata).
+    Blocked,
+    /// Does not resolve (or no host at all).
+    Unresolvable,
+}
+
+/// Run the operator egress policy over the remote's host and return the pin.
+pub async fn vet_remote(
+    url: &str,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+) -> Result<Pin, VetError> {
+    let host = remote_host(url).ok_or(VetError::Unresolvable)?;
+    // The guard speaks http(s) URLs; an ssh host is vetted as the same authority.
+    let bracketed = if host.host.contains(':') {
+        format!("[{}]", host.host)
+    } else {
+        host.host.clone()
+    };
+    let probe = format!("https://{bracketed}:{}/", host.port);
+    match egret_egress::vet(&probe, policy, resolver).await {
+        Ok(addrs) => Ok(Pin {
+            ip: addrs[0].ip(),
+            host,
+        }),
+        Err(DestinationError::Blocked(..)) => Err(VetError::Blocked),
+        Err(_) => Err(VetError::Unresolvable),
+    }
+}
+
 /// Probe `url`. `allow_protocols` is the `GIT_ALLOW_PROTOCOL` value; production passes
 /// `https:ssh` (see [`ls_remote`]).
 pub async fn ls_remote_with(
     url: &str,
     cred: Option<&GitCredential>,
     allow_protocols: &str,
+    pin: Option<&Pin>,
 ) -> Result<RemoteInfo, String> {
     let mut cmd = Command::new("git");
     cmd.arg("ls-remote")
@@ -82,6 +151,24 @@ pub async fn ls_remote_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    // `GIT_CONFIG_*` entries. A credential header must never follow a redirect to another
+    // host, so redirects are off for every probe.
+    let mut conf: Vec<(&str, String)> = vec![("http.followRedirects", "false".into())];
+    // Dial the address the guard approved, not whatever a second lookup returns.
+    let mut ssh_pin = String::new();
+    if let Some(p) = pin {
+        if p.host.ssh {
+            ssh_pin = format!(" -o HostName={} -o HostKeyAlias={}", p.ip, p.host.host);
+        } else if p.host.host.parse::<IpAddr>().is_err() {
+            conf.push((
+                "http.curloptResolve",
+                format!("{}:{}:{}", p.host.host, p.host.port, p.ip),
+            ));
+        }
+    }
 
     let mut secrets: Vec<String> = Vec::new();
     let mut key_dir: Option<std::path::PathBuf> = None;
@@ -89,12 +176,7 @@ pub async fn ls_remote_with(
         Some(GitCredential::Basic { username, password }) => {
             let token =
                 base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-            cmd.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env(
-                    "GIT_CONFIG_VALUE_0",
-                    format!("Authorization: Basic {token}"),
-                );
+            conf.push(("http.extraHeader", format!("Authorization: Basic {token}")));
             secrets.extend([password.clone(), token]);
         }
         Some(GitCredential::SshKey(key)) => {
@@ -113,17 +195,45 @@ pub async fn ls_remote_with(
                 "GIT_SSH_COMMAND",
                 format!(
                     "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes \
-                     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null",
+                     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null \
+                     -o ProxyCommand=none -o ProxyJump=none{ssh_pin}",
                     path.display()
                 ),
             );
             secrets.push(key.clone());
             key_dir = Some(dir);
         }
-        None => {}
+        None => {
+            if !ssh_pin.is_empty() {
+                cmd.env(
+                    "GIT_SSH_COMMAND",
+                    format!(
+                        "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+                         -o UserKnownHostsFile=/dev/null \
+                         -o ProxyCommand=none -o ProxyJump=none{ssh_pin}"
+                    ),
+                );
+            }
+        }
+    }
+    cmd.env("GIT_CONFIG_COUNT", conf.len().to_string());
+    for (i, (k, v)) in conf.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), k)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), v);
     }
 
-    let result = tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await;
+    let result = match cmd.spawn() {
+        Err(e) => Ok(Err(e)),
+        Ok(child) => {
+            let pid = child.id();
+            let r = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await;
+            if r.is_err() {
+                // Take the whole group down: `git` forks `ssh`/`git-remote-https`.
+                kill_group(pid);
+            }
+            r
+        }
+    };
     if let Some(dir) = key_dir {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -139,8 +249,33 @@ pub async fn ls_remote_with(
 }
 
 /// Production probe: only `https` and `ssh` remotes.
-pub async fn ls_remote(url: &str, cred: Option<&GitCredential>) -> Result<RemoteInfo, String> {
-    ls_remote_with(url, cred, "https:ssh").await
+///
+/// The host is vetted by the operator egress policy first and the vetted address is pinned,
+/// so an internal address is never dialled and DNS cannot be rebound between check and use.
+pub async fn ls_remote(
+    url: &str,
+    cred: Option<&GitCredential>,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+) -> Result<RemoteInfo, String> {
+    let pin = vet_remote(url, policy, resolver)
+        .await
+        .map_err(|e| match e {
+            VetError::Blocked => "the repository host is not allowed".to_string(),
+            VetError::Unresolvable => "the repository host does not resolve".to_string(),
+        })?;
+    ls_remote_with(url, cred, "https:ssh", Some(&pin)).await
+}
+
+/// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
+fn kill_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(unix)]
@@ -173,6 +308,117 @@ mod tests {
         assert!(redact(&"x".repeat(1000), &[]).chars().count() <= MAX_ERROR_CHARS + 1);
     }
 
+    struct Fixed(&'static str);
+    #[async_trait::async_trait]
+    impl Resolver for Fixed {
+        async fn resolve(
+            &self,
+            _: &str,
+            port: u16,
+        ) -> Result<Vec<std::net::SocketAddr>, std::io::Error> {
+            Ok(vec![std::net::SocketAddr::new(
+                self.0.parse().unwrap(),
+                port,
+            )])
+        }
+    }
+
+    #[test]
+    fn remote_host_reads_the_three_shapes() {
+        let h = |u| remote_host(u).unwrap();
+        assert_eq!(h("https://git.acme.io/a/b.git").port, 443);
+        assert_eq!(h("https://git.acme.io:8443/a.git").port, 8443);
+        assert_eq!(h("ssh://git@git.acme.io:2222/a.git").port, 2222);
+        assert!(h("ssh://git@git.acme.io/a.git").ssh);
+        let scp = h("git@git.acme.io:a/b.git");
+        assert_eq!(
+            (scp.host.as_str(), scp.port, scp.ssh),
+            ("git.acme.io", 22, true)
+        );
+        assert_eq!(h("https://[::1]/a.git").host, "::1");
+    }
+
+    #[tokio::test]
+    async fn vet_blocks_internal_space_and_pins_the_approved_ip() {
+        let none = SsrfPolicy::default();
+        for u in [
+            "https://127.0.0.1/x.git",
+            "git@10.0.0.1:x.git",
+            "https://169.254.169.254/x.git",
+        ] {
+            assert_eq!(
+                vet_remote(u, &none, &Fixed("93.184.216.34"))
+                    .await
+                    .unwrap_err(),
+                VetError::Blocked,
+                "{u}"
+            );
+        }
+        // A public name that resolves internally is blocked unless the operator vouches for it.
+        let r = Fixed("10.0.0.9");
+        assert_eq!(
+            vet_remote("https://git.acme.io/x.git", &none, &r)
+                .await
+                .unwrap_err(),
+            VetError::Blocked
+        );
+        let allow = SsrfPolicy {
+            allow_hosts: vec!["git.acme.io".into()],
+        };
+        let pin = vet_remote("https://git.acme.io/x.git", &allow, &r)
+            .await
+            .unwrap();
+        assert_eq!(pin.ip.to_string(), "10.0.0.9");
+        let ok = vet_remote("git@git.acme.io:x.git", &none, &Fixed("93.184.216.34"))
+            .await
+            .unwrap();
+        assert_eq!(ok.ip.to_string(), "93.184.216.34");
+    }
+
+    /// The credential header must not follow a redirect to another host.
+    #[tokio::test]
+    async fn a_redirect_is_not_followed_so_the_credential_stays_put() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bport = b.local_addr().unwrap().port();
+        let hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let h2 = hit.clone();
+        tokio::spawn(async move {
+            if b.accept().await.is_ok() {
+                h2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let aport = a.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = a.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{bport}/x.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            }
+        });
+        let cred = GitCredential::Basic {
+            username: "bot".into(),
+            password: "S3cretPAT-1234".into(),
+        };
+        let r = ls_remote_with(
+            &format!("http://127.0.0.1:{aport}/x.git"),
+            Some(&cred),
+            "http",
+            None,
+        )
+        .await;
+        assert!(r.is_err());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !hit.load(std::sync::atomic::Ordering::SeqCst),
+            "redirect target was contacted"
+        );
+    }
+
     /// A real local repository answers; the production probe refuses a `file` remote.
     #[tokio::test]
     async fn probes_a_local_repo_and_production_refuses_file_transport() {
@@ -201,12 +447,19 @@ mod tests {
             "i",
         ]);
         let url = dir.to_str().unwrap();
-        let info = ls_remote_with(url, None, "file")
+        let info = ls_remote_with(url, None, "file", None)
             .await
             .expect("local probe");
         assert_eq!(info.default_branch.as_deref(), Some("trunk"));
         assert!(
-            ls_remote(url, None).await.is_err(),
+            ls_remote(
+                url,
+                None,
+                &SsrfPolicy::default(),
+                &egret_egress::SystemResolver
+            )
+            .await
+            .is_err(),
             "file transport must be refused"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -216,13 +469,20 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs network"]
     async fn live_public_remote_reports_its_default_branch() {
-        let info = ls_remote("https://github.com/dbt-labs/jaffle-shop.git", None)
-            .await
-            .expect("public repo reachable");
+        let info = ls_remote(
+            "https://github.com/dbt-labs/jaffle-shop.git",
+            None,
+            &SsrfPolicy::default(),
+            &egret_egress::SystemResolver,
+        )
+        .await
+        .expect("public repo reachable");
         assert!(info.default_branch.is_some());
         let err = ls_remote(
             "https://github.com/egret-data/definitely-not-here.git",
             None,
+            &SsrfPolicy::default(),
+            &egret_egress::SystemResolver,
         )
         .await
         .expect_err("missing repo must fail");

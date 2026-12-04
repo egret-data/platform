@@ -35,6 +35,9 @@ pub struct DbtState {
     pub projects: ProjectRepo,
     pub secrets: egret_secrets::WorkspaceSecretStore,
     pub audit: egret_audit::AuditSink,
+    /// Operator egress policy (`automation.webhook_allow_hosts`) for repository hosts.
+    pub egress_policy: egret_egress::SsrfPolicy,
+    pub resolver: Arc<dyn egret_egress::Resolver>,
 }
 
 impl FromRef<DbtState> for SessionService {
@@ -213,11 +216,11 @@ async fn list_projects(
     responses(
         (status = 201, description = "OK", body = DbtProjectDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
-        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`)", body = ErrorBody),
+        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
@@ -275,11 +278,11 @@ async fn get_project(
     responses(
         (status = 200, description = "OK", body = DbtProjectDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
-        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`)", body = ErrorBody),
+        (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),

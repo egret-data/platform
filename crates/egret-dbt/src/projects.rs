@@ -16,6 +16,21 @@ use crate::store::{EngineInfo, NewProject};
 use crate::validate;
 use egret_core::http::ApiError;
 
+/// Attaching a credential to a repository (or moving a credentialed repository) makes the
+/// server present that credential to the repository host, so it needs the same right as
+/// reading the secret. `dbt:manage` alone must not turn any workspace secret into one the
+/// caller can point at a host they run.
+const SECRET_READ: &str = "secret:read";
+
+/// The repository host must not be internal address space (operator allow-list applies).
+async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
+    match git::vet_remote(url, &st.egress_policy, &*st.resolver).await {
+        Err(git::VetError::Blocked) => Err(ApiError::Domain(DbtHttpError::RepoHostBlocked)),
+        // A name that does not resolve yet is not an attack; the probe reports it.
+        Ok(_) | Err(git::VetError::Unresolvable) => Ok(()),
+    }
+}
+
 const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
@@ -83,7 +98,9 @@ pub async fn create(
             None => validate::DEFAULT_DBT_VERSION.to_string(),
         },
     };
+    check_repo_host(st, &p.repo_url).await?;
     if let Some(sid) = p.git_secret_id {
+        egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
         check_secret(st, ws, sid).await?;
     }
     check_engine(st, ws, p.engine_database_id).await?;
@@ -155,6 +172,9 @@ pub async fn update(
         changed.push("dbt_version");
     }
     if let Some(sid) = req.git_secret_id {
+        if Some(sid) != cur.git_secret_id {
+            egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
+        }
         check_secret(st, ws, sid).await?;
         next.git_secret_id = Some(sid);
         changed.push("git_secret_id");
@@ -166,6 +186,13 @@ pub async fn update(
         check_engine(st, ws, eid).await?;
         next.engine_database_id = eid;
         changed.push("engine_database_id");
+    }
+    if next.repo_url != cur.repo_url {
+        check_repo_host(st, &next.repo_url).await?;
+        // The attached credential would now be presented to a different host.
+        if next.git_secret_id.is_some() {
+            egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
+        }
     }
     let updated = st.projects.update(ws, id, &next).await?;
     audit(
@@ -268,22 +295,26 @@ pub async fn test_connection(
                 },
                 None,
             ),
-            Ok(c) => match git::ls_remote(&p.repo_url, c.as_ref()).await {
-                Ok(info) => (
-                    DbtProbeResult {
-                        ok: true,
-                        error: None,
-                    },
-                    info.default_branch,
-                ),
-                Err(e) => (
-                    DbtProbeResult {
-                        ok: false,
-                        error: Some(e),
-                    },
-                    None,
-                ),
-            },
+            Ok(c) => {
+                match git::ls_remote(&p.repo_url, c.as_ref(), &st.egress_policy, &*st.resolver)
+                    .await
+                {
+                    Ok(info) => (
+                        DbtProbeResult {
+                            ok: true,
+                            error: None,
+                        },
+                        info.default_branch,
+                    ),
+                    Err(e) => (
+                        DbtProbeResult {
+                            ok: false,
+                            error: Some(e),
+                        },
+                        None,
+                    ),
+                }
+            }
         }
     };
     let info = st.projects.engine_info(ws, p.engine_database_id).await?;

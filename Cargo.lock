@@ -3224,6 +3224,7 @@ dependencies = [
  "egret-core",
  "egret-dataapi",
  "egret-dbt",
+ "egret-egress",
  "egret-engine-mgmt",
  "egret-engine-mgmt-api",
  "egret-events",
@@ -3496,6 +3497,7 @@ dependencies = [
 name = "egret-dbt"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -3503,6 +3505,7 @@ dependencies = [
  "egret-auth",
  "egret-core",
  "egret-dbt-api",
+ "egret-egress",
  "egret-events",
  "egret-metastore",
  "egret-secrets",
@@ -3514,6 +3517,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
 ]

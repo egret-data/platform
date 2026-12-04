@@ -64,7 +64,7 @@ async fn engine(fx: &Fixture, ws: Uuid, kind: &str, mechanism: Option<&str>, por
 fn body(engine_id: Uuid, name: &str) -> Value {
     json!({
         "name": name,
-        "repo_url": "https://127.0.0.1:1/acme/shop.git",
+        "repo_url": "https://git.example.test:1/acme/shop.git",
         "engine_database_id": engine_id,
         "dev_catalog": "dbt_dev",
     })
@@ -78,7 +78,7 @@ async fn create(fx: &Fixture, who: &User, v: &Value) -> (StatusCode, Value) {
 async fn setup() -> (Fixture, User, Uuid) {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
-    let admin = fx.member("ws_admin").await;
+    let admin = fx.member("dbt_secret_manager").await;
     let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
     (fx, admin, eng)
 }
@@ -117,7 +117,7 @@ async fn crud_roundtrip_applies_defaults_and_audits() {
     assert_eq!(up["subdirectory"], "analytics");
     assert_eq!(up["default_branch"], "trunk");
     assert_eq!(
-        up["repo_url"], "https://127.0.0.1:1/acme/shop.git",
+        up["repo_url"], "https://git.example.test:1/acme/shop.git",
         "untouched"
     );
 
@@ -431,4 +431,159 @@ async fn read_only_roles_cannot_write_and_viewers_see_nothing() {
         .send("GET", &format!("/projects/{id}"), Some(&viewer), false)
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+async fn pat(fx: &Fixture) -> Uuid {
+    fx.secrets
+        .create_typed(
+            Some(fx.ws.0),
+            &format!("pat-{}", Uuid::new_v4().simple()),
+            None,
+            "kubernetes.io/basic-auth",
+            &BTreeMap::from([
+                ("username".to_string(), "bot".to_string()),
+                ("password".to_string(), "S3cretPAT-1234".to_string()),
+            ]),
+        )
+        .await
+        .unwrap()
+}
+
+/// `dbt:manage` alone must not let a caller aim a workspace credential at a host of their choice.
+#[tokio::test]
+async fn attaching_or_redirecting_a_credential_needs_secret_read() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let sid = pat(&fx).await;
+
+    // create with a secret: 403 without secret:read, nothing written.
+    let mut b = body(eng, "Weak");
+    b["git_secret_id"] = json!(sid);
+    let (s, r) = create(&fx, &weak, &b).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    let (_, list) = fx.send("GET", "/projects", Some(&full), false).await;
+    assert!(list.as_array().unwrap().is_empty());
+    // ... but the same caller can create a project without a credential.
+    let (s, plain) = create(&fx, &weak, &body(eng, "Plain")).await;
+    assert_eq!(s, StatusCode::CREATED, "{plain}");
+    let plain_id = plain["id"].as_str().unwrap();
+
+    // attach a secret by PATCH: 403.
+    let (s, _) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{plain_id}"),
+            Some(&weak),
+            true,
+            &json!({ "git_secret_id": sid }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // A credentialed project made by someone who may read secrets...
+    let mut b = body(eng, "Cred");
+    b["git_secret_id"] = json!(sid);
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    // ... cannot be re-pointed at another host by the weak caller (the PAT would follow),
+    let (s, _) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &json!({ "repo_url": "https://other.example.test:1/evil.git" }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // but may change unrelated fields, which never move the credential,
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &json!({ "default_branch": "trunk" }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // and may drop the credential and re-point in one request.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &json!({ "repo_url": "https://other.example.test:1/x.git", "clear_git_secret": true })
+                .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // The privileged caller can re-point a credentialed project.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&full),
+            true,
+            &json!({ "git_secret_id": sid, "repo_url": "https://git.example.test:1/y.git" })
+                .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
+
+/// Internal address space is refused with 422 `repo_host_blocked`, on create and on update, and
+/// the probe never dials it.
+#[tokio::test]
+async fn repo_hosts_in_internal_space_are_refused() {
+    let (fx, admin, eng) = setup().await;
+    for bad in [
+        "https://127.0.0.1/x.git",
+        "https://127.0.0.1:8443/x.git",
+        "git@10.0.0.1:x.git",
+        "ssh://git@10.1.2.3/x.git",
+        "https://169.254.169.254/latest.git",
+        "https://[::1]/x.git",
+        "https://internal.example.test/x.git",
+    ] {
+        let mut b = body(eng, "Ssrf");
+        b["repo_url"] = json!(bad);
+        let (s, r) = create(&fx, &admin, &b).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {r}");
+        assert_eq!(r["code"], "repo_host_blocked", "{bad}: {r}");
+    }
+    let (s, p) = create(&fx, &admin, &body(eng, "Ok")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({ "repo_url": "git@10.0.0.1:x.git" }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    // A row that predates the guard (or whose DNS moved) is stopped at probe time.
+    sqlx::query(
+        "UPDATE dbt.projects SET repo_url = 'https://169.254.169.254/x.git' WHERE id = $1::uuid",
+    )
+    .bind(id)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let (s, r) = fx
+        .send(
+            "POST",
+            &format!("/projects/{id}/test-connection"),
+            Some(&admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["git"]["ok"], false, "{r}");
+    assert_eq!(r["git"]["error"], "the repository host is not allowed");
 }

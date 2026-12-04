@@ -23,6 +23,59 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// DNS stand-in: every known name resolves to loopback (so a probe of an operator-allowed name
+/// reaches nothing real); the policy decides which of them may be dialled.
+pub struct FakeResolver;
+
+#[async_trait::async_trait]
+impl egret_egress::Resolver for FakeResolver {
+    async fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<Vec<std::net::SocketAddr>, std::io::Error> {
+        let ip: std::net::IpAddr = match host {
+            "git.example.test" | "other.example.test" => [127, 0, 0, 1].into(),
+            "internal.example.test" => [10, 0, 0, 5].into(),
+            _ => return Err(std::io::Error::other("no such host")),
+        };
+        Ok(vec![std::net::SocketAddr::new(ip, port)])
+    }
+}
+
+/// Test-only roles: `dbt_manager_only` has `dbt:manage` but not `secret:read`;
+/// `dbt_secret_manager` has both.
+async fn seed_roles(db: &Db) {
+    for (name, perms) in [
+        ("dbt_manager_only", &["dbt:read", "dbt:manage"][..]),
+        (
+            "dbt_secret_manager",
+            &["dbt:read", "dbt:manage", "secret:read"][..],
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(name)
+        .execute(&db.pool)
+        .await
+        .expect("role");
+        for p in perms {
+            sqlx::query(
+                "INSERT INTO role_permissions (role_id, permission) \
+                 SELECT id, $2 FROM roles WHERE scope = 'workspace' AND name = $1 \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(name)
+            .bind(*p)
+            .execute(&db.pool)
+            .await
+            .expect("role perm");
+        }
+    }
+}
+
 pub struct User {
     pub token: String,
 }
@@ -62,6 +115,7 @@ impl Fixture {
             .await
             .expect("ws")
             .id;
+        seed_roles(&db).await;
         let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
             egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
                 .await
@@ -81,6 +135,10 @@ impl Fixture {
             projects: egret_dbt::ProjectRepo::new(db.clone()),
             secrets: secrets.clone(),
             audit: audit_tx,
+            egress_policy: egret_egress::SsrfPolicy {
+                allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
+            },
+            resolver: Arc::new(FakeResolver),
         };
         // Mounted as production mounts it: under `/api`, behind the CSRF layer.
         let router = axum::Router::new()
