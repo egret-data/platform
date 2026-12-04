@@ -7,6 +7,7 @@ import { resolveLineageFile } from "../lineageTarget";
 import type { DefinitionTarget } from "../jinjaContext";
 import { resolveDefinition } from "../manifestIndex";
 import { parseCommandLine } from "../commandBar";
+import { diagnosticsToMarkers, loadLintOnSave, saveLintOnSave } from "../lintMarkers";
 import { shortcutFor, type StudioShortcut } from "../shortcuts";
 import { ConsolePanel, type ConsoleTab } from "./ConsolePanel";
 import { EditorArea, type EditorHandle } from "./EditorArea";
@@ -16,7 +17,9 @@ import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
 import { useManifestIndex } from "./useManifestIndex";
 import { useStudioFiles } from "./useStudioFiles";
+import { useStorageUser } from "./useStorageUser";
 import { useStudioGit } from "./useStudioGit";
+import { useStudioLint } from "./useStudioLint";
 import { useStudioRuns } from "./useStudioRuns";
 
 const GUTTER = "bg-border transition-colors hover:bg-primary/60 active:bg-primary";
@@ -67,6 +70,9 @@ function StudioShellBody({
   });
   const runs = useStudioRuns(ws, projectId);
   const manifest = useManifestIndex(ws, projectId);
+  const lintApi = useStudioLint(ws, projectId);
+  const user = useStorageUser();
+  const [lintOnSave, setLintOnSave] = useState(() => loadLintOnSave(user));
   const editor = useRef<EditorHandle>(null);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("results");
   const [diffPath, setDiffPath] = useState<string | null>(null);
@@ -86,17 +92,89 @@ function StudioShellBody({
     void runs.runCompile({ sql: activeText });
   }, [activePath, activeText, runs]);
 
-  const doSave = useCallback(() => {
-    if (activePath) void files.save(activePath);
-  }, [activePath, files]);
+  // What a slow answer is checked against: Lint, Fix or Format of text the user has since changed must not land.
+  const latest = useRef({ path: activePath, text: activeText });
+  useEffect(() => {
+    latest.current = { path: activePath, text: activeText };
+  });
+  const isSql = activePath?.toLowerCase().endsWith(".sql") ?? false;
+  const lintReady = session.state === "ready";
+
+  const showMarkers = useCallback(
+    (path: string, text: string, diagnostics: Parameters<typeof diagnosticsToMarkers>[0]) =>
+      editor.current?.setMarkers(path, diagnosticsToMarkers(diagnostics, text)),
+    [],
+  );
+
+  const doLint = useCallback(async () => {
+    if (!activePath || !isSql || !lintReady) return;
+    const path = activePath;
+    const text = activeText;
+    setConsoleTab("problems");
+    const ok = await lintApi.runLint(path, text);
+    if (!ok) editor.current?.setMarkers(path, []);
+  }, [activePath, activeText, isSql, lintReady, lintApi]);
+
+  /** The editor's text changed under a slow request: say so instead of overwriting the user's typing. */
+  const stillCurrent = (path: string, text: string) => latest.current.path === path && latest.current.text === text;
+
+  const doFormat = useCallback(async () => {
+    if (!activePath || !isSql || !lintReady || lintApi.running) return;
+    const path = activePath;
+    const text = activeText;
+    const r = await lintApi.runFormat(path, text);
+    if (r.kind === "error") return void toast.error(r.message);
+    if (!stillCurrent(path, text)) return void toast.info("The file changed while it was being formatted, so nothing was replaced. Format again.");
+    if (r.kind === "unchanged") return void toast.info("Already formatted.");
+    editor.current?.replaceAll(r.formatted);
+    editor.current?.setMarkers(path, []);
+    toast.success("Formatted. Undo with Ctrl/Cmd-Z; the file is not saved yet.");
+  }, [activePath, activeText, isSql, lintReady, lintApi]);
+
+  const doFix = useCallback(async () => {
+    if (!activePath || !isSql || !lintReady) return;
+    const path = activePath;
+    const text = activeText;
+    setConsoleTab("problems");
+    const r = await lintApi.runFix(path, text);
+    if (r.kind === "error") return;
+    if (!stillCurrent(path, text)) return void toast.info("The file changed while fixes were computed, so nothing was replaced. Fix again.");
+    if (r.kind === "nothing") return void toast.info("Nothing to fix.");
+    editor.current?.replaceAll(r.fixed);
+    editor.current?.setMarkers(path, []);
+    toast.success("Fixes applied. Undo with Ctrl/Cmd-Z; the file is not saved yet.");
+  }, [activePath, activeText, isSql, lintReady, lintApi]);
+
+  // Squiggles follow the list: they are cleared once the text moves on, never left on the wrong lines.
+  const lintDone = lintApi.lint;
+  useEffect(() => {
+    if (lintDone.status !== "done") return;
+    if (lintDone.text !== (latest.current.path === lintDone.path ? latest.current.text : lintDone.text)) return;
+    showMarkers(lintDone.path, lintDone.text, lintDone.diagnostics);
+  }, [lintDone, showMarkers]);
+  useEffect(() => {
+    if (lintDone.status === "done" && lintDone.path === activePath && lintDone.text !== activeText) {
+      editor.current?.setMarkers(activePath, []);
+    }
+  }, [lintDone, activePath, activeText]);
+
+  const doSave = useCallback(async () => {
+    if (!activePath) return;
+    const path = activePath;
+    const text = activeText;
+    const saved = await files.save(path);
+    // Opt-in: lint the text that was just written, never on typing.
+    if (saved && lintOnSave && isSql && lintReady && stillCurrent(path, text)) void doLint();
+  }, [activePath, activeText, files, lintOnSave, isSql, lintReady, doLint]);
 
   const onShortcut = useCallback(
     (s: StudioShortcut) => {
-      if (s === "save") doSave();
+      if (s === "save") void doSave();
       else if (s === "preview") doPreview();
+      else if (s === "format") void doFormat();
       else doCompile();
     },
-    [doSave, doPreview, doCompile],
+    [doSave, doPreview, doCompile, doFormat],
   );
 
   // Outside the editor (a button focused, the tree) the same shortcuts apply.
@@ -180,6 +258,16 @@ function StudioShellBody({
               onCompile={doCompile}
               onBuild={(c, s) => void quick(c, s)}
               onCommandLine={commandLine}
+              lintReady={lintReady}
+              lintBusy={lintApi.running}
+              lintOnSave={lintOnSave}
+              onLint={() => void doLint()}
+              onFix={() => void doFix()}
+              onFormat={() => void doFormat()}
+              onLintOnSave={(on) => {
+                setLintOnSave(on);
+                saveLintOnSave(user, on);
+              }}
             />
             <Group orientation="vertical" className="min-h-0 flex-1">
               <Panel defaultSize="60%" minSize="20%">
@@ -203,6 +291,9 @@ function StudioShellBody({
                   tab={consoleTab}
                   onTab={setConsoleTab}
                   activePath={activePath}
+                  activeText={activeText}
+                  lint={lintApi.lint}
+                  onGoTo={(line, column) => editor.current?.reveal(line, column)}
                   onOpenNode={openNode}
                 />
               </Panel>

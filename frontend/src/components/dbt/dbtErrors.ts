@@ -6,6 +6,7 @@ import { ApiError } from "@/api/client";
  */
 export type DbtErrorKind =
   | "session_not_ready"
+  | "session_busy"
   | "file_changed"
   | "protected_branch"
   | "path_exists"
@@ -21,6 +22,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
   if (!(error instanceof ApiError)) return "other";
   switch (error.code) {
     case "session_not_ready":
+    case "session_busy":
     case "file_changed":
     case "protected_branch":
     case "path_exists":
@@ -42,6 +44,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
       return "The session is still starting. It will be ready in a moment; then try again.";
+    case "session_busy":
+      return "The session is busy with another command. Wait for it to finish, then try again.";
     case "file_changed":
       return "This file changed on the server after you opened it. Reload it, or overwrite it with your version.";
     case "protected_branch":

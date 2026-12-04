@@ -274,6 +274,82 @@ test.describe("dbt Studio on the mock API", () => {
     await expect(page.locator(".monaco-editor").first()).toBeVisible();
   });
 
+  test.describe("lint and format", () => {
+    const DIRTY = "select id,  ";
+
+    /** Open stg_customers with `lintMode`, and put a line with a lower-case keyword and trailing spaces in it. */
+    async function dirtyEditor(page: Page, lintMode: "ok" | "501" | "409" | "400" = "ok") {
+      const server = new FakeDbtServer({ lintMode });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockApi(page, server);
+      await openStudio(page, "light");
+      await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "staging", "stg_customers.sql"]);
+      await expect(page.locator(".monaco-editor").first()).toBeVisible();
+      await clearEditor(page);
+      await page.keyboard.insertText(`${DIRTY}\nname from t`);
+      await expect(page.getByLabel("Unsaved changes")).toBeVisible();
+      return server;
+    }
+    const lines = (page: Page) => page.locator(".monaco-editor .view-lines").first();
+
+    test("Format replaces the text, undo brings it back, nothing is saved", async ({ page }) => {
+      const server = await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Format/ }).click();
+      await expect(lines(page)).toContainText("SELECT id,");
+      await expect(lines(page)).toContainText("name FROM t");
+      await page.screenshot({ path: `${SHOTS}/format-light-1440.png` });
+      expect(server.calls.some((c) => c.method === "PUT")).toBe(false);
+      await expect(page.getByLabel("Unsaved changes")).toBeVisible();
+      await page.locator(".monaco-editor").first().click();
+      await page.keyboard.press("Control+z");
+      await expect(lines(page)).toContainText("select id,");
+    });
+
+    test("Shift-Alt-F formats", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.keyboard.press("Shift+Alt+f");
+      await expect(lines(page)).toContainText("SELECT id,");
+    });
+
+    test("Lint marks the lines and fills Problems; a row jumps to its place", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      const list = page.getByRole("list", { name: "Problems" });
+      await expect(list.getByRole("button")).toHaveCount(3);
+      await expect(page.getByRole("tab", { name: /Problems/ })).toContainText("3");
+      await expect(page.locator(".monaco-editor .squiggly-warning").first()).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-problems-light-1440.png` });
+      await list.getByRole("button").nth(2).click();
+      // The caret is now at 2:8, just before "from": typing lands there.
+      await page.keyboard.insertText("X");
+      await expect(lines(page)).toContainText("name Xfrom t");
+    });
+
+    test("Fix applies the fixed text", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Fix/ }).click();
+      await expect(lines(page)).toContainText("SELECT id,");
+      await expect(page.getByText("Fixes applied. Choose Lint to see what is left.")).toBeVisible();
+    });
+
+    test("501, 409 and 400 each say what happened", async ({ page }) => {
+      await dirtyEditor(page, "501");
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "Lint is not supported on this server yet." })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-not-supported-light-1440.png` });
+    });
+
+    test("409 session_busy and 400 are explained", async ({ page }) => {
+      const server = await dirtyEditor(page, "409");
+      await page.getByRole("button", { name: /^Format/ }).click();
+      await expect(page.getByText(/busy with another command/)).toBeVisible();
+      server.lintMode = "400";
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "Line 2: the SQL could not be parsed" })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-error-400-light-1440.png` });
+    });
+  });
+
   test("project settings: git secret picker and the 403 explanation", async ({ page }) => {
     const server = new FakeDbtServer();
     await page.setViewportSize({ width: 1440, height: 900 });

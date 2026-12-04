@@ -17,6 +17,16 @@ describe("shortcutFor", () => {
     expect(shortcutFor(key("Enter", { shiftKey: true }))).toBeNull();
     expect(shortcutFor(key("Enter", { ctrlKey: true, altKey: true }))).toBeNull();
   });
+  it("maps Shift-Alt-F to format, by letter or by physical key (a Mac types ƒ)", () => {
+    expect(shortcutFor(key("F", { shiftKey: true, altKey: true }))).toBe("format");
+    expect(shortcutFor(key("Ƒ", { shiftKey: true, altKey: true, code: "KeyF" }))).toBe("format");
+  });
+  it("does not take Shift-Alt-F with Ctrl or Cmd, nor Alt-F or Shift-F alone", () => {
+    expect(shortcutFor(key("f", { shiftKey: true, altKey: true, ctrlKey: true }))).toBeNull();
+    expect(shortcutFor(key("f", { shiftKey: true, altKey: true, metaKey: true }))).toBeNull();
+    expect(shortcutFor(key("f", { altKey: true }))).toBeNull();
+    expect(shortcutFor(key("f", { shiftKey: true }))).toBeNull();
+  });
   it("leaves Cmd-Shift-S to the browser", () => {
     expect(shortcutFor(key("s", { metaKey: true, shiftKey: true }))).toBeNull();
   });
