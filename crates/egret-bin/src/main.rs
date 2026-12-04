@@ -3,6 +3,7 @@
 mod apps_pod_k8s;
 mod backfill;
 mod cli;
+mod dbt_pod_k8s;
 
 use anyhow::Context;
 use chrono::Duration;
@@ -3911,11 +3912,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // workspace feature, which is OFF unless a platform admin turns it on.
     let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> =
         match config.dbt.launcher.as_str() {
-            "subprocess" => {
-                tracing::warn!(
-                    "dbt.launcher = \"subprocess\": dev only, the session server runs as an \
-                     unisolated host process"
-                );
+            launcher_kind @ ("subprocess" | "kubernetes") => {
                 let provisioner: std::sync::Arc<dyn egret_dbt::PersonalSchemaProvisioner> =
                     if config.dbt.allow_dev_provisioner {
                         tracing::warn!(
@@ -3930,11 +3927,44 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                             std::time::Duration::from_secs(config.dbt.policy_wait_secs),
                         ))
                     };
-                let launcher = std::sync::Arc::new(egret_dbt::SubprocessDbtLauncher::new(
-                    config.dbt.command.clone(),
-                    std::path::PathBuf::from(&config.dbt.data_dir),
-                    std::time::Duration::from_secs(config.dbt.start_timeout_secs),
-                ));
+                let launcher: std::sync::Arc<dyn egret_dbt::DbtSessionLauncher> = if launcher_kind
+                    == "kubernetes"
+                {
+                    let pod = &config.dbt.pod;
+                    let client = kube::Client::try_default()
+                        .await
+                        .expect("dbt.launcher=kubernetes but no in-cluster kube config");
+                    tracing::info!(namespace = %pod.namespace, "dbt session launcher: kubernetes");
+                    std::sync::Arc::new(crate::dbt_pod_k8s::KubernetesDbtLauncher::new(
+                        client,
+                        crate::dbt_pod_k8s::K8sDbtConfig {
+                            namespace: pod.namespace.clone(),
+                            image: pod.image.clone(),
+                            image_pull_policy: pod.image_pull_policy.clone(),
+                            pull_secret: pod.pull_secret.clone(),
+                            cpu_request: pod.cpu_request.clone(),
+                            mem_request: pod.mem_request.clone(),
+                            cpu_limit: pod.cpu_limit.clone(),
+                            mem_limit: pod.mem_limit.clone(),
+                            storage_class: pod.storage_class.clone(),
+                            pvc_size: pod.pvc_size.clone(),
+                            known_hosts_configmap: pod.known_hosts_configmap.clone(),
+                            start_timeout: std::time::Duration::from_secs(
+                                config.dbt.start_timeout_secs,
+                            ),
+                        },
+                    ))
+                } else {
+                    tracing::warn!(
+                        "dbt.launcher = \"subprocess\": dev only, the session server runs as an \
+                             unisolated host process"
+                    );
+                    std::sync::Arc::new(egret_dbt::SubprocessDbtLauncher::new(
+                        config.dbt.command.clone(),
+                        std::path::PathBuf::from(&config.dbt.data_dir),
+                        std::time::Duration::from_secs(config.dbt.start_timeout_secs),
+                    ))
+                };
                 let m = egret_dbt::SessionManager::new(
                     egret_dbt::SessionRepo::new(db.clone()),
                     launcher,

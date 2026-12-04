@@ -10,6 +10,10 @@ networkpolicy-tasks.yaml), and nothing else in the cluster has a reason to. So i
 1. pods of the engine namespace itself: StarRocks FE <-> CN, Trino coordinator <-> workers, the
    StarRocks `{name}-initpwd` Job;
 2. egret's pods (`app: egret` in the release namespace), on every port;
+2b. dbt Studio session pods (`app: egret-dbt` in `dbt.pod.namespace`), on the TLS port 8443 only
+   (a JWT-mode Trino serves bearer tokens over HTTPS only). Rendered only with
+   `dbt.launcher: kubernetes`; without this rule the dbt pods are blocked here, and they reach the
+   engine with the user's own token, not through egret's gateway;
 3. the StarRocks operator's namespaces, on the FE's HTTP (8030) and query (9030) ports: the operator
    runs SQL against the FE (CN scale-in) and reads its feature list over HTTP;
 4. `engineNetworkPolicy.ingressFrom`: the peers an engine Ingress forwards from (the ingress
@@ -38,6 +42,16 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} }
           podSelector:
             matchLabels: { app: egret }
+    {{- if eq .Values.dbt.launcher "kubernetes" }}
+    # 2b. dbt session pods: the engine's TLS port only
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.dbt.pod.namespace }} }
+          podSelector:
+            matchLabels: { app: egret-dbt }
+      ports:
+        - { protocol: TCP, port: 8443 }
+    {{- end }}
     {{- if $np.operatorNamespaces }}
     # 3. the StarRocks operator: FE HTTP and query ports
     - from:

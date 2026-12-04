@@ -72,6 +72,29 @@ spec:
             - { name: EGRET_APPS__POD__CALLBACK_URL, value: "http://egret.{{ .Release.Namespace }}.svc.cluster.local:8080" }
             {{- end }}
             {{- end }}
+            {{- if eq .Values.dbt.launcher "kubernetes" }}
+            - { name: EGRET_DBT__LAUNCHER, value: "kubernetes" }
+            - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
+            - { name: EGRET_DBT__START_TIMEOUT_SECS, value: "{{ .Values.dbt.pod.startTimeoutSecs }}" }
+            - { name: EGRET_DBT__ENGINE_TOKEN_TTL_S, value: "{{ .Values.dbt.pod.engineTokenTtlS }}" }
+            - { name: EGRET_DBT__POD__NAMESPACE, value: "{{ .Values.dbt.pod.namespace }}" }
+            - { name: EGRET_DBT__POD__IMAGE, value: "{{ .Values.dbt.pod.image | default (include "egret.image" (dict "name" "egret-dbt" "root" $)) }}" }
+            - { name: EGRET_DBT__POD__IMAGE_PULL_POLICY, value: "{{ .Values.dbt.pod.imagePullPolicy }}" }
+            - { name: EGRET_DBT__POD__CPU_REQUEST, value: "{{ .Values.dbt.pod.resources.cpuRequest }}" }
+            - { name: EGRET_DBT__POD__MEM_REQUEST, value: "{{ .Values.dbt.pod.resources.memRequest }}" }
+            - { name: EGRET_DBT__POD__CPU_LIMIT, value: "{{ .Values.dbt.pod.resources.cpuLimit }}" }
+            - { name: EGRET_DBT__POD__MEM_LIMIT, value: "{{ .Values.dbt.pod.resources.memLimit }}" }
+            - { name: EGRET_DBT__POD__PVC_SIZE, value: "{{ .Values.dbt.pod.pvcSize }}" }
+            {{- with .Values.dbt.pod.imagePullSecret }}
+            - { name: EGRET_DBT__POD__PULL_SECRET, value: "{{ . }}" }
+            {{- end }}
+            {{- with .Values.dbt.pod.storageClass }}
+            - { name: EGRET_DBT__POD__STORAGE_CLASS, value: "{{ . }}" }
+            {{- end }}
+            {{- with .Values.dbt.pod.knownHostsConfigMap }}
+            - { name: EGRET_DBT__POD__KNOWN_HOSTS_CONFIGMAP, value: "{{ . }}" }
+            {{- end }}
+            {{- end }}
           # BOTH probes were `tcpSocket`, which is why `/readyz` — a handler that
           # pings the database — had never once been called in this deployment: a
           # pod whose metastore was gone still accepted the listening socket and

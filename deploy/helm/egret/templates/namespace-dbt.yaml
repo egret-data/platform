@@ -1,0 +1,19 @@
+{{- /*
+The namespace the dbt Studio session pods, their working-copy PVCs and per-session Secrets live in,
+chart-managed like `namespace-apps.yaml`. Pod Security `restricted` is ENFORCED: the launcher builds
+every pod with runAsNonRoot, all capabilities dropped, seccomp RuntimeDefault, no privilege
+escalation and no service-account token, so the admission controller itself refuses a pod that is
+not. Rendered only when dbt.launcher is "kubernetes".
+*/ -}}
+{{- if eq .Values.dbt.launcher "kubernetes" }}
+{{- if eq .Values.dbt.pod.namespace .Release.Namespace }}
+{{- fail "dbt.pod.namespace must not be the release namespace: the chart would relabel egret's own namespace `restricted` and apply the dbt NetworkPolicy to egret itself" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.dbt.pod.namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+{{- end }}
