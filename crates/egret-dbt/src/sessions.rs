@@ -33,10 +33,17 @@ pub struct SessionManager {
     idle: Duration,
     provision_timeout: Duration,
     runtimes: Mutex<HashMap<Uuid, Runtime>>,
+    /// Serialises lazy adopts (one at a time, so a burst of requests adopts a pod once) and
+    /// remembers when each session's last adopt failed, to back off.
+    adopting: tokio::sync::Mutex<HashMap<Uuid, std::time::Instant>>,
     /// Where system actions (reaper, reconcile) are audited; set once at wiring.
     audit: OnceLock<egret_audit::AuditSink>,
     client: reqwest::Client,
 }
+
+/// After a failed lazy adopt, the same session is not tried again for this long: its requests
+/// answer `session_not_ready` at once instead of each one asking the cluster.
+const ADOPT_BACKOFF: Duration = Duration::from_secs(5);
 
 /// A `stopping` session whose stop failed (or was lost) is retried this long after the attempt.
 const STOP_RETRY: Duration = Duration::from_secs(300);
@@ -123,6 +130,7 @@ impl SessionManager {
             idle,
             provision_timeout,
             runtimes: Mutex::new(HashMap::new()),
+            adopting: tokio::sync::Mutex::new(HashMap::new()),
             audit: OnceLock::new(),
             client: crate::proxy::http_client(),
         })
@@ -165,6 +173,70 @@ impl SessionManager {
     }
 
     /// The caller's newest session for the project.
+    /// The runtime of a `ready` session, adopting the pod when another replica started it.
+    ///
+    /// A request can reach any replica, but a runtime (endpoint, bearer) lives in the memory of
+    /// the one that launched the session. With a launcher that survives restarts (Kubernetes) a
+    /// replica that lacks it rebuilds it from the cluster (`launcher.adopt`, which checks the
+    /// pod's labels) and caches it, so the next request is a map lookup. The adopt is read-only:
+    /// `dbt.sessions.owner` stays with the replica that owns the session, and so does the
+    /// watcher of its commands (a command is only ever followed by the replica that started
+    /// it, or the one that reclaimed it). A failed adopt changes nothing in the database and
+    /// is not retried for `ADOPT_BACKOFF`. Other launchers keep the single-node behaviour: no
+    /// runtime means `None`.
+    pub async fn runtime_or_adopt(&self, id: Uuid) -> Option<Runtime> {
+        if let Some(rt) = self.runtime(id) {
+            return Some(rt);
+        }
+        if !self.launcher.survives_restart() {
+            return None;
+        }
+        let mut last_failed = self.adopting.lock().await;
+        // Another request adopted it while this one waited for the gate.
+        if let Some(rt) = self.runtime(id) {
+            return Some(rt);
+        }
+        if last_failed
+            .get(&id)
+            .is_some_and(|t| t.elapsed() < ADOPT_BACKOFF)
+        {
+            return None;
+        }
+        let rec = self.repo.get(id).await.ok().flatten()?;
+        let pod = rec.pod_ref.as_deref().filter(|_| rec.dto.state == S::Ready);
+        let adopted = match pod {
+            Some(p) => self.launcher.adopt(p).await,
+            None => Err("the session has no ready pod".into()),
+        };
+        match adopted {
+            Ok(a) => {
+                last_failed.remove(&id);
+                let rt = Runtime {
+                    endpoint: a.endpoint,
+                    bearer: a.bearer,
+                    // Not known to be cloned: the first call re-runs /init, a no-op on an
+                    // existing working copy.
+                    init: Arc::new(tokio::sync::Mutex::new(false)),
+                };
+                self.runtimes.lock().unwrap().insert(id, rt.clone());
+                Some(rt)
+            }
+            Err(e) => {
+                tracing::warn!(session = %id, error = %safe_error(&e, &[]), "dbt: lazy adopt failed");
+                // Forget entries of long-gone sessions so the map does not grow.
+                last_failed.retain(|_, t| t.elapsed() < ADOPT_BACKOFF);
+                last_failed.insert(id, std::time::Instant::now());
+                None
+            }
+        }
+    }
+
+    /// Drop a cached runtime of a session that is no longer `ready` (it ended on another
+    /// replica, which cannot reach this one's memory).
+    pub fn forget(&self, id: Uuid) {
+        self.runtimes.lock().unwrap().remove(&id);
+    }
+
     pub async fn current(&self, project: Uuid, user: Uuid) -> Result<Option<DbtSessionDto>> {
         Ok(self.repo.latest(project, user).await?.map(|r| r.dto))
     }

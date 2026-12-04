@@ -92,6 +92,59 @@ pub struct Fixture {
     pub audit: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
     pub secrets: egret_secrets::WorkspaceSecretStore,
     pub studio: Option<Arc<egret_dbt::SessionManager>>,
+    pdp: Arc<dyn egret_core::authz::Pdp>,
+    audit_tx: egret_audit::AuditSink,
+}
+
+/// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
+/// egret process.
+fn mount(
+    db: &Db,
+    pdp: &Arc<dyn egret_core::authz::Pdp>,
+    secrets: &egret_secrets::WorkspaceSecretStore,
+    audit_tx: &egret_audit::AuditSink,
+    studio: Option<Studio>,
+) -> (axum::Router, Option<Arc<egret_dbt::SessionManager>>) {
+    let db = db.clone();
+    let audit_tx = audit_tx.clone();
+    let sink = audit_tx.clone();
+    let manager = studio.map(|s| {
+        let m = egret_dbt::SessionManager::new(
+            egret_dbt::SessionRepo::new(db.clone()),
+            s.launcher,
+            s.provisioner,
+            s.idle,
+            std::time::Duration::from_secs(5),
+        );
+        m.set_audit(sink.clone());
+        m
+    });
+    let st = DbtState {
+        sessions: sessions(&db),
+        workspaces: WorkspaceRepo::new(db.clone()),
+        authz: Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+        projects: egret_dbt::ProjectRepo::new(db.clone()),
+        secrets: secrets.clone(),
+        audit: audit_tx.clone(),
+        egress_policy: egret_egress::SsrfPolicy {
+            allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
+        },
+        resolver: Arc::new(FakeResolver),
+        studio: manager.clone(),
+        runs: egret_dbt::Runs {
+            repo: egret_dbt::InvocationRepo::new(db.clone()),
+            engines: egret_dbt::EngineDirectory::new(db.clone()),
+            tokens: Arc::new(FakeTokens),
+            token_ttl_s: 3600,
+        },
+    };
+    // Mounted as production mounts it: under `/api`, behind the CSRF layer.
+    let router = axum::Router::new()
+        .nest("/api", dbt_router())
+        .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+        .with_state(st);
+    (router, manager)
 }
 
 pub fn sessions(db: &Db) -> SessionService {
@@ -142,43 +195,7 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
-        let sink = audit_tx.clone();
-        let manager = studio.map(|s| {
-            let m = egret_dbt::SessionManager::new(
-                egret_dbt::SessionRepo::new(db.clone()),
-                s.launcher,
-                s.provisioner,
-                s.idle,
-                std::time::Duration::from_secs(5),
-            );
-            m.set_audit(sink.clone());
-            m
-        });
-        let st = DbtState {
-            sessions: sessions(&db),
-            workspaces: WorkspaceRepo::new(db.clone()),
-            authz: Authorizer::new(db.clone()),
-            pdp,
-            projects: egret_dbt::ProjectRepo::new(db.clone()),
-            secrets: secrets.clone(),
-            audit: audit_tx.clone(),
-            egress_policy: egret_egress::SsrfPolicy {
-                allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
-            },
-            resolver: Arc::new(FakeResolver),
-            studio: manager.clone(),
-            runs: egret_dbt::Runs {
-                repo: egret_dbt::InvocationRepo::new(db.clone()),
-                engines: egret_dbt::EngineDirectory::new(db.clone()),
-                tokens: Arc::new(FakeTokens),
-                token_ttl_s: 3600,
-            },
-        };
-        // Mounted as production mounts it: under `/api`, behind the CSRF layer.
-        let router = axum::Router::new()
-            .nest("/api", dbt_router())
-            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(st);
+        let (router, manager) = mount(&db, &pdp, &secrets, &audit_tx, studio);
         Self {
             db,
             router,
@@ -188,7 +205,60 @@ impl Fixture {
             audit: tokio::sync::Mutex::new(audit_rx),
             secrets,
             studio: manager,
+            pdp,
+            audit_tx,
         }
+    }
+
+    /// Another egret process on the same database and workspace: its own session manager (its
+    /// own owner id and runtime map) and launcher, behind its own router.
+    #[allow(dead_code)]
+    pub fn replica(&self, studio: Studio) -> (axum::Router, Arc<egret_dbt::SessionManager>) {
+        let (router, mgr) = mount(
+            &self.db,
+            &self.pdp,
+            &self.secrets,
+            &self.audit_tx,
+            Some(studio),
+        );
+        (router, mgr.expect("studio given"))
+    }
+
+    /// Send through another replica's router (see `replica`).
+    #[allow(dead_code)]
+    pub async fn send_via(
+        &self,
+        router: &axum::Router,
+        method: &str,
+        rest: &str,
+        who: &User,
+        body: &str,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(format!("/api/ws/{}/dbt{rest}", self.slug));
+        b = if method == "GET" {
+            b.header("Cookie", format!("egret_session={}", who.token))
+        } else {
+            b.header(
+                "Cookie",
+                format!("egret_session={}; egret_csrf=c1", who.token),
+            )
+            .header("x-egret-csrf", "c1")
+        };
+        let req = b
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     pub async fn member(&self, role: &str) -> User {

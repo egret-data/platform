@@ -1,0 +1,158 @@
+//! A request that reaches a replica which did not start the session: that replica adopts the pod
+//! lazily (read-only), or answers `session_not_ready`. Replica A is the rig's own process;
+//! replica B is a second session manager and router over the same database. Commands are
+//! followed by their owner only, so a command is never finished twice.
+mod common;
+use axum::http::StatusCode;
+use common::pod::*;
+use common::rig::*;
+use common::Studio;
+use serde_json::json;
+use sqlx::Row;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use uuid::Uuid;
+
+fn survivor() -> FakeLauncher {
+    FakeLauncher {
+        survives: true,
+        ..Default::default()
+    }
+}
+
+/// Replica B: its own launcher (pods survive), pointing at the same pod.
+fn replica_b(r: &Rig, launcher: FakeLauncher) -> (axum::Router, Arc<FakeLauncher>) {
+    *launcher.endpoint.lock().unwrap() = r.launcher.endpoint.lock().unwrap().clone();
+    let launcher = Arc::new(launcher);
+    let (router, _mgr) = r.fx.replica(Studio {
+        launcher: launcher.clone(),
+        provisioner: r.prov.clone(),
+        idle: std::time::Duration::from_secs(3600),
+    });
+    (router, launcher)
+}
+
+async fn session_owner(r: &Rig) -> (Uuid, String) {
+    let x = sqlx::query("SELECT owner, state FROM dbt.sessions WHERE project_id = $1")
+        .bind(r.project)
+        .fetch_one(&r.fx.db.pool)
+        .await
+        .unwrap();
+    (x.get(0), x.get(1))
+}
+
+async fn command_owner(r: &Rig, id: &str) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT owner FROM dbt.invocations WHERE id = $1")
+        .bind(id.parse::<Uuid>().unwrap())
+        .fetch_one(&r.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+fn git_status() -> serde_json::Value {
+    json!({"branch":"main","upstream":"origin/main","protected_branch":true,"ahead":0,"behind":0,"changes":[]})
+}
+
+#[tokio::test]
+async fn replica_b_adopts_the_session_of_a_and_proxies() {
+    let (r, pod) = ready_rig_with(survivor()).await;
+    pod.reply("GET /git/status", 200, git_status());
+    let (router_b, lb) = replica_b(&r, survivor());
+    let owner = session_owner(&r).await;
+    let path = format!("/projects/{}/session/git/status", r.project);
+    for _ in 0..3 {
+        let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["branch"], "main");
+    }
+    // The pod was reached with the bearer B rebuilt from the cluster.
+    let seen = pod.calls("GET", "/git/status");
+    assert_eq!(seen.len(), 3);
+    assert!(seen.iter().all(|c| c.auth == "Bearer adopted-bearer"));
+    // Adopted once, then cached.
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 1);
+    // Read-only: the session is still A's and still ready.
+    assert_eq!(session_owner(&r).await, owner);
+    assert_eq!(owner.1, "ready");
+}
+
+#[tokio::test]
+async fn a_failed_adopt_is_a_409_and_backs_off() {
+    let (r, pod) = ready_rig_with(survivor()).await;
+    pod.reply("GET /git/status", 200, git_status());
+    let (router_b, lb) = replica_b(
+        &r,
+        FakeLauncher {
+            survives: true,
+            adopt_fails: true,
+            ..Default::default()
+        },
+    );
+    let path = format!("/projects/{}/session/git/status", r.project);
+    for _ in 0..3 {
+        let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+        assert_eq!(s, StatusCode::CONFLICT, "{b}");
+        assert_eq!(b["code"], "session_not_ready");
+    }
+    // The cluster was asked once; the next two were turned away without asking.
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 1);
+    assert!(pod.calls("GET", "/git/status").is_empty());
+    // A failed adopt on B does not fail the session for A.
+    assert_eq!(session_owner(&r).await.1, "ready");
+    let (s, _) = r.pcall(&r.dev, "GET", "/git/status", "").await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_subprocess_launcher_stays_single_node() {
+    let (r, _pod) = ready_rig_with(survivor()).await;
+    let (router_b, lb) = replica_b(&r, FakeLauncher::default());
+    let path = format!("/projects/{}/session/git/status", r.project);
+    let (s, b) = r.fx.send_via(&router_b, "GET", &path, &r.dev, "").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_command_is_finished_once_when_both_replicas_see_its_end() {
+    let (r, pod) = ready_rig_with(survivor()).await;
+    pod.reply(
+        "POST /invocations",
+        200,
+        json!({"status": "running", "lines": [], "last_seq": 0}),
+    );
+    // The pod already reports the command as cancelled, so A's watcher and B's cancel route
+    // both copy the same end.
+    pod.reply("GET /invocations/ID", 200, finished("cancelled"));
+    pod.reply("POST /invocations/ID/cancel", 200, finished("cancelled"));
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/invocations",
+            &json!({"command": "build"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let (router_b, _lb) = replica_b(&r, survivor());
+    let cmd_owner = command_owner(&r, &id).await;
+    let path = format!("/projects/{}/session/invocations/{id}/cancel", r.project);
+    let (s, b) = r.fx.send_via(&router_b, "POST", &path, &r.dev, "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    r.wait_status(&r.dev, &id, "cancelled").await;
+    // Give the owner's watcher time to poll again after the end.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    let x = sqlx::query(
+        "SELECT status, owner, (SELECT count(*) FROM dbt.invocation_logs WHERE invocation_id = i.id) \
+         FROM dbt.invocations i WHERE id = $1",
+    )
+    .bind(id.parse::<Uuid>().unwrap())
+    .fetch_one(&r.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(x.get::<String, _>(0), "cancelled");
+    // The command still belongs to the process that started it; B did not take it over.
+    assert_eq!(x.get::<Option<Uuid>, _>(1), cmd_owner);
+    assert_eq!(x.get::<i64, _>(2), 3, "each log line stored once");
+}

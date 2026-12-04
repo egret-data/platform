@@ -71,9 +71,13 @@ pub(crate) async fn resolve(
         .await?
         .ok_or_else(|| Error::NotFound("no dbt session for this project".into()))?;
     if session.state != DbtSessionState::Ready {
+        mgr.forget(session.id);
         return Err(not_ready());
     }
-    let rt = mgr.runtime(session.id).ok_or_else(not_ready)?;
+    let rt = mgr
+        .runtime_or_adopt(session.id)
+        .await
+        .ok_or_else(not_ready)?;
     if touch {
         let _ = mgr.touch(session.id).await;
     }
