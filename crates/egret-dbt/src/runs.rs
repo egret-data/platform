@@ -131,6 +131,62 @@ pub async fn compile(
     decode(v)
 }
 
+/// Lint a SQL file (or the unsaved text) with sqlfluff in the session pod. No engine token is
+/// sent: the pod lints with the jinja templater and never connects to the warehouse. The audit
+/// records the path and the number of bytes, never the text.
+pub async fn lint(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    req: DbtLintRequest,
+) -> DbtResult<DbtLintResponse> {
+    let t = proxy::resolve(st, ctx, project, true).await?;
+    let v = t
+        .send(
+            Method::POST,
+            "/lint",
+            &[],
+            Some(serde_json::to_value(&req).unwrap_or(Value::Null)),
+            true,
+        )
+        .await?;
+    proxy::audit(
+        st,
+        ctx,
+        "dbt.lint",
+        project,
+        json!({"path": req.path, "sql_bytes": req.sql.as_ref().map(|s| s.len()), "fix": req.fix.unwrap_or(false)}),
+    );
+    decode(v)
+}
+
+/// Format a SQL file (or the unsaved text) with sqlfmt in the session pod. Audited like `lint`.
+pub async fn format(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    req: DbtFormatRequest,
+) -> DbtResult<DbtFormatResponse> {
+    let t = proxy::resolve(st, ctx, project, true).await?;
+    let v = t
+        .send(
+            Method::POST,
+            "/format",
+            &[],
+            Some(serde_json::to_value(&req).unwrap_or(Value::Null)),
+            true,
+        )
+        .await?;
+    proxy::audit(
+        st,
+        ctx,
+        "dbt.format",
+        project,
+        json!({"path": req.path, "sql_bytes": req.sql.as_ref().map(|s| s.len())}),
+    );
+    decode(v)
+}
+
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> DbtResult<T> {
     serde_json::from_value(v).map_err(|e| {
         Error::Internal(anyhow::anyhow!("unexpected session server reply: {e}")).into()

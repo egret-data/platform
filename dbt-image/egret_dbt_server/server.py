@@ -13,7 +13,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import fsops, manifest, runner
+from . import fsops, lint, manifest, runner
 from .invocations import Invocations
 from .errors import ApiError
 from .gitops import Git, Remote, check_branch
@@ -160,6 +160,8 @@ def routes(app):
         ("POST", "/compile"): lambda g, r, q, b: app.runner.compile(
             pdir(r), app.repo_dir, app.workspace, b),
         ("POST", "/invocations"): lambda g, r, q, b: app.invocations.start(pdir(r), b),
+        ("POST", "/lint"): lambda g, r, q, b: lint.lint(r, pdir(r), b),
+        ("POST", "/format"): lambda g, r, q, b: lint.format_sql(r, pdir(r), b),
         ("GET", "/manifest/lineage"): lambda g, r, q, b: manifest.lineage(
             pdir(r), one(q, "select")),
         ("GET", "/manifest/index"): lambda g, r, q, b: manifest.index(pdir(r)),

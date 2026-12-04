@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use egret_auth::session::SessionService;
 use egret_core::authz::Pdp;
-use egret_core::http::{ApiError, ErrorBody};
+use egret_core::http::ErrorBody;
 use egret_core::WorkspacePath;
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
@@ -18,7 +18,7 @@ use egret_workspace::rbac::Authorizer;
 use egret_workspace::workspaces::WorkspaceRepo;
 use std::sync::Arc;
 
-use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::error::{DbtApiError, DbtResult};
 use crate::projects;
 use crate::proxy::{self, Call};
 use crate::runs;
@@ -95,10 +95,6 @@ struct SelectQuery {
 struct FilesQuery {
     path: Option<String>,
     recursive: Option<bool>,
-}
-
-fn not_implemented<T>() -> DbtResult<T> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
 
 /// Mounted under `/api` by `egret-server`, behind the CSRF layer.
@@ -1419,9 +1415,12 @@ async fn manifest_index(
 async fn lint(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtLintRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtLintResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::lint(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(
@@ -1449,9 +1448,12 @@ async fn lint(
 async fn format(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtFormatRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtFormatResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::format(&st, &ctx, id, req).await?))
 }
 
 /// OpenAPI fragment for `/api/ws/{workspace}/dbt…`. Component schemas carry a `Dbt` prefix
