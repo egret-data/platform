@@ -197,8 +197,8 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
 }
 
 /// Grants the user the personal schema on the engine and returns once the grant is effective.
-/// The Ranger-backed implementation (perm grant plus policy-refresh wait) is wired in a later
-/// step; without one, session start is refused rather than faked.
+/// `RangerProvisioner` is the real one (perm grant plus policy-refresh wait);
+/// `ExternallyGrantedProvisioner` is the dev opt-out.
 #[async_trait]
 pub trait PersonalSchemaProvisioner: Send + Sync {
     async fn provision(&self, req: &ProvisionRequest) -> Result<(), String>;
