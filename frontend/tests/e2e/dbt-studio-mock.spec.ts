@@ -94,6 +94,8 @@ test.describe("dbt Studio on the mock API", () => {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect(overflow).toBeLessThanOrEqual(0);
         await expect(page.getByTestId("dbt-status-bar")).toBeInViewport();
+        // The runtime dbt-core version comes from the session, not from the project's configured one.
+        await expect(page.getByTestId("dbt-status-version")).toHaveText("dbt 1.9.4");
         await page.screenshot({ path: `${SHOTS}/studio-${theme}-${vp.name}.png` });
       });
     }

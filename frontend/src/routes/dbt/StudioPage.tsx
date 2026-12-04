@@ -4,7 +4,7 @@ import { useDbtGetProject } from "@/api/generated/dbt/dbt";
 import { useDatabases } from "@/api/databases";
 import { SessionGate } from "@/components/dbt/studio/SessionGate";
 import { StudioShell } from "@/components/dbt/studio/StudioShell";
-import { useMyWorkspaces } from "@/api/hooks";
+import { useMe, useMyWorkspaces } from "@/api/hooks";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
@@ -16,7 +16,10 @@ export default function StudioPage() {
   // Until /me/workspaces has answered, "unknown" counts as allowed: wait for it
   // rather than start a session request the server may refuse.
   const known = useMyWorkspaces(true).data !== undefined;
-  if (!known) return <ListSkeleton rows={6} cols={3} />;
+  // Buffers and command history are stored per user id: wait for it, so nothing
+  // is read from or written to the "anonymous" bucket while /auth/me is in flight.
+  const meKnown = useMe().data !== undefined;
+  if (!known || !meKnown) return <ListSkeleton rows={6} cols={3} />;
   // Every session route needs `dbt:develop`: a `dbt:read` user who types the URL
   // gets the refusal at once, without a session request the server would refuse.
   if (!can("dbt:develop")) return <Forbidden reason="You need the dbt:develop permission to open the Studio." />;

@@ -65,7 +65,9 @@ export function StatusBar({
         ) : null}
       </span>
       <span title="Engine of this project">Engine: <span className="text-foreground">{engineName ?? project?.engine_database_id ?? "—"}</span></span>
-      <span title="The dbt version the project is configured for">dbt {project?.dbt_version ?? "—"}</span>
+      <span title="The dbt-core version the session server is running" data-testid="dbt-status-version">
+        dbt {session.dbt_version ?? "—"}
+      </span>
       <span title="Where your models are built while you develop">
         Schema:{" "}
         <span className="font-mono text-foreground">

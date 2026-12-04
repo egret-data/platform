@@ -23,6 +23,8 @@ export interface FakeOptions {
   /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
   features?: string[];
   userId?: string;
+  /** What the session server reports as its dbt-core version once ready (default `1.9.4`; `null` = not reported). */
+  runtimeDbtVersion?: string | null;
   /** The git status claims the branch is not protected, while a commit on it still gets 422. */
   statusHidesProtection?: boolean;
   /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
@@ -88,6 +90,7 @@ export class FakeDbtServer {
     { id: "sec2", name: "deploy-key", kind: "deploy_key" },
   ];
   private nextId = 1;
+  runtimeDbtVersion: string | null;
 
   constructor(opts: FakeOptions = {}) {
     this.defaultBranch = opts.defaultBranch ?? "main";
@@ -97,6 +100,7 @@ export class FakeDbtServer {
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
     this.features = opts.features ?? ["sql_lab", "dbt"];
     this.userId = opts.userId ?? "u1";
+    this.runtimeDbtVersion = opts.runtimeDbtVersion === undefined ? "1.9.4" : opts.runtimeDbtVersion;
     this.statusHidesProtection = opts.statusHidesProtection ?? false;
     this.lineagePaths = opts.lineagePaths ?? false;
   }
@@ -136,6 +140,7 @@ export class FakeDbtServer {
       state,
       branch: state === "ready" ? this.branch : null,
       personal_schema: state === "ready" ? "dbt_alice" : null,
+      dbt_version: state === "ready" ? this.runtimeDbtVersion : null,
       error: state === "failed" ? (this.sessionError ?? "Could not clone the repository.") : null,
       started_at: "2026-12-04T08:00:00Z",
       last_activity_at: "2026-12-04T08:05:00Z",

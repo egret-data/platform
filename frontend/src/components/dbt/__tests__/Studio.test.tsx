@@ -74,6 +74,18 @@ describe("dbt Studio", () => {
     expect(within(branch).getByText("protected")).toBeTruthy();
   });
 
+  it("shows the dbt version the session reports, not the one the project is configured for", async () => {
+    renderStudio();
+    const v = await screen.findByTestId("dbt-status-version", undefined, LONG);
+    expect(v.textContent).toBe("dbt 1.9.4");
+  });
+
+  it("shows a dash while the session has not reported a dbt version", async () => {
+    renderStudio({ runtimeDbtVersion: null });
+    const v = await screen.findByTestId("dbt-status-version", undefined, LONG);
+    expect(v.textContent).toBe("dbt —");
+  });
+
   it("does not flag an unprotected branch", async () => {
     renderStudio({ defaultBranch: "main" });
     server.branch = "feature/x";
