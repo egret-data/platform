@@ -1,0 +1,237 @@
+import { useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ListPageShell } from "@/components/explore/ListPageShell";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import {
+  getDbtGetProjectQueryKey,
+  getDbtListProjectsQueryKey,
+  useDbtCreateProject,
+  useDbtGetProject,
+  useDbtTestProjectConnection,
+  useDbtUpdateProject,
+} from "@/api/generated/dbt/dbt";
+import type { DbtTestConnectionResponse } from "@/api/generated/model";
+import { useDatabases } from "@/api/databases";
+import { useSecrets } from "@/api/secrets";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden } from "@/routes/Forbidden";
+import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+
+const NO_SECRET = "__none__";
+
+/** Create (`/dbt/new`) and edit (`/dbt/:id/settings`) — `dbt:manage` only. */
+export default function ProjectForm() {
+  const { workspace: ws = "", projectId } = useParams();
+  const editing = projectId !== undefined;
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const can = useWorkspacePermission();
+
+  const existing = useDbtGetProject(ws, projectId ?? "", { query: { enabled: editing } });
+  const project = existing.data?.status === 200 ? existing.data.data : undefined;
+  const databases = useDatabases(ws);
+  const secrets = useSecrets(ws);
+
+  const [name, setName] = useState("");
+  const [repoUrl, setRepoUrl] = useState("");
+  const [branch, setBranch] = useState("main");
+  const [subdir, setSubdir] = useState("");
+  const [secretId, setSecretId] = useState(NO_SECRET);
+  const [engineId, setEngineId] = useState("");
+  const [devCatalog, setDevCatalog] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [probe, setProbe] = useState<DbtTestConnectionResponse | null>(null);
+
+  const [loaded, setLoaded] = useState<typeof project>(undefined);
+  if (project && project !== loaded) {
+    setLoaded(project);
+    setName(project.name);
+    setRepoUrl(project.repo_url);
+    setBranch(project.default_branch);
+    setSubdir(project.subdirectory);
+    setSecretId(project.git_secret_id ?? NO_SECRET);
+    setEngineId(project.engine_database_id);
+    setDevCatalog(project.dev_catalog);
+  }
+
+  const create = useDbtCreateProject();
+  const update = useDbtUpdateProject();
+  const test = useDbtTestProjectConnection();
+  const saving = create.isPending || update.isPending;
+
+  if (!can("dbt:manage")) {
+    return <Forbidden reason="You need the dbt:manage permission to create or edit dbt projects." />;
+  }
+  if (editing && existing.isLoading) return <ListSkeleton rows={6} cols={2} />;
+
+  const valid = name.trim() !== "" && repoUrl.trim() !== "" && engineId !== "" && devCatalog.trim() !== "";
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      if (editing && projectId) {
+        const r = await update.mutateAsync({
+          workspace: ws,
+          id: projectId,
+          data: {
+            name: name.trim(),
+            repo_url: repoUrl.trim(),
+            default_branch: branch.trim() || null,
+            subdirectory: subdir.trim(),
+            git_secret_id: secretId === NO_SECRET ? null : secretId,
+            clear_git_secret: secretId === NO_SECRET,
+            engine_database_id: engineId,
+            dev_catalog: devCatalog.trim(),
+          },
+        });
+        await qc.invalidateQueries({ queryKey: getDbtGetProjectQueryKey(ws, projectId) });
+        await qc.invalidateQueries({ queryKey: getDbtListProjectsQueryKey(ws) });
+        toast.success("Project saved");
+        navigate(`../${r.status === 200 ? r.data.id : projectId}`, { relative: "path" });
+      } else {
+        const r = await create.mutateAsync({
+          workspace: ws,
+          data: {
+            name: name.trim(),
+            repo_url: repoUrl.trim(),
+            default_branch: branch.trim() || null,
+            subdirectory: subdir.trim() || null,
+            git_secret_id: secretId === NO_SECRET ? null : secretId,
+            engine_database_id: engineId,
+            dev_catalog: devCatalog.trim(),
+          },
+        });
+        await qc.invalidateQueries({ queryKey: getDbtListProjectsQueryKey(ws) });
+        toast.success("Project created");
+        navigate(r.status === 201 ? `../${r.data.id}` : "..", { relative: "path" });
+      }
+    } catch (err) {
+      setError(dbtErrorMessage(err, "Could not save the project."));
+    }
+  }
+
+  async function onTest() {
+    if (!projectId) return;
+    setProbe(null);
+    try {
+      const r = await test.mutateAsync({ workspace: ws, id: projectId });
+      if (r.status === 200) setProbe(r.data);
+    } catch (err) {
+      setError(dbtErrorMessage(err, "Connection test failed."));
+    }
+  }
+
+  const engines = databases.data ?? [];
+  const secretList = secrets.data ?? [];
+
+  return (
+    <ListPageShell
+      width="narrow"
+      title={editing ? "Edit dbt project" : "New dbt project"}
+      description="Where the dbt project lives and where its models are built while you develop."
+    >
+      <form onSubmit={onSubmit} className="space-y-4" aria-label="dbt project">
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        <div className="space-y-1.5">
+          <Label htmlFor="dbt-name">Name</Label>
+          <Input id="dbt-name" value={name} onChange={(e) => setName(e.target.value)} required />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="dbt-repo">Repository URL</Label>
+          <Input
+            id="dbt-repo"
+            value={repoUrl}
+            onChange={(e) => setRepoUrl(e.target.value)}
+            placeholder="https://github.com/acme/analytics.git"
+            required
+          />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="dbt-branch">Default branch</Label>
+            <Input id="dbt-branch" value={branch} onChange={(e) => setBranch(e.target.value)} />
+            <p className="text-xs text-muted-foreground">Commits straight to it are refused — develop on your own branch.</p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="dbt-subdir">Subdirectory</Label>
+            <Input id="dbt-subdir" value={subdir} onChange={(e) => setSubdir(e.target.value)} placeholder="(repository root)" />
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="dbt-secret">Git secret</Label>
+          <Select value={secretId} onValueChange={setSecretId}>
+            <SelectTrigger id="dbt-secret" className="w-full">
+              <SelectValue placeholder="None (public repository)" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NO_SECRET}>None (public repository)</SelectItem>
+              {secretList.map((s) => (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="dbt-engine">Engine</Label>
+            <Select value={engineId} onValueChange={setEngineId}>
+              <SelectTrigger id="dbt-engine" className="w-full">
+                <SelectValue placeholder="Select an engine" />
+              </SelectTrigger>
+              <SelectContent>
+                {engines.map((d) => (
+                  <SelectItem key={d.id} value={d.id}>
+                    {d.name} · {d.engine}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="dbt-catalog">Dev catalog</Label>
+            <Input id="dbt-catalog" value={devCatalog} onChange={(e) => setDevCatalog(e.target.value)} placeholder="dev" required />
+            <p className="text-xs text-muted-foreground">Each developer gets a personal schema inside it.</p>
+          </div>
+        </div>
+
+        {probe ? (
+          <div className="rounded-md border p-3 text-sm" role="status">
+            <p>Git: {probe.git.ok ? "reachable" : `failed — ${probe.git.error ?? "unknown error"}`}</p>
+            <p>Engine: {probe.engine.ok ? "reachable" : `failed — ${probe.engine.error ?? "unknown error"}`}</p>
+            <p>Personal schemas: {probe.personal_schema_supported ? "supported" : "not supported by this engine"}</p>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" disabled={!valid || saving}>
+            {saving ? "Saving…" : editing ? "Save" : "Create project"}
+          </Button>
+          <Button asChild variant="ghost">
+            <Link to={editing ? `../${projectId}` : ".."} relative="path">
+              Cancel
+            </Link>
+          </Button>
+          {editing ? (
+            <Button type="button" variant="outline" onClick={onTest} disabled={test.isPending}>
+              {test.isPending ? "Testing…" : "Test connection"}
+            </Button>
+          ) : null}
+        </div>
+      </form>
+    </ListPageShell>
+  );
+}

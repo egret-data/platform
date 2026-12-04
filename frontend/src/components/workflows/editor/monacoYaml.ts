@@ -74,6 +74,23 @@ function forMonacoYaml(monaco: Monaco): Monaco {
   return { ...monaco, editor: { ...monaco.editor, createWebWorker } };
 }
 
+/**
+ * The shared `monaco-yaml` instance with no schemas: structural errors and
+ * hover only. Other editors that hold YAML (the dbt Studio's) call this rather
+ * than `configureMonacoYaml`, because a second instance cannot be turned off
+ * (see the header). A later `configureFlowYaml` updates this same instance.
+ */
+export function ensureYaml(monaco: Monaco): void {
+  if (instance) return;
+  instance = configureMonacoYaml(forMonacoYaml(monaco) as never, {
+    enableSchemaRequest: false,
+    completion: true,
+    hover: true,
+    validate: true,
+    schemas: [],
+  });
+}
+
 /** Configure `monaco-yaml` for the flow models, once per schema ETag. */
 export function configureFlowYaml(monaco: Monaco, input: Input): void {
   if (!instance) {

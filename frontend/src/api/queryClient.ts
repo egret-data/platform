@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { clearAllRuleDrafts } from "@/routes/governance/ruleDraft";
 import { clearAttachIntent } from "@/routes/governance/attachIntent";
+import { clearDbtStorage } from "@/components/dbt/buffers";
 
 /**
  * The single app-wide QueryClient instance. Pulled out of `App.tsx` so that
@@ -28,4 +29,6 @@ export function clearUserScopedCache(qc: QueryClient) {
   // The rule dialog's unsaved drafts are the previous identity's too (spec C8.4).
   clearAllRuleDrafts();
   clearAttachIntent();
+  // So are the dbt Studio's unsaved buffers and command history.
+  clearDbtStorage();
 }

@@ -50,6 +50,13 @@ const WorkflowsRoutes = lazy(() => import("@/routes/workflows/WorkflowsRoutes"))
  * `npm run test:bundle:governance-data` checks it.
  */
 const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
+/**
+ * dbt Studio, code-split like Workflows (FE-ROUTE-2): the project list, the
+ * Studio and everything they bring (the file explorer, the lineage graph, the
+ * console) stay out of the entry chunk. `npm run test:bundle:dbt`
+ * (`scripts/assert-dbt-lazy.mjs`) checks that.
+ */
+const DbtRoutes = lazy(() => import("@/routes/dbt/DbtRoutes"));
 
 /**
  * The Governance Overview (DG redesign #3), the Governance index, code-split
@@ -146,6 +153,15 @@ function DataFallback() {
 function WorkflowsFallback() {
   return (
     <div className="p-4" data-testid="workflows-loading">
+      <ListSkeleton cols={4} />
+    </div>
+  );
+}
+
+/** What the dbt Studio area shows while its chunk loads: a skeleton in the page frame. */
+function DbtFallback() {
+  return (
+    <div className="p-4" data-testid="dbt-loading">
       <ListSkeleton cols={4} />
     </div>
   );
@@ -386,6 +402,16 @@ function ExploreRoutes() {
               <RequireFeature feature="workflows">
                 <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
                   <WorkflowsRoutes />
+                </LazyRouteArea>
+              </RequireFeature>
+            }
+          />
+          <Route
+            path="dbt/*"
+            element={
+              <RequireFeature feature="dbt">
+                <LazyRouteArea area="dbt Studio" fallback={<DbtFallback />}>
+                  <DbtRoutes />
                 </LazyRouteArea>
               </RequireFeature>
             }

@@ -4,7 +4,7 @@ import {
   Activity, Bot, ChevronDown, ChevronRight, Compass, Database,
   FolderKanban, FolderTree, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
   PanelLeftClose, PanelLeftOpen, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Tags, UserCog, Users, UsersRound, Workflow, Zap,
+  Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow, Zap,
 } from "lucide-react";
 import {
   Tooltip,
@@ -71,6 +71,13 @@ const EXPLORE_GROUPS: NavGroup[] = [
       { label: "Namespaces", icon: FolderTree, to: "workflows/namespaces", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Triggers", icon: Zap, to: "workflows/triggers", feature: "workflows", wsPerm: "workflow:read" },
     ],
+  },
+  {
+    heading: "dbt",
+    // Its own group, like Workflows: gated by the `dbt` entitlement, and by
+    // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
+    // a reader without it sees the project's read-only page instead.
+    items: [{ label: "dbt Studio", icon: TerminalSquare, to: "dbt", feature: "dbt", wsPerm: "dbt:read" }],
   },
   {
     heading: "Manage",
