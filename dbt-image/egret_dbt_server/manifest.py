@@ -112,8 +112,14 @@ def _walk(start, adj, depth):
     return seen
 
 
+MAX_SELECT = 1000   # characters of a selection expression
+MAX_DEPTH_DIGITS = 4  # `N+`/`+N`: a longer number is refused (int() of a huge digit string raises)
+
+
 def select(ents, edges, expr):
     """dbt selection subset: `[N+]name[+N]`, `method:value`, space = union, comma = intersection."""
+    if len(expr) > MAX_SELECT:
+        raise ApiError(400, "invalid_input", f"selector is longer than {MAX_SELECT} characters")
     up, down = {}, {}
     for a, b in edges:
         down.setdefault(a, []).append(b)
@@ -126,6 +132,8 @@ def select(ents, edges, expr):
             if not g:
                 raise ApiError(400, "invalid_input", "invalid selector")
             at, nup, body, ndown = g.groups()
+            if len(nup or "") > MAX_DEPTH_DIGITS or len(ndown or "") > MAX_DEPTH_DIGITS:
+                raise ApiError(400, "invalid_input", "invalid selector depth")
             method, _, value = body.partition(":") if ":" in body else ("name", "", body)
             base = _match(ents, method, value)
             parents = bool(re.match(r"^@?\d*\+", part))

@@ -3,159 +3,9 @@
 //! here runs dbt (the real server is exercised by `session_e2e.rs` and the Python suite).
 
 mod common;
-use axum::body::Body;
-use axum::extract::State;
-use axum::http::{Request, StatusCode};
-use axum::response::{IntoResponse, Response};
-use common::rig::*;
-use common::User;
+use axum::http::StatusCode;
+use common::pod::*;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-#[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    query: String,
-    auth: String,
-    body: Value,
-}
-
-#[derive(Clone, Default)]
-struct Pod {
-    seen: Arc<Mutex<Vec<Seen>>>,
-    /// "METHOD /path" (an invocation id is written `ID`) -> (status, body)
-    replies: Arc<Mutex<HashMap<String, (u16, Value)>>>,
-}
-
-impl Pod {
-    fn reply(&self, key: &str, status: u16, body: Value) {
-        self.replies
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), (status, body));
-    }
-    fn calls(&self, method: &str, path: &str) -> Vec<Seen> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.method == method && s.path == path)
-            .cloned()
-            .collect()
-    }
-}
-
-fn normalise(path: &str) -> String {
-    path.split('/')
-        .map(|p| {
-            if uuid::Uuid::parse_str(p).is_ok() {
-                "ID"
-            } else {
-                p
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-async fn pod_handler(State(p): State<Pod>, req: Request<Body>) -> Response {
-    let (parts, body) = req.into_parts();
-    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-    let seen = Seen {
-        method: parts.method.to_string(),
-        path: parts.uri.path().to_string(),
-        query: parts.uri.query().unwrap_or("").to_string(),
-        auth: parts
-            .headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string(),
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    };
-    let key = format!("{} {}", seen.method, normalise(&seen.path));
-    let after: u64 = seen
-        .query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("after="))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    p.seen.lock().unwrap().push(seen);
-    let (status, mut body) = p
-        .replies
-        .lock()
-        .unwrap()
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| match key.as_str() {
-            "POST /init" => (200, json!({"cloned": true, "dbt_version": "1.10.23"})),
-            _ => (200, json!({})),
-        });
-    if let Some(lines) = body.get_mut("lines").and_then(Value::as_array_mut) {
-        lines.retain(|l| l["seq"].as_u64().unwrap_or(0) > after);
-    }
-    (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
-}
-
-async fn ready_rig() -> (Rig, Pod) {
-    let pod = Pod::default();
-    let app = axum::Router::new()
-        .fallback(pod_handler)
-        .with_state(pod.clone());
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let launcher = FakeLauncher::default();
-    *launcher.endpoint.lock().unwrap() = Some(url);
-    let r = rig_with(launcher, false, "ranger").await;
-    r.start(&r.dev).await;
-    assert_eq!(r.settle(&r.dev).await["state"], "ready");
-    (r, pod)
-}
-
-impl Rig {
-    async fn call(&self, who: &User, m: &str, rest: &str, body: &str) -> (StatusCode, Value) {
-        let path = format!("/projects/{}/session{rest}", self.project);
-        self.fx
-            .send_json(m, &path, Some(who), m != "GET", body)
-            .await
-    }
-
-    /// Wait until the invocation reaches `want` (the watcher polls about every second).
-    async fn wait_status(&self, who: &User, id: &str, want: &str) -> Value {
-        for _ in 0..80 {
-            let (s, v) = self
-                .call(who, "GET", &format!("/invocations/{id}"), "")
-                .await;
-            assert_eq!(s, StatusCode::OK, "{v}");
-            if v["status"] == want {
-                return v;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        panic!("invocation never reached {want}");
-    }
-}
-
-fn finished(status: &str) -> Value {
-    json!({
-        "status": status, "error": null, "last_seq": 3,
-        "lines": [
-            {"seq": 1, "ts": "2026-12-04T10:00:00+00:00", "level": "info", "message": "start"},
-            {"seq": 2, "ts": "2026-12-04T10:00:01+00:00", "level": "info", "message": "1 of 1 OK"},
-            {"seq": 3, "ts": "2026-12-04T10:00:02+00:00", "level": "error", "message": "done"},
-        ],
-        "results": [{
-            "unique_id": "model.shop.orders", "name": "orders", "resource_type": "model",
-            "status": "success", "execution_time_s": 1.5, "message": "OK",
-            "rows_affected": 7, "compiled_sql": null
-        }],
-        "summary": {"success": 1, "error": 0, "skipped": 0, "warn": 0, "pass": 0, "fail": 0},
-    })
-}
 
 #[tokio::test]
 async fn a_command_is_followed_to_the_end_and_its_log_is_replayable() {
@@ -168,7 +18,7 @@ async fn a_command_is_followed_to_the_end_and_its_log_is_replayable() {
     pod.reply("GET /invocations/ID", 200, finished("success"));
     let body = json!({"command": "run", "select": "orders+", "flags": {"full_refresh": true, "threads": 4}});
     let (s, v) = r
-        .call(&r.dev, "POST", "/invocations", &body.to_string())
+        .pcall(&r.dev, "POST", "/invocations", &body.to_string())
         .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     assert_eq!(v["kind"], "command");
@@ -222,7 +72,7 @@ async fn a_command_is_followed_to_the_end_and_its_log_is_replayable() {
     );
 
     // Listed, and audited without the token.
-    let (s, list) = r.call(&r.dev, "GET", "/invocations", "").await;
+    let (s, list) = r.pcall(&r.dev, "GET", "/invocations", "").await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1);
     let audit = format!("{:?}", r.fx.drain_audit().await);
@@ -243,12 +93,12 @@ async fn argv_comes_only_from_the_allowlist() {
         json!({"command": "sh -c id"}),
     ] {
         let (s, v) = r
-            .call(&r.dev, "POST", "/invocations", &body.to_string())
+            .pcall(&r.dev, "POST", "/invocations", &body.to_string())
             .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body} -> {v}");
     }
     assert!(pod.calls("POST", "/invocations").is_empty());
-    let (_, list) = r.call(&r.dev, "GET", "/invocations", "").await;
+    let (_, list) = r.pcall(&r.dev, "GET", "/invocations", "").await;
     assert!(
         list.as_array().unwrap().is_empty(),
         "refused runs leave no history"
@@ -264,7 +114,7 @@ async fn a_busy_session_refuses_and_leaves_no_running_row() {
         json!({"error": "another dbt command is running", "code": "session_busy"}),
     );
     let (s, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/invocations",
@@ -276,8 +126,118 @@ async fn a_busy_session_refuses_and_leaves_no_running_row() {
         v["code"], "session_busy",
         "the client can tell busy from other conflicts"
     );
-    let (_, list) = r.call(&r.dev, "GET", "/invocations", "").await;
-    assert_eq!(list[0]["status"], "error");
+    let (_, list) = r.pcall(&r.dev, "GET", "/invocations", "").await;
+    assert_eq!(
+        list.as_array().map(Vec::len),
+        Some(0),
+        "a refusal is not a run and must not sit in the history as an error: {list}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_still_reaches_the_pod_when_the_row_already_ended_as_an_error() {
+    let (r, pod) = ready_rig().await;
+    pod.reply(
+        "POST /invocations",
+        200,
+        json!({"status": "running", "lines": [], "last_seq": 0}),
+    );
+    pod.reply(
+        "GET /invocations/ID",
+        200,
+        json!({"status": "running", "lines": [], "last_seq": 0}),
+    );
+    let (_, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/invocations",
+            &json!({"command": "build"}).to_string(),
+        )
+        .await;
+    let id: uuid::Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    // egret gave up on the row (restart, watcher failure) while the pod keeps running it.
+    let repo = egret_dbt::InvocationRepo::new(r.fx.db.clone());
+    assert!(repo
+        .finish(
+            id,
+            &egret_dbt::Finish {
+                status: egret_dbt_api::DbtInvocationStatus::Error,
+                error: Some("egret restarted".into()),
+                results: None,
+                summary: None,
+            },
+        )
+        .await
+        .unwrap());
+    let path = format!("/invocations/{id}/cancel");
+    let (s, v) = r.pcall(&r.dev, "POST", &path, "").await;
+    assert_eq!((s, v["status"].as_str()), (StatusCode::OK, Some("error")));
+    assert_eq!(
+        pod.calls("POST", &path).len(),
+        1,
+        "the pod was told to stop, so the session stops being busy"
+    );
+    // A pod that cannot be reached does not turn the answer into an error.
+    pod.reply("POST /invocations/ID/cancel", 404, json!({"error": "gone"}));
+    let (s, _) = r.pcall(&r.dev, "POST", &path, "").await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_command_egret_cannot_record_is_cancelled_at_the_pod() {
+    let (r, pod) = ready_rig().await;
+    // A trigger makes recording this one run fail, as a database outage would.
+    let pool = &r.fx.db.pool;
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION dbt.test_refuse_poison() RETURNS trigger AS $$ \
+         BEGIN IF NEW.git_sha = 'poison' THEN RAISE EXCEPTION 'poisoned'; END IF; RETURN NEW; END \
+         $$ LANGUAGE plpgsql",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("DROP TRIGGER IF EXISTS test_refuse_poison ON dbt.invocations")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_refuse_poison BEFORE UPDATE ON dbt.invocations \
+         FOR EACH ROW EXECUTE FUNCTION dbt.test_refuse_poison()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    pod.reply(
+        "POST /invocations",
+        200,
+        json!({"status": "running", "git_sha": "poison", "lines": [], "last_seq": 0}),
+    );
+    pod.reply("POST /invocations/ID/cancel", 200, finished("cancelled"));
+    let (s, _) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/invocations",
+            &json!({"command": "build"}).to_string(),
+        )
+        .await;
+    sqlx::query("DROP TRIGGER test_refuse_poison ON dbt.invocations")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(s.is_server_error(), "{s}");
+    let cancels: Vec<_> = pod
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.method == "POST" && c.path.ends_with("/cancel"))
+        .cloned()
+        .collect();
+    assert_eq!(cancels.len(), 1, "the pod must not keep running it");
+    let (_, list) = r.pcall(&r.dev, "GET", "/invocations", "").await;
+    assert_eq!(list[0]["status"], "error", "{list}");
 }
 
 #[tokio::test]
@@ -294,7 +254,7 @@ async fn cancel_stops_the_command_and_records_it() {
         json!({"status": "running", "lines": [], "last_seq": 0}),
     );
     let (_, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/invocations",
@@ -309,7 +269,7 @@ async fn cancel_stops_the_command_and_records_it() {
         f
     });
     let (s, v) = r
-        .call(&r.dev, "POST", &format!("/invocations/{id}/cancel"), "")
+        .pcall(&r.dev, "POST", &format!("/invocations/{id}/cancel"), "")
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["status"], "cancelled");
@@ -320,7 +280,7 @@ async fn cancel_stops_the_command_and_records_it() {
     );
     // Cancelling again is a no-op that does not reach the pod.
     let (s, v) = r
-        .call(&r.dev, "POST", &format!("/invocations/{id}/cancel"), "")
+        .pcall(&r.dev, "POST", &format!("/invocations/{id}/cancel"), "")
         .await;
     assert_eq!(
         (s, v["status"].as_str()),
@@ -349,7 +309,7 @@ async fn a_pod_that_forgets_the_command_ends_it_as_an_error() {
         json!({"error": "no such invocation", "code": "not_found"}),
     );
     let (_, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/invocations",
@@ -371,7 +331,7 @@ async fn invocations_are_private_to_their_user_and_workspace() {
     );
     pod.reply("GET /invocations/ID", 200, finished("success"));
     let (_, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/invocations",
@@ -384,14 +344,14 @@ async fn invocations_are_private_to_their_user_and_workspace() {
         format!("/invocations/{id}"),
         format!("/invocations/{id}/logs"),
     ] {
-        let (s, _) = r.call(&other, "GET", &rest, "").await;
+        let (s, _) = r.pcall(&other, "GET", &rest, "").await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{rest}");
     }
     let (s, _) = r
-        .call(&other, "POST", &format!("/invocations/{id}/cancel"), "")
+        .pcall(&other, "POST", &format!("/invocations/{id}/cancel"), "")
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    let (_, list) = r.call(&other, "GET", "/invocations", "").await;
+    let (_, list) = r.pcall(&other, "GET", "/invocations", "").await;
     assert!(list.as_array().unwrap().is_empty());
     assert!(pod
         .calls("POST", &format!("/invocations/{id}/cancel"))
@@ -408,7 +368,7 @@ async fn preview_passes_an_engine_and_never_audits_the_sql() {
                "truncated": false, "compiled_sql": "select 1 as n", "elapsed_ms": 12}),
     );
     let body = json!({"sql": "select 'hunter2' as n", "limit": 10});
-    let (s, v) = r.call(&r.dev, "POST", "/preview", &body.to_string()).await;
+    let (s, v) = r.pcall(&r.dev, "POST", "/preview", &body.to_string()).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["rows"], json!([[1]]));
     let sent = &pod.calls("POST", "/preview")[0].body;
@@ -421,7 +381,7 @@ async fn preview_passes_an_engine_and_never_audits_the_sql() {
         "{audit}"
     );
     // Nothing is stored for previews.
-    let (_, list) = r.call(&r.dev, "GET", "/invocations", "").await;
+    let (_, list) = r.pcall(&r.dev, "GET", "/invocations", "").await;
     assert!(list.as_array().unwrap().is_empty());
 }
 
@@ -443,7 +403,7 @@ async fn preview_and_compile_validate_before_the_pod() {
         ("/compile", json!({})),
         ("/compile", json!({"sql": "x", "path": "y"})),
     ] {
-        let (s, v) = r.call(&r.dev, "POST", rest, &body.to_string()).await;
+        let (s, v) = r.pcall(&r.dev, "POST", rest, &body.to_string()).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{rest} {body} -> {v}");
         // The generic 400 carries no machine-readable `code`, only the message.
         assert!(
@@ -452,7 +412,7 @@ async fn preview_and_compile_validate_before_the_pod() {
         );
     }
     let (s, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/preview",
@@ -479,7 +439,7 @@ async fn a_failing_preview_surfaces_the_pod_message() {
         json!({"error": "Compilation Error in model a", "code": "compile_failed"}),
     );
     let (s, v) = r
-        .call(
+        .pcall(
             &r.dev,
             "POST",
             "/compile",
@@ -504,21 +464,21 @@ async fn manifest_routes_forward_the_selection() {
         json!({"nodes": [], "macros": []}),
     );
     let (s, v) = r
-        .call(&r.dev, "GET", "/manifest/lineage?select=2%2Borders", "")
+        .pcall(&r.dev, "GET", "/manifest/lineage?select=2%2Borders", "")
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["stale"], true);
     assert!(pod.calls("GET", "/manifest/lineage")[0]
         .query
         .contains("select=2%2Borders"));
-    let (s, v) = r.call(&r.dev, "GET", "/manifest/index", "").await;
+    let (s, v) = r.pcall(&r.dev, "GET", "/manifest/index", "").await;
     assert_eq!((s, v["macros"].clone()), (StatusCode::OK, json!([])));
     pod.reply(
         "GET /manifest/index",
         404,
         json!({"error": "no manifest", "code": "manifest_not_found"}),
     );
-    let (s, _) = r.call(&r.dev, "GET", "/manifest/index", "").await;
+    let (s, _) = r.pcall(&r.dev, "GET", "/manifest/index", "").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
@@ -533,13 +493,13 @@ async fn runs_need_dbt_develop_and_a_ready_session() {
         ("GET", "/invocations", json!(null)),
         ("GET", "/manifest/index", json!(null)),
     ] {
-        let (s, _) = r.call(&viewer, m, rest, &body.to_string()).await;
+        let (s, _) = r.pcall(&viewer, m, rest, &body.to_string()).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{m} {rest}");
     }
     // A user with no session of their own gets 404, not the dev's pod.
     let other = r.fx.member("ws_editor").await;
     let (s, _) = r
-        .call(
+        .pcall(
             &other,
             "POST",
             "/invocations",

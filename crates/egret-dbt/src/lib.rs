@@ -15,6 +15,7 @@ mod launcher;
 mod projects;
 mod provisioner;
 mod proxy;
+mod replica;
 mod routes;
 mod runs;
 mod session_store;
@@ -25,14 +26,15 @@ mod validate;
 
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
-pub use invocation_store::InvocationRepo;
+pub use invocation_store::{Finish, InvocationRepo};
 pub use launcher::{
     Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
     SubprocessDbtLauncher,
 };
 pub use provisioner::RangerProvisioner;
+pub use replica::{Replica, BEAT_EVERY};
 pub use routes::{dbt_router, openapi, DbtState};
-pub use runs::Runs;
+pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};
 pub use store::ProjectRepo;

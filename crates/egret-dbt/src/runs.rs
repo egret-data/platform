@@ -170,27 +170,52 @@ pub async fn start(
     {
         Ok(v) => v,
         Err(e) => {
-            // The pod refused or did not answer; either way nothing the user can follow exists.
-            let _ = st
-                .runs
-                .repo
-                .finish(
-                    id,
-                    &Finish {
-                        status: DbtInvocationStatus::Error,
-                        error: Some("the session server did not start the command".into()),
-                        results: None,
-                        summary: None,
-                    },
-                )
-                .await;
+            if matches!(e, ApiError::Domain(DbtHttpError::SessionBusy)) {
+                // Nothing ran: a refusal is not a command, so it leaves no row in the history.
+                let _ = st.runs.repo.delete(id).await;
+            } else {
+                let _ = st
+                    .runs
+                    .repo
+                    .finish(
+                        id,
+                        &Finish {
+                            status: DbtInvocationStatus::Error,
+                            error: Some("the session server did not start the command".into()),
+                            results: None,
+                            summary: None,
+                        },
+                    )
+                    .await;
+            }
             return Err(e);
         }
     };
-    st.runs
+    if let Err(e) = st
+        .runs
         .repo
         .mark_running(id, reply.get("git_sha").and_then(Value::as_str))
-        .await?;
+        .await
+    {
+        // The pod runs it but egret cannot record that: stop it so the session does not stay
+        // busy behind a row nobody follows.
+        let _ = t
+            .send(
+                Method::POST,
+                &format!("/invocations/{id}/cancel"),
+                &[],
+                None,
+                false,
+            )
+            .await;
+        lost(
+            &st.runs.repo,
+            id,
+            "egret could not record the command; it was cancelled",
+        )
+        .await;
+        return Err(e.into());
+    }
     proxy::audit(
         st,
         ctx,
@@ -217,11 +242,17 @@ pub async fn cancel(
 ) -> DbtResult<DbtInvocationDto> {
     let (ws, user) = (ctx.workspace_id.0, ctx.principal.user_id.0);
     let rec = st.runs.repo.get(ws, project, user, id).await?;
-    if is_terminal(rec.dto.status) {
-        return Ok(rec.dto);
-    }
     let t = proxy::resolve(st, ctx, project, true).await?;
     let path = format!("/invocations/{id}/cancel");
+    if is_terminal(rec.dto.status) {
+        // The row can end (egret restarted, the watcher gave up) while the pod still runs the
+        // command, which keeps the session busy. Cancelling is idempotent at the pod, so ask
+        // again; a pod that no longer knows the command or cannot be reached changes nothing.
+        if rec.dto.status == DbtInvocationStatus::Error {
+            let _ = t.send(Method::POST, &path, &[], None, false).await;
+        }
+        return Ok(rec.dto);
+    }
     let snap = t.send(Method::POST, &path, &[], None, false).await?;
     apply(&st.runs.repo, id, &snap).await?;
     proxy::audit(
@@ -269,6 +300,47 @@ pub(crate) async fn apply(
     )
     .await?;
     Ok(true)
+}
+
+/// Startup and periodic: commands whose owner is gone have no watcher. Each is cancelled at its
+/// pod (when the session was adopted) so the session is not left busy, then ended in the
+/// database: with the pod's outcome if it gave one, else as an error. A pod that is gone just
+/// ends the row.
+pub async fn reclaim_orphans(
+    repo: &InvocationRepo,
+    mgr: &SessionManager,
+    include_own: bool,
+) -> egret_core::Result<usize> {
+    let rows = repo.claim_orphans(include_own).await?;
+    let n = rows.len();
+    for (id, session) in rows {
+        let mut ended = false;
+        if let Some(rt) = mgr.runtime(session) {
+            let reply = mgr
+                .client()
+                .post(format!("{}/invocations/{id}/cancel", rt.endpoint))
+                .bearer_auth(&rt.bearer)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            if let Ok(resp) = reply {
+                if resp.status().is_success() {
+                    if let Ok(snap) = resp.json::<Value>().await {
+                        ended = apply(repo, id, &snap).await.unwrap_or(false);
+                    }
+                }
+            }
+        }
+        if !ended {
+            lost(
+                repo,
+                id,
+                "egret restarted while the command was running; its outcome is unknown",
+            )
+            .await;
+        }
+    }
+    Ok(n)
 }
 
 async fn lost(repo: &InvocationRepo, id: Uuid, why: &str) {

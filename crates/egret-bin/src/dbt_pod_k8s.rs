@@ -412,8 +412,25 @@ fn orphan_secrets(
 }
 
 /// Rebuild how to reach a session pod found again after an egret restart. Refuses a pod that is
-/// not Running and Ready, or a Secret without the token.
+/// not Running and Ready, a Secret without the token, and a Pod or Secret that lacks egret's
+/// labels.
+/// Whether an object carries the labels egret puts on everything it creates for a session
+/// (`app`, `managed-by` and the volume hash). A pod name alone is not proof of ownership.
+fn is_egret_dbt(meta: &ObjectMeta) -> bool {
+    let l = meta.labels.as_ref();
+    let get = |k: &str| l.and_then(|l| l.get(k)).map(String::as_str);
+    get("app") == Some(APP_LABEL)
+        && get("managed-by") == Some("egret")
+        && get(LABEL_VOLUME).is_some_and(|v| !v.is_empty())
+}
+
 fn adopt_from(pod: &Pod, secret: Option<&Secret>) -> Result<Adopted, String> {
+    if !is_egret_dbt(&pod.metadata) {
+        return Err("the pod is not an egret dbt session pod (labels do not match)".into());
+    }
+    if secret.is_some_and(|s| !is_egret_dbt(&s.metadata)) {
+        return Err("the session Secret is not an egret dbt Secret (labels do not match)".into());
+    }
     let ip = match pod_state(pod) {
         PodState::Ready(ip) => ip,
         PodState::Spawning => return Err("the dbt pod is not ready".into()),
@@ -930,9 +947,13 @@ mod tests {
         assert!(matches!(pod_state(&deleting), PodState::Failed(_)));
     }
 
+    fn egret_labels() -> serde_json::Value {
+        serde_json::json!({ "app": "egret-dbt", "managed-by": "egret", LABEL_VOLUME: "abc" })
+    }
+
     fn pod_ready(name: &str, ip: &str) -> Pod {
         serde_json::from_value(serde_json::json!({
-            "metadata": { "name": name },
+            "metadata": { "name": name, "labels": egret_labels() },
             "status": { "phase": "Running", "podIP": ip,
               "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }] }
         })).unwrap()
@@ -940,7 +961,7 @@ mod tests {
 
     fn secret_with(name: &str, token: Option<&str>, created: &str) -> Secret {
         serde_json::from_value(serde_json::json!({
-            "metadata": { "name": name, "creationTimestamp": created },
+            "metadata": { "name": name, "creationTimestamp": created, "labels": egret_labels() },
             "data": token.map(|t| serde_json::json!({
                 "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t)
             })).unwrap_or(serde_json::json!({}))
@@ -958,6 +979,25 @@ mod tests {
         .unwrap();
         assert_eq!(a.endpoint, "http://10.0.0.7:8080");
         assert_eq!(a.bearer, "tok");
+    }
+
+    #[test]
+    fn a_pod_or_secret_without_egrets_labels_is_not_adopted() {
+        let good_pod = pod_ready(NAME, "10.0.0.7");
+        let good_secret = secret_with(NAME, Some("tok"), "2026-12-04T00:00:00Z");
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "app": "other", "managed-by": "egret", LABEL_VOLUME: "abc" }),
+            serde_json::json!({ "app": "egret-dbt", "managed-by": "helm", LABEL_VOLUME: "abc" }),
+            serde_json::json!({ "app": "egret-dbt", "managed-by": "egret" }),
+        ] {
+            let mut pod = good_pod.clone();
+            pod.metadata.labels = serde_json::from_value(bad.clone()).unwrap();
+            assert!(adopt_from(&pod, Some(&good_secret)).is_err(), "pod {bad}");
+            let mut sec = good_secret.clone();
+            sec.metadata.labels = serde_json::from_value(bad.clone()).unwrap();
+            assert!(adopt_from(&good_pod, Some(&sec)).is_err(), "secret {bad}");
+        }
     }
 
     #[test]

@@ -67,8 +67,9 @@ impl DbtSessionLauncher for FakeLauncher {
         if self.adopt_fails {
             return Err(format!("{pod_ref}: not found"));
         }
+        let endpoint = self.endpoint.lock().unwrap().clone();
         Ok(Adopted {
-            endpoint: "http://adopted.invalid:8080".into(),
+            endpoint: endpoint.unwrap_or_else(|| "http://adopted.invalid:8080".into()),
             bearer: "adopted-bearer".into(),
         })
     }

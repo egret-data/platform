@@ -3910,6 +3910,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     // dbt Studio API: contract only for now (handlers answer 501); gated by the `dbt`
     // workspace feature, which is OFF unless a platform admin turns it on.
+    // This process's identity for dbt: sessions and commands it creates carry it, and other
+    // replicas leave them alone while its heartbeat is fresh.
+    let dbt_replica = egret_dbt::Replica::register(db.clone(), uuid::Uuid::new_v4())
+        .await
+        .expect("registering the dbt replica");
     let dbt_studio: Option<std::sync::Arc<egret_dbt::SessionManager>> =
         match config.dbt.launcher.as_str() {
             launcher_kind @ ("subprocess" | "kubernetes") => {
@@ -3966,7 +3971,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     ))
                 };
                 let m = egret_dbt::SessionManager::new(
-                    egret_dbt::SessionRepo::new(db.clone()),
+                    egret_dbt::SessionRepo::new(db.clone()).owned_by(dbt_replica.id()),
                     launcher,
                     provisioner,
                     std::time::Duration::from_secs(config.dbt.idle_minutes * 60),
@@ -3976,26 +3981,46 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 if let Err(e) = m.reconcile().await {
                     tracing::warn!(error = %e, "dbt: session reconcile failed");
                 }
-                // Commands a previous process was following have no watcher any more.
-                match egret_dbt::InvocationRepo::new(db.clone())
-                    .fail_orphans()
-                    .await
-                {
+                // Commands whose owner is gone have no watcher any more: cancel them at their
+                // pod (the sessions were just adopted) and end the rows.
+                let orphans = egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id());
+                match egret_dbt::reclaim_orphans(&orphans, &m, true).await {
                     Ok(0) => {}
-                    Ok(n) => {
-                        tracing::warn!(commands = n, "dbt: orphaned invocations marked as errors")
-                    }
+                    Ok(n) => tracing::warn!(commands = n, "dbt: orphaned commands ended"),
                     Err(e) => tracing::warn!(error = %e, "dbt: invocation reconcile failed"),
                 }
                 let reaper = m.clone();
+                // The heartbeat has its own task: the sweeps below call the cluster and can run for
+                // longer than the 30 s lease, which must not make a live replica look dead.
+                let beat = dbt_replica.clone();
                 tokio::spawn(async move {
-                    let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+                    let mut t = tokio::time::interval(egret_dbt::BEAT_EVERY);
                     loop {
                         t.tick().await;
-                        match reaper.reap_idle().await {
-                            Ok(0) => {}
-                            Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
-                            Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                        if let Err(e) = beat.beat().await {
+                            tracing::warn!(error = %e, "dbt: replica heartbeat failed");
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    let mut t = tokio::time::interval(std::time::Duration::from_secs(30));
+                    let mut tick = 0u64;
+                    loop {
+                        t.tick().await;
+                        tick += 1;
+                        // Take over rows of a replica that stopped heart-beating.
+                        if let Err(e) = reaper.sweep().await {
+                            tracing::warn!(error = %e, "dbt: session sweep failed");
+                        }
+                        if let Err(e) = egret_dbt::reclaim_orphans(&orphans, &reaper, false).await {
+                            tracing::warn!(error = %e, "dbt: command sweep failed");
+                        }
+                        if tick.is_multiple_of(2) {
+                            match reaper.reap_idle().await {
+                                Ok(0) => {}
+                                Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
+                                Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                            }
                         }
                     }
                 });
@@ -4026,7 +4051,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         studio: dbt_studio.clone(),
         runs: egret_dbt::Runs {
-            repo: egret_dbt::InvocationRepo::new(db.clone()),
+            repo: egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id()),
             engines: egret_dbt::EngineDirectory::new(db.clone()),
             tokens: std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
                 egret_machine_idp::PgSigningKeyStore::new(db.clone()),
@@ -4170,6 +4195,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // drain as the API. Bounded by the same deadline, counted from the same
     // signal, so this stays inside the pod's grace period.
     egret_server::join_side_listeners(side_listeners, egret_server::DRAIN_DEADLINE).await;
+    // A clean exit gives up the dbt sessions and commands this process owned, so another replica
+    // takes them over at once instead of after the 30 s heartbeat lease.
+    if let Err(e) = dbt_replica.deregister().await {
+        tracing::warn!(error = %e, "dbt: replica deregister failed");
+    }
     // The workflow claim loop, then its log writer's drain (bounded at 10 s by
     // the writer itself). Bounded here too: a tick in flight can be a long
     // `Sleep`, and a pod's grace period is finite.

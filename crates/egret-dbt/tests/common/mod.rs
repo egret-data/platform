@@ -8,6 +8,7 @@
 //! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
+pub mod pod;
 pub mod rig;
 
 use axum::body::Body;
