@@ -3946,6 +3946,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 if let Err(e) = m.reconcile().await {
                     tracing::warn!(error = %e, "dbt: session reconcile failed");
                 }
+                // Commands a previous process was following have no watcher any more.
+                match egret_dbt::InvocationRepo::new(db.clone())
+                    .fail_orphans()
+                    .await
+                {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::warn!(commands = n, "dbt: orphaned invocations marked as errors")
+                    }
+                    Err(e) => tracing::warn!(error = %e, "dbt: invocation reconcile failed"),
+                }
                 let reaper = m.clone();
                 tokio::spawn(async move {
                     let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -3984,6 +3995,18 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         studio: dbt_studio.clone(),
+        runs: egret_dbt::Runs {
+            repo: egret_dbt::InvocationRepo::new(db.clone()),
+            engines: egret_dbt::EngineDirectory::new(db.clone()),
+            tokens: std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
+                egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+                egret_auth::users::UserRepo::new(db.clone()),
+                egret_auth::groups::GroupRepo::new(db.clone()),
+                identity.issuer().to_string(),
+                config.dbt.engine_token_ttl_s as i64,
+            )),
+            token_ttl_s: config.dbt.engine_token_ttl_s,
+        },
     });
 
     let app_state = AppState {

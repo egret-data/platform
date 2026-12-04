@@ -614,10 +614,16 @@ pub struct DbtConfig {
     /// How long session start waits for the engine's Ranger plugin to load the new personal
     /// schema grant (the plugin polls about every 30 s).
     pub policy_wait_secs: u64,
+    /// Lifetime of the per-invocation engine token a dbt command runs with. A command still
+    /// running when it expires is stopped (a dbt run cannot refresh its token). Max 14400.
+    pub engine_token_ttl_s: u64,
 }
 
 impl DbtConfig {
     fn validate(&self) -> Result<(), String> {
+        if self.engine_token_ttl_s == 0 || self.engine_token_ttl_s > 14_400 {
+            return Err("dbt.engine_token_ttl_s must be between 1 and 14400".into());
+        }
         match self.launcher.as_str() {
             "" | "none" => Ok(()),
             "subprocess" => {
@@ -661,6 +667,7 @@ impl Default for DbtConfig {
             allow_dev_provisioner: false,
             allow_dev_launcher: false,
             policy_wait_secs: 90,
+            engine_token_ttl_s: 3600,
         }
     }
 }
@@ -4347,6 +4354,11 @@ values = { allowed-images = [] }
         d.policy_wait_secs = 0;
         assert!(d.validate().unwrap_err().contains("policy_wait_secs"));
         d.policy_wait_secs = 90;
+        d.engine_token_ttl_s = 0;
+        assert!(d.validate().unwrap_err().contains("engine_token_ttl_s"));
+        d.engine_token_ttl_s = 14_401;
+        assert!(d.validate().unwrap_err().contains("engine_token_ttl_s"));
+        d.engine_token_ttl_s = 3600;
         d.idle_minutes = 0;
         assert!(d.validate().unwrap_err().contains("idle_minutes"));
         d.idle_minutes = 60;

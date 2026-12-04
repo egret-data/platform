@@ -6,26 +6,33 @@
 //! 3. the handler's permission: `dbt:read` (see projects), `dbt:develop` (own session, edit,
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
+mod argv;
+mod engine;
 mod error;
 mod git;
+mod invocation_store;
 mod launcher;
 mod projects;
 mod provisioner;
 mod proxy;
 mod routes;
+mod runs;
 mod session_store;
 mod sessions;
 mod sessions_api;
 mod store;
 mod validate;
 
+pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
+pub use invocation_store::InvocationRepo;
 pub use launcher::{
     DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
     SubprocessDbtLauncher,
 };
 pub use provisioner::RangerProvisioner;
 pub use routes::{dbt_router, openapi, DbtState};
+pub use runs::Runs;
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};
 pub use store::ProjectRepo;

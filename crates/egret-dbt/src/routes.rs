@@ -21,6 +21,7 @@ use std::sync::Arc;
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::projects;
 use crate::proxy::{self, Call};
+use crate::runs;
 use crate::sessions_api;
 use crate::store::ProjectRepo;
 use crate::{DBT_DEVELOP, DBT_MANAGE, DBT_READ};
@@ -44,6 +45,8 @@ pub struct DbtState {
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
     /// routes at 501 after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,
+    /// dbt runs: invocation history, engine lookup and the per-run engine token.
+    pub runs: crate::runs::Runs,
 }
 
 impl FromRef<DbtState> for SessionService {
@@ -71,6 +74,21 @@ struct PathQuery {
     /// Missing is answered by the session server (400) so the query is never rejected before authz.
     #[serde(default)]
     path: String,
+}
+
+#[derive(serde::Deserialize)]
+struct LimitQuery {
+    limit: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+struct AfterQuery {
+    after: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct SelectQuery {
+    select: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1086,9 +1104,12 @@ async fn git_prune(
 async fn preview(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtPreviewRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtPreviewResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::preview(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(
@@ -1115,9 +1136,12 @@ async fn preview(
 async fn compile(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtCompileRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCompileResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::compile(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(
@@ -1145,9 +1169,15 @@ async fn compile(
 async fn start_invocation(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-) -> DbtResult<Json<DbtInvocationDto>> {
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtStartInvocationRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtInvocationDto>)> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(runs::start(&st, &ctx, id, req).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -1174,9 +1204,23 @@ async fn start_invocation(
 async fn list_invocations(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<LimitQuery>,
 ) -> DbtResult<Json<Vec<DbtInvocationDto>>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let rows = st
+        .runs
+        .repo
+        .list(
+            ctx.workspace_id.0,
+            id,
+            ctx.principal.user_id.0,
+            i64::from(limit),
+        )
+        .await?;
+    Ok(Json(rows.into_iter().map(|r| r.dto).collect()))
 }
 
 #[utoipa::path(
@@ -1203,9 +1247,15 @@ async fn list_invocations(
 async fn get_invocation(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id, inv)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtInvocationDetailDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let rec = st
+        .runs
+        .repo
+        .get(ctx.workspace_id.0, id, ctx.principal.user_id.0, inv)
+        .await?;
+    Ok(Json(rec.detail()))
 }
 
 #[utoipa::path(
@@ -1233,9 +1283,20 @@ async fn get_invocation(
 async fn invocation_logs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-) -> DbtResult<Json<DbtLogLineDto>> {
+    Path((_ws, id, inv)): Path<(String, Uuid, Uuid)>,
+    Query(q): Query<AfterQuery>,
+) -> DbtResult<runs::LogStream> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    // Ownership first; the stream itself only reads the database.
+    st.runs
+        .repo
+        .get(ctx.workspace_id.0, id, ctx.principal.user_id.0, inv)
+        .await?;
+    Ok(runs::log_stream(
+        st.runs.repo.clone(),
+        inv,
+        q.after.unwrap_or(0),
+    ))
 }
 
 #[utoipa::path(
@@ -1261,9 +1322,10 @@ async fn invocation_logs(
 async fn cancel_invocation(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id, inv)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtInvocationDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(runs::cancel(&st, &ctx, id, inv).await?))
 }
 
 #[utoipa::path(
@@ -1290,9 +1352,15 @@ async fn cancel_invocation(
 async fn manifest_lineage(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<SelectQuery>,
 ) -> DbtResult<Json<DbtLineageDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let mut c = Call::get("/manifest/lineage");
+    if let Some(sel) = q.select.filter(|s| !s.is_empty()) {
+        c = c.q("select", sel);
+    }
+    Ok(Json(proxy::forward(&st, &ctx, id, c).await?))
 }
 
 #[utoipa::path(
@@ -1318,9 +1386,12 @@ async fn manifest_lineage(
 async fn manifest_index(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtManifestIndexDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    Ok(Json(
+        proxy::forward(&st, &ctx, id, Call::get("/manifest/index")).await?,
+    ))
 }
 
 #[utoipa::path(

@@ -1,0 +1,51 @@
+"""A stand-in for `python -m dbt.cli.main` (EGRET_DBT_COMMAND): behaviour comes from the argv."""
+import json
+import os
+import signal
+import sys
+import time
+
+argv = sys.argv[1:]
+
+
+def log(msg, level="info"):
+    print(json.dumps({"info": {"msg": msg, "level": level, "ts": "2026-12-04T00:00:00Z"}}),
+          flush=True)
+
+
+def opt(name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+log("ARGV " + json.dumps(argv))
+log("TOKEN_SEEN " + str("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN" in os.environ))
+log("PLAIN_TOKEN_SEEN " + str("EGRET_ENGINE_TOKEN" in os.environ))
+log("SESSION_TOKEN_SEEN " + str("EGRET_DBT_TOKEN" in os.environ))
+prof = os.path.join(opt("--profiles-dir"), "profiles.yml")
+log("PROFILE " + open(prof).read())
+log("a plain text line that is not json") if False else None
+select = opt("--select") or ""
+if "sleep" in select:
+    signal.signal(signal.SIGINT, lambda *a: (log("interrupted", "warn"), sys.exit(130)))
+    log("sleeping")
+    time.sleep(60)
+if "ignore_int" in select:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    log("sleeping")
+    time.sleep(60)
+if "fail" in select:
+    log("boom", "error")
+    sys.exit(2)
+target = os.path.join(opt("--project-dir"), "target")
+os.makedirs(target, exist_ok=True)
+with open(os.path.join(target, "run_results.json"), "w") as f:
+    json.dump({"results": [
+        {"unique_id": "model.shop.orders", "status": "success", "execution_time": 1.5,
+         "message": "CREATE TABLE (3 rows)", "adapter_response": {"rows_affected": 3},
+         "compiled_code": "select 1"},
+        {"unique_id": "test.shop.not_null_orders_id.abc123", "status": "fail",
+         "execution_time": 0.2, "message": "Got 1 result", "adapter_response": {}},
+        {"unique_id": "model.shop.late", "status": "skipped", "execution_time": 0,
+         "message": None, "adapter_response": {}},
+    ]}, f)
+log("done")

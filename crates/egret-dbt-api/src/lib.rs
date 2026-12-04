@@ -19,6 +19,8 @@ pub mod codes {
     pub const REPO_HOST_BLOCKED: &str = "repo_host_blocked";
     /// 409: the file changed on disk since `base_sha256` (optimistic concurrency on save).
     pub const FILE_CHANGED: &str = "file_changed";
+    /// 409: another dbt command is already running in this session.
+    pub const SESSION_BUSY: &str = "session_busy";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
 }

@@ -55,13 +55,14 @@ impl MachineIdpEngineMinter {
     }
 }
 
-#[async_trait::async_trait]
-impl egret_analytics_api::engine_token::EngineTokenMinter for MachineIdpEngineMinter {
-    async fn mint(
+impl MachineIdpEngineMinter {
+    /// Sign an engine JWT for `user_id` valid `ttl_secs`; returns the principal name too.
+    async fn mint_ttl(
         &self,
         user_id: uuid::Uuid,
+        ttl_secs: i64,
     ) -> Result<
-        egret_analytics_api::engine_token::EngineToken,
+        (String, egret_analytics_api::engine_token::EngineToken),
         egret_analytics_api::engine_token::BrokerError,
     > {
         use egret_analytics_api::engine_token::BrokerError;
@@ -80,15 +81,51 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for MachineIdpEngineMi
             .map_err(|e| BrokerError::Idp(e.to_string()))?;
 
         let iat = chrono::Utc::now().timestamp();
-        let claims = engine_claims(&username, &groups, &self.issuer, iat, self.ttl_secs);
+        let claims = engine_claims(&username, &groups, &self.issuer, iat, ttl_secs);
         let jwt = egret_machine_idp::sign_claims(&km, &claims)
             .map_err(|e| BrokerError::Idp(e.to_string()))?;
-        let expires_at = chrono::DateTime::from_timestamp(iat + self.ttl_secs, 0)
+        let expires_at = chrono::DateTime::from_timestamp(iat + ttl_secs, 0)
             .ok_or_else(|| BrokerError::Idp("exp out of range".into()))?;
 
-        Ok(egret_analytics_api::engine_token::EngineToken {
-            access_token: jwt,
-            expires_at,
+        Ok((
+            username,
+            egret_analytics_api::engine_token::EngineToken {
+                access_token: jwt,
+                expires_at,
+            },
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl egret_analytics_api::engine_token::EngineTokenMinter for MachineIdpEngineMinter {
+    async fn mint(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<
+        egret_analytics_api::engine_token::EngineToken,
+        egret_analytics_api::engine_token::BrokerError,
+    > {
+        Ok(self.mint_ttl(user_id, self.ttl_secs).await?.1)
+    }
+}
+
+/// dbt Studio: a command outlives the default 15-minute engine token, so its lifetime is the
+/// operator's `dbt.engine_token_ttl_s`, passed per call.
+#[async_trait::async_trait]
+impl egret_dbt::DbtEngineTokens for MachineIdpEngineMinter {
+    async fn mint(
+        &self,
+        user: uuid::Uuid,
+        ttl_s: u64,
+    ) -> Result<egret_dbt::EngineIdentity, String> {
+        let (username, t) = self
+            .mint_ttl(user, ttl_s as i64)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(egret_dbt::EngineIdentity {
+            username,
+            token: t.access_token,
         })
     }
 }

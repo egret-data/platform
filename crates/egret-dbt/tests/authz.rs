@@ -136,10 +136,12 @@ async fn every_documented_operation_is_mounted() {
                 .await;
             if path.contains("/session") {
                 // launcher = none: 501; a route with a typed body is refused 400 for the empty
-                // body the probe sends (parsed after authz). Never 404/405/403 for an admin.
+                // body the probe sends (parsed after authz); the database-backed invocation
+                // reads answer 404 for the random project id. Never 405/403 for an admin.
                 assert!(
                     status == StatusCode::NOT_IMPLEMENTED
-                        || (status == StatusCode::BAD_REQUEST && body.get("error").is_some()),
+                        || (matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
+                            && body.get("error").is_some()),
                     "{method} {path}: {status} {body}"
                 );
             } else {
