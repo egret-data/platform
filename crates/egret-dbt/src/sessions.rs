@@ -175,7 +175,6 @@ impl SessionManager {
         self.runtimes.lock().unwrap().get(&session).cloned()
     }
 
-    /// The caller's newest session for the project.
     /// The runtime of a `ready` session, adopting the pod when another replica started it.
     ///
     /// A request can reach any replica, but a runtime (endpoint, bearer) lives in the memory of
@@ -249,6 +248,7 @@ impl SessionManager {
         self.runtimes.lock().unwrap().remove(&id);
     }
 
+    /// The caller's newest session for the project.
     pub async fn current(&self, project: Uuid, user: Uuid) -> Result<Option<DbtSessionDto>> {
         Ok(self.repo.latest(project, user).await?.map(|r| r.dto))
     }
