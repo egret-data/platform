@@ -1,0 +1,547 @@
+//! The session state machine: `starting -> provisioning -> ready -> stopping -> stopped`, and
+//! `failed` from any step before `ready`.
+//!
+//! Every transition is a compare-and-set on the row, so a stop racing a start cannot be
+//! overwritten: the loser notices (`false`) and cleans up its own pod. A session belongs to one
+//! (user, project); lookups always carry both, so another user's session is simply absent.
+
+use egret_core::{Error, Result};
+use egret_dbt_api::{DbtProjectDto, DbtSessionDto, DbtSessionState as S};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use uuid::Uuid;
+
+use crate::launcher::{
+    DbtSessionLauncher, LaunchSpec, PersonalSchemaProvisioner, ProvisionRequest,
+};
+use crate::session_store::{is_live, SessionRecord, SessionRepo};
+
+/// How the server reaches a running session server. Held in memory only.
+#[derive(Clone)]
+pub struct Runtime {
+    pub endpoint: String,
+    pub bearer: String,
+}
+
+pub struct SessionManager {
+    repo: SessionRepo,
+    launcher: Arc<dyn DbtSessionLauncher>,
+    provisioner: Arc<dyn PersonalSchemaProvisioner>,
+    idle: Duration,
+    provision_timeout: Duration,
+    runtimes: Mutex<HashMap<Uuid, Runtime>>,
+    /// Where system actions (reaper, reconcile) are audited; set once at wiring.
+    audit: OnceLock<egret_audit::AuditSink>,
+}
+
+/// A `stopping` session whose stop failed (or was lost) is retried this long after the attempt.
+const STOP_RETRY: Duration = Duration::from_secs(300);
+
+/// Why a start stopped before `ready`; stored in the row and shown to the user, so it keeps one
+/// line, drops the session bearer and any `user:password@` in a URL, and is length-capped.
+fn clip(msg: &str) -> String {
+    safe_error(msg, &[])
+}
+
+fn safe_error(msg: &str, secrets: &[&str]) -> String {
+    let mut line = crate::git::redact(msg, secrets);
+    while let Some(at) = userinfo_at(&line) {
+        line.replace_range(at.0..at.1, "***");
+    }
+    line.chars().take(300).collect()
+}
+
+/// The `user:password` span of the first `scheme://user:password@host` in `s`.
+fn userinfo_at(s: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(i) = s[from..].find("://") {
+        let start = from + i + 3;
+        let rest = &s[start..];
+        let end = rest.find(['/', ' ', '\t']).unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            if &rest[..at] != "***" {
+                return Some((start, start + at));
+            }
+        }
+        from = start;
+    }
+    None
+}
+
+/// Longest schema name egret issues: inside every engine's identifier limit.
+pub const MAX_SCHEMA_LEN: usize = 63;
+
+/// The user's personal schema name: `dbt_<local part>_<6 hex of sha256(user id)>`, always. The
+/// suffix is never optional, so a user whose local part equals a shared schema (`analytics`)
+/// can never be granted that schema. A single name, derived from the user id; the local part
+/// is cut so the whole name fits [`MAX_SCHEMA_LEN`] and the suffix is kept. (Rows already in
+/// `dbt.personal_schemas` keep the name they were issued.)
+pub fn schema_candidates(email: &str, user: Uuid) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(user.as_bytes());
+    let suffix = &hex::encode(digest)[..6];
+    let base = schema_base(email);
+    let keep = MAX_SCHEMA_LEN - 1 - suffix.len();
+    let base: String = base.chars().take(keep).collect();
+    vec![format!("{base}_{suffix}")]
+}
+
+/// `dbt_<local part of the email>`, restricted to what a Trino schema name can hold.
+pub fn schema_base(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or_default();
+    let clean: String = local
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_alphanumeric() {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches('_');
+    format!("dbt_{}", if clean.is_empty() { "user" } else { clean })
+}
+
+impl SessionManager {
+    pub fn new(
+        repo: SessionRepo,
+        launcher: Arc<dyn DbtSessionLauncher>,
+        provisioner: Arc<dyn PersonalSchemaProvisioner>,
+        idle: Duration,
+        provision_timeout: Duration,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            repo,
+            launcher,
+            provisioner,
+            idle,
+            provision_timeout,
+            runtimes: Mutex::new(HashMap::new()),
+            audit: OnceLock::new(),
+        })
+    }
+
+    /// Audit the actions egret takes on its own (idle stop, restart reconcile) under the system
+    /// actor. Optional: without a sink they are only logged.
+    pub fn set_audit(&self, sink: egret_audit::AuditSink) {
+        let _ = self.audit.set(sink);
+    }
+
+    async fn audit_system(&self, rec: &SessionRecord, action: &str, reason: &str) {
+        let Some(sink) = self.audit.get() else { return };
+        let ws = self
+            .repo
+            .workspace_of(rec.dto.project_id)
+            .await
+            .ok()
+            .flatten();
+        sink.emit(egret_audit::AuditEvent::Mutation {
+            actor: None,
+            impersonator: None,
+            workspace_id: ws,
+            action: action.into(),
+            resource_type: "dbt_session".into(),
+            resource_id: Some(rec.dto.id.to_string()),
+            detail: serde_json::json!({
+                "actor": "system", "reason": reason,
+                "project_id": rec.dto.project_id, "user_id": rec.user_id,
+            }),
+        });
+    }
+
+    pub fn runtime(&self, session: Uuid) -> Option<Runtime> {
+        self.runtimes.lock().unwrap().get(&session).cloned()
+    }
+
+    /// The caller's newest session for the project.
+    pub async fn current(&self, project: Uuid, user: Uuid) -> Result<Option<DbtSessionDto>> {
+        Ok(self.repo.latest(project, user).await?.map(|r| r.dto))
+    }
+
+    /// Idempotent: returns the live session, or starts one. The pod comes up in the background;
+    /// poll `current` for `ready`.
+    pub async fn start(
+        self: &Arc<Self>,
+        ws: Uuid,
+        project: &DbtProjectDto,
+        user: Uuid,
+        email: &str,
+    ) -> Result<DbtSessionDto> {
+        if let Some(r) = self.repo.latest(project.id, user).await? {
+            if is_live(r.dto.state) {
+                return Ok(r.dto);
+            }
+        }
+        // Granted once per (user, catalog) and never re-issued: see `dbt.personal_schemas`.
+        let schema = self
+            .repo
+            .personal_schema(user, &project.dev_catalog, &schema_candidates(email, user))
+            .await?;
+        let rec = match self.repo.insert(project.id, user, &schema).await? {
+            Some(r) => r,
+            // Lost a race with a concurrent start: that one is the session.
+            None => {
+                return self
+                    .repo
+                    .latest(project.id, user)
+                    .await?
+                    .map(|r| r.dto)
+                    .ok_or_else(|| Error::Internal(anyhow::anyhow!("session vanished")))
+            }
+        };
+        let dto = rec.dto.clone();
+        let this = Arc::clone(self);
+        let req = ProvisionRequest {
+            workspace_id: ws,
+            user_id: user,
+            engine_database_id: project.engine_database_id,
+            catalog: project.dev_catalog.clone(),
+            schema,
+        };
+        let volume_key = format!("{}-{}-{}", ws.simple(), project.id.simple(), user.simple());
+        // The pod may exist before its reference is recorded; the cell lets the watcher below
+        // stop it if the start task panics in that window.
+        let pod_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let work = {
+            let (this, cell) = (Arc::clone(&this), Arc::clone(&pod_cell));
+            tokio::spawn(async move { this.bring_up(rec, volume_key, req, cell).await })
+        };
+        let id = dto.id;
+        tokio::spawn(async move {
+            if work.await.is_err() {
+                let pod = pod_cell.lock().unwrap().take();
+                if let Some(p) = &pod {
+                    let _ = this.launcher.stop(p).await;
+                }
+                this.runtimes.lock().unwrap().remove(&id);
+                let from = [S::Starting, S::Provisioning];
+                let why = Some("internal error while starting the session");
+                if !this
+                    .repo
+                    .transition(id, &from, S::Failed, why)
+                    .await
+                    .unwrap_or(false)
+                {
+                    let _ = this
+                        .repo
+                        .transition(id, &[S::Stopping], S::Stopped, None)
+                        .await;
+                }
+            }
+        });
+        Ok(dto)
+    }
+
+    async fn fail(&self, id: Uuid, pod: Option<&str>, why: &str) {
+        if let Some(p) = pod {
+            let _ = self.launcher.stop(p).await;
+        }
+        self.runtimes.lock().unwrap().remove(&id);
+        let _ = self
+            .repo
+            .transition(
+                id,
+                &[S::Starting, S::Provisioning],
+                S::Failed,
+                Some(&clip(why)),
+            )
+            .await;
+    }
+
+    async fn bring_up(
+        &self,
+        rec: SessionRecord,
+        volume_key: String,
+        req: ProvisionRequest,
+        pod_cell: Arc<Mutex<Option<String>>>,
+    ) {
+        let id = rec.dto.id;
+        let bearer = random_token();
+        let spec = LaunchSpec {
+            session_id: id,
+            volume_key,
+            bearer: bearer.clone(),
+        };
+        let launched = match self.launcher.launch(&spec).await {
+            Ok(l) => l,
+            Err(e) => return self.fail(id, None, &safe_error(&e, &[&bearer])).await,
+        };
+        *pod_cell.lock().unwrap() = Some(launched.pod_ref.clone());
+        if self
+            .repo
+            .set_pod(id, &launched.pod_ref, &launched.volume_ref)
+            .await
+            .is_err()
+        {
+            return self
+                .fail(id, Some(&launched.pod_ref), "cannot record the pod")
+                .await;
+        }
+        self.runtimes.lock().unwrap().insert(
+            id,
+            Runtime {
+                endpoint: launched.endpoint.clone(),
+                bearer: bearer.clone(),
+            },
+        );
+        // Stopped while the pod was coming up: nobody wants it.
+        match self
+            .repo
+            .transition(id, &[S::Starting], S::Provisioning, None)
+            .await
+        {
+            Ok(true) => {}
+            _ => return self.abandon(id, &launched.pod_ref).await,
+        }
+        let provisioned =
+            tokio::time::timeout(self.provision_timeout, self.provisioner.provision(&req))
+                .await
+                .unwrap_or_else(|_| {
+                    Err("personal schema grant did not become effective in time".into())
+                });
+        if let Err(e) = provisioned {
+            return self
+                .fail(id, Some(&launched.pod_ref), &safe_error(&e, &[&bearer]))
+                .await;
+        }
+        match self
+            .repo
+            .transition(id, &[S::Provisioning], S::Ready, None)
+            .await
+        {
+            Ok(true) => {}
+            _ => self.abandon(id, &launched.pod_ref).await,
+        }
+    }
+
+    /// The session left the start path (stopped meanwhile): kill the pod and settle the row.
+    async fn abandon(&self, id: Uuid, pod: &str) {
+        let _ = self.launcher.stop(pod).await;
+        self.runtimes.lock().unwrap().remove(&id);
+        let _ = self
+            .repo
+            .transition(id, &[S::Stopping], S::Stopped, None)
+            .await;
+    }
+
+    /// Stop the caller's live session; `None` when the caller has none. Idempotent on a session
+    /// that is already stopped, and a retry on one stuck in `stopping`. The working copy stays.
+    pub async fn stop(&self, project: Uuid, user: Uuid) -> Result<Option<DbtSessionDto>> {
+        let Some(rec) = self.repo.latest(project, user).await? else {
+            return Ok(None);
+        };
+        if !is_live(rec.dto.state) {
+            return Ok(Some(rec.dto));
+        }
+        self.stop_record(&rec, None).await?;
+        Ok(self.repo.get(rec.dto.id).await?.map(|r| r.dto))
+    }
+
+    /// Take the session down. `idle_before` (reaper only) re-checks idleness in the same
+    /// statement that starts the stop. If the launcher cannot stop the pod the row STAYS
+    /// `stopping` with the reason, so the next stop, the reaper or project delete retries; it is
+    /// never left looking finished while a pod runs.
+    async fn stop_record(
+        &self,
+        rec: &SessionRecord,
+        idle_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<bool> {
+        let id = rec.dto.id;
+        if !self.repo.begin_stop(id, idle_before).await? {
+            return Ok(false);
+        }
+        // Re-read: `pod_ref` is set by the start path, which may have finished since `rec`.
+        let pod = self.repo.get(id).await?.and_then(|r| r.pod_ref);
+        if let Some(p) = pod {
+            if let Err(e) = self.launcher.stop(&p).await {
+                let why = format!("stop failed, will retry: {}", safe_error(&e, &[]));
+                let _ = self
+                    .repo
+                    .transition(id, &[S::Stopping], S::Stopping, Some(&clip(&why)))
+                    .await;
+                return Err(Error::Internal(anyhow::anyhow!(
+                    "cannot stop the session pod"
+                )));
+            }
+            self.runtimes.lock().unwrap().remove(&id);
+            self.repo
+                .transition(id, &[S::Stopping], S::Stopped, None)
+                .await?;
+        }
+        // No pod yet: the start path sees the CAS fail and calls `abandon`, which settles it.
+        Ok(true)
+    }
+
+    /// Stop every live session of a project (project delete), retrying ones stuck `stopping`.
+    pub async fn stop_project(&self, project: Uuid) -> Result<()> {
+        for rec in self.repo.live_for_project(project).await? {
+            self.stop_record(&rec, None).await?;
+        }
+        Ok(())
+    }
+
+    /// Stop sessions idle longer than the configured time and retry stops that did not finish;
+    /// returns how many were acted on. A session whose activity arrived after it was selected
+    /// is left alone.
+    pub async fn reap_idle(&self) -> Result<usize> {
+        let now = chrono::Utc::now();
+        let idle_before =
+            now - chrono::Duration::from_std(self.idle).unwrap_or(chrono::Duration::hours(1));
+        let retry_before =
+            now - chrono::Duration::from_std(STOP_RETRY).unwrap_or(chrono::Duration::minutes(5));
+        let mut n = 0;
+        for rec in self.repo.reapable(idle_before, retry_before).await? {
+            let stuck = rec.dto.state == S::Stopping;
+            if stuck && rec.pod_ref.is_none() {
+                // Nothing to stop and no start path is alive to settle it.
+                let why = Some("stop did not complete (no pod recorded)");
+                if self
+                    .repo
+                    .transition(rec.dto.id, &[S::Stopping], S::Failed, why)
+                    .await?
+                {
+                    self.audit_system(&rec, "dbt_session:reaper_fail", "stuck stopping")
+                        .await;
+                    n += 1;
+                }
+                continue;
+            }
+            let cutoff = (!stuck).then_some(idle_before);
+            match self.stop_record(&rec, cutoff).await {
+                Ok(true) => {
+                    let reason = if stuck { "stop retry" } else { "idle" };
+                    self.audit_system(&rec, "dbt_session:reaper_stop", reason)
+                        .await;
+                    n += 1;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, session = %rec.dto.id, "dbt: reaper stop failed")
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    /// Startup: sessions of a previous process whose pod this launcher cannot adopt are failed,
+    /// not left "ready" with no way to reach them.
+    ///
+    /// Single-node dev constraint: this fails EVERY live session in the database, which is only
+    /// right while one egret process owns the sessions (the subprocess launcher). A launcher
+    /// that survives restarts (Kubernetes) returns `survives_restart() = true` and is skipped;
+    /// its sessions are retried by the reaper if a stop is pending.
+    pub async fn reconcile(&self) -> Result<usize> {
+        if self.launcher.survives_restart() {
+            return Ok(0);
+        }
+        let mut n = 0;
+        for rec in self.repo.all_live().await? {
+            if let Some(p) = &rec.pod_ref {
+                let _ = self.launcher.stop(p).await;
+            }
+            let moved = self
+                .repo
+                .transition(
+                    rec.dto.id,
+                    &[S::Starting, S::Provisioning, S::Ready, S::Stopping],
+                    S::Failed,
+                    Some("egret restarted; start the session again"),
+                )
+                .await?;
+            if moved {
+                self.audit_system(&rec, "dbt_session:reconcile_fail", "egret restarted")
+                    .await;
+            }
+            n += usize::from(moved);
+        }
+        Ok(n)
+    }
+
+    pub async fn touch(&self, id: Uuid) -> Result<()> {
+        self.repo.touch(id).await
+    }
+}
+
+fn random_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+/// Dev wiring: the operator granted the personal schema out of band, so there is nothing to
+/// apply. Real provisioning (perm grant + Ranger refresh) replaces this.
+pub struct ExternallyGrantedProvisioner;
+
+#[async_trait::async_trait]
+impl PersonalSchemaProvisioner for ExternallyGrantedProvisioner {
+    async fn provision(&self, _req: &ProvisionRequest) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_names_are_trino_safe() {
+        assert_eq!(schema_base("Alice@x.io"), "dbt_alice");
+        assert_eq!(schema_base("a.b-c+d@x.io"), "dbt_a_b_c_d");
+        assert_eq!(schema_base("..@x"), "dbt_user");
+        assert_eq!(schema_base("ünï@x"), "dbt_n");
+    }
+
+    #[test]
+    fn stored_errors_carry_no_secrets_and_one_line() {
+        let e = safe_error(
+            "pull https://bob:hunter22@git.example.test/x failed\nsecond line tok-abcdef",
+            &["tok-abcdef"],
+        );
+        assert_eq!(e, "pull https://***@git.example.test/x failed");
+        let e = safe_error("bad tok-abcdef here", &["tok-abcdef"]);
+        assert_eq!(e, "bad *** here");
+        assert!(safe_error(&"x".repeat(1000), &[]).chars().count() <= 301);
+    }
+
+    #[test]
+    fn the_schema_name_always_carries_a_user_hash_suffix() {
+        let u = Uuid::new_v4();
+        let c = schema_candidates("Alice@x.io", u);
+        assert_eq!(c.len(), 1, "one deterministic name, no readable fallback");
+        let suffix = &c[0]["dbt_alice_".len()..];
+        assert!(c[0].starts_with("dbt_alice_"));
+        assert_eq!(suffix.len(), 6);
+        assert!(suffix.chars().all(|ch| matches!(ch, '0'..='9' | 'a'..='f')));
+        // Deterministic for the same user.
+        assert_eq!(c, schema_candidates("Alice@x.io", u));
+    }
+
+    #[test]
+    fn two_users_with_one_local_part_get_different_names() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_ne!(
+            schema_candidates("analytics@a.io", a),
+            schema_candidates("analytics@b.io", b)
+        );
+    }
+
+    #[test]
+    fn a_user_named_like_a_shared_schema_never_gets_that_schema() {
+        let c = schema_candidates("analytics@x.io", Uuid::new_v4());
+        assert_ne!(c[0], "dbt_analytics");
+        assert!(c[0].starts_with("dbt_analytics_"));
+    }
+
+    #[test]
+    fn a_long_local_part_is_cut_to_the_identifier_limit() {
+        let long = format!("{}@x.io", "a".repeat(200));
+        let name = &schema_candidates(&long, Uuid::new_v4())[0];
+        assert!(name.len() <= MAX_SCHEMA_LEN, "{} chars", name.len());
+        // The suffix survives the cut.
+        assert_eq!(name.rsplit('_').next().unwrap().len(), 6);
+    }
+}

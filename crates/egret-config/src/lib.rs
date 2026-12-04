@@ -582,6 +582,73 @@ pub struct Config {
     /// deployment's TOML predates the section.
     #[serde(default)]
     pub governance: GovernanceConfig,
+    /// dbt Studio session launcher. Serde-defaulted: a deployment's TOML predates the section.
+    #[serde(default)]
+    pub dbt: DbtConfig,
+}
+
+/// `[dbt]` — how dbt Studio sessions are started. Env: `EGRET_DBT__<KEY>`. The `dbt` workspace
+/// feature stays off per workspace until a platform admin enables it; `launcher = "none"` (the
+/// default) additionally starts no session even then (session routes answer 501).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DbtConfig {
+    /// `none` (default) or `subprocess` (dev/tests: a host directory per session).
+    pub launcher: String,
+    /// Subprocess launcher: the session server command, e.g. `["dbt-image/.venv/bin/egret-dbt-session"]`.
+    pub command: Vec<String>,
+    /// Subprocess launcher: parent directory of the per-(user, project) working copies.
+    pub data_dir: String,
+    /// A session with no activity for this long is reaped (the working copy stays).
+    pub idle_minutes: u64,
+    /// How long a started session may take to answer on its port.
+    pub start_timeout_secs: u64,
+    /// Dev only. The subprocess launcher runs sessions on the host and egret does NOT grant the
+    /// personal schema (the operator did, out of band). It refuses to start unless this is true,
+    /// so a real deployment cannot end up with sessions and no grant by accident.
+    pub allow_dev_provisioner: bool,
+}
+
+impl DbtConfig {
+    fn validate(&self) -> Result<(), String> {
+        match self.launcher.as_str() {
+            "" | "none" => Ok(()),
+            "subprocess" => {
+                if !self.allow_dev_provisioner {
+                    return Err(
+                        "dbt.launcher = \"subprocess\" needs dbt.allow_dev_provisioner = true: \
+                         it does not grant the personal schema (dev only)"
+                            .into(),
+                    );
+                }
+                if self.command.is_empty() {
+                    return Err("dbt.launcher = \"subprocess\" requires dbt.command".into());
+                }
+                if self.idle_minutes == 0 {
+                    return Err("dbt.idle_minutes must be greater than 0".into());
+                }
+                if self.start_timeout_secs == 0 {
+                    return Err("dbt.start_timeout_secs must be greater than 0".into());
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "dbt.launcher {other:?} is not one of \"none\", \"subprocess\""
+            )),
+        }
+    }
+}
+
+impl Default for DbtConfig {
+    fn default() -> Self {
+        Self {
+            launcher: "none".into(),
+            command: Vec::new(),
+            data_dir: "data/dbt".into(),
+            idle_minutes: 60,
+            start_timeout_secs: 60,
+            allow_dev_provisioner: false,
+        }
+    }
 }
 
 /// `[governance]` — deployment-level switches for how egret enforces policy.
@@ -2357,6 +2424,7 @@ impl Default for Config {
             workflow: default_workflow(),
             starrocks: default_starrocks(),
             apps: default_apps(),
+            dbt: DbtConfig::default(),
             engines: EnginesConfig::default(),
             governance: GovernanceConfig::default(),
             audit: AuditConfig {
@@ -2622,6 +2690,7 @@ impl Config {
         }
         self.apps.storage.validate()?;
         self.engines.validate()?;
+        self.dbt.validate()?;
         Ok(())
     }
 
@@ -4229,6 +4298,26 @@ values = { allowed-images = [] }
         assert!(err.contains("apps.session_idle_secs"), "{err}");
         cfg.apps.session_idle_secs = cfg.apps.session_absolute_secs;
         assert!(cfg.validate().is_ok(), "equal windows are allowed");
+    }
+
+    #[test]
+    fn dbt_subprocess_launcher_needs_the_dev_flag_and_sane_values() {
+        let mut d = DbtConfig::default();
+        assert!(d.validate().is_ok(), "the default (none) is fine");
+        d.launcher = "subprocess".into();
+        d.command = vec!["python3".into()];
+        let e = d.validate().unwrap_err();
+        assert!(e.contains("allow_dev_provisioner"), "{e}");
+        d.allow_dev_provisioner = true;
+        assert!(d.validate().is_ok());
+        d.idle_minutes = 0;
+        assert!(d.validate().unwrap_err().contains("idle_minutes"));
+        d.idle_minutes = 60;
+        d.command.clear();
+        assert!(d.validate().unwrap_err().contains("dbt.command"));
+        d.command = vec!["x".into()];
+        d.launcher = "k8s".into();
+        assert!(d.validate().unwrap_err().contains("dbt.launcher"));
     }
 
     #[test]

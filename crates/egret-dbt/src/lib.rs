@@ -8,13 +8,23 @@
 
 mod error;
 mod git;
+mod launcher;
 mod projects;
 mod routes;
+mod session_store;
+mod sessions;
+mod sessions_api;
 mod store;
 mod validate;
 
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
+pub use launcher::{
+    DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
+    SubprocessDbtLauncher,
+};
 pub use routes::{dbt_router, openapi, DbtState};
+pub use session_store::SessionRepo;
+pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};
 pub use store::ProjectRepo;
 
 /// See `egret-core::rbac` for the catalog entries.

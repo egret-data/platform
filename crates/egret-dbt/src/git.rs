@@ -268,7 +268,7 @@ pub async fn ls_remote(
 }
 
 /// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
-fn kill_group(pid: Option<u32>) {
+pub(crate) fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &format!("-{pid}")])

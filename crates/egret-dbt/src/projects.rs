@@ -208,6 +208,10 @@ pub async fn update(
 pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResult<()> {
     let ws = ctx.workspace_id.0;
     let cur = st.projects.get(ws, id).await?;
+    // Pods first: the cascade would drop the rows that say which pods exist.
+    if let Some(m) = &st.studio {
+        m.stop_project(id).await?;
+    }
     st.projects.delete(ws, id).await?;
     audit(
         st,

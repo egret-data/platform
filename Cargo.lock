@@ -3497,6 +3497,7 @@ dependencies = [
 name = "egret-dbt"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -3511,8 +3512,12 @@ dependencies = [
  "egret-secrets",
  "egret-test-db",
  "egret-workspace",
+ "hex",
+ "libc",
+ "rand 0.8.7",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tokio",
  "tower",
