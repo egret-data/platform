@@ -93,6 +93,19 @@ describe("project form git secret", () => {
     expect(alert.textContent).not.toBe(GIT_SECRET_FORBIDDEN);
   });
 
+  it("uses the general 403 message when the credential and the host both stay the same", async () => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], attachedSecret: "sec1" });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    server.failNext.set("PATCH ", { status: 403, body: { error: "forbidden" } });
+    const url = screen.getByLabelText(/repository/i);
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://git.example.com/acme/shop2.git");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe(GIT_SECRET_FORBIDDEN);
+    expect(alert.textContent).not.toBe(GIT_HOST_CHANGE_FORBIDDEN);
+  });
+
   it("does not block a same-host change of a credentialed repository without a bind right", async () => {
     renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], bindRight: false, attachedSecret: "sec1" });
     await screen.findByDisplayValue("shop", undefined, LONG);
