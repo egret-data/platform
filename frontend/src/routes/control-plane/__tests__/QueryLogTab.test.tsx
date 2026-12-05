@@ -29,7 +29,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const T = { timeout: 3000 };
+// The status line comes after two fetches; 3 s was missed on a busy machine. Two waits in a row
+// (findBy, then waitFor) must still fit the 15 s test timeout.
+const T = { timeout: 6000 };
 const BASE = "/api/control-plane/engines/x1/query-log";
 const HIDDEN = "Hidden: needs engine:audit";
 

@@ -6,6 +6,10 @@ import type { TaskRunDto } from "@/api/generated/model";
 import { OutputsTree } from "@/components/workflows/executions/outputs/OutputsTree";
 import { EXEC, FileServer, uri, WS } from "../../files/__tests__/fileServer";
 
+// Two tests mount a 200-row output tree and drive it by keyboard; the render alone is ~1-2 s idle, so a loaded machine passes 5 s. Under load (3-5x slower) the
+// 5 s default is not enough, so this file gets 20 s rather than splitting a flow in two.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * The outputs tree of one task run, rendered for real (FE-TEST-1); the file
  * rows it carries read their size from the file routes served from memory.

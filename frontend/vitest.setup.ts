@@ -1,4 +1,11 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
+
+// `findBy*` and `waitFor` give up after 1 s by default. A test that waits for a fetch and a
+// render passes in ~100 ms idle and misses 1 s on a busy machine ("Unable to find ...
+// query-log-status"). They return the moment the condition holds, so a longer ceiling costs a
+// passing test nothing and only delays a real failure; it must stay under the 15 s test timeout.
+configure({ asyncUtilTimeout: 5_000 });
 import { beforeEach } from "vitest";
 
 // jsdom lacks ResizeObserver; Radix Switch (via @radix-ui/react-use-size) needs it.

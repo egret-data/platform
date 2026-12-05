@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within, configure } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,7 +9,7 @@ import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
 
 /** Pick `option` in the shared `ui/select` picker named `label`: open it, then click the item. */
 async function pick(user: ReturnType<typeof userEvent.setup>, label: RegExp, option: string | RegExp) {
-  await user.click(screen.getByLabelText(label));
+  await user.click(await screen.findByLabelText(label));
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
@@ -88,6 +88,13 @@ vi.mock("@/api/members", () => ({
 
 import ScheduleDetail from "@/routes/explore/ScheduleDetail";
 import { FORM_ID, ScheduleEditor, type SectionKey } from "@/components/alerts/ScheduleEditor";
+import { fill } from "@/test/fill";
+
+// The editor re-renders its whole form on every change: "creates an alert" takes ~3 s idle and
+// ~10 s+ with the CPU shared by 16 workers, and the tab or field it waits for can take over 5 s
+// to appear. This file gets a longer test and wait budget instead of splitting the flow.
+vi.setConfig({ testTimeout: 30_000 });
+configure({ asyncUtilTimeout: 10_000 });
 
 /** Mounts the editor alone so the dirty signal can be observed directly. */
 function ScheduleEditorProbe({ onDirty }: { onDirty: (d: boolean) => void }) {
@@ -197,7 +204,7 @@ function renderEditor(path = "/explore/eng/alerts/new") {
  *  `role: "tab"`, not "button": the section nav is a real tablist, which is
  *  what makes arrow-key navigation and the `aria-selected` state work. */
 async function goTo(user: ReturnType<typeof userEvent.setup>, label: RegExp) {
-  await user.click(screen.getByRole("tab", { name: label }));
+  await user.click(await screen.findByRole("tab", { name: label }));
 }
 
 /** Add a delivery method through the menu, the way a person does. */
@@ -250,9 +257,9 @@ describe("Alerts & Reports editor page", () => {
     const user = userEvent.setup();
     renderEditor();
 
-    await user.type(screen.getByLabelText(/^name$/i), "Revenue dip");
+    await fill(user, screen.getByLabelText(/^name$/i), "Revenue dip");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT count(*) FROM orders");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT count(*) FROM orders");
     await goTo(user, /^schedule$/i);
     // The picker is the default path now; "every 5 minutes" is a dropdown
     // choice rather than an expression the user has to know how to write.
@@ -280,9 +287,9 @@ describe("Alerts & Reports editor page", () => {
     // only ever send CSV rows and never a picture.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "with picture");
+    await fill(user, screen.getByLabelText(/^name$/i), "with picture");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     // The control lives in Notification, not Condition: it decides what is IN
     // the message, and at the foot of the query section nobody found it.
     await goTo(user, /^notification$/i);
@@ -300,17 +307,17 @@ describe("Alerts & Reports editor page", () => {
   it("sends the timers and retention the editor previously had no way to set", async () => {
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "tuned");
+    await fill(user, screen.getByLabelText(/^name$/i), "tuned");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
-    await user.type(screen.getByLabelText(/email subject/i), "Orders are down");
+    await fill(user, screen.getByLabelText(/email subject/i), "Orders are down");
     // The timers moved out of an "Advanced" tab and into Schedule, where the
     // rest of the WHEN lives — Superset's division, and the reason the tab is
     // gone entirely rather than merely renamed.
     await goTo(user, /^schedule$/i);
     await user.clear(screen.getByLabelText(/^grace period/i));
-    await user.type(screen.getByLabelText(/^grace period/i), "600");
+    await fill(user, screen.getByLabelText(/^grace period/i), "600");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -327,9 +334,9 @@ describe("Alerts & Reports editor page", () => {
     // did, and a silent success reads as a lost click.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "acknowledged");
+    await fill(user, screen.getByLabelText(/^name$/i), "acknowledged");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -384,7 +391,7 @@ describe("Alerts & Reports editor page", () => {
     // they look at another section.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "survives");
+    await fill(user, screen.getByLabelText(/^name$/i), "survives");
     await goTo(user, /^schedule$/i);
     await goTo(user, /^general$/i);
     expect(screen.getByLabelText(/^name$/i)).toHaveValue("survives");
@@ -434,7 +441,7 @@ describe("Alerts & Reports editor page", () => {
     const user = userEvent.setup();
     renderEditor("/explore/eng/alerts/new?type=report");
 
-    await user.type(screen.getByLabelText(/^name$/i), "Weekly ops");
+    await fill(user, screen.getByLabelText(/^name$/i), "Weekly ops");
     await goTo(user, /^contents$/i);
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
@@ -452,7 +459,7 @@ describe("Alerts & Reports editor page", () => {
     // recipient believe that is the whole report is the failure to avoid.
     const user = userEvent.setup();
     renderEditor("/explore/eng/alerts/new?type=report");
-    await user.type(screen.getByLabelText(/^name$/i), "weekly pack");
+    await fill(user, screen.getByLabelText(/^name$/i), "weekly pack");
     await goTo(user, /^contents$/i);
     await pick(user, /^format$/i, "PNG image");
     await user.click(screen.getByRole("button", { name: /add another/i }));
@@ -477,9 +484,9 @@ describe("Alerts & Reports editor page", () => {
     })) as never;
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "no db");
+    await fill(user, screen.getByLabelText(/^name$/i), "no db");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -532,12 +539,12 @@ describe("Alerts & Reports editor page", () => {
   it("sends a slack destination as a channel, never a token in the row", async () => {
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "to slack");
+    await fill(user, screen.getByLabelText(/^name$/i), "to slack");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
     await addDestination(user, /^slack$/i);
-    await user.type(screen.getByLabelText(/^channel$/i), "#data-alerts");
+    await fill(user, screen.getByLabelText(/^channel$/i), "#data-alerts");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -691,17 +698,17 @@ describe("Alerts & Reports editor page", () => {
     // always stored recipients as a list and delivered to all of them.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "two channels");
+    await fill(user, screen.getByLabelText(/^name$/i), "two channels");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
 
     await addDestination(user, /^slack$/i);
     await addDestination(user, /^slack$/i);
     const channels = screen.getAllByLabelText(/^channel$/i);
     expect(channels).toHaveLength(2);
-    await user.type(channels[0], "#data");
-    await user.type(channels[1], "#exec");
+    await fill(user, channels[0], "#data");
+    await fill(user, channels[1], "#exec");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -739,9 +746,9 @@ describe("Alerts & Reports editor page", () => {
     // into every future edition.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "daily orders");
+    await fill(user, screen.getByLabelText(/^name$/i), "daily orders");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
     // `{{` is userEvent's escape for a literal brace, so the template is
     // pasted rather than typed — otherwise the field receives `Orders {date}}`
@@ -760,9 +767,9 @@ describe("Alerts & Reports editor page", () => {
     // SENDS as "Weekly overview2026-08-13" — no space, one run-on word.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "placement");
+    await fill(user, screen.getByLabelText(/^name$/i), "placement");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
 
     const subject = screen.getByLabelText(/email subject/i) as HTMLInputElement;
@@ -780,12 +787,12 @@ describe("Alerts & Reports editor page", () => {
     // them would put the whole note on one side of it.
     const user = userEvent.setup();
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "topped and tailed");
+    await fill(user, screen.getByLabelText(/^name$/i), "topped and tailed");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await goTo(user, /^notification$/i);
-    await user.type(screen.getByLabelText(/opening note/i), "Why you get this.");
-    await user.type(screen.getByLabelText(/closing note/i), "Ask #data.");
+    await fill(user, screen.getByLabelText(/opening note/i), "Why you get this.");
+    await fill(user, screen.getByLabelText(/closing note/i), "Ask #data.");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -800,9 +807,9 @@ describe("Alerts & Reports editor page", () => {
       Object.assign(new Error("bad"), { body: { error: "invalid crontab: bad expression" } }),
     );
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "x");
+    await fill(user, screen.getByLabelText(/^name$/i), "x");
     await goTo(user, /^condition$/i);
-    await user.type(screen.getByLabelText(/sql/i), "SELECT 1");
+    await fill(user, await screen.findByLabelText(/sql/i), "SELECT 1");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() =>
@@ -821,7 +828,7 @@ describe("Alerts & Reports editor page", () => {
       Object.assign(new Error("bad"), { body: { error: "webhook url must be http(s)" } }),
     );
     renderEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "x");
+    await fill(user, screen.getByLabelText(/^name$/i), "x");
     await user.click(screen.getByRole("button", { name: /^create$/i }));
 
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
@@ -879,7 +886,7 @@ describe("Data API alert condition (Task 6)", () => {
     // future edit reintroduces a conditional spread that omits the key.
     const user = userEvent.setup();
     renderDataapiEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "Error spike");
+    await fill(user, screen.getByLabelText(/^name$/i), "Error spike");
     await user.click(screen.getByRole("button", { name: "what" }));
     // Left as the default — "Whole workspace" — deliberately not touched.
     await user.click(screen.getByRole("button", { name: /^save$/i }));
@@ -896,7 +903,7 @@ describe("Data API alert condition (Task 6)", () => {
   it("sends the chosen endpoint's id when one is picked, not null", async () => {
     const user = userEvent.setup();
     renderDataapiEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "Latency up");
+    await fill(user, screen.getByLabelText(/^name$/i), "Latency up");
     await user.click(screen.getByRole("button", { name: "what" }));
     await pick(user, /^endpoint$/i, "Users API");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
@@ -945,12 +952,12 @@ describe("Data API alert condition (Task 6)", () => {
   it("shows the error code field only for error_code_count, and sends it only then", async () => {
     const user = userEvent.setup();
     renderDataapiEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "Rate limited");
+    await fill(user, screen.getByLabelText(/^name$/i), "Rate limited");
     await user.click(screen.getByRole("button", { name: "what" }));
     expect(screen.queryByLabelText(/^error code$/i)).not.toBeInTheDocument();
 
     await pick(user, /^metric$/i, "Count of a specific error code");
-    await user.type(screen.getByLabelText(/^error code$/i), "rate_limited");
+    await fill(user, screen.getByLabelText(/^error code$/i), "rate_limited");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());
@@ -962,7 +969,7 @@ describe("Data API alert condition (Task 6)", () => {
   it("sends no error code for a metric other than error_code_count", async () => {
     const user = userEvent.setup();
     renderDataapiEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "Too few calls");
+    await fill(user, screen.getByLabelText(/^name$/i), "Too few calls");
     await user.click(screen.getByRole("button", { name: "what" }));
     await pick(user, /^metric$/i, "Call count");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
@@ -986,14 +993,14 @@ describe("Data API alert condition (Task 6)", () => {
   it("sends the window and the comparison the user set", async () => {
     const user = userEvent.setup();
     renderDataapiEditor();
-    await user.type(screen.getByLabelText(/^name$/i), "Slow endpoint");
+    await fill(user, screen.getByLabelText(/^name$/i), "Slow endpoint");
     await user.click(screen.getByRole("button", { name: "what" }));
     await pick(user, /^metric$/i, "p95 latency");
     await user.clear(screen.getByLabelText(/^window/i));
-    await user.type(screen.getByLabelText(/^window/i), "60");
+    await fill(user, screen.getByLabelText(/^window/i), "60");
     await pick(user, /^condition$/i, ">=");
     await user.clear(screen.getByLabelText(/^threshold$/i));
-    await user.type(screen.getByLabelText(/^threshold$/i), "500");
+    await fill(user, screen.getByLabelText(/^threshold$/i), "500");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => expect(createMutate).toHaveBeenCalled());

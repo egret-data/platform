@@ -28,6 +28,11 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
+    // 5 s is the right budget on an idle machine, not under load: a Radix form driven by real
+    // clicks takes 1.5-4 s idle and 3-5x that when CI or a laptop is busy, and which test of the
+    // few hundred heavy ones crosses 5 s changes from run to run. Hangs still fail, 10 s later.
+    // The heaviest files set a higher `vi.setConfig({ testTimeout })` of their own.
+    testTimeout: 15_000,
     // Playwright e2e specs live under tests/e2e and run via `npm run test:e2e`,
     // not Vitest — exclude them so `vitest run` doesn't try to execute them.
     exclude: [...configDefaults.exclude, "tests/e2e/**"],
