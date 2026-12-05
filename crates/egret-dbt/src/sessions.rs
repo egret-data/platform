@@ -554,6 +554,47 @@ impl SessionManager {
         Ok(stopped)
     }
 
+    /// Who loses their personal-schema grant when `project` is deleted. Call before the delete.
+    pub async fn plan_grant_revocation(
+        &self,
+        ws: Uuid,
+        project: &DbtProjectDto,
+    ) -> Result<Vec<(Uuid, String)>> {
+        self.repo
+            .grants_to_revoke(ws, project.id, &project.dev_catalog)
+            .await
+    }
+
+    /// Withdraw the planned grants. Returns `(revoked, failed)`; a failure is logged and
+    /// counted, never raised, so a stuck engine cannot make a project undeletable.
+    pub async fn revoke_grants(
+        &self,
+        ws: Uuid,
+        project: &DbtProjectDto,
+        plan: &[(Uuid, String)],
+    ) -> (usize, usize) {
+        let (mut done, mut failed) = (0, 0);
+        for (user, schema) in plan {
+            let req = ProvisionRequest {
+                workspace_id: ws,
+                user_id: *user,
+                engine_database_id: project.engine_database_id,
+                catalog: project.dev_catalog.clone(),
+                schema: schema.clone(),
+            };
+            match self.provisioner.revoke(&req).await {
+                Ok(true) => done += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::error!(project = %project.id, user = %user, error = %e,
+                        "could not revoke a personal schema grant");
+                    failed += 1;
+                }
+            }
+        }
+        (done, failed)
+    }
+
     /// Stop sessions idle longer than the configured time and retry stops that did not finish;
     /// returns how many were acted on. A session whose activity arrived after it was selected
     /// is left alone.

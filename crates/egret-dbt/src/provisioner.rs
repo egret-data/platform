@@ -16,6 +16,18 @@ use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// The exact grant `grant` makes (an explicit allow of all four actions to one user on one
+/// schema), nothing broader: `revoke` deletes by this, so it can never remove a hand-written
+/// or deny grant.
+const EXISTING_GRANT_SQL: &str = "SELECT g.id FROM perm.grants g \
+       JOIN perm.grant_principals p ON p.grant_id = g.id \
+      WHERE g.catalog_id = $1 AND g.schema_name = $2 AND g.table_name IS NULL \
+        AND g.column_name IS NULL AND g.effect = 'allow'::perm.effect \
+        AND g.origin = 'explicit' \
+        AND g.actions @> ARRAY['read','write','create','manage']::text[] \
+        AND p.kind = 'user'::perm.principal_kind AND p.ref = $3 \
+        AND p.mode = 'include'::perm.principal_mode";
+
 pub struct RangerProvisioner {
     pool: PgPool,
     policy: PolicyStore,
@@ -45,7 +57,7 @@ impl RangerProvisioner {
     }
 
     /// Grant (idempotent) and recompile. Returns `(authz service id, policy version to await)`.
-    async fn grant(&self, req: &ProvisionRequest) -> Result<(i64, i64, Uuid, bool), String> {
+    async fn grant(&self, req: &ProvisionRequest) -> Result<Granted, String> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row: Option<(Uuid, Option<i64>, Option<String>, Uuid)> = sqlx::query_as(
             "SELECT d.workspace_id, e.authz_service_id, s.mechanism, e.id \
@@ -97,23 +109,13 @@ impl RangerProvisioner {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT g.id FROM perm.grants g \
-               JOIN perm.grant_principals p ON p.grant_id = g.id \
-              WHERE g.catalog_id = $1 AND g.schema_name = $2 AND g.table_name IS NULL \
-                AND g.column_name IS NULL AND g.effect = 'allow'::perm.effect \
-                AND g.origin = 'explicit' \
-                AND g.actions @> ARRAY['read','write','create','manage']::text[] \
-                AND p.kind = 'user'::perm.principal_kind AND p.ref = $3 \
-                AND p.mode = 'include'::perm.principal_mode \
-              LIMIT 1",
-        )
-        .bind(catalog_id)
-        .bind(&req.schema)
-        .bind(&username)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
+        let existing: Option<Uuid> = sqlx::query_scalar(EXISTING_GRANT_SQL)
+            .bind(catalog_id)
+            .bind(&req.schema)
+            .bind(&username)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
         let (grant_id, created) = match existing {
             Some(id) => (id, false),
             None => {
@@ -144,9 +146,14 @@ impl RangerProvisioner {
                 (id, true)
             }
         };
-        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
-            .await
-            .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        // A grant that already exists was compiled in the transaction that created it (or by the
+        // recompile of whoever edited it), so only a new one needs the whole profile rebuilt; the
+        // plugin wait below still covers the version in force.
+        if created {
+            egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
+                .await
+                .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        }
         let version: i64 =
             sqlx::query_scalar("SELECT policy_version FROM policy.authz_services WHERE id = $1")
                 .bind(service)
@@ -154,8 +161,86 @@ impl RangerProvisioner {
                 .await
                 .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok((service, version, grant_id, created))
+        Ok(Granted {
+            service,
+            version,
+            grant_id,
+            created,
+            engine_id,
+        })
     }
+
+    /// Delete the allow `grant` made and recompile in the same transaction. Only that exact
+    /// grant goes: a deny, another user's allow, or anything an operator wrote by hand stays.
+    async fn withdraw(&self, req: &ProvisionRequest) -> Result<Option<(i64, Uuid, Uuid)>, String> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let row: Option<(i64, Uuid, Uuid)> = sqlx::query_as(
+            "SELECT e.authz_service_id, e.id, c.id \
+               FROM query.databases d \
+               JOIN engine_mgmt.engines e ON e.id = d.engine_id \
+               JOIN registry.engine_catalog_attachments a ON a.engine_id = e.id \
+               JOIN registry.catalogs c ON c.id = a.catalog_id \
+              WHERE d.id = $1 AND d.workspace_id = $2 AND c.name = $3 \
+                AND e.authz_service_id IS NOT NULL",
+        )
+        .bind(req.engine_database_id)
+        .bind(req.workspace_id)
+        .bind(&req.catalog)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        // The engine, its profile or the catalog attachment is gone: no grant is reachable from
+        // here, and a deleted catalog already took its grants with it (ON DELETE CASCADE).
+        let Some((service, engine_id, catalog_id)) = row else {
+            return Ok(None);
+        };
+        let username: Option<String> =
+            sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+                .bind(req.user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .flatten();
+        let Some(username) = username else {
+            return Ok(None);
+        };
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "dbt-personal-schema:{catalog_id}:{}:{username}",
+                req.schema
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(EXISTING_GRANT_SQL)
+            .bind(catalog_id)
+            .bind(&req.schema)
+            .bind(&username)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        for id in &ids {
+            egret_perm::store::delete_grant_in_tx(&mut tx, *id)
+                .await
+                .map_err(|e| format!("could not remove the grant: {e}"))?;
+        }
+        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
+            .await
+            .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some((service, engine_id, ids[0])))
+    }
+}
+
+struct Granted {
+    service: i64,
+    version: i64,
+    grant_id: Uuid,
+    created: bool,
+    engine_id: Uuid,
 }
 
 fn db(e: sqlx::Error) -> String {
@@ -165,8 +250,36 @@ fn db(e: sqlx::Error) -> String {
 
 #[async_trait::async_trait]
 impl PersonalSchemaProvisioner for RangerProvisioner {
+    async fn revoke(&self, req: &ProvisionRequest) -> Result<bool, String> {
+        let Some((_, engine_id, grant_id)) = self.withdraw(req).await? else {
+            return Ok(false);
+        };
+        if let Some(sink) = &self.audit {
+            // Ids and names only; nothing that came from a secret.
+            sink.emit(egret_audit::AuditEvent::Mutation {
+                actor: None,
+                impersonator: None,
+                workspace_id: Some(req.workspace_id),
+                action: "dbt_personal_schema:revoke".into(),
+                resource_type: "perm_grant".into(),
+                resource_id: Some(grant_id.to_string()),
+                detail: serde_json::json!({
+                    "actor": "system", "user_id": req.user_id, "engine_id": engine_id,
+                    "catalog": req.catalog, "schema": req.schema,
+                }),
+            });
+        }
+        Ok(true)
+    }
+
     async fn provision(&self, req: &ProvisionRequest) -> Result<(), String> {
-        let (service, version, grant_id, created) = self.grant(req).await?;
+        let Granted {
+            service,
+            version,
+            grant_id,
+            created,
+            engine_id,
+        } = self.grant(req).await?;
         if created {
             if let Some(sink) = &self.audit {
                 sink.emit(egret_audit::AuditEvent::Mutation {
@@ -178,7 +291,7 @@ impl PersonalSchemaProvisioner for RangerProvisioner {
                     resource_id: Some(grant_id.to_string()),
                     detail: serde_json::json!({
                         "actor": "system", "user_id": req.user_id,
-                        "catalog": req.catalog, "schema": req.schema,
+                        "engine_id": engine_id, "catalog": req.catalog, "schema": req.schema,
                         "actions": ["read", "write", "create", "manage"],
                     }),
                 });

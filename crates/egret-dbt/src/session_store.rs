@@ -159,6 +159,37 @@ impl SessionRepo {
         Ok(r.map(Into::into))
     }
 
+    /// The `(user, schema)` pairs whose personal-schema grant stops being needed once `project`
+    /// is gone: users who ran a session in it, minus anyone with a live session in another
+    /// project of the workspace on the same dev catalog (they are using that grant right now;
+    /// the next start of theirs grants it again). Read before the delete, which cascades the
+    /// session rows away.
+    pub async fn grants_to_revoke(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        catalog: &str,
+    ) -> Result<Vec<(Uuid, String)>> {
+        sqlx::query_as(
+            "SELECT DISTINCT ps.user_id, ps.schema_name \
+               FROM dbt.sessions s \
+               JOIN dbt.personal_schemas ps ON ps.user_id = s.user_id AND ps.catalog = $3 \
+              WHERE s.project_id = $2 \
+                AND NOT EXISTS ( \
+                    SELECT 1 FROM dbt.sessions o \
+                      JOIN dbt.projects op ON op.id = o.project_id \
+                     WHERE o.user_id = s.user_id AND op.workspace_id = $1 \
+                       AND op.dev_catalog = $3 AND op.id <> $2 \
+                       AND o.state IN ('starting','provisioning','ready','stopping'))",
+        )
+        .bind(ws)
+        .bind(project)
+        .bind(catalog)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// The user's personal schema in `catalog`: the one already granted, else a fresh one. Names
     /// come from `candidates` in order; a name is never issued to two users (UNIQUE), so a
     /// collision, a race or a leftover from a deleted user just moves on to the next candidate.

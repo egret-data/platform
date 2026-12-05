@@ -259,13 +259,26 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
         let stopped = m.stop_project(id).await?;
         audit_stopped(st, ctx, &stopped, "project_deleted", &[]);
     }
+    // Which developers hold a personal-schema grant only because of this project; the delete
+    // cascades the session rows that say so.
+    let plan = match &st.studio {
+        Some(m) => m.plan_grant_revocation(ws, &cur).await?,
+        None => Vec::new(),
+    };
     st.projects.delete(ws, id).await?;
+    let (revoked, failed) = match &st.studio {
+        Some(m) if !plan.is_empty() => m.revoke_grants(ws, &cur, &plan).await,
+        _ => (0, 0),
+    };
     audit(
         st,
         ctx,
         "dbt_project:delete",
         id,
-        serde_json::json!({ "name": cur.name, "repo_url": cur.repo_url }),
+        serde_json::json!({
+            "name": cur.name, "repo_url": cur.repo_url,
+            "grants_revoked": revoked, "grants_failed": failed,
+        }),
     );
     Ok(())
 }

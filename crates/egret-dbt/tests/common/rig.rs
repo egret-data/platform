@@ -94,6 +94,9 @@ pub struct Prov {
     /// Set before a start to make the grant task panic after the pod exists.
     pub panics: std::sync::atomic::AtomicBool,
     pub seen: Mutex<Vec<ProvisionRequest>>,
+    /// Every `revoke` call, and whether the next ones should fail.
+    pub revoked: Mutex<Vec<ProvisionRequest>>,
+    pub revoke_fails: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -107,6 +110,15 @@ impl PersonalSchemaProvisioner for Prov {
             Err("grant refused".into())
         } else {
             Ok(())
+        }
+    }
+
+    async fn revoke(&self, req: &ProvisionRequest) -> Result<bool, String> {
+        self.revoked.lock().unwrap().push(req.clone());
+        if self.revoke_fails.load(Ordering::SeqCst) {
+            Err("engine unreachable".into())
+        } else {
+            Ok(true)
         }
     }
 }
@@ -125,6 +137,8 @@ pub async fn rig_with(launcher: FakeLauncher, prov_fail: bool, mechanism: &str) 
         fail: prov_fail,
         panics: Default::default(),
         seen: Mutex::new(vec![]),
+        revoked: Mutex::new(vec![]),
+        revoke_fails: Default::default(),
     });
     let fx = Fixture::with_studio(Some(Studio {
         launcher: launcher.clone(),
