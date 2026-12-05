@@ -282,13 +282,23 @@ impl WorkspaceSecretStore {
             return Err(SecretsError::InUse(meta.used_by));
         }
         let secret_ref = self.secret_ref(workspace_id, id).await?;
-        sqlx::query(
+        let deleted = sqlx::query(
             "DELETE FROM workspace_secrets WHERE id = $1 AND workspace_id IS NOT DISTINCT FROM $2",
         )
         .bind(id)
         .bind(workspace_id)
         .execute(&self.db.pool)
-        .await?;
+        .await;
+        match deleted {
+            Ok(_) => {}
+            // A reference was written between the count above and the delete: the foreign
+            // keys (e.g. migration 0256) refuse it, which is the same answer as `used_by > 0`.
+            Err(e) if is_foreign_key_violation(&e) => {
+                let n = self.get_meta(workspace_id, id).await?.used_by;
+                return Err(SecretsError::InUse(n.max(1)));
+            }
+            Err(e) => return Err(e.into()),
+        }
         self.secrets.delete(secret_ref).await
     }
 
@@ -429,6 +439,10 @@ fn split_basic_auth(typed: crate::store::TypedSecret) -> (String, String) {
 }
 
 /// Whether a sqlx error is a Postgres unique-constraint violation (SQLSTATE 23505).
+fn is_foreign_key_violation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23503"))
+}
+
 fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
