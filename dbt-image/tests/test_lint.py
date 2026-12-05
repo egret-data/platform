@@ -132,6 +132,63 @@ class Lint(Base):
                          "ValueError: bad b.py (line 4)")
         self.assertLessEqual(len(lint._reason("x" * 1000, "f")), 300)
 
+    def test_a_broken_sqlfluff_is_one_plain_line(self):
+        for text, want in [
+            ("select this is not ini\n", "no section header"),
+            ("[sqlfluff]\ndialect trino\n", "line 2"),
+            ("[sqlfluff]\ndialect = a\n[sqlfluff]\n", "duplicate"),
+        ]:
+            with open(self.proj(".sqlfluff"), "w") as f:
+                f.write(text)
+            s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+            self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+            self.assertTrue(b["error"].startswith("invalid .sqlfluff: "), b)
+            self.assertIn(want, b["error"])
+            for bad in ("\n", "Traceback", "/", "Error"):
+                self.assertNotIn(bad, b["error"])
+
+    def test_what_sqlfluff_accepts_is_not_refused(self):
+        # Checked against sqlfluff 4.6.0: a BOM and keys that differ only in case are fine.
+        for raw in (
+            b"\xef\xbb\xbf[sqlfluff]\ndialect = trino\n",
+            b"[sqlfluff]\nDialect = trino\ndialect = trino\n",
+            b"[sqlfluff]\ndialect = trino\nrules =\n    LT01\n",
+        ):
+            with open(self.proj(".sqlfluff"), "wb") as f:
+                f.write(raw)
+            s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+            self.assertEqual(s, 200, (raw, b))
+
+    def test_what_sqlfluff_refuses_is_named(self):
+        # `key: value` is not a delimiter for sqlfluff; a key without a value is a syntax error.
+        for raw in (b"[sqlfluff]\ndialect: trino\n", b"[sqlfluff]\ndialect = trino\nfoo\n"):
+            with open(self.proj(".sqlfluff"), "wb") as f:
+                f.write(raw)
+            s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+            self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+            self.assertTrue(b["error"].startswith("invalid .sqlfluff: "), b)
+            self.assertIn("line", b["error"])
+
+    def test_an_unknown_dialect_is_named_with_the_prefix(self):
+        with open(self.proj(".sqlfluff"), "w") as f:
+            f.write("[sqlfluff]\ndialect = nonsense\n")
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "KEYERR\n"})
+        self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+        self.assertEqual(b["error"], "invalid .sqlfluff: unknown dialect")
+
+    def test_a_valid_sqlfluff_still_lints(self):
+        with open(self.proj(".sqlfluff"), "w") as f:
+            f.write("[sqlfluff]\ndialect = trino\n")
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+        self.assertEqual(s, 200, b)
+
+    def test_a_tool_that_rejects_the_config_is_named_the_same_way(self):
+        with open(self.proj(".sqlfluff"), "w") as f:
+            f.write("[sqlfluff]\ndialect = foo\n")
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "BADCFG\n"})
+        self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+        self.assertEqual(b["error"], "invalid .sqlfluff: ValueError: unknown dialect 'foo' in .sqlfluff")
+
     def test_the_child_gets_the_egret_home_not_the_launchers(self):
         s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
         home = {d["rule"]: d for d in b["diagnostics"]}["HOME"]["message"]
@@ -216,6 +273,29 @@ class RealTools(Base):
         self.assertNotEqual(os.environ.get("HOME"), lint.LINT_HOME)
         s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
         self.assertEqual(s, 200, b)  # no "No dialect was specified"
+
+    def test_the_config_precheck_agrees_with_the_real_sqlfluff(self):
+        accepted = [
+            b"\xef\xbb\xbf[sqlfluff]\ndialect = trino\n",
+            b"[sqlfluff]\nDialect = trino\ndialect = trino\n",
+            b"[sqlfluff]\ndialect = trino\n[sqlfluff]\nx = 1\n".replace(b"[sqlfluff]\nx", b"[sqlfluff:rules]\nx"),
+            b"",
+        ]
+        refused = [
+            b"[sqlfluff]\ndialect: trino\n",
+            b"[sqlfluff]\ndialect = trino\nfoo\n",
+            b"garbage\n",
+            b"[sqlfluff]\ndialect = trino\n[sqlfluff]\n",
+            b"[sqlfluff]\ndialect = nonsense\n",
+        ]
+        for raws, want in ((accepted, 200), (refused, 400)):
+            for raw in raws:
+                with open(os.path.join(self.ws, "repo", self.sub, ".sqlfluff"), "wb") as f:
+                    f.write(raw)
+                s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+                self.assertEqual(s, want, (raw, b))
+                if want == 400:
+                    self.assertTrue(b["error"].startswith("invalid .sqlfluff: "), (raw, b))
 
     def test_a_project_sqlfluff_overrides_the_egret_defaults(self):
         sql = "select  a from t\n"  # two spaces: LT01

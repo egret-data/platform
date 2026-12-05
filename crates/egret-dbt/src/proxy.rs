@@ -99,12 +99,24 @@ pub(crate) async fn resolve(
             "subdirectory": t.project.subdirectory,
             "remote": remote,
         });
-        let v = t
-            .send(Method::POST, "/init", &[], Some(body), false)
-            .await?;
+        let v = match t.send(Method::POST, "/init", &[], Some(body), false).await {
+            Ok(v) => v,
+            Err(ApiError::Domain(
+                e @ (DbtHttpError::SubdirectoryNotFound | DbtHttpError::DefaultBranchNotFound),
+            )) => {
+                // The project cannot be opened as configured: say so on the session instead
+                // of leaving a `ready` one whose every call fails.
+                let why = format!("{}: {}", e.code(), e.message());
+                let _ = mgr.fail_ready(t.session.id, &why).await;
+                return Err(ApiError::Domain(e));
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(ver) = v.get("dbt_version").and_then(Value::as_str) {
             let _ = mgr.record_version(t.session.id, ver).await;
         }
+        let warning = v.get("warning").and_then(Value::as_str).map(str::to_owned);
+        *t.rt.warning.lock().unwrap_or_else(|p| p.into_inner()) = warning;
         *done = true;
     }
     drop(done);
@@ -227,6 +239,8 @@ fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
         (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
         (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
+        (422, "default_branch_not_found") => ApiError::Domain(DbtHttpError::DefaultBranchNotFound),
+        (422, "subdirectory_not_found") => ApiError::Domain(DbtHttpError::SubdirectoryNotFound),
         (409, _) => Error::Conflict(msg).into(),
         (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),
         (404, _) => Error::NotFound(msg).into(),
@@ -341,6 +355,7 @@ pub async fn fill_summary(st: &DbtState, ctx: &WorkspaceContext, dto: &mut DbtSe
     if !rt.init.try_lock().map(|g| *g).unwrap_or(false) {
         return;
     }
+    dto.warning = rt.warning.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if let Ok(status) =
         forward::<DbtGitStatusDto>(st, ctx, dto.project_id, Call::get("/git/status").passive())
             .await

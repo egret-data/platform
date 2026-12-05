@@ -43,6 +43,29 @@ class App:
         except Exception:
             return None
 
+    def _follow_default_branch(self, branch, remote, cloned):
+        """Check the new default branch out when the project's changed since the last init.
+
+        The branch the last init used lives in a marker beside the clone (never inside it). A
+        working copy that predates the marker is not switched: its branch is unknown to us. While
+        the switch is blocked the marker stays, so every init repeats the warning until the user
+        has cleaned up; returns the warning or None.
+        """
+        marker = os.path.join(self.workspace, "default_branch")
+        try:
+            with open(marker) as f:
+                last = f.read().strip()
+        except OSError:
+            last = None
+        if last and last != branch and not cloned:
+            warning = Git(self.repo_dir, self.repo_dir, branch).switch_default(branch, remote)
+            if warning:
+                return warning
+        if last != branch:
+            with open(marker, "w") as f:
+                f.write(branch + "\n")
+        return None
+
     def project_dir(self, sub):
         sub = fsops.clean_rel(sub)
         pdir = os.path.join(self.repo_dir, sub) if sub else self.repo_dir
@@ -77,14 +100,17 @@ class App:
         if url.startswith("-"):
             raise ApiError(400, "invalid_input", "invalid repo_url")
         with self.git_lock:
-            cloned = Git.clone(url, branch, self.repo_dir, Remote(body.get("remote")))
+            remote = Remote(body.get("remote"))
+            cloned = Git.clone(url, branch, self.repo_dir, remote)
+            warning = self._follow_default_branch(branch, remote, cloned)
             pdir = self.project_dir(body.get("subdirectory", ""))
             if not os.path.isdir(pdir):
                 raise ApiError(
-                    422, "git_failed", "the project subdirectory is not in the repository"
+                    422, "subdirectory_not_found",
+                    "the project subdirectory is not in the repository",
                 )
             runner.ensure_overrides(pdir, self.repo_dir)
-        return {"cloned": cloned, "dbt_version": runner.dbt_version()}
+        return {"cloned": cloned, "dbt_version": runner.dbt_version(), "warning": warning}
 
 
 def routes(app):

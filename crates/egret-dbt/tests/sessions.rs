@@ -409,3 +409,57 @@ async fn a_start_task_that_panics_does_not_leak_the_pod() {
         "the pod was stopped"
     );
 }
+
+fn stop_audits(ev: &[egret_audit::AuditEvent]) -> Vec<&serde_json::Value> {
+    ev.iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation {
+                action,
+                resource_type,
+                detail,
+                ..
+            } if action == "dbt_session:stop" && resource_type == "dbt_session" => Some(detail),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_users_stop_is_audited_once() {
+    let r = rig().await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    r.fx.drain_audit().await;
+    r.stop(&r.dev).await;
+    r.stop(&r.dev).await; // already stopped: not an action
+    let ev = r.fx.drain_audit().await;
+    assert_eq!(stop_audits(&ev).len(), 1);
+}
+
+#[tokio::test]
+async fn changing_the_default_branch_stops_the_session_and_audits_it() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    r.start(&r.dev).await;
+    let ready = r.settle(&r.dev).await;
+    r.fx.drain_audit().await;
+    let (s, b) =
+        r.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", r.project),
+            Some(&admin),
+            true,
+            r#"{"default_branch":"develop"}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, now) = r.get(&r.dev).await;
+    assert_eq!(now["state"], "stopped");
+    let ev = r.fx.drain_audit().await;
+    let stops = stop_audits(&ev);
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    assert_eq!(stops[0]["reason"], "project_changed");
+    assert_eq!(stops[0]["project_id"], r.project.to_string());
+    assert_eq!(stops[0]["session_id"], ready["id"]);
+    assert_eq!(stops[0]["changed"], serde_json::json!(["default_branch"]));
+}

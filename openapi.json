@@ -36273,7 +36273,7 @@
           "dbt"
         ],
         "summary": "List dbt project files",
-        "description": "Flat listing with git status flags; the client builds the tree.",
+        "description": "Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `default_branch_not_found`.",
         "operationId": "list_files",
         "parameters": [
           {
@@ -36365,6 +36365,16 @@
           },
           "409": {
             "description": "`session_not_ready`: the pod is starting or the personal schema is being provisioned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). Reported by the first call after a start, which clones the repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -66315,6 +66325,13 @@
                 "$ref": "#/components/schemas/DbtInvocationSummaryDto"
               }
             ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the run ended in `error`, one line without paths or tracebacks (for example\n`stopped: the engine token expired`). `null` while running and on success or cancel."
           }
         }
       },
@@ -66942,7 +66959,14 @@
               "string",
               "null"
             ],
-            "description": "Set when `state` is `failed`."
+            "description": "Set when `state` is `failed`. A working copy that cannot be opened as configured starts\nwith its code: `subdirectory_not_found` or `default_branch_not_found`."
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A condition worth the user's attention on a `ready` session, code first. Today only\n`default_branch_pending: ...`: the project's default branch changed but uncommitted or\nuntracked files stop the checkout, so the session stays on its current branch with the\nfiles untouched. Commit or discard them and restart the session. `null` otherwise."
           },
           "started_at": {
             "type": "string",
