@@ -424,6 +424,10 @@ pub struct DbtInvocationDto {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub summary: Option<DbtInvocationSummaryDto>,
+    /// Why the run ended in `error`, one line without paths or tracebacks (for example
+    /// `stopped: the engine token expired`). `null` while running and on success or cancel.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

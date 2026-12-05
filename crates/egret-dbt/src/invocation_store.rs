@@ -91,7 +91,7 @@ impl From<Row> for InvocationRecord {
     fn from(r: Row) -> Self {
         InvocationRecord {
             session_id: r.session_id,
-            error: r.error,
+            error: r.error.clone(),
             results: r
                 .results
                 .and_then(|v| serde_json::from_value(v).ok())
@@ -105,6 +105,7 @@ impl From<Row> for InvocationRecord {
                 started_at: r.started_at,
                 finished_at: r.finished_at,
                 summary: r.summary.and_then(|v| serde_json::from_value(v).ok()),
+                error: r.error.map(|e| e.lines().next().unwrap_or("").chars().take(300).collect()),
             },
         }
     }
@@ -345,5 +346,37 @@ impl InvocationRepo {
         .await
         .map_err(internal)?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+}
+
+#[cfg(test)]
+mod dto_tests {
+    use super::*;
+
+    fn row(status: &str, error: Option<&str>) -> Row {
+        Row {
+            id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            argv: vec![],
+            git_sha: None,
+            status: status.into(),
+            started_at: Utc::now(),
+            finished_at: None,
+            summary: None,
+            results: None,
+            error: error.map(String::from),
+        }
+    }
+
+    #[test]
+    fn the_dto_carries_the_stop_reason_as_one_line() {
+        let r: InvocationRecord = row(
+            "error",
+            Some("stopped: the engine token expired\nTraceback (most recent call last)"),
+        )
+        .into();
+        assert_eq!(r.dto.error.as_deref(), Some("stopped: the engine token expired"));
+        let ok: InvocationRecord = row("success", None).into();
+        assert_eq!(ok.dto.error, None);
     }
 }

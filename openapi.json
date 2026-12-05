@@ -66315,6 +66315,13 @@
                 "$ref": "#/components/schemas/DbtInvocationSummaryDto"
               }
             ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the run ended in `error`, one line without paths or tracebacks (for example\n`stopped: the engine token expired`). `null` while running and on success or cancel."
           }
         }
       },
