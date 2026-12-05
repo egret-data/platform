@@ -80,11 +80,11 @@ export function useStudioRuns(ws: string, id: string) {
 
   /** `sql` is the editor's text, saved or not: Preview must show what is on screen. */
   const runPreview = useCallback(
-    async (input: { path: string | null; sql: string; selection: string }) => {
+    async (input: { sql: string; selection: string }) => {
       setPreview({ status: "running" });
       try {
+        // Exactly one of `sql` and `path` (the server refuses both): the editor's text, never the saved file.
         const r = await dbtPreview(ws, id, {
-          path: input.path,
           sql: input.sql,
           selection: input.selection || null,
           limit,
@@ -100,10 +100,10 @@ export function useStudioRuns(ws: string, id: string) {
   );
 
   const runCompile = useCallback(
-    async (input: { path: string | null; sql: string }) => {
+    async (input: { sql: string }) => {
       setCompiled({ status: "running" });
       try {
-        const r = await dbtCompile(ws, id, { path: input.path, sql: input.sql });
+        const r = await dbtCompile(ws, id, { sql: input.sql });
         if (r.status !== 200) throw new Error("The compile failed.");
         setCompiled({ status: "done", data: r.data });
       } catch (e) {

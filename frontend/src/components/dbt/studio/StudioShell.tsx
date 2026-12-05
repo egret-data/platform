@@ -73,13 +73,13 @@ function StudioShellBody({
   const doPreview = useCallback(() => {
     if (!activePath?.toLowerCase().endsWith(".sql")) return;
     setConsoleTab("results");
-    void runs.runPreview({ path: activePath, sql: activeText, selection: editor.current?.getSelection() ?? "" });
+    void runs.runPreview({ sql: activeText, selection: editor.current?.getSelection() ?? "" });
   }, [activePath, activeText, runs]);
 
   const doCompile = useCallback(() => {
     if (!activePath?.toLowerCase().endsWith(".sql")) return;
     setConsoleTab("compiled");
-    void runs.runCompile({ path: activePath, sql: activeText });
+    void runs.runCompile({ sql: activeText });
   }, [activePath, activeText, runs]);
 
   const doSave = useCallback(() => {

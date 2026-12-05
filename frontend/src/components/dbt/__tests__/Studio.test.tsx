@@ -157,7 +157,27 @@ describe("dbt Studio", () => {
     await userEvent.click(screen.getByRole("button", { name: /Preview/ }));
     expect(await screen.findByText("Customer 1", undefined, LONG)).toBeTruthy();
     const call = server.calls.find((c) => c.path.endsWith("/session/preview"));
-    expect(call?.body).toMatchObject({ selection: "select", limit: 500, path: "models/staging/stg_orders.sql" });
+    expect(call?.body).toMatchObject({ selection: "select", limit: 500 });
+    expect(call?.body).not.toHaveProperty("path");
+  });
+
+  it("Preview and Compile send the editor's text as `sql` and no `path` (the server wants exactly one)", async () => {
+    renderStudio();
+    await openFile("models/staging/stg_orders.sql");
+    const box = (await editor("models/staging/stg_orders.sql")) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).not.toBe(""), LONG);
+    fireEvent.change(box, { target: { value: "select 1 -- unsaved" } });
+    await userEvent.click(screen.getByRole("button", { name: /Preview/ }));
+    expect(await screen.findByText("Customer 1", undefined, LONG)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Compile/ }));
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/session/compile"))).toBe(true), LONG);
+    for (const suffix of ["/session/preview", "/session/compile"]) {
+      const body = server.calls.find((c) => c.path.endsWith(suffix))?.body as Record<string, unknown>;
+      expect(body.sql).toBe("select 1 -- unsaved");
+      expect([body.sql != null, body.path != null].filter(Boolean)).toHaveLength(1);
+      expect(body.path ?? null).toBeNull();
+    }
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("Cmd/Ctrl-Enter outside the editor previews, Cmd/Ctrl-S saves", async () => {
