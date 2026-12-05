@@ -3954,6 +3954,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                             storage_class: pod.storage_class.clone(),
                             pvc_size: pod.pvc_size.clone(),
                             known_hosts_configmap: pod.known_hosts_configmap.clone(),
+                            instance_id: config.dbt.instance_id.clone(),
                             start_timeout: std::time::Duration::from_secs(
                                 config.dbt.start_timeout_secs,
                             ),
@@ -4020,6 +4021,19 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                                 Ok(0) => {}
                                 Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
                                 Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
+                            }
+                        }
+                        // Every 10 minutes: working copies of projects that no longer exist.
+                        if tick.is_multiple_of(20) {
+                            match reaper.reap_orphan_volumes().await {
+                                Ok(0) => {}
+                                Ok(n) => tracing::info!(
+                                    projects = n,
+                                    "dbt: orphan working copies removed"
+                                ),
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "dbt: orphan volume reaper failed")
+                                }
                             }
                         }
                     }

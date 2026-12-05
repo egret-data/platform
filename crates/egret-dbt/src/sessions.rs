@@ -13,7 +13,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::launcher::{
-    DbtSessionLauncher, LaunchSpec, PersonalSchemaProvisioner, ProvisionRequest,
+    DbtSessionLauncher, LaunchSpec, PersonalSchemaProvisioner, ProvisionRequest, VolumeCleanup,
 };
 use crate::session_store::{is_live, SessionRecord, SessionRepo};
 
@@ -552,6 +552,54 @@ impl SessionManager {
             }
         }
         Ok(stopped)
+    }
+
+    /// Project delete: remove the working copies of every user of the project. Never fails the
+    /// caller; what could not be removed is in the result and the orphan reaper retries it.
+    pub async fn delete_project_volumes(&self, workspace: Uuid, project: Uuid) -> VolumeCleanup {
+        self.launcher
+            .delete_project_volumes(workspace, project)
+            .await
+    }
+
+    /// Periodic: remove working copies of projects that no longer exist (a delete that could not
+    /// clean up, or one made by another replica or an older version). The launcher is listed
+    /// BEFORE the projects are checked, so a project created in between is never mistaken for a
+    /// gone one. Returns how many projects were cleaned.
+    pub async fn reap_orphan_volumes(&self) -> Result<usize> {
+        let owners = match self.launcher.volume_owners().await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!(error = %e, "dbt: cannot list working copies");
+                return Ok(0);
+            }
+        };
+        let mut n = 0;
+        for (ws, project) in owners {
+            if self.repo.workspace_of(project).await?.is_some() {
+                continue;
+            }
+            let r = self.launcher.delete_orphan_volumes(ws, project).await;
+            for f in &r.failed {
+                tracing::warn!(%project, failure = %f, "dbt: orphan working copy not removed");
+            }
+            if let Some(sink) = self.audit.get() {
+                sink.emit(egret_audit::AuditEvent::Mutation {
+                    actor: None,
+                    impersonator: None,
+                    workspace_id: Some(ws),
+                    action: "dbt_project:volumes_reaped".into(),
+                    resource_type: "dbt_project".into(),
+                    resource_id: Some(project.to_string()),
+                    detail: serde_json::json!({
+                        "actor": "system", "reason": "project no longer exists",
+                        "volumes_removed": r.removed, "volumes_failed": r.failed.len(),
+                    }),
+                });
+            }
+            n += usize::from(r.removed > 0);
+        }
+        Ok(n)
     }
 
     /// Stop sessions idle longer than the configured time and retry stops that did not finish;

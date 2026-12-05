@@ -5,6 +5,7 @@
 #
 #   scripts/e2e/dbt-kind.sh up       cluster + CNI + images + chart + fake Trino + seed data
 #   scripts/e2e/dbt-kind.sh verify   run every check, print PASS/FAIL per item (exit 1 on a FAIL)
+#   scripts/e2e/dbt-kind.sh volumes  only the working-copy (PVC) checks of section 9 (~13 min: waits for the reaper)
 #   scripts/e2e/dbt-kind.sh down     delete the cluster
 #   scripts/e2e/dbt-kind.sh all      up, verify, down (down also on failure)
 #
@@ -314,8 +315,108 @@ verify() {
   check "pod removed by the reaper within ~3 min of idleness" wait_for 200 "reaped" no_dbt_pods
   check "state stopped" test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$S" | jq -r .state)" = stopped
 
+  verify_volumes
+
   echo
   if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; return 1; fi
+}
+
+# ------------------------------------------------------------------ working copies (PVC) #979
+pvc_json() { k -n "$DBT_NS" get pvc -l app=egret-dbt -o json; }
+pvc_exists() { k -n "$DBT_NS" get pvc "$1" >/dev/null 2>&1; }
+pvc_gone() { ! pvc_exists "$1"; }
+sha40() { printf %s "$1" | shasum -a 256 | cut -c1-40; }
+# mkpvc <ws> <project> <instance-label|-> : a claim the way the launcher makes it, by hand.
+mkpvc() {
+  local key="$1-$2-$(uuidgen | tr -d - | tr A-Z a-z)" inst="$3" name extra=""
+  name="dbt-wc-$(sha40 "$key")"
+  [ "$inst" = - ] || extra="
+    egret.io/dbt-instance: \"$inst\""
+  k apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $name
+  namespace: $DBT_NS
+  labels:
+    app: egret-dbt
+    managed-by: egret
+    egret.io/volume: "$(sha40 "$key")"
+    egret.io/dbt-project: "$2"$extra
+  annotations:
+    egret.io/volume-key: "$key"
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 100Mi}}
+YAML
+  echo "$name"
+}
+audit_has() { [ -n "$(audit_detail "$1" "$2")" ]; }
+audit_detail() { psql -c "select detail::text from audit.audit_log where action='$1' and resource_id='$2' order by id desc limit 1"; }
+
+verify_volumes() {
+  local S="/api/ws/e2e/dbt/projects/$PROJECT_ID" pid="${PROJECT_ID//-/}" ws="${WS_ID//-/}"
+  local inst="egret-$NS"   # chart default: <release>-<release namespace>
+  say "9. working copies (PVC): project delete, reaper isolation, RBAC (#979)"
+
+  say "9.1 DELETE project removes its PVC"
+  local own; own="$(k -n "$DBT_NS" get pvc -l "egret.io/dbt-project=$pid" -o name | head -1)"
+  echo "      before:"; k -n "$DBT_NS" get pvc -l egret.io/dbt-project --show-labels | sed 's/^/        /'
+  check "a PVC exists for the project after a session ran" test -n "$own"
+  check "it carries egret.io/dbt-instance=$inst" test "$(k -n "$DBT_NS" get "$own" -o jsonpath='{.metadata.labels.egret\.io/dbt-instance}')" = "$inst"
+  check "DELETE project -> 2xx" test "$(code 18081 DELETE "$S")" = 204
+  check "PVC gone (or Terminating, then gone)" wait_for 90 "pvc removed" pvc_gone "${own#*/}"
+  echo "      after:"; k -n "$DBT_NS" get pvc -l egret.io/dbt-project --show-labels | sed 's/^/        /'
+  check "audit row dbt_project:delete written" wait_for 60 "audit" audit_has dbt_project:delete "$PROJECT_ID"
+  local d; d="$(audit_detail dbt_project:delete "$PROJECT_ID")"; echo "      audit: $d"
+  check "volumes_removed >= 1 in that row" test "$(jq -r '.volumes_removed // 0' <<<"$d" 2>/dev/null)" -ge 1
+
+  say "9.2 / 9.3 reaper (runs every 10 min): foreign + unlabelled claims stay, own orphan goes"
+  local ghost1 ghost2 ghost3 foreign legacy mine
+  ghost1="$(uuidgen | tr -d - | tr A-Z a-z)"; ghost2="$(uuidgen | tr -d - | tr A-Z a-z)"; ghost3="$(uuidgen | tr -d - | tr A-Z a-z)"
+  foreign="$(mkpvc "$ws" "$ghost1" other-install)"
+  legacy="$(mkpvc "$ws" "$ghost2" -)"
+  mine="$(mkpvc "$ws" "$ghost3" "$inst")"
+  echo "      hand-made claims (projects not in the DB):"
+  k -n "$DBT_NS" get pvc -l egret.io/dbt-project --show-labels | sed 's/^/        /'
+  check "own orphan ($mine) is removed by the reaper (<= ~12 min, no code change)" wait_for 780 "reaped" pvc_gone "$mine"
+  check "foreign-instance claim ($foreign) is kept" pvc_exists "$foreign"
+  check "unlabelled (older) claim ($legacy) is kept" pvc_exists "$legacy"
+  d="$(audit_detail dbt_project:volumes_reaped "$(echo "$ghost3" | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12})/\1-\2-\3-\4-\5/')")"
+  echo "      audit: $d"
+  check "audit dbt_project:volumes_reaped for the own orphan, volumes_removed >= 1" test "$(jq -r '.volumes_removed // 0' <<<"$d" 2>/dev/null)" -ge 1
+  check "no reaped audit for the foreign claim" test -z "$(audit_detail dbt_project:volumes_reaped "$(echo "$ghost1" | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12})/\1-\2-\3-\4-\5/')")"
+  echo "      final:"; k -n "$DBT_NS" get pvc -l egret.io/dbt-project --show-labels | sed 's/^/        /'
+  # Explicit project delete is the only path that may remove the unlabelled one; it is not done
+  # here (no project row). Tidy our hand-made claims.
+  k -n "$DBT_NS" delete pvc "$foreign" "$legacy" --now --wait=false >/dev/null 2>&1 || true
+
+  say "9.4 RBAC of egret's service account"
+  local sa="system:serviceaccount:$NS:egret" v
+  for v in list delete get create; do
+    check "may $v pvc in $DBT_NS" test "$(k auth can-i $v persistentvolumeclaims -n "$DBT_NS" --as="$sa")" = yes
+  done
+  for n in default $NS kube-system; do
+    for v in list delete; do
+      check "may NOT $v pvc in $n" test "$(k auth can-i $v persistentvolumeclaims -n "$n" --as="$sa")" = no
+    done
+  done
+  # The engine namespace has its own, older Role (egret-engine-provisioner: engine pods and their
+  # volumes); that is not dbt's Role and is outside this change.
+  check "the dbt Role exists only in $DBT_NS" test -z "$(k -n "$ENG_NS" get role egret-dbt-pod-manager -o name 2>/dev/null)"
+  check "real call: list pvc in $NS is Forbidden" grep -q Forbidden < <(k -n "$NS" get pvc --as="$sa" 2>&1)
+}
+
+# volumes: only section 9 (seed, one session so a claim exists, then the PVC checks).
+volumes_only() {
+  local pods_arr; read -r -a pods_arr <<<"$(pods)"
+  forward "${pods_arr[0]}" 18081
+  seed 18081 || return 1
+  SESSION="/api/ws/e2e/dbt/projects/$PROJECT_ID/session"
+  start_session 18081 || { fail "session did not become ready"; return 1; }
+  api 18081 DELETE "$SESSION" >/dev/null
+  verify_volumes
+  echo; if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; return 1; fi
 }
 
 down() { kind delete cluster --name "$CLUSTER"; }
@@ -323,7 +424,8 @@ down() { kind delete cluster --name "$CLUSTER"; }
 # --------------------------------------------------------------------------------------- main
 case "${1:-}" in
   up) up ;;
-  verify) verify ;;
+  verify) kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; verify ;;
+  volumes) kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; volumes_only ;;
   down) down ;;
   all)
     # errexit stays on inside `up` only when it is not part of an && / || list.
