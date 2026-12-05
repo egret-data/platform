@@ -172,6 +172,17 @@ test.describe("dbt Studio on the mock API", () => {
     return page.locator(".suggest-widget .monaco-list-row");
   }
 
+  /**
+   * Put the text in the editor in one edit and wait until the editor shows it. Typing it key by key
+   * raced Monaco's auto-closed quote and re-render: on a busy machine the caret jumped (`ref('s')}}t_`),
+   * so the suggestions were asked for in the wrong place. The trigger character is then replaced by an
+   * explicit Ctrl+Space in `suggestionsFor`.
+   */
+  async function putText(page: Page, text: string) {
+    await page.keyboard.insertText(text);
+    await expect(page.locator(".monaco-editor .view-lines").first()).toContainText(text.replace(/\s/g, " "));
+  }
+
   /** The trigger character can land before the editor re-reads the line on a busy machine: ask again. */
   async function suggestionsFor(page: Page, rows: Locator, text: string) {
     await expect(async () => {
@@ -183,8 +194,7 @@ test.describe("dbt Studio on the mock API", () => {
   test.describe("autocomplete from the manifest index", () => {
     test("ref('…'): models, seeds and snapshots, never sources or tests", async ({ page }) => {
       const rows = await emptyEditor(page);
-      await page.keyboard.insertText("select * from {{ ref(");
-      await page.keyboard.type("'stg_", { delay: 120 });
+      await putText(page, "select * from {{ ref('stg_");
       await suggestionsFor(page, rows, "stg_orders");
       await expect(rows.filter({ hasText: "stg_customers" })).toHaveCount(1);
       await expect(rows.filter({ hasText: "countries" })).toHaveCount(0);
@@ -193,16 +203,14 @@ test.describe("dbt Studio on the mock API", () => {
 
     test("source('src', 'table'): two levels", async ({ page }) => {
       const rows = await emptyEditor(page);
-      await page.keyboard.insertText("select * from {{ source(");
-      await page.keyboard.type("'", { delay: 120 });
+      await putText(page, "select * from {{ source('");
       await suggestionsFor(page, rows, "raw");
       await page.keyboard.press("Enter");
       await expect(page.locator(".monaco-editor .view-lines").first()).toContainText("source('raw");
       // Level two starts from a known text: the caret's place after accepting a suggestion depends on
       // the auto-closed quote and timing, which made this step flaky on a busy machine.
       await clearEditor(page);
-      await page.keyboard.insertText("select * from {{ source('raw', ");
-      await page.keyboard.type("'", { delay: 120 });
+      await putText(page, "select * from {{ source('raw', '");
       await suggestionsFor(page, rows, "orders");
       await expect(rows.filter({ hasText: "customers" })).toHaveCount(1);
       await page.screenshot({ path: `${SHOTS}/autocomplete-source-light-1440.png` });
