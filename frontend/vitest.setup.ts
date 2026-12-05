@@ -4,7 +4,10 @@ import { configure } from "@testing-library/react";
 // `findBy*` and `waitFor` give up after 1 s by default. A test that waits for a fetch and a
 // render passes in ~100 ms idle and misses 1 s on a busy machine ("Unable to find ...
 // query-log-status"). They return the moment the condition holds, so a longer ceiling costs a
-// passing test nothing and only delays a real failure; it must stay under the 15 s test timeout.
+// passing test nothing; it must stay under the 15 s test timeout.
+// Trade-off: a test that is really wrong goes red up to 4 s later than with the default, and when the
+// wait is the last step it can report "Test timed out" instead of the failed assertion. Both are
+// slower feedback, not lost coverage: the test still fails.
 configure({ asyncUtilTimeout: 5_000 });
 import { beforeEach } from "vitest";
 

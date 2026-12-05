@@ -21,12 +21,6 @@ import type { WorkspaceDto } from "@/api/generated/model/workspaceDto";
 import type { CatalogAttachmentDto, RegistryCatalogDto } from "@/api/generated/model";
 import { fill } from "@/test/fill";
 
-// Each test here drives a Radix form through a dozen real clicks (a Select costs ~100-200 ms
-// per open/pick in jsdom), so it takes 1.5-4 s on an idle machine and passes the 5 s default
-// only with room to spare. Under CI or a loaded laptop (3-5x slower) the same scenario needs
-// ~15 s. The scenarios are not split: one flow is the thing being asserted.
-vi.setConfig({ testTimeout: 20_000 });
-
 vi.mock("@/api/controlPlane");
 vi.mock("@/api/generated/control-plane-engines/control-plane-engines");
 vi.mock("@/api/generated/admin-workspaces/admin-workspaces");

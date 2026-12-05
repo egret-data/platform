@@ -90,9 +90,12 @@ import ScheduleDetail from "@/routes/explore/ScheduleDetail";
 import { FORM_ID, ScheduleEditor, type SectionKey } from "@/components/alerts/ScheduleEditor";
 import { fill } from "@/test/fill";
 
-// The editor re-renders its whole form on every change: "creates an alert" takes ~3 s idle and
-// ~10 s+ with the CPU shared by 16 workers, and the tab or field it waits for can take over 5 s
-// to appear. This file gets a longer test and wait budget instead of splitting the flow.
+// The editor re-renders its whole form on every change. "creates an alert" takes ~3 s idle and
+// ~11 s with 16 busy workers on 8 cores, and timed out at the 15 s global limit when the machine
+// was also shared with other builds (load average 60+). So this one file keeps a 30 s test
+// timeout (a flow is not split: it is the thing asserted) and a 10 s `findBy`/`waitFor` ceiling
+// (the tab or field it waits for can take over 5 s to appear). A test that is really wrong goes
+// red up to 5 s (wait) / 15 s (timeout) later than with the global values.
 vi.setConfig({ testTimeout: 30_000 });
 configure({ asyncUtilTimeout: 10_000 });
 

@@ -8,10 +8,6 @@ import NamespaceKvTab from "@/components/workflows/namespaces/NamespaceKvTab";
 import type { KvEntryDto } from "@/api/generated/model";
 import { headerUtf8, KV_WS, kvDetail, kvEntry, serveKv, type KvRequest, type KvWorld } from "./fakeKvServer";
 
-// Each test opens the create drawer and fills a typed form through real clicks (~2-3 s idle). Under load (3-5x slower) the
-// 5 s default is not enough, so this file gets 20 s rather than splitting a flow in two.
-vi.setConfig({ testTimeout: 20_000 });
-
 vi.mock("@/components/monaco/MonacoEditor", () => import("@/routes/workflows/__tests__/monacoStub"));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
