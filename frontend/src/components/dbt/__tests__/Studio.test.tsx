@@ -33,10 +33,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderStudio(opts: ConstructorParameters<typeof FakeDbtServer>[0] = {}) {
+/** `staleTime` as in the app (`api/queryClient.ts`): reads younger than that are served from cache on remount. */
+function renderStudio(opts: ConstructorParameters<typeof FakeDbtServer>[0] = {}, staleTime = 0) {
   server = new FakeDbtServer(opts);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
@@ -510,6 +511,17 @@ describe("dbt Studio: go to definition and previews", () => {
       expect(await screen.findByRole("log", { name: "Command log" })).toBeTruthy();
     }, 15000);
 
+    it("lets the reason in the command list wrap, with the full text as a tooltip", async () => {
+      renderStudio();
+      const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+      await typeIn(bar, "dbt build --select fail");
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+      const row = await screen.findByTestId("dbt-invocation-error-row", undefined, { timeout: 9000 });
+      expect(row.className).not.toMatch(/\btruncate\b/);
+      expect(row.className).toMatch(/line-clamp-3/);
+      expect(row.getAttribute("title")).toBe("stopped: the engine token expired");
+    }, 15000);
+
     it("shows nothing extra for a run that succeeded", async () => {
       renderStudio();
       const bar = await screen.findByLabelText("dbt command", undefined, LONG);
@@ -723,5 +735,22 @@ describe("dbt Studio: Lint, Format and Fix", () => {
     await openDirty();
     await userEvent.click(await button("Fix"));
     expect((await screen.findByRole("alert", undefined, LONG)).textContent).toContain("Line 2: the SQL could not be parsed");
+  });
+
+  describe("restart", () => {
+    it("shows the new session's branch and files without a reload", async () => {
+      renderStudio({}, 30000);
+      const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);
+      expect(within(branch).getByText("main")).toBeTruthy();
+      await screen.findByRole("tree", { name: "Project files" }, LONG);
+      // The session goes stopped -> starting -> ready: the Studio unmounts and mounts again on the cache.
+      server.sessionStates = ["stopped", "starting"];
+      server.afterRestart = { branch: "cody/sandbox", files: { "restarted_only.sql": "select 1" } };
+      await userEvent.click(await screen.findByRole("button", { name: "Session menu" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Restart session" }));
+      await waitFor(() => expect(within(screen.getByTestId("dbt-status-branch")).getByText("cody/sandbox")).toBeTruthy(), LONG);
+      const tree = await screen.findByRole("tree", { name: "Project files" }, LONG);
+      expect(await within(tree).findByText("restarted_only.sql", undefined, LONG)).toBeTruthy();
+    }, 30000);
   });
 });

@@ -32,6 +32,22 @@ export function invalidateSession(qc: QueryClient, ws: string, id: string, suffi
   });
 }
 
+/**
+ * Forget everything read from the old session (file tree, file contents, git status, branches,
+ * invocations, manifest, index), keeping only the session itself. A stop or a start gives a new
+ * working copy, maybe on another branch: what the cache holds is about the old one, and with the
+ * app's `staleTime` it would be shown again when the Studio mounts after the restart.
+ */
+export function resetSessionData(qc: QueryClient, ws: string, id: string) {
+  const prefix = sessionPrefix(ws, id);
+  return qc.resetQueries({
+    predicate: (q) => {
+      const k = q.queryKey[0];
+      return typeof k === "string" && k.startsWith(prefix + "/");
+    },
+  });
+}
+
 /** `starting`/`provisioning`/`stopping` are the states that move on their own: poll. */
 const TRANSIENT = new Set(["starting", "provisioning", "stopping"]);
 
@@ -75,18 +91,20 @@ export function useStudioSession(ws: string, id: string) {
   const startSession = useCallback(async () => {
     try {
       await start.mutateAsync({ workspace: ws, id });
+      await resetSessionData(qc, ws, id);
     } finally {
       await refresh();
     }
-  }, [start, ws, id, refresh]);
+  }, [start, qc, ws, id, refresh]);
 
   const stopSession = useCallback(async () => {
     try {
       await stop.mutateAsync({ workspace: ws, id });
+      await resetSessionData(qc, ws, id);
     } finally {
       await refresh();
     }
-  }, [stop, ws, id, refresh]);
+  }, [stop, qc, ws, id, refresh]);
 
   // A first visit has no session: ask for one once, instead of leaving the
   // developer on an empty screen. A stopped or failed one is the user's call.

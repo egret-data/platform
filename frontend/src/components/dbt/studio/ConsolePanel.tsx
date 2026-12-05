@@ -316,7 +316,7 @@ function CommandsTab({ ws, projectId, runs }: { ws: string; projectId: string; r
                   <StatusBadge tone={STATUS_TONE_OF[i.status]}>{i.status}</StatusBadge>
                   <span>{durationText(i.started_at, i.finished_at)}</span>
                 </span>
-                {i.status === "error" && i.error ? <span className="truncate text-destructive" title={i.error}>{i.error}</span> : null}
+                {i.status === "error" && i.error ? <span className="line-clamp-3 break-words text-destructive" title={i.error} data-testid="dbt-invocation-error-row">{i.error}</span> : null}
               </button>
             </li>
           ))
