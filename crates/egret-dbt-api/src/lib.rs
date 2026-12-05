@@ -18,7 +18,7 @@ pub mod codes {
     /// 422: the repository host is not allowed (loopback, private, link-local or metadata address).
     pub const REPO_HOST_BLOCKED: &str = "repo_host_blocked";
     pub const SUBDIRECTORY_NOT_FOUND: &str = "subdirectory_not_found";
-    pub const WORKING_COPY_DIRTY: &str = "working_copy_dirty";
+    pub const DEFAULT_BRANCH_NOT_FOUND: &str = "default_branch_not_found";
     /// 409: the file changed on disk since `base_sha256` (optimistic concurrency on save).
     pub const FILE_CHANGED: &str = "file_changed";
     /// 409: another dbt command is already running in this session.

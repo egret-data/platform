@@ -596,7 +596,11 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
             "subdirectory_not_found",
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
-        (409, "working_copy_dirty", StatusCode::CONFLICT),
+        (
+            422,
+            "default_branch_not_found",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
     ] {
         let (r, pod) = ready_rig().await;
         pod.reply(

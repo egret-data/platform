@@ -1973,7 +1973,7 @@ export const getDbtListFilesUrl = (workspace: string,
 }
 
 /**
- * Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `working_copy_dirty`.
+ * Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `default_branch_not_found`.
  * @summary List dbt project files
  */
 export const dbtListFiles = async (workspace: string,

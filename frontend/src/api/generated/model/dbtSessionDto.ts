@@ -32,10 +32,18 @@ export interface DbtSessionDto {
   dbt_version?: string | null;
   /**
      * Set when `state` is `failed`. A working copy that cannot be opened as configured starts
-     * with its code: `subdirectory_not_found` or `working_copy_dirty`.
+     * with its code: `subdirectory_not_found` or `default_branch_not_found`.
      * @nullable
      */
   error?: string | null;
+  /**
+     * A condition worth the user's attention on a `ready` session, code first. Today only
+     * `default_branch_pending: ...`: the project's default branch changed but uncommitted or
+     * untracked files stop the checkout, so the session stays on its current branch with the
+     * files untouched. Commit or discard them and restart the session. `null` otherwise.
+     * @nullable
+     */
+  warning?: string | null;
   started_at: string;
   last_activity_at: string;
   git?: null | DbtGitSummaryDto;

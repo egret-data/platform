@@ -102,7 +102,7 @@ pub(crate) async fn resolve(
         let v = match t.send(Method::POST, "/init", &[], Some(body), false).await {
             Ok(v) => v,
             Err(ApiError::Domain(
-                e @ (DbtHttpError::SubdirectoryNotFound | DbtHttpError::WorkingCopyDirty),
+                e @ (DbtHttpError::SubdirectoryNotFound | DbtHttpError::DefaultBranchNotFound),
             )) => {
                 // The project cannot be opened as configured: say so on the session instead
                 // of leaving a `ready` one whose every call fails.
@@ -237,7 +237,7 @@ fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
         (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
         (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
-        (409, "working_copy_dirty") => ApiError::Domain(DbtHttpError::WorkingCopyDirty),
+        (422, "default_branch_not_found") => ApiError::Domain(DbtHttpError::DefaultBranchNotFound),
         (422, "subdirectory_not_found") => ApiError::Domain(DbtHttpError::SubdirectoryNotFound),
         (409, _) => Error::Conflict(msg).into(),
         (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),

@@ -24,22 +24,20 @@ pub enum DbtHttpError {
     RepoHostBlocked,
     /// 422: the project's subdirectory is not in the repository (found while cloning).
     SubdirectoryNotFound,
-    /// 409: the default branch changed but the working copy has uncommitted changes.
-    WorkingCopyDirty,
+    /// 422: the project's default branch does not exist on the remote.
+    DefaultBranchNotFound,
 }
 
 impl DbtHttpError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::SessionNotReady
-            | Self::SessionBusy
-            | Self::FileChanged
-            | Self::WorkingCopyDirty => StatusCode::CONFLICT,
+            Self::SessionNotReady | Self::SessionBusy | Self::FileChanged => StatusCode::CONFLICT,
             Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
-            | Self::SubdirectoryNotFound => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::SubdirectoryNotFound
+            | Self::DefaultBranchNotFound => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -53,7 +51,7 @@ impl DbtHttpError {
             Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
             Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
             Self::SubdirectoryNotFound => codes::SUBDIRECTORY_NOT_FOUND,
-            Self::WorkingCopyDirty => codes::WORKING_COPY_DIRTY,
+            Self::DefaultBranchNotFound => codes::DEFAULT_BRANCH_NOT_FOUND,
         }
     }
 
@@ -66,9 +64,7 @@ impl DbtHttpError {
             Self::ProtectedBranch => "the current branch is protected; create a branch first",
             Self::RepoHostBlocked => "the repository host is not allowed",
             Self::SubdirectoryNotFound => "the project subdirectory is not in the repository",
-            Self::WorkingCopyDirty => {
-                "uncommitted changes in the working copy; commit or revert them before the default branch can change"
-            }
+            Self::DefaultBranchNotFound => "the project's default branch is not on the remote",
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -110,7 +106,11 @@ mod tests {
                 422,
                 "subdirectory_not_found",
             ),
-            (DbtHttpError::WorkingCopyDirty, 409, "working_copy_dirty"),
+            (
+                DbtHttpError::DefaultBranchNotFound,
+                422,
+                "default_branch_not_found",
+            ),
             (
                 DbtHttpError::PersonalSchemaUnsupported,
                 422,
