@@ -84,7 +84,11 @@ def _check_config(project_dir):
         if len(raw) > MAX_BYTES:
             why = "the file is too large"
         else:
-            configparser.ConfigParser(interpolation=None).read_string(raw.decode("utf-8"))
+            # Exactly how sqlfluff 4.6.0 loads it (core/config/ini.py): `=` is the only
+            # delimiter, keys keep their case, no interpolation. A UTF-8 BOM is accepted.
+            cp = configparser.ConfigParser(delimiters="=", interpolation=None)
+            cp.optionxform = lambda option: option
+            cp.read_string(raw.decode("utf-8-sig"))
     except UnicodeDecodeError:
         why = "the file is not UTF-8 text"
     except configparser.MissingSectionHeaderError as e:
@@ -206,8 +210,11 @@ def lint(root, project_dir, body):
         SQLFLUFF + ["lint", "--format", "json", *common, "-"], project_dir, sql)
     found = _violations(out) if code in (0, 1) else None
     if found is None:
-        why = _reason(err or out, "sqlfluff failed")
-        if ".sqlfluff" in (err or out):
+        text = err or out
+        why = _reason(text, "sqlfluff failed")
+        if "Unknown dialect" in text:
+            why = "invalid .sqlfluff: unknown dialect"
+        elif ".sqlfluff" in text or "Error loading config" in text:
             why = f"invalid .sqlfluff: {why}"
         raise ApiError(400, "lint_failed", why)
     res = {"diagnostics": found, "fixed_sql": None}

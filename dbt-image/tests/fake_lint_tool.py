@@ -22,6 +22,13 @@ if "SLEEP" in sql:
         with open(sql.split(":", 1)[1].strip(), "w") as f:
             f.write(str(os.getpid()))
     time.sleep(60)
+if "KEYERR" in sql:  # what sqlfluff 4.6.0 prints for an unknown dialect
+    sys.stderr.write(
+        "Traceback (most recent call last):\n"
+        '  File "/usr/lib/sqlfluff/core/dialects/__init__.py", line 72, in load_raw_dialect\n'
+        "    raise KeyError(\"Unknown dialect\")\n"
+        "KeyError: 'Unknown dialect'\n")
+    sys.exit(1)
 if "BADCFG" in sql:
     sys.stderr.write("ValueError: unknown dialect 'foo' in /workspace/repo/proj/.sqlfluff\n")
     sys.exit(2)
