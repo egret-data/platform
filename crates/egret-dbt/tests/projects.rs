@@ -690,3 +690,45 @@ async fn secret_use_is_seeded_for_ws_admin_only() {
     let (s, r) = create(&fx, &admin, &b).await;
     assert_eq!(s, StatusCode::CREATED, "{r}");
 }
+
+/// A stored `repo_url` that does not parse (a row that predates the validator) has no known host,
+/// so moving it is a change of host: it needs the bind right, and it is judged the same way for
+/// the caller who holds it.
+#[tokio::test]
+async fn an_unparseable_stored_remote_counts_as_a_host_change() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let user = fx.member("dbt_secret_user").await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Odd");
+    b["git_secret_id"] = json!(sid);
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    sqlx::query("UPDATE dbt.projects SET repo_url = 'not a remote' WHERE id = $1")
+        .bind(Uuid::parse_str(cid).unwrap())
+        .execute(&fx.db.pool)
+        .await
+        .expect("plant an unparseable remote");
+    let url = json!({ "repo_url": "https://git.example.test:1/acme/shop.git" }).to_string();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &url,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&user),
+            true,
+            &url,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
