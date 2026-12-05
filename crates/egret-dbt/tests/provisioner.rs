@@ -633,3 +633,172 @@ async fn revoke_skips_a_user_who_has_a_live_session_on_the_same_engine_and_catal
     assert!(prov(&w, 5000).revoke(&req(&w, "dbt_live")).await.unwrap());
     p.abort();
 }
+
+#[tokio::test]
+async fn removed_user_revoke_takes_back_a_deactivated_users_grant_and_recompiles() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000).provision(&req(&w, "dbt_off")).await.unwrap();
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let v = version(&w).await;
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_off")
+        .await
+        .unwrap();
+    assert_eq!(n, Some(1));
+    assert_eq!(grants(&w, "dbt_off").await, 0);
+    assert!(version(&w).await > v, "the profile was recompiled");
+    let again = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_off")
+        .await
+        .unwrap();
+    assert_eq!(again, Some(0), "idempotent");
+    p.abort();
+}
+
+#[tokio::test]
+async fn removed_user_revoke_works_after_the_user_row_is_gone() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_gone"))
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_gone")
+        .await
+        .unwrap();
+    assert_eq!(
+        n,
+        Some(1),
+        "no username left to match, the schema is enough"
+    );
+    assert_eq!(grants(&w, "dbt_gone").await, 0);
+    p.abort();
+}
+
+#[tokio::test]
+async fn removed_user_revoke_never_touches_an_active_user() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000).provision(&req(&w, "dbt_act")).await.unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_act")
+        .await
+        .unwrap();
+    assert_eq!(n, None, "an active user is skipped");
+    assert_eq!(grants(&w, "dbt_act").await, 1);
+    p.abort();
+}
+
+#[tokio::test]
+async fn removed_user_revoke_leaves_a_hand_written_grant_alone() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000).provision(&req(&w, "dbt_hw2")).await.unwrap();
+    // The operator widened the grant by hand: it is no longer dbt's.
+    sqlx::query(
+        "UPDATE perm.grants SET actions = actions || ARRAY['browse']::text[] \
+          WHERE schema_name = 'dbt_hw2'",
+    )
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_hw2")
+        .await
+        .unwrap();
+    assert_eq!(n, Some(0));
+    assert_eq!(grants(&w, "dbt_hw2").await, 1);
+    p.abort();
+}
+
+#[tokio::test]
+async fn removed_user_revoke_keeps_the_grant_of_a_disabled_user_with_a_live_session() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_dlive"))
+        .await
+        .unwrap();
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+         VALUES ($1,'plive','https://example.com/r.git',$2,$3) RETURNING id",
+    )
+    .bind(w.fx.ws.0)
+    .bind(w.database)
+    .bind(&w.catalog)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO dbt.sessions (project_id, user_id, state) VALUES ($1,$2,'ready')")
+        .bind(project)
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_dlive")
+        .await
+        .unwrap();
+    assert_eq!(n, None, "a live session is still using the grant");
+    assert_eq!(grants(&w, "dbt_dlive").await, 1);
+    sqlx::query("UPDATE dbt.sessions SET state = 'stopped' WHERE project_id = $1")
+        .bind(project)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_dlive")
+        .await
+        .unwrap();
+    assert_eq!(n, Some(1), "taken back once the session is gone");
+    p.abort();
+}
+
+#[tokio::test]
+async fn removed_user_revoke_leaves_another_users_grant_of_the_same_shape_on_the_schema() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let other = another_user(&w).await;
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_pair"))
+        .await
+        .unwrap();
+    let mut theirs = req(&w, "dbt_pair");
+    theirs.user_id = other;
+    prov(&w, 5000).provision(&theirs).await.unwrap();
+    assert_eq!(grants(&w, "dbt_pair").await, 2);
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let n = prov(&w, 5000)
+        .revoke_for_removed_user(w.user, &w.catalog, "dbt_pair")
+        .await
+        .unwrap();
+    assert_eq!(n, Some(1), "only the disabled user's own grant");
+    assert_eq!(grants_of(&w, "dbt_pair", w.user).await, 0);
+    assert_eq!(grants_of(&w, "dbt_pair", other).await, 1);
+    p.abort();
+}

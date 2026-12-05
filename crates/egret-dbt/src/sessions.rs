@@ -300,6 +300,9 @@ impl SessionManager {
             .repo
             .personal_schema(user, &project.dev_catalog, &schema_candidates(email, user))
             .await?;
+        self.repo
+            .clear_schema_revoked(user, &project.dev_catalog)
+            .await?;
         let rec = match self.repo.insert(project.id, user, &schema).await? {
             Some(r) => r,
             // Lost a race with a concurrent start: that one is the session.
@@ -592,6 +595,35 @@ impl SessionManager {
             }
         }
         (done, failed)
+    }
+
+    /// Periodic: take back the personal-schema grants of users who were deleted or deactivated
+    /// (the delete and the status change live in egret-auth, which cannot call into dbt). Safe
+    /// on every replica: the revoke serializes on the grant's advisory lock and is idempotent.
+    /// A row is marked once its grant is gone, so it is not looked at again; a failure or a user
+    /// who still has a live session is retried next time. Returns `(revoked, failed)`.
+    pub async fn reap_removed_users(&self) -> Result<(usize, usize)> {
+        let (mut done, mut failed) = (0, 0);
+        for (user, catalog, schema) in self.repo.removed_user_schemas(100).await? {
+            match self
+                .provisioner
+                .revoke_for_removed_user(user, &catalog, &schema)
+                .await
+            {
+                Ok(Some(n)) => {
+                    self.repo.mark_schema_revoked(user, &catalog).await?;
+                    done += n;
+                }
+                // A live session, or the account is active again: not ours to take back now.
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(%user, %catalog, error = %e,
+                        "dbt: could not revoke a removed user's personal schema grant");
+                    failed += 1;
+                }
+            }
+        }
+        Ok((done, failed))
     }
 
     /// Project delete: remove the working copies of every user of the project. Never fails the
