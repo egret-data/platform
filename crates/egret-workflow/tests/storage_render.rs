@@ -2090,6 +2090,20 @@ async fn subflow_child(pool: &sqlx::PgPool, parent: Uuid) -> Uuid {
         .expect("one subflow child")
 }
 
+/// The `Subflow` child of `parent` that runs flow `flow_key`. A parent with two
+/// Subflow tasks has two children, and `subflow_child` would return whichever
+/// row the heap yields first (vacuum reuse reorders it): name the child.
+async fn subflow_child_of(pool: &sqlx::PgPool, parent: Uuid, flow_key: &str) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT id FROM workflow.executions WHERE trigger_execution_id = $1 AND flow_key = $2",
+    )
+    .bind(parent)
+    .bind(flow_key)
+    .fetch_one(pool)
+    .await
+    .expect("one subflow child of that flow")
+}
+
 /// `(state, outputs, message)` of `task` in `execution`.
 async fn run_result(
     pool: &sqlx::PgPool,
@@ -2169,7 +2183,7 @@ async fn a_subflow_parent_reads_the_file_its_child_published() {
         .unwrap();
     drain(&db.pool).await;
 
-    let kid = subflow_child(&db.pool, ex).await;
+    let kid = subflow_child_of(&db.pool, ex, "b4_file_child").await;
     let (state, sub, message) = run_result(&db.pool, ex, "sub").await;
     assert_eq!(state, "SUCCESS", "{message:?}");
     let file = sub.as_ref().expect("the copy")["outputs"]["f"]
