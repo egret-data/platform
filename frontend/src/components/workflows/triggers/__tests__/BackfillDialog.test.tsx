@@ -10,6 +10,11 @@ import BackfillDialog from "@/components/workflows/triggers/BackfillDialog";
 import { FakeWorkflowServer, FLOW_ID, WS } from "@/routes/workflows/__tests__/fakeWorkflowServer";
 import { flowTriggers, scheduleEntry } from "./triggerFixtures";
 
+// The first test opens the calendar grid, picks two dates and types a time, which takes ~4 s
+// on an idle machine (the calendar chunk loads in `beforeAll`, the rest is real clicks). Under
+// load it passes 5 s; 20 s covers the same flow at 3-5x slower.
+vi.setConfig({ testTimeout: 20_000 });
+
 // Start and End are the app's calendar (KI-276); its month grid loads lazily, so load it once here.
 beforeAll(async () => {
   await import("@/components/ui/calendar");

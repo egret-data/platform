@@ -15,6 +15,13 @@ import {
   stubFetch,
   userWith,
 } from "./externalEngineFixtures";
+import { fill } from "@/test/fill";
+
+// Each test here drives a Radix form through a dozen real clicks (a Select costs ~100-200 ms
+// per open/pick in jsdom), so it takes 1.5-4 s on an idle machine and passes the 5 s default
+// only with room to spare. Under CI or a loaded laptop (3-5x slower) the same scenario needs
+// ~15 s. The scenarios are not split: one flow is the thing being asserted.
+vi.setConfig({ testTimeout: 20_000 });
 
 afterEach(() => {
   cleanup();
@@ -75,9 +82,9 @@ function renderRegister(me = ADMIN) {
 }
 
 async function fillRequired(user: ReturnType<typeof userEvent.setup>, version = "2.5.0") {
-  await user.type(screen.getByLabelText("Name"), "legacy-trino");
-  await user.type(screen.getByLabelText("Host"), "trino.corp.example");
-  await user.type(screen.getByLabelText("Port"), "8080");
+  await fill(user, screen.getByLabelText("Name"), "legacy-trino");
+  await fill(user, screen.getByLabelText("Host"), "trino.corp.example");
+  await fill(user, screen.getByLabelText("Port"), "8080");
   await user.click(screen.getByRole("combobox", { name: "Plugin version" }));
   await user.click(await screen.findByRole("option", { name: version }));
 }
@@ -315,18 +322,18 @@ describe("EngineRegister", () => {
     });
     const user = userEvent.setup();
     renderRegister();
-    await user.type(screen.getByLabelText("Name"), "sr1");
-    await user.type(screen.getByLabelText("Host"), "sr.corp");
-    await user.type(screen.getByLabelText("Port"), "9030");
+    await fill(user, screen.getByLabelText("Name"), "sr1");
+    await fill(user, screen.getByLabelText("Host"), "sr.corp");
+    await fill(user, screen.getByLabelText("Port"), "9030");
     await user.click(screen.getByRole("combobox", { name: "Engine type" }));
     await user.click(await screen.findByRole("option", { name: "StarRocks" }));
     await user.click(screen.getByRole("combobox", { name: "Plugin version" }));
     await user.click(await screen.findByRole("option", { name: "Other…" }));
 
     const field = screen.getByLabelText("Other plugin version");
-    await user.type(field, "2.7");
+    await fill(user, field, "2.7");
     expect(screen.getByRole("button", { name: "Register engine" })).toBeDisabled();
-    await user.type(field, ".1");
+    await fill(user, field, ".1");
     expect(screen.getByRole("button", { name: "Register engine" })).toBeEnabled();
     expect(screen.getByText(/migrations into the bound enforcement point will be refused/i)).toBeInTheDocument();
 

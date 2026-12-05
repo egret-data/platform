@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { CLUSTER_HEADER, layout, type Positioned } from "@/components/workflows/topology/layout";
 import { EMPTY_FLOW, EXPANDED, FLOW, LINE, NESTED, NESTED_FAILED, chain, siblings } from "./fixtures";
 
+// One test lays out a 5,000-task chain with the real layout code: pure CPU, ~2-3 s idle, and it scales with machine load. Under load (3-5x slower) the
+// 5 s default is not enough, so this file gets 20 s rather than splitting a flow in two.
+vi.setConfig({ testTimeout: 20_000 });
+
 const NONE: ReadonlySet<string> = new Set();
 const byId = (nodes: Positioned[], id: string) => {
   const n = nodes.find((p) => p.id === id);

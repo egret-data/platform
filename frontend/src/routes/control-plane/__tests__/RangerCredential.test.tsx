@@ -15,6 +15,13 @@ import {
   stubFetch,
   userWith,
 } from "./externalEngineFixtures";
+import { fill } from "@/test/fill";
+
+// Each test here drives a Radix form through a dozen real clicks (a Select costs ~100-200 ms
+// per open/pick in jsdom), so it takes 1.5-4 s on an idle machine and passes the 5 s default
+// only with room to spare. Under CI or a loaded laptop (3-5x slower) the same scenario needs
+// ~15 s. The scenarios are not split: one flow is the thing being asserted.
+vi.setConfig({ testTimeout: 20_000 });
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -255,10 +262,10 @@ describe("Ranger credential — external engine", () => {
     const field = within(retire).getByLabelText("Credential id of the installed credential");
     const send = within(retire).getByRole("button", { name: "Retire previous credential" });
     expect(send).toBeDisabled();
-    await user.type(field, "not-an-id");
+    await fill(user, field, "not-an-id");
     expect(send).toBeDisabled();
     await user.clear(field);
-    await user.type(field, C2);
+    await fill(user, field, C2);
     expect(send).toBeEnabled();
     await user.click(send);
 
@@ -273,7 +280,7 @@ describe("Ranger credential — external engine", () => {
 
     await user.click(await screen.findByRole("button", { name: "Retire previous credential" }));
     const retire = await screen.findByRole("alertdialog", { name: "Retire the previous credential?" });
-    await user.type(within(retire).getByLabelText("Credential id of the installed credential"), C1);
+    await fill(user, within(retire).getByLabelText("Credential id of the installed credential"), C1);
     await user.click(within(retire).getByRole("button", { name: "Retire previous credential" }));
 
     expect(await screen.findByTestId("ranger-credential-error")).toHaveTextContent(

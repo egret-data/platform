@@ -9,6 +9,10 @@ import ExecutionTopologyTab from "@/components/workflows/executions/topology/Exe
 import { installXyflowJsdom } from "@/components/workflows/topology/__tests__/xyflowJsdom";
 import { cluster, edge, end, start, task } from "@/components/workflows/topology/__tests__/fixtures";
 
+// The iteration tests render every iteration of a large execution (~2-3 s idle). Under load (3-5x slower) the
+// 5 s default is not enough, so this file gets 20 s rather than splitting a flow in two.
+vi.setConfig({ testTimeout: 20_000 });
+
 const WS = "eng";
 const EXEC = "5e5e5e5e-0000-4000-8000-0000000000aa";
 const CHILD = "5e5e5e5e-0000-4000-8000-0000000000c1";
