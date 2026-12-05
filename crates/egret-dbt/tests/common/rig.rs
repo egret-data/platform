@@ -26,6 +26,8 @@ pub struct FakeLauncher {
     pub bearer: Mutex<Option<String>>,
     /// While true, `adopt` fails (the pod is gone or not ready after a restart).
     pub adopt_fails: bool,
+    /// How many times `adopt` was called.
+    pub adopts: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -64,6 +66,7 @@ impl DbtSessionLauncher for FakeLauncher {
         self.survives
     }
     async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
+        self.adopts.fetch_add(1, Ordering::SeqCst);
         if self.adopt_fails {
             return Err(format!("{pod_ref}: not found"));
         }
