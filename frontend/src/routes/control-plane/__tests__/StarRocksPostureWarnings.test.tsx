@@ -24,7 +24,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const T = { timeout: 3000 };
+// Waits on fetches that a busy machine delays past 3 s; two in a row still fit the 15 s test timeout.
+// Trade-off: a test that is really wrong goes red up to 3 s later than with a 3 s ceiling, and if the
+// wait is the last step it can report "Test timed out" instead of the failed assertion.
+const T = { timeout: 6000 };
 const NOT_GOVERNED =
   "Not governed: this engine is bound to no enforcement point, so egret's grants, masks and row filters do not reach it. Bind it to a StarRocks enforcement point in its settings.";
 const UNPATCHED =

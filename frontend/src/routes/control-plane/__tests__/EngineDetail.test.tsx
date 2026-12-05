@@ -19,6 +19,7 @@ import type { EngineDependentDto } from "@/api/generated/model/engineDependentDt
 import type { EngineWorkspaceDto } from "@/api/generated/model/engineWorkspaceDto";
 import type { WorkspaceDto } from "@/api/generated/model/workspaceDto";
 import type { CatalogAttachmentDto, RegistryCatalogDto } from "@/api/generated/model";
+import { fill } from "@/test/fill";
 
 vi.mock("@/api/controlPlane");
 vi.mock("@/api/generated/control-plane-engines/control-plane-engines");
@@ -310,7 +311,7 @@ describe("EngineDetail — an engine Docker runs", () => {
     expect(screen.getByRole("textbox", { name: "Host" })).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
-    await user.type(screen.getByRole("textbox", { name: "Host" }), "b6.example.com");
+    await fill(user, screen.getByRole("textbox", { name: "Host" }), "b6.example.com");
     expect(screen.queryByText(/enter the host the ingress serves/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
@@ -323,7 +324,7 @@ describe("EngineDetail — an engine Docker runs", () => {
     await screen.findByRole("heading", { name: "analytics-trino" });
 
     await user.click(await screen.findByRole("switch", { name: /expose via ingress/i }));
-    await user.type(screen.getByRole("textbox", { name: "Host" }), "b6.example.com");
+    await fill(user, screen.getByRole("textbox", { name: "Host" }), "b6.example.com");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Review changes" });
@@ -1183,10 +1184,10 @@ describe("EngineDetail — delete", () => {
 
     const confirm = within(dialog).getByRole("button", { name: "Delete" });
     const input = within(dialog).getByPlaceholderText("analytics-trino");
-    await user.type(input, "delete");
+    await fill(user, input, "delete");
     expect(confirm).toBeDisabled();
     await user.clear(input);
-    await user.type(input, "analytics-trino");
+    await fill(user, input, "analytics-trino");
     expect(confirm).toBeEnabled();
   });
 
@@ -1199,7 +1200,7 @@ describe("EngineDetail — delete", () => {
       }),
     );
     const { user, dialog } = await openDeleteDialog();
-    await user.type(within(dialog).getByPlaceholderText("analytics-trino"), "analytics-trino");
+    await fill(user, within(dialog).getByPlaceholderText("analytics-trino"), "analytics-trino");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     const blocked = await screen.findByRole("alertdialog", { name: /still in use/i });
@@ -1220,7 +1221,7 @@ describe("EngineDetail — delete", () => {
     );
     const { user, dialog } = await openDeleteDialog();
     const callsBeforeDelete = vi.mocked(api.getEngine).mock.calls.length;
-    await user.type(within(dialog).getByPlaceholderText("analytics-trino"), "analytics-trino");
+    await fill(user, within(dialog).getByPlaceholderText("analytics-trino"), "analytics-trino");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     await screen.findByRole("alertdialog", { name: /still in use/i });
 
@@ -1501,7 +1502,7 @@ describe("EngineDetail — Catalogs tab", () => {
 
     await user.click(within(catalogRow("sales")).getByRole("button", { name: /Detach/ }));
     const dialog = await screen.findByRole("alertdialog");
-    await user.type(await within(dialog).findByPlaceholderText("sales"), "sales");
+    await fill(user, await within(dialog).findByPlaceholderText("sales"), "sales");
     await user.click(within(dialog).getByRole("button", { name: /^Detach$/ }));
 
     await waitFor(() => expect(registryDetachFn).toHaveBeenCalledTimes(1));
@@ -1525,7 +1526,7 @@ describe("EngineDetail — Catalogs tab", () => {
 
     await user.click(within(catalogRow("sales")).getByRole("button", { name: /Detach/ }));
     const dialog = await screen.findByRole("alertdialog");
-    await user.type(await within(dialog).findByPlaceholderText("sales"), "sales");
+    await fill(user, await within(dialog).findByPlaceholderText("sales"), "sales");
     await user.click(within(dialog).getByRole("button", { name: /^Detach$/ }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
@@ -1824,7 +1825,7 @@ describe("EngineDetail — Catalogs tab: a refetch that fails after a good load"
     // second call (mocked above) fails.
     await user.click(within(catalogRow("events")).getByRole("button", { name: /Detach/ }));
     const dialog = await screen.findByRole("alertdialog");
-    await user.type(await within(dialog).findByPlaceholderText("events"), "events");
+    await fill(user, await within(dialog).findByPlaceholderText("events"), "events");
     await user.click(within(dialog).getByRole("button", { name: /^Detach$/ }));
     await waitFor(() => expect(registryDetachFn).toHaveBeenCalledTimes(1));
 
@@ -2018,7 +2019,7 @@ describe("EngineDetail — Catalogs tab: Test runs against THIS engine", () => {
       within(screen.getByRole("row", { name: /^sales/ })).getByRole("button", { name: /Detach/ }),
     );
     const dialog = await screen.findByRole("alertdialog");
-    await user.type(await within(dialog).findByPlaceholderText("sales"), "sales");
+    await fill(user, await within(dialog).findByPlaceholderText("sales"), "sales");
     await user.click(within(dialog).getByRole("button", { name: /^Detach$/ }));
 
     await waitFor(() =>

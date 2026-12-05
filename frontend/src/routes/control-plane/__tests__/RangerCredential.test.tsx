@@ -15,6 +15,7 @@ import {
   stubFetch,
   userWith,
 } from "./externalEngineFixtures";
+import { fill } from "@/test/fill";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
@@ -255,10 +256,10 @@ describe("Ranger credential — external engine", () => {
     const field = within(retire).getByLabelText("Credential id of the installed credential");
     const send = within(retire).getByRole("button", { name: "Retire previous credential" });
     expect(send).toBeDisabled();
-    await user.type(field, "not-an-id");
+    await fill(user, field, "not-an-id");
     expect(send).toBeDisabled();
     await user.clear(field);
-    await user.type(field, C2);
+    await fill(user, field, C2);
     expect(send).toBeEnabled();
     await user.click(send);
 
@@ -273,7 +274,7 @@ describe("Ranger credential — external engine", () => {
 
     await user.click(await screen.findByRole("button", { name: "Retire previous credential" }));
     const retire = await screen.findByRole("alertdialog", { name: "Retire the previous credential?" });
-    await user.type(within(retire).getByLabelText("Credential id of the installed credential"), C1);
+    await fill(user, within(retire).getByLabelText("Credential id of the installed credential"), C1);
     await user.click(within(retire).getByRole("button", { name: "Retire previous credential" }));
 
     expect(await screen.findByTestId("ranger-credential-error")).toHaveTextContent(

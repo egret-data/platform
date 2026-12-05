@@ -12,6 +12,7 @@ import {
   DEFAULT_SR_FE_IMAGE,
   useStarRocksConfigForm,
 } from "@/routes/control-plane/useStarRocksConfigForm";
+import { fill } from "@/test/fill";
 
 vi.mock("@/api/controlPlane");
 
@@ -198,7 +199,7 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: /^Compute & Resources/ }));
     const feReplicas = screen.getByLabelText("FE replicas");
     await user.clear(feReplicas);
-    await user.type(feReplicas, "2");
+    await fill(user, feReplicas, "2");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -229,7 +230,7 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: /^Compute & Resources/ }));
     const feReplicas = screen.getByLabelText("FE replicas");
     await user.clear(feReplicas);
-    await user.type(feReplicas, "2");
+    await fill(user, feReplicas, "2");
 
     const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeEnabled();
@@ -280,8 +281,8 @@ describe("StarRocksConfigTab", () => {
 
     const fe = screen.getByLabelText("FE image");
     expect(fe).toHaveAttribute("placeholder", DEFAULT_SR_FE_IMAGE);
-    await user.type(fe, DEFAULT_SR_FE_IMAGE);
-    await user.type(screen.getByLabelText("CN image"), DEFAULT_SR_CN_IMAGE);
+    await fill(user, fe, DEFAULT_SR_FE_IMAGE);
+    await fill(user, screen.getByLabelText("CN image"), DEFAULT_SR_CN_IMAGE);
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(api.updateEngine).toHaveBeenCalledTimes(1));
@@ -299,7 +300,7 @@ describe("StarRocksConfigTab", () => {
     // untouched here but must not be dropped from the body.
     const feImage = screen.getByLabelText("FE image");
     await user.clear(feImage);
-    await user.type(feImage, "starrocks/fe-ubuntu:3.4.1");
+    await fill(user, feImage, "starrocks/fe-ubuntu:3.4.1");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -320,11 +321,11 @@ describe("StarRocksConfigTab", () => {
 
     await user.click(screen.getByRole("button", { name: "FE config" }));
     await user.click(screen.getByRole("button", { name: /Add property/i }));
-    await user.type(screen.getByPlaceholderText("Search properties…"), "sys_log_level");
+    await fill(user, screen.getByPlaceholderText("Search properties…"), "sys_log_level");
     await user.click(screen.getByRole("button", { name: /Add custom key/i }));
     // The added row renders a plain value input (no catalog) — fill it.
     const valueInput = screen.getByPlaceholderText("value");
-    await user.type(valueInput, "WARN");
+    await fill(user, valueInput, "WARN");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -339,8 +340,8 @@ describe("StarRocksConfigTab", () => {
 
     await user.click(screen.getByRole("button", { name: "Autoscaling" }));
     await user.click(screen.getByLabelText("Enable CN autoscaling"));
-    await user.type(screen.getByLabelText("Max replicas"), "3");
-    await user.type(screen.getByLabelText("Target CPU %"), "70");
+    await fill(user, screen.getByLabelText("Max replicas"), "3");
+    await fill(user, screen.getByLabelText("Target CPU %"), "70");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -359,14 +360,14 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Autoscaling" }));
     await user.click(screen.getByLabelText("Enable CN autoscaling"));
     // Max left blank; fill only CPU so the ONLY thing missing is Max.
-    await user.type(screen.getByLabelText("Target CPU %"), "70");
+    await fill(user, screen.getByLabelText("Target CPU %"), "70");
 
     // Save is gated (blank Max) — the red hint has teeth.
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
     // Even if forced, the body must NOT carry the {maxReplicas:0} disable sentinel
     // (no stored policy ⇒ half-filled enable resolves to omit).
-    await user.type(screen.getByLabelText("Max replicas"), "3");
+    await fill(user, screen.getByLabelText("Max replicas"), "3");
     await user.clear(screen.getByLabelText("Max replicas"));
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(api.updateEngine).not.toHaveBeenCalled();
@@ -378,7 +379,7 @@ describe("StarRocksConfigTab", () => {
 
     await user.click(screen.getByRole("button", { name: "Autoscaling" }));
     await user.click(screen.getByLabelText("Enable CN autoscaling"));
-    await user.type(screen.getByLabelText("Max replicas"), "3");
+    await fill(user, screen.getByLabelText("Max replicas"), "3");
     // target CPU blank ⇒ Save disabled (backend requires it when enabled).
 
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
@@ -407,7 +408,7 @@ describe("StarRocksConfigTab", () => {
 
     const feImage = screen.getByLabelText("FE image");
     await user.clear(feImage);
-    await user.type(feImage, "starrocks/fe-ubuntu:3.4.1");
+    await fill(user, feImage, "starrocks/fe-ubuntu:3.4.1");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -423,7 +424,7 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Pod & Containers" }));
 
     // serviceAccount text field.
-    await user.type(screen.getByLabelText("Service account"), "sr-sa");
+    await fill(user, screen.getByLabelText("Service account"), "sr-sa");
 
     // nodeSelector is the first keyed-property editor in the section.
     const addButtons = screen.getAllByRole("button", { name: /Add property/i });
@@ -433,7 +434,7 @@ describe("StarRocksConfigTab", () => {
       "disktype",
     );
     await user.click(screen.getByRole("button", { name: /Add custom key/i }));
-    await user.type(screen.getByPlaceholderText("value"), "ssd");
+    await fill(user, screen.getByPlaceholderText("value"), "ssd");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -499,12 +500,12 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Pod & Containers" }));
 
     // A real edit makes the form dirty ⇒ Save would be enabled.
-    await user.type(screen.getByLabelText("Service account"), "sr-sa");
+    await fill(user, screen.getByLabelText("Service account"), "sr-sa");
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
 
     // Invalid JSON in the affinity raw field registers invalid ⇒ Save blocked.
     const affinity = screen.getByLabelText("Affinity (advanced JSON)");
-    await user.type(affinity, "notjson");
+    await fill(user, affinity, "notjson");
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled(),
     );
@@ -535,8 +536,8 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Pod & Containers" }));
 
     await user.click(screen.getByRole("button", { name: "Add env var" }));
-    await user.type(screen.getByLabelText("Variable name"), "TZ");
-    await user.type(screen.getByLabelText("Variable value"), "UTC");
+    await fill(user, screen.getByLabelText("Variable name"), "TZ");
+    await fill(user, screen.getByLabelText("Variable value"), "UTC");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -551,8 +552,8 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Pod & Containers" }));
 
     await user.click(screen.getByRole("button", { name: "Add toleration" }));
-    await user.type(screen.getByPlaceholderText("key"), "dedicated");
-    await user.type(screen.getByPlaceholderText("Equal / Exists"), "Exists");
+    await fill(user, screen.getByPlaceholderText("key"), "dedicated");
+    await fill(user, screen.getByPlaceholderText("Equal / Exists"), "Exists");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -569,8 +570,8 @@ describe("StarRocksConfigTab", () => {
     await user.click(screen.getByRole("button", { name: "Pod & Containers" }));
 
     await user.click(screen.getByRole("button", { name: "Add init container" }));
-    await user.type(screen.getByLabelText("name"), "wait");
-    await user.type(screen.getByLabelText("image"), "busybox:1.36");
+    await fill(user, screen.getByLabelText("name"), "wait");
+    await fill(user, screen.getByLabelText("image"), "busybox:1.36");
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -602,7 +603,7 @@ describe("StarRocksConfigTab", () => {
     // rows, so without an internal working buffer this row would vanish.
     await user.click(screen.getByRole("button", { name: "Add env var" }));
     const nameInput = screen.getByLabelText("Variable name");
-    await user.type(nameInput, "X");
+    await fill(user, nameInput, "X");
     expect(screen.getByLabelText("Variable name")).toBeInTheDocument();
     expect(screen.getByLabelText("Variable name")).toHaveValue("X");
   });

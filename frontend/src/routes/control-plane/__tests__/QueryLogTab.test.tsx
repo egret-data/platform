@@ -29,7 +29,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const T = { timeout: 3000 };
+// The status line comes after two fetches; 3 s was missed on a busy machine. Two waits in a row
+// (findBy, then waitFor) must still fit the 15 s test timeout.
+// Trade-off: a test that is really wrong goes red up to 3 s later than with a 3 s ceiling, and if the
+// wait is the last step it can report "Test timed out" instead of the failed assertion.
+const T = { timeout: 6000 };
 const BASE = "/api/control-plane/engines/x1/query-log";
 const HIDDEN = "Hidden: needs engine:audit";
 

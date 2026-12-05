@@ -10,6 +10,7 @@ import { SettingsTab } from "@/routes/control-plane/warehouse-tabs/SettingsTab";
 import * as api from "@/api/controlPlane";
 import * as hooks from "@/api/hooks";
 import { ApiError } from "@/api/client";
+
 vi.mock("@/api/controlPlane");
 vi.mock("@/api/hooks");
 
