@@ -115,6 +115,8 @@ pub(crate) async fn resolve(
         if let Some(ver) = v.get("dbt_version").and_then(Value::as_str) {
             let _ = mgr.record_version(t.session.id, ver).await;
         }
+        let warning = v.get("warning").and_then(Value::as_str).map(str::to_owned);
+        *t.rt.warning.lock().unwrap_or_else(|p| p.into_inner()) = warning;
         *done = true;
     }
     drop(done);
@@ -353,6 +355,7 @@ pub async fn fill_summary(st: &DbtState, ctx: &WorkspaceContext, dto: &mut DbtSe
     if !rt.init.try_lock().map(|g| *g).unwrap_or(false) {
         return;
     }
+    dto.warning = rt.warning.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if let Ok(status) =
         forward::<DbtGitStatusDto>(st, ctx, dto.project_id, Call::get("/git/status").passive())
             .await

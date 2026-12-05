@@ -624,3 +624,23 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
         );
     }
 }
+
+#[tokio::test]
+async fn a_pending_default_branch_leaves_the_session_ready_and_shows_the_warning() {
+    let (r, pod) = ready_rig().await;
+    let warning = "default_branch_pending: the default branch is now main but the working copy \
+                   is on feat and a.sql would be lost or overwritten; commit or discard them, \
+                   then restart the session";
+    pod.reply(
+        "POST /init",
+        200,
+        json!({"cloned": false, "dbt_version": "1.9.0", "warning": warning}),
+    );
+    pod.reply("GET /git/status", 200, status_body());
+    pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
+    let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, now) = r.get(&r.dev).await;
+    assert_eq!(now["state"], "ready", "{now}");
+    assert_eq!(now["warning"], warning, "{now}");
+}

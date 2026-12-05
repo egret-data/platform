@@ -27,6 +27,9 @@ pub struct Runtime {
     pub pod_ref: String,
     /// The working copy has been cloned (first proxied call does it, once).
     pub init: Arc<tokio::sync::Mutex<bool>>,
+    /// What the last `/init` said is pending (`default_branch_pending: ...`), shown on the
+    /// session until the next init clears it.
+    pub warning: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 pub struct SessionManager {
@@ -228,6 +231,7 @@ impl SessionManager {
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
                     init: Arc::new(tokio::sync::Mutex::new(false)),
+                    warning: Arc::new(std::sync::Mutex::new(None)),
                 };
                 self.runtimes.lock().unwrap().insert(id, rt.clone());
                 Some(rt)
@@ -379,6 +383,7 @@ impl SessionManager {
                 bearer: bearer.clone(),
                 pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
+                warning: Arc::new(std::sync::Mutex::new(None)),
             },
         );
         // Stopped while the pod was coming up: nobody wants it.
@@ -606,6 +611,7 @@ impl SessionManager {
                                     // Not known to be cloned: the first call re-runs /init,
                                     // which is a no-op on an existing working copy.
                                     init: Arc::new(tokio::sync::Mutex::new(false)),
+                                    warning: Arc::new(std::sync::Mutex::new(None)),
                                 },
                             );
                             continue;
