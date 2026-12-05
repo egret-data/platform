@@ -446,3 +446,69 @@ async fn resolve_typed_by_name_is_workspace_scoped_with_no_global_fallback() {
         assert!(matches!(err, SecretsError::NotFound), "{name}: {err:?}");
     }
 }
+
+/// A dbt project in `ws` that points its git credential at `secret` (or none).
+async fn seed_dbt_project(db: &Db, ws: Uuid, secret: Option<Uuid>) -> Uuid {
+    let engine: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (workspace_id, name, engine, host, port) \
+         VALUES ($1, $2, 'trino', 'localhost', 8080) RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("db-{}", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("seed database");
+    sqlx::query_scalar(
+        "INSERT INTO dbt.projects (workspace_id, name, repo_url, git_secret_id, \
+         engine_database_id, dev_catalog) \
+         VALUES ($1, $2, 'https://example.com/r.git', $3, $4, 'dev') RETURNING id",
+    )
+    .bind(ws)
+    .bind(format!("proj-{}", Uuid::new_v4().simple()))
+    .bind(secret)
+    .bind(engine)
+    .fetch_one(&db.pool)
+    .await
+    .expect("seed dbt project")
+}
+
+#[tokio::test]
+async fn a_secret_used_as_a_dbt_git_credential_counts_and_blocks_delete() {
+    let Some(c) = ctx().await else {
+        eprintln!("skip");
+        return;
+    };
+    let ws = seed_workspace(&c.db).await;
+    let other = seed_workspace(&c.db).await;
+    let id = c
+        .store
+        .create(Some(ws), "git-pat", None, "v")
+        .await
+        .unwrap();
+    let unused = c.store.create(Some(ws), "idle", None, "v").await.unwrap();
+    // A project of ANOTHER workspace with no secret must not change the count.
+    seed_dbt_project(&c.db, other, None).await;
+
+    assert_eq!(c.store.get_meta(Some(ws), id).await.unwrap().used_by, 0);
+    let project = seed_dbt_project(&c.db, ws, Some(id)).await;
+
+    assert_eq!(c.store.get_meta(Some(ws), id).await.unwrap().used_by, 1);
+    let listed = c.store.list(Some(ws)).await.unwrap();
+    let count = |name: &str| listed.iter().find(|m| m.name == name).unwrap().used_by;
+    assert_eq!(count("git-pat"), 1);
+    assert_eq!(count("idle"), 0, "an unrelated secret stays unused");
+
+    let err = c.store.delete(Some(ws), id).await.unwrap_err();
+    assert!(matches!(err, SecretsError::InUse(1)), "got {err:?}");
+    // The other workspace cannot see or delete it either.
+    assert!(c.store.get_meta(Some(other), id).await.is_err());
+
+    // Dropping the project releases the secret.
+    sqlx::query("DELETE FROM dbt.projects WHERE id = $1")
+        .bind(project)
+        .execute(&c.db.pool)
+        .await
+        .unwrap();
+    c.store.delete(Some(ws), id).await.unwrap();
+    c.store.delete(Some(ws), unused).await.unwrap();
+}
