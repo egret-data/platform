@@ -661,6 +661,9 @@ pub struct DbtConfig {
     pub data_dir: String,
     /// A session with no activity for this long is reaped (the working copy stays).
     pub idle_minutes: u64,
+    /// How often the sweeper takes back the personal-schema grants of users who were deleted or
+    /// deactivated (`EGRET_DBT__REMOVED_USER_SWEEP_MINUTES`). Rounded to the 30 s sweep tick.
+    pub removed_user_sweep_minutes: u64,
     /// How long a started session may take to answer on its port.
     pub start_timeout_secs: u64,
     /// Dev only. Skips the real provisioner: egret does NOT grant the personal schema (the
@@ -865,6 +868,9 @@ impl DbtConfig {
         if self.idle_minutes == 0 {
             return Err("dbt.idle_minutes must be greater than 0".into());
         }
+        if self.removed_user_sweep_minutes == 0 {
+            return Err("dbt.removed_user_sweep_minutes must be greater than 0".into());
+        }
         if self.start_timeout_secs == 0 {
             return Err("dbt.start_timeout_secs must be greater than 0".into());
         }
@@ -912,6 +918,7 @@ impl Default for DbtConfig {
             command: Vec::new(),
             data_dir: "data/dbt".into(),
             idle_minutes: 60,
+            removed_user_sweep_minutes: 10,
             start_timeout_secs: 60,
             allow_dev_provisioner: false,
             allow_dev_launcher: false,

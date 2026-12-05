@@ -126,6 +126,8 @@ pub struct Prov {
     /// Every `revoke` call, and whether the next ones should fail.
     pub revoked: Mutex<Vec<ProvisionRequest>>,
     pub revoke_fails: std::sync::atomic::AtomicBool,
+    /// Every `revoke_for_removed_user` call: (user, catalog, schema).
+    pub removed: Mutex<Vec<(Uuid, String, String)>>,
 }
 
 #[async_trait::async_trait]
@@ -150,6 +152,23 @@ impl PersonalSchemaProvisioner for Prov {
             Ok(true)
         }
     }
+
+    async fn revoke_for_removed_user(
+        &self,
+        user: Uuid,
+        catalog: &str,
+        schema: &str,
+    ) -> Result<Option<usize>, String> {
+        self.removed
+            .lock()
+            .unwrap()
+            .push((user, catalog.into(), schema.into()));
+        if self.revoke_fails.load(Ordering::SeqCst) {
+            Err("engine unreachable".into())
+        } else {
+            Ok(Some(1))
+        }
+    }
 }
 
 pub struct Rig {
@@ -168,6 +187,7 @@ pub async fn rig_with(launcher: FakeLauncher, prov_fail: bool, mechanism: &str) 
         seen: Mutex::new(vec![]),
         revoked: Mutex::new(vec![]),
         revoke_fails: Default::default(),
+        removed: Mutex::new(vec![]),
     });
     let fx = Fixture::with_studio(Some(Studio {
         launcher: launcher.clone(),

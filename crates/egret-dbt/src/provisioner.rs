@@ -26,7 +26,7 @@ const EXISTING_GRANT_SQL: &str = "SELECT g.id FROM perm.grants g \
         AND g.origin = 'explicit' \
         AND g.actions @> ARRAY['read','write','create','manage']::text[] \
         AND g.actions <@ ARRAY['read','write','create','manage']::text[] \
-        AND p.kind = 'user'::perm.principal_kind AND p.ref = $3 \
+        AND p.kind = 'user'::perm.principal_kind AND ($3::text IS NULL OR p.ref = $3) \
         AND p.mode = 'include'::perm.principal_mode \
         AND (SELECT count(*) FROM perm.grant_principals x WHERE x.grant_id = g.id) = 1";
 
@@ -236,7 +236,7 @@ impl RangerProvisioner {
         let ids: Vec<Uuid> = sqlx::query_scalar(EXISTING_GRANT_SQL)
             .bind(catalog_id)
             .bind(&req.schema)
-            .bind(&username)
+            .bind(Some(&username))
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
@@ -291,6 +291,123 @@ impl PersonalSchemaProvisioner for RangerProvisioner {
             });
         }
         Ok(true)
+    }
+
+    async fn revoke_for_removed_user(
+        &self,
+        user: Uuid,
+        catalog: &str,
+        schema: &str,
+    ) -> Result<Option<usize>, String> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let catalog_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+                .bind(catalog)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        let Some(catalog_id) = catalog_id else {
+            return Ok(Some(0)); // the catalog is gone, and took its grants with it
+        };
+        // Every engine that serves the catalog: the grant is per catalog, not per engine, and a
+        // deleted user's sessions (hence their engine) are gone with them.
+        let engines: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT e.id, e.authz_service_id FROM registry.engine_catalog_attachments a \
+               JOIN engine_mgmt.engines e ON e.id = a.engine_id \
+              WHERE a.catalog_id = $1 AND e.authz_service_id IS NOT NULL",
+        )
+        .bind(catalog_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        // `Some(None)`: a user row without a username never had a grant by name.
+        let row: Option<(Option<String>, String)> =
+            sqlx::query_as("SELECT username::text, status FROM users WHERE id = $1")
+                .bind(user)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        let username = row.as_ref().and_then(|r| r.0.clone());
+        if matches!(&row, Some((None, _))) {
+            return Ok(Some(0));
+        }
+        // Same lock a session start takes for this user and schema.
+        let who = username.clone().unwrap_or_else(|| user.to_string());
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("dbt-personal-schema:{catalog_id}:{schema}:{who}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        // Re-read inside the lock: an account that was re-enabled meanwhile is using its grant.
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        if status.as_deref() == Some("active") {
+            return Ok(None);
+        }
+        let engine_ids: Vec<Uuid> = engines.iter().map(|e| e.0).collect();
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM dbt.sessions o \
+                 JOIN dbt.projects op ON op.id = o.project_id \
+                 JOIN query.databases od ON od.id = op.engine_database_id \
+                WHERE o.user_id = $1 AND op.dev_catalog = $2 AND od.engine_id = ANY($3) \
+                  AND o.state IN ('starting','provisioning','ready','stopping'))",
+        )
+        .bind(user)
+        .bind(catalog)
+        .bind(&engine_ids)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if live {
+            return Ok(None);
+        }
+        // A deleted user has no name left to match: the schema is theirs alone (a personal
+        // schema name is never issued twice), so the shape of the grant is what identifies it.
+        let ids: Vec<Uuid> = sqlx::query_scalar(EXISTING_GRANT_SQL)
+            .bind(catalog_id)
+            .bind(schema)
+            .bind(username.as_deref())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        if ids.is_empty() {
+            return Ok(Some(0));
+        }
+        for id in &ids {
+            egret_perm::store::delete_grant_in_tx(&mut tx, *id)
+                .await
+                .map_err(|e| format!("could not remove the grant: {e}"))?;
+        }
+        let mut services: Vec<i64> = engines.iter().map(|e| e.1).collect();
+        services.sort_unstable();
+        services.dedup();
+        for service in services {
+            egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
+                .await
+                .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        }
+        tx.commit().await.map_err(db)?;
+        if let Some(sink) = &self.audit {
+            for id in &ids {
+                sink.emit(egret_audit::AuditEvent::Mutation {
+                    actor: None,
+                    impersonator: None,
+                    workspace_id: None,
+                    action: "dbt_personal_schema:revoke".into(),
+                    resource_type: "perm_grant".into(),
+                    resource_id: Some(id.to_string()),
+                    detail: serde_json::json!({
+                        "actor": "system", "reason": "user_removed", "user_id": user,
+                        "catalog": catalog, "schema": schema,
+                    }),
+                });
+            }
+        }
+        Ok(Some(ids.len()))
     }
 
     async fn provision(&self, req: &ProvisionRequest) -> Result<(), String> {

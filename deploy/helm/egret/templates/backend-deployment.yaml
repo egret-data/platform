@@ -75,6 +75,7 @@ spec:
             {{- if eq .Values.dbt.launcher "kubernetes" }}
             - { name: EGRET_DBT__LAUNCHER, value: "kubernetes" }
             - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
+            - { name: EGRET_DBT__REMOVED_USER_SWEEP_MINUTES, value: "{{ .Values.dbt.pod.removedUserSweepMinutes }}" }
             - { name: EGRET_DBT__START_TIMEOUT_SECS, value: "{{ .Values.dbt.pod.startTimeoutSecs }}" }
             - { name: EGRET_DBT__ENGINE_TOKEN_TTL_S, value: "{{ .Values.dbt.pod.engineTokenTtlS }}" }
             - { name: EGRET_DBT__INSTANCE_ID, value: {{ .Values.dbt.instanceId | default (printf "%s-%s" .Release.Name .Release.Namespace) | quote }} }

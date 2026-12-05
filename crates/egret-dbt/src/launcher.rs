@@ -315,6 +315,20 @@ pub trait PersonalSchemaProvisioner: Send + Sync {
     async fn revoke(&self, _req: &ProvisionRequest) -> Result<bool, String> {
         Ok(false)
     }
+
+    /// Takes back the personal-schema grant of a user who no longer exists or is no longer
+    /// active, wherever that schema was granted (every engine serving the catalog). `Some(n)`:
+    /// `n` grants removed (0 when there was nothing of dbt's to remove); `None`: not done, try
+    /// again later (the user has a live session on it, or is active again). Idempotent. The
+    /// default does nothing: the dev opt-out never granted anything.
+    async fn revoke_for_removed_user(
+        &self,
+        _user: Uuid,
+        _catalog: &str,
+        _schema: &str,
+    ) -> Result<Option<usize>, String> {
+        Ok(Some(0))
+    }
 }
 
 #[derive(Debug, Clone)]

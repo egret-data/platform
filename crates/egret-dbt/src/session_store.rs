@@ -191,6 +191,48 @@ impl SessionRepo {
         .map_err(internal)
     }
 
+    /// Personal schemas whose owner is deleted or not active and that the sweeper has not yet
+    /// taken back, oldest first.
+    pub async fn removed_user_schemas(&self, limit: i64) -> Result<Vec<(Uuid, String, String)>> {
+        sqlx::query_as(
+            "SELECT ps.user_id, ps.catalog, ps.schema_name FROM dbt.personal_schemas ps \
+               LEFT JOIN users u ON u.id = ps.user_id \
+              WHERE ps.revoked_at IS NULL AND (u.id IS NULL OR u.status <> 'active') \
+              ORDER BY ps.created_at LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Mark the schema's grant as taken back; the row stays so the name is never reissued.
+    pub async fn mark_schema_revoked(&self, user: Uuid, catalog: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.personal_schemas SET revoked_at = now() WHERE user_id = $1 AND catalog = $2",
+        )
+        .bind(user)
+        .bind(catalog)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// A start grants the schema again (a reactivated account), so it is no longer taken back.
+    pub async fn clear_schema_revoked(&self, user: Uuid, catalog: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.personal_schemas SET revoked_at = NULL \
+              WHERE user_id = $1 AND catalog = $2 AND revoked_at IS NOT NULL",
+        )
+        .bind(user)
+        .bind(catalog)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
     /// The user's personal schema in `catalog`: the one already granted, else a fresh one. Names
     /// come from `candidates` in order; a name is never issued to two users (UNIQUE), so a
     /// collision, a race or a leftover from a deleted user just moves on to the next candidate.
