@@ -110,7 +110,7 @@ export function useStudioSession(ws: string, id: string) {
 }
 
 /**
- * A 409 `session_not_ready` from any session route means the session left
+ * A 409 `session_not_ready` or a 422 `subdirectory_not_found` / `default_branch_not_found` from any session route means the session left
  * `ready` under us: re-read it so the gate shows the wait screen with
  * progress, instead of leaving each pane with its own red box.
  */
@@ -118,7 +118,11 @@ export function useNotReadyRefresh(ws: string, id: string) {
   const qc = useQueryClient();
   return useCallback(
     (error: unknown): boolean => {
-      if (!(error instanceof ApiError) || dbtErrorKind(error) !== "session_not_ready") return false;
+      if (!(error instanceof ApiError)) return false;
+      // The first files call after a start clones the repository: when that fails the session turns
+      // `failed` with the reason, and the gate shows it once the session is read again.
+      const kind = dbtErrorKind(error);
+      if (kind !== "session_not_ready" && kind !== "subdirectory_not_found" && kind !== "default_branch_not_found") return false;
       void qc.invalidateQueries({ queryKey: getDbtGetSessionQueryKey(ws, id) });
       return true;
     },

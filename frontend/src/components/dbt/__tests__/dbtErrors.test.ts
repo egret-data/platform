@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, sessionFailure, sessionWarning } from "../dbtErrors";
 
 describe("dbtErrorKind", () => {
   it("reads the code the contract defines", () => {
@@ -45,5 +45,40 @@ describe("dbtErrorMessage", () => {
   it("uses the server's words for an uncoded error, then the fallback", () => {
     expect(dbtErrorMessage(new ApiError(500, "disk full"), "fallback")).toBe("disk full");
     expect(dbtErrorMessage("nope", "fallback")).toBe("fallback");
+  });
+});
+
+describe("sessionFailure", () => {
+  it("reads the code a failed session's error starts with", () => {
+    expect(sessionFailure("subdirectory_not_found: the project subdirectory is not in the repository")).toEqual({
+      code: "subdirectory_not_found",
+      detail: "the project subdirectory is not in the repository",
+    });
+    expect(sessionFailure("default_branch_not_found: the default branch is not in the repository")?.code).toBe("default_branch_not_found");
+  });
+  it("leaves any other error, or none, to the plain screen", () => {
+    expect(sessionFailure("Could not clone the repository.")).toBeNull();
+    expect(sessionFailure("my_subdirectory_not_found: x")).toBeNull();
+    expect(sessionFailure(null)).toBeNull();
+    // working_copy_dirty is gone from the contract: it is an unknown error now.
+    expect(sessionFailure("working_copy_dirty: x")).toBeNull();
+  });
+  it("knows both codes on the API errors", () => {
+    expect(dbtErrorKind(new ApiError(422, "x", "subdirectory_not_found"))).toBe("subdirectory_not_found");
+    expect(dbtErrorKind(new ApiError(422, "x", "default_branch_not_found"))).toBe("default_branch_not_found");
+  });
+});
+
+describe("sessionWarning", () => {
+  it("reads default_branch_pending and keeps the detail", () => {
+    expect(sessionWarning("default_branch_pending: a.sql would be lost (+2 more)")).toEqual({ code: "default_branch_pending", detail: "a.sql would be lost (+2 more)" });
+  });
+  it("shows a code it does not know as written", () => {
+    expect(sessionWarning("something_new: hi")).toEqual({ code: null, detail: "something_new: hi" });
+  });
+  it("is nothing when there is no warning", () => {
+    expect(sessionWarning(null)).toBeNull();
+    expect(sessionWarning(undefined)).toBeNull();
+    expect(sessionWarning("  ")).toBeNull();
   });
 });

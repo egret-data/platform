@@ -13,6 +13,8 @@ export type DbtErrorKind =
   | "repo_host_blocked"
   | "personal_schema_unsupported"
   | "feature_disabled"
+  | "subdirectory_not_found"
+  | "default_branch_not_found"
   | "not_implemented"
   | "forbidden"
   | "not_found"
@@ -29,6 +31,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "repo_host_blocked":
     case "personal_schema_unsupported":
     case "feature_disabled":
+    case "subdirectory_not_found":
+    case "default_branch_not_found":
     case "not_implemented":
       return error.code;
   }
@@ -58,6 +62,10 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This engine cannot give you a personal schema. Choose a Trino engine that Ranger controls.";
     case "not_implemented":
       return "This part of dbt Studio is not available on this server yet.";
+    case "subdirectory_not_found":
+      return SESSION_FAILURES.subdirectory_not_found.what;
+    case "default_branch_not_found":
+      return SESSION_FAILURES.default_branch_not_found.what;
     case "feature_disabled":
       return "dbt Studio is switched off for this workspace.";
     default:
@@ -68,3 +76,39 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
 /** Attaching a git secret needs `secret:read` on top of `dbt:manage`; a workspace admin does not imply it. */
 export const GIT_SECRET_FORBIDDEN =
   "You do not have permission to use workspace secrets (secret:read), so a git secret cannot be attached. Ask a workspace admin to grant it, or choose \"None\" for a public repository.";
+
+/** The reasons a session can fail after it opened, named by the code its `error` starts with. */
+export const SESSION_FAILURES = {
+  subdirectory_not_found: {
+    title: "The project folder is not in the repository",
+    what: "The project's Subdirectory does not exist in the repository on this branch.",
+    fix: "Correct the Subdirectory in the project settings, then start the session again.",
+    setting: "Subdirectory",
+  },
+  default_branch_not_found: {
+    title: "The default branch is not in the repository",
+    what: "The project's Default branch does not exist in the repository.",
+    fix: "Correct the Default branch in the project settings, then start the session again.",
+    setting: "Default branch",
+  },
+} as const;
+
+export type SessionFailureCode = keyof typeof SESSION_FAILURES;
+
+/** `error` of a failed session is `<code>: <reason>` for the reasons above; anything else is shown as is. */
+export function sessionFailure(error: string | null | undefined): { code: SessionFailureCode; detail: string } | null {
+  const m = /^(subdirectory_not_found|default_branch_not_found)\b[:\s-]*(.*)$/s.exec(error ?? "");
+  return m ? { code: m[1] as SessionFailureCode, detail: m[2].trim() } : null;
+}
+
+/**
+ * `warning` of a `ready` session is `<code>: <detail>`. Only `default_branch_pending` is known: the default
+ * branch changed but files in the working copy stop the checkout, so the session stays on its old branch.
+ * A code we do not know is shown as the server wrote it.
+ */
+export function sessionWarning(warning: string | null | undefined): { code: string | null; detail: string } | null {
+  const w = (warning ?? "").trim();
+  if (!w) return null;
+  const m = /^(default_branch_pending)\b[:\s-]*(.*)$/s.exec(w);
+  return m ? { code: m[1], detail: m[2].trim() } : { code: null, detail: w };
+}

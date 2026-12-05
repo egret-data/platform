@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { Check, Loader2, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Forbidden } from "@/routes/Forbidden";
-import { dbtErrorMessage } from "../dbtErrors";
+import { Link } from "react-router-dom";
+import { dbtErrorMessage, SESSION_FAILURES, sessionFailure } from "../dbtErrors";
 import type { SessionPhase } from "./session";
 
 const STEPS = [
@@ -17,12 +18,15 @@ export function SessionGate({
   onStart,
   starting,
   startError,
+  canManage = false,
   children,
 }: {
   phase: SessionPhase;
   onStart: () => void;
   starting: boolean;
   startError: unknown;
+  /** Holds `dbt:manage`: the failure screen can then link to the project settings. */
+  canManage?: boolean;
   children: (session: Extract<SessionPhase, { kind: "session" }>["session"]) => ReactNode;
 }) {
   if (phase.kind === "forbidden") {
@@ -47,9 +51,28 @@ export function SessionGate({
   if (s.state === "ready") return <>{children(s)}</>;
 
   if (s.state === "failed") {
+    const known = sessionFailure(s.error);
+    const info = known ? SESSION_FAILURES[known.code] : null;
     return (
-      <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="The session failed to start" testId="dbt-session-failed">
-        <p className="text-destructive">{s.error || "No reason was reported."}</p>
+      <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title={info?.title ?? "The session failed to start"} testId="dbt-session-failed">
+        {info ? (
+          <>
+            <p className="text-destructive" data-testid="dbt-session-failed-what">{info.what}</p>
+            <p>{info.fix}</p>
+            {known?.detail ? <p className="font-mono text-xs">{known.detail}</p> : null}
+            {known ? (
+              canManage ? (
+                <Button asChild variant="outline">
+                  <Link to="../settings" relative="path">Open project settings</Link>
+                </Button>
+              ) : (
+                <p>You need the dbt:manage permission to change the {info.setting}: ask someone who has it.</p>
+              )
+            ) : null}
+          </>
+        ) : (
+          <p className="text-destructive">{s.error || "No reason was reported."}</p>
+        )}
         <Button onClick={onStart} disabled={starting}>
           Try again
         </Button>
