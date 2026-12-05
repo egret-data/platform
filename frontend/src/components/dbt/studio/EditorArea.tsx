@@ -1,8 +1,9 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { OnMount } from "@monaco-editor/react";
 import { ChevronRight, Circle, Save, X } from "lucide-react";
 import MonacoEditor, { MonacoDiffEditor } from "@/components/monaco/MonacoEditor";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -10,8 +11,10 @@ import {
 import { useDbtGitDiff } from "@/api/generated/dbt/dbt";
 import { baseName } from "../fileTree";
 import { languageFor } from "../fileTree";
+import { definitionAt, type DefinitionTarget } from "../jinjaContext";
 import { isDirty } from "../openFiles";
 import type { StudioShortcut } from "../shortcuts";
+import { CsvPreviewTable, MarkdownPreview } from "./FilePreview";
 import { setupDbtMonaco } from "./monacoDbt";
 import type { StudioFiles } from "./useStudioFiles";
 
@@ -40,13 +43,19 @@ export const EditorArea = forwardRef<
     diffPath: string | null;
     onCloseDiff: () => void;
     onShortcut: (s: StudioShortcut) => void;
+    /** F12 or Ctrl/Cmd+click on a `ref`, `source` or macro. */
+    onDefinition: (target: DefinitionTarget) => void;
   }
->(function EditorArea({ ws, projectId, files, diffPath, onCloseDiff, onShortcut }, ref) {
+>(function EditorArea({ ws, projectId, files, diffPath, onCloseDiff, onShortcut, onDefinition }, ref) {
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const shortcut = useRef(onShortcut);
+  const definition = useRef(onDefinition);
   useEffect(() => {
     shortcut.current = onShortcut;
+    definition.current = onDefinition;
   });
+  // `csv` and `md` open as a preview first/second; the choice is per file and per visit.
+  const [modes, setModes] = useState<Record<string, "preview" | "source">>({});
 
   useImperativeHandle(ref, () => ({
     getSelection: () => {
@@ -60,6 +69,9 @@ export const EditorArea = forwardRef<
 
   const tab = files.activeTab;
   const showDiff = diffPath !== null;
+  const lang = tab ? languageFor(tab.path) : null;
+  const previewable = lang === "csv" || lang === "markdown";
+  const mode = tab ? (modes[tab.path] ?? (lang === "csv" ? "preview" : "source")) : "source";
 
   const onMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
@@ -68,6 +80,19 @@ export const EditorArea = forwardRef<
     editor.addCommand(M.CtrlCmd | monaco.KeyCode.KeyS, () => shortcut.current("save"));
     editor.addCommand(M.CtrlCmd | monaco.KeyCode.Enter, () => shortcut.current("preview"));
     editor.addCommand(M.CtrlCmd | M.Shift | monaco.KeyCode.Enter, () => shortcut.current("compile"));
+
+    const goTo = (pos: { lineNumber: number; column: number } | null): boolean => {
+      const model = editor.getModel();
+      if (!model || !pos) return false;
+      const target = definitionAt(model.getValue(), model.getOffsetAt(pos));
+      if (target) definition.current(target);
+      return target !== null;
+    };
+    editor.addCommand(monaco.KeyCode.F12, () => void goTo(editor.getPosition()));
+    editor.onMouseDown((e) => {
+      const ev = e.event;
+      if ((ev.ctrlKey || ev.metaKey) && e.target.position && goTo(e.target.position)) ev.preventDefault();
+    });
   };
 
   return (
@@ -134,6 +159,14 @@ export const EditorArea = forwardRef<
               </span>
             ))}
             <span className="flex-1" />
+            {previewable && tab.status === "ready" && !tab.binary ? (
+              <Tabs value={mode} onValueChange={(v) => setModes((m) => ({ ...m, [tab.path]: v as "preview" | "source" }))}>
+                <TabsList variant="underline" aria-label="View">
+                  <TabsTrigger value="preview">{lang === "csv" ? "Table" : "Preview"}</TabsTrigger>
+                  <TabsTrigger value="source">Source</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            ) : null}
             <Button
               size="sm"
               variant="ghost"
@@ -157,6 +190,10 @@ export const EditorArea = forwardRef<
               </div>
             ) : tab.binary ? (
               <p className="p-4 text-sm text-muted-foreground">This is a binary file ({tab.path}); it cannot be edited here.</p>
+            ) : previewable && mode === "preview" ? (
+              <div className="absolute inset-0">
+                {lang === "csv" ? <CsvPreviewTable text={tab.text} /> : <MarkdownPreview text={tab.text} />}
+              </div>
             ) : (
               // Monaco sizes to its parent's height, which a flex item does not give a percentage: fill an absolute box.
               <div className="absolute inset-0">
