@@ -92,6 +92,8 @@ export class FakeDbtServer {
   committed = new Map<string, string>(Object.entries(SEED));
   branch: string;
   branches = new Set<string>();
+  /** Applied when the next `POST /session` starts: the new session's branch and extra files. */
+  afterRestart: { branch: string; files?: Record<string, string> } | null = null;
   defaultBranch: string;
   ahead = 0;
   sessionStates: string[];
@@ -285,7 +287,16 @@ export class FakeDbtServer {
     }
 
     if (rel === "/session") {
-      if (method === "POST") return { status: 202, body: this.sessionDto("starting") };
+      if (method === "POST") {
+        // A restarted session may come up on another branch with another tree: what the server's new session holds.
+        if (this.afterRestart) {
+          this.branch = this.afterRestart.branch;
+          this.branches.add(this.branch);
+          for (const [p2, c] of Object.entries(this.afterRestart.files ?? {})) this.files.set(p2, c);
+          this.afterRestart = null;
+        }
+        return { status: 202, body: this.sessionDto("starting") };
+      }
       if (method === "DELETE") return { status: 202, body: this.sessionDto("stopping") };
       const state = this.sessionStates.length ? this.sessionStates.shift()! : "ready";
       return { status: 200, body: this.sessionDto(state) };
