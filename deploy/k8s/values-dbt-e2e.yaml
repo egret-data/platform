@@ -1,0 +1,28 @@
+# Helm values for scripts/e2e/dbt-kind.sh: dbt Studio on a kind cluster with a NetworkPolicy-enforcing
+# CNI (Calico), two egret replicas and locally built images (`kind load`). Not for real clusters.
+backend:
+  image: { repository: egret-backend, tag: dev, pullPolicy: IfNotPresent }
+  replicas: 2
+frontend:
+  image: { repository: ghcr.io/egret-data/egret-frontend, tag: edge, pullPolicy: IfNotPresent }
+renderer:
+  replicas: 0
+sharedStore:
+  enabled: true        # required by the chart for more than one replica
+deps:
+  mailpit:
+    enabled: false
+dbt:
+  launcher: kubernetes
+  pod:
+    image: egret-dbt:dev
+    imagePullPolicy: IfNotPresent
+    idleMinutes: 60    # the script lowers it for the reaper check
+    pvcSize: 1Gi
+    networkPolicy:
+      enabled: true
+      podCidr: 10.244.0.0/16
+      serviceCidr: 10.96.0.0/12
+
+# Bare cluster: the chart creates the engine namespace (fake Trino lives there).
+createEngineNamespace: true

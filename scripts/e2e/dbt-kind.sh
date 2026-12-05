@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# End-to-end check of dbt Studio on a real Kubernetes (kind + Calico): launcher=kubernetes,
+# 2 egret replicas, NetworkPolicy enforced. Manual by design (about 10 min once images exist);
+# see scripts/e2e/README.md. Needs: docker, kind, helm, kubectl, curl, jq, openssl.
+#
+#   scripts/e2e/dbt-kind.sh up       cluster + CNI + images + chart + fake Trino + seed data
+#   scripts/e2e/dbt-kind.sh verify   run every check, print PASS/FAIL per item (exit 1 on a FAIL)
+#   scripts/e2e/dbt-kind.sh down     delete the cluster
+#   scripts/e2e/dbt-kind.sh all      up, verify, down (down also on failure)
+#
+# Env: CLUSTER (egret-dbt-e2e), SKIP_BUILD=1 (reuse egret-backend:dev / egret-dbt:dev),
+#      DBT_REPO_URL (public https git repo with a dbt project; default: dbt-labs/jaffle_shop),
+#      CALICO_VERSION (v3.29.3), KEEP=1 (`all` keeps the cluster).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+CLUSTER="${CLUSTER:-egret-dbt-e2e}"
+CALICO_VERSION="${CALICO_VERSION:-v3.29.3}"
+DBT_REPO_URL="${DBT_REPO_URL:-https://github.com/dbt-labs/jaffle_shop.git}"
+NS=egret
+ENG_NS=egret-engines
+DBT_NS=egret-dbt
+CTX="kind-$CLUSTER"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/dbt-kind-e2e.XXXXXX")"
+KUBECONFIG="$WORK/kubeconfig"; export KUBECONFIG
+ADMIN_EMAIL="admin@egret.local"; ADMIN_PASSWORD='Admin12345!'   # chart's public dev defaults
+PF_PIDS=()
+FAILS=0
+
+k() { kubectl --context "$CTX" "$@"; }
+say() { printf '\n== %s\n' "$*"; }
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+check() { # check "name" cmd...  (cmd succeeds = PASS)
+  local n="$1"; shift
+  if "$@" >"$WORK/last.out" 2>&1; then pass "$n"; else fail "$n"; sed 's/^/      /' "$WORK/last.out" | tail -15; fi
+}
+cleanup() {
+  for p in ${PF_PIDS[@]+"${PF_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  [ -n "${HB_PID:-}" ] && kill "$HB_PID" 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+wait_for() { # wait_for <seconds> <desc> cmd...
+  local t="$1" d="$2"; shift 2
+  local end=$((SECONDS + t))
+  until "$@" >/dev/null 2>&1; do
+    [ $SECONDS -lt $end ] || { echo "timeout waiting for: $d" >&2; return 1; }
+    sleep 3
+  done
+}
+
+psql() { k -n "$NS" exec -i deploy/postgres -- psql -U "${PGUSER:-egret}" -d "${PGDB:-egret}" -qtAX "$@"; }
+
+# ---------------------------------------------------------------------------------------- up
+up() {
+  command -v kind helm kubectl docker jq openssl curl >/dev/null
+  if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+    say "kind cluster $CLUSTER (default CNI off: kindnet does not enforce NetworkPolicy)"
+    kind create cluster --name "$CLUSTER" --config deploy/k8s/kind-dbt.yaml --kubeconfig "$KUBECONFIG"
+  else
+    kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
+  fi
+  say "Calico $CALICO_VERSION"
+  curl -fsSL "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml" |
+    sed 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|; s|#   value: "192.168.0.0/16"|  value: "10.244.0.0/16"|' |
+    k apply -f - >/dev/null
+  k -n kube-system rollout status ds/calico-node --timeout=300s
+  k wait --for=condition=Ready node --all --timeout=300s
+
+  if [ "${SKIP_BUILD:-}" != 1 ]; then
+    say "images"
+    docker build -f deploy/docker/backend.Dockerfile -t egret-backend:dev .
+    docker build -t egret-dbt:dev dbt-image
+  fi
+  # Local images load directly; public ones are pulled by the node itself (`kind load` fails on
+  # multi-platform images with "content digest not found").
+  kind load docker-image egret-backend:dev egret-dbt:dev --name "$CLUSTER"
+  local node="$CLUSTER-control-plane"
+  for i in postgres:16 valkey/valkey:8-alpine rustfs/rustfs:1.0.1 amazon/aws-cli:2.37.9 python:3.12-slim \
+    ghcr.io/egret-data/egret-frontend:edge; do
+    docker exec "$node" crictl pull "$i" >/dev/null
+  done
+
+  say "helm install (dbt on, launcher=kubernetes, 2 replicas)"
+  helm upgrade --install egret deploy/helm/egret -n "$NS" --create-namespace \
+    -f deploy/k8s/values-dbt-e2e.yaml --wait --timeout 10m
+
+  say "fake Trino (TLS, in $ENG_NS)"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=fake-trino" \
+    -keyout "$WORK/tls.key" -out "$WORK/tls.crt" 2>/dev/null
+  k -n "$ENG_NS" create secret tls fake-trino-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" \
+    --dry-run=client -o yaml | k apply -f - >/dev/null
+  k apply -f deploy/k8s/dbt-e2e-fake-trino.yaml
+  k -n "$ENG_NS" rollout status deploy/fake-trino --timeout=180s
+}
+
+# ------------------------------------------------------------------------------- api helpers
+pods() { k -n "$NS" get pods -l app=egret -o jsonpath='{.items[*].metadata.name}'; }
+
+forward() { # forward <pod> <localport>
+  k -n "$NS" port-forward "pod/$1" "$2:8080" >"$WORK/pf-$2.log" 2>&1 &
+  PF_PIDS+=($!)
+  wait_for 30 "port-forward $1" curl -fs "http://127.0.0.1:$2/healthz" ||
+    wait_for 10 "port-forward $1" curl -s -o /dev/null "http://127.0.0.1:$2/"
+}
+
+# api <port> <METHOD> <path> [json]  -> prints "<status> <body>"; uses the cookie jar of <port>
+api() {
+  local port="$1" m="$2" path="$3" body="${4:-}"
+  local jar="$WORK/jar"; local csrf
+  csrf="$(awk '$6=="egret_csrf"||$6=="csrf"{print $7}' "$jar" 2>/dev/null | tail -1)"
+  curl -s -b "$jar" -c "$jar" -o "$WORK/body" -w '%{http_code}' -X "$m" \
+    -H 'content-type: application/json' ${csrf:+-H "x-egret-csrf: $csrf"} \
+    ${body:+--data "$body"} "http://127.0.0.1:$port$path" | tr -d '\n'
+  printf ' '; cat "$WORK/body"; echo
+}
+status_of() { awk '{print $1}'; }
+
+login() { # login <port>
+  curl -fs -c "$WORK/jar" -H 'content-type: application/json' \
+    --data "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "http://127.0.0.1:$1/api/auth/login" >/dev/null
+}
+
+# ---------------------------------------------------------------------------------- seed data
+# A session needs a Ranger-enforced engine (personal-schema provisioner). There is no Ranger in
+# this cluster, so the rows an engine setup would leave are inserted by SQL and a heartbeat loop
+# stands in for the Ranger plugin that confirms the policy version (policy.ranger_plugin_downloads).
+seed() {
+  say "seed: workspace, fake Ranger engine, catalog, dbt project"
+  local port="$1"
+  login "$port"
+  local ws
+  ws="$(api "$port" POST /api/admin/workspaces '{"slug":"e2e","name":"E2E"}')"
+  WS_ID="$(echo "${ws#* }" | jq -r .id)"
+  [ "$WS_ID" != null ] || { echo "workspace: $ws" >&2; return 1; }
+  psql <<SQL
+INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ('$WS_ID', 'dbt', true)
+  ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = true;
+INSERT INTO policy.authz_service_defs (id, name, def_jsonb) VALUES (7700001, 'trino', '{}'::jsonb) ON CONFLICT DO NOTHING;
+WITH svc AS (
+  INSERT INTO policy.authz_services (name, type, mechanism) VALUES ('e2e-svc', 'trino', 'ranger') RETURNING id),
+eng AS (
+  INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id)
+  SELECT 'e2e-eng', 'trino', '$ENG_NS', '{"trinoConfig":{"delegationMode":"jwt"}}'::jsonb, id FROM svc RETURNING id),
+sc AS (
+  INSERT INTO storage.storage_connections (name, region, bucket, access_key) VALUES ('e2e-sc','us-east-1','b','AKIATEST') RETURNING id),
+wh AS (
+  INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) SELECT 'e2e_wh', '$WS_ID', id FROM sc RETURNING id),
+cat AS (
+  INSERT INTO registry.catalogs (name, kind, config, warehouse_id)
+  SELECT 'dbt_dev', 'iceberg', jsonb_build_object('metastore', jsonb_build_object('type','egret','warehouse_id', id::text)), id FROM wh RETURNING id),
+att AS (
+  INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) SELECT eng.id, cat.id FROM eng, cat)
+INSERT INTO query.databases (name, engine, host, port, workspace_id, engine_id, options)
+SELECT 'e2e-db', 'trino', 'fake-trino.$ENG_NS.svc', 8443, '$WS_ID', eng.id,
+       '{"http_scheme":"https","verify":false}'::jsonb FROM eng;
+SQL
+  # Heartbeat of the pretend Ranger plugin: it "holds" whatever policy version is current.
+  ( while true; do
+      psql -c "INSERT INTO policy.ranger_plugin_downloads (service_id, plugin_id, kind, last_known_version, served_version, at)
+               SELECT s.id, 'e2e-plugin', 'policies', s.policy_version, s.policy_version, now() FROM policy.authz_services s WHERE s.name='e2e-svc'
+               ON CONFLICT (service_id, plugin_id, kind) DO UPDATE SET last_known_version=EXCLUDED.last_known_version,
+               served_version=EXCLUDED.served_version, at=now()" >/dev/null 2>&1
+      sleep 5
+    done ) &
+  HB_PID=$!
+  DB_ID="$(psql -c "SELECT id FROM query.databases WHERE name='e2e-db'")"
+  local body
+  body="$(jq -nc --arg r "$DBT_REPO_URL" --arg d "$DB_ID" \
+    '{name:"Shop",repo_url:$r,engine_database_id:$d,dev_catalog:"dbt_dev"}')"
+  local pr; pr="$(api "$port" POST "/api/ws/e2e/dbt/projects" "$body")"
+  PROJECT_ID="$(echo "${pr#* }" | jq -r .id)"
+  [ "$PROJECT_ID" != null ] || { echo "project: $pr" >&2; return 1; }
+  echo "workspace=$WS_ID project=$PROJECT_ID"
+}
+
+# ------------------------------------------------------------------------------------ verify
+jqe() { jq -e "$@"; }   # exit 1 when the expression is false/null
+
+wait_state() { # wait_state <port> <state> [secs]
+  local end=$((SECONDS + ${3:-120}))
+  while [ $SECONDS -lt $end ]; do
+    s="$(curl -s -b "$WORK/jar" "http://127.0.0.1:$1$SESSION" | jq -r .state)"
+    [ "$s" = "$2" ] && return 0
+    sleep 3
+  done
+  return 1
+}
+
+start_session() { # start_session <port>
+  api "$1" POST "$SESSION" >/dev/null
+  wait_state "$1" ready 180
+}
+
+code() { api "$@" | awk '{print $1}'; }   # status code only
+
+# blocked <pod-or-probe> <ns> host:port...   prints OPEN/BLOCKED lines (python socket, 4 s)
+probe() { # probe <ns> <pod> host:port...
+  local ns="$1" pod="$2"; shift 2
+  k -n "$ns" exec -i "$pod" -- python - "$@" <<'PY'
+import socket, sys
+for t in sys.argv[1:]:
+    h, p = t.rsplit(":", 1)
+    try:
+        socket.create_connection((h, int(p)), timeout=4).close(); print("OPEN   ", t)
+    except Exception as e:
+        print("BLOCKED", t, type(e).__name__)
+PY
+}
+
+no_dbt_pods() { [ -z "$(k -n "$DBT_NS" get pods -l app=egret-dbt --no-headers 2>/dev/null)" ]; }
+inv_status() { psql -c "select status from dbt.invocations where id='$1'"; }
+inv_running() { [ "$(inv_status "$1")" = running ]; }
+inv_done() { [ "$(inv_status "$1")" != running ]; }
+
+session_pod() { k -n "$DBT_NS" get pods -l app=egret-dbt -o jsonpath='{.items[0].metadata.name}'; }
+
+verify() {
+  command -v jq >/dev/null
+  local pods_arr; read -r -a pods_arr <<<"$(pods)"
+  [ "${#pods_arr[@]}" -eq 2 ] || { echo "expected 2 egret replicas, got ${#pods_arr[@]}" >&2; return 1; }
+  PA="${pods_arr[0]}"; PB="${pods_arr[1]}"
+  forward "$PA" 18081; forward "$PB" 18082
+  seed 18081 || return 1
+  SESSION="/api/ws/e2e/dbt/projects/$PROJECT_ID/session"
+  local S="/api/ws/e2e/dbt/projects/$PROJECT_ID/session"
+
+  say "1. session pod: labels, securityContext, limits"
+  start_session 18081 || { fail "session did not become ready"; return 1; }
+  local pod json; pod="$(session_pod)"; json="$(k -n "$DBT_NS" get pod "$pod" -o json)"
+  check "labels app=egret-dbt, managed-by=egret, volume + session annotation" \
+    jqe '.metadata.labels.app=="egret-dbt" and .metadata.labels["managed-by"]=="egret" and (.metadata.labels["egret.io/volume"]|length>0) and (.metadata.annotations["egret.io/session"]|length>0)' <<<"$json"
+  check "restricted securityContext (non-root, RuntimeDefault, no caps, read-only rootfs, no SA token)" \
+    jqe '.spec.securityContext.runAsNonRoot==true and .spec.securityContext.seccompProfile.type=="RuntimeDefault" and .spec.containers[0].securityContext.allowPrivilegeEscalation==false and .spec.containers[0].securityContext.capabilities.drop==["ALL"] and .spec.containers[0].securityContext.readOnlyRootFilesystem==true and .spec.automountServiceAccountToken==false' <<<"$json"
+  check "resources equal the chart's dbt.pod.resources (cpu 2 / 2Gi limit, 250m / 512Mi request)" \
+    jqe '.spec.containers[0].resources=={"limits":{"cpu":"2","memory":"2Gi"},"requests":{"cpu":"250m","memory":"512Mi"}}' <<<"$json"
+
+  say "2. proxy through BOTH replicas (the creator and the one that did not start it)"
+  for port in 18081 18082; do
+    check "files via :$port" test "$(code $port GET "$S/files")" = 200
+    check "compile via :$port" test "$(code $port POST "$S/compile" '{"sql":"select 1 as x"}')" = 200
+    check "preview via :$port (rows from the in-cluster fake Trino over TLS)" test "$(code $port POST "$S/preview" '{"sql":"select 1 as x"}')" = 200
+  done
+
+  say "3. NetworkPolicy (Calico enforces it)"
+  local ip kapi out
+  ip="$(k -n "$DBT_NS" get pod "$pod" -o jsonpath='{.status.podIP}')"
+  kapi="$(k get svc kubernetes -o jsonpath='{.spec.clusterIP}')"
+  out="$(probe "$DBT_NS" "$pod" postgres.$NS.svc:5432 egret.$NS.svc:8080 valkey.$NS.svc:6379 rustfs.$NS.svc:9000 \
+    "$kapi:443" fake-trino.$ENG_NS.svc:8443 github.com:443)"
+  echo "$out" | sed 's/^/      /'
+  for t in postgres.$NS.svc:5432 egret.$NS.svc:8080 valkey.$NS.svc:6379 rustfs.$NS.svc:9000 "$kapi:443"; do
+    check "session pod cannot reach $t" grep -q "^BLOCKED $t" <<<"$out"
+  done
+  check "session pod reaches the engine on 8443" grep -q "^OPEN *fake-trino" <<<"$out"
+  check "session pod reaches the internet on 443 (git remotes)" grep -q "^OPEN *github.com" <<<"$out"
+  for ns in default $NS $ENG_NS; do
+    k -n "$ns" run probe --image=python:3.12-slim --image-pull-policy=IfNotPresent --restart=Never \
+      --labels=app=probe --command -- sleep 600 >/dev/null
+  done
+  for ns in default $NS $ENG_NS; do
+    k -n "$ns" wait --for=condition=Ready pod/probe --timeout=120s >/dev/null
+    check "pod $ns/probe cannot reach the session pod" grep -q "^BLOCKED" < <(probe "$ns" probe "$ip:8080")
+    k -n "$ns" delete pod probe --now >/dev/null
+  done
+
+  say "4. lazy adopt: the session was created through :18081; :18082 never launched it"
+  check "replica B proxies (already shown above) and answers with the same working copy" \
+    test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18082$S/files" | jq '.entries|length>0')" = true
+
+  say "5. session pod deleted: 409, then recovery by starting again"
+  k -n "$DBT_NS" delete pod "$pod" --now --wait=false >/dev/null
+  sleep 5
+  for port in 18081 18082; do
+    check "409 session_not_ready via :$port" test "$(code $port GET "$S/files")" = 409
+  done
+  check "start again -> ready" start_session 18082
+  for port in 18081 18082; do check "files via :$port after recovery" test "$(code $port GET "$S/files")" = 200; done
+
+  say "6. restart an egret replica while a command runs (#968)"
+  k -n "$ENG_NS" set env deploy/fake-trino DELAY=4 >/dev/null; k -n "$ENG_NS" rollout status deploy/fake-trino >/dev/null
+  local inv before; before="$(session_pod)"
+  # The replica that started the session owns it and follows its commands: it was started via
+  # :18082 above, so that replica (PB) is the one killed while the command runs.
+  inv="$(api 18082 POST "$S/invocations" '{"command":"debug"}' | sed 's/^[0-9]* //' | jq -r .id)"
+  sleep 3
+  check "command is running" inv_running "$inv"
+  k -n "$NS" delete pod "$PB" --now --wait=false >/dev/null
+  wait_for 90 "command reclaimed" inv_done "$inv" || true
+  check "command ended (reclaimed: cancelled at its pod, not left running): $(inv_status "$inv")" inv_done "$inv"
+  check "session still ready, pod untouched" test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$S" | jq -r .state)" = ready
+  check "same session pod (not relaunched)" test "$(session_pod)" = "$before"
+  check "proxy still works via the surviving replica" test "$(code 18081 GET "$S/files")" = 200
+  k -n "$NS" rollout status deploy/egret --timeout=180s >/dev/null || true
+  k -n "$ENG_NS" set env deploy/fake-trino DELAY=0 >/dev/null
+
+  say "7. stop deletes the pod"
+  api 18081 DELETE "$S" >/dev/null
+  check "pod gone" wait_for 60 "pod deleted" no_dbt_pods
+  check "state stopped" test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$S" | jq -r .state)" = stopped
+
+  say "8. idle reaper (dbt.pod.idleMinutes=1)"
+  helm upgrade egret deploy/helm/egret -n "$NS" -f deploy/k8s/values-dbt-e2e.yaml \
+    --set dbt.pod.idleMinutes=1 --reuse-values --wait --timeout 8m >/dev/null
+  pkill -f "port-forward pod/" || true
+  read -r -a pods_arr <<<"$(pods)"; forward "${pods_arr[0]}" 18081
+  login 18081
+  start_session 18081
+  check "pod removed by the reaper within ~3 min of idleness" wait_for 200 "reaped" no_dbt_pods
+  check "state stopped" test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$S" | jq -r .state)" = stopped
+
+  echo
+  if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; return 1; fi
+}
+
+down() { kind delete cluster --name "$CLUSTER"; }
+
+# --------------------------------------------------------------------------------------- main
+case "${1:-}" in
+  up) up ;;
+  verify) verify ;;
+  down) down ;;
+  all)
+    # errexit stays on inside `up` only when it is not part of an && / || list.
+    set +e
+    ( set -e; up ); rc=$?
+    if [ "$rc" -eq 0 ]; then verify; rc=$?; else echo "up failed ($rc)" >&2; fi
+    [ "${KEEP:-}" = 1 ] || down
+    exit "$rc" ;;
+  *) echo "usage: $0 up|verify|down|all" >&2; exit 2 ;;
+esac
