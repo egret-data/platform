@@ -7,6 +7,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RequireFeature } from "@/components/explore/RequireFeature";
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { DELETE_WARNING } from "@/routes/dbt/ProjectForm";
+import { AuthContext } from "@/auth/useAuth";
+import type { Me } from "@/api/hooks";
+import { GIT_HOST_CHANGE_FORBIDDEN, GIT_SECRET_FORBIDDEN, GIT_SECRET_LOCKED } from "@/components/dbt/dbtErrors";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -20,11 +23,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0]) {
+const meWith = (permissions: string[], platform_roles: string[] = []) => ({ user_id: "u1", email: "u1@example.com", platform_roles, permissions }) as unknown as Me;
+
+function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me: Me | null = null) {
   server = new FakeDbtServer(opts);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
+    <AuthContext.Provider value={{ me, isLoading: false }}>
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${PROJECT}/settings`]}>
@@ -40,7 +46,8 @@ function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0]) {
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+    </AuthContext.Provider>,
   );
 }
 
@@ -61,15 +68,71 @@ describe("project form git secret", () => {
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("explains a 403 on save when a secret is attached (secret:read is separate)", async () => {
+  it("explains a 403 on save when a secret is attached (secret:use or secret:read is separate)", async () => {
     renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] });
     await screen.findByDisplayValue("shop", undefined, LONG);
     server.failNext.set("PATCH ", { status: 403, body: { error: "forbidden" } });
     await userEvent.click(screen.getByRole("combobox", { name: "Git secret" }));
     await userEvent.click(await screen.findByRole("option", { name: /github-pat/ }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect((await screen.findByRole("alert", undefined, LONG)).textContent).toMatch(/secret:read/);
+    expect((await screen.findByRole("alert", undefined, LONG)).textContent).toBe(GIT_SECRET_FORBIDDEN);
+    expect(screen.getByRole("alert").textContent).toMatch(/secret:use/);
+    expect(screen.getByRole("alert").textContent).toMatch(/secret:read/);
     expect(screen.getByRole("alert").textContent).toMatch(/choose "None"/);
+  });
+
+  it("explains a 403 on save when the host of a credentialed repository changes, apart from the attach message", async () => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], bindRight: false, attachedSecret: "sec1" });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    const url = screen.getByLabelText(/repository/i);
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://git.other.example/acme/shop.git");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).toBe(GIT_HOST_CHANGE_FORBIDDEN);
+    expect(alert.textContent).not.toBe(GIT_SECRET_FORBIDDEN);
+  });
+
+  it("does not block a same-host change of a credentialed repository without a bind right", async () => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], bindRight: false, attachedSecret: "sec1" });
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    const url = screen.getByLabelText(/repository/i);
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://git.example.com/acme/shop2.git");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === "PATCH")).toBe(true), LONG);
+    expect(screen.queryByText(GIT_HOST_CHANGE_FORBIDDEN)).toBeNull();
+  });
+});
+
+describe("project form git secret picker without a bind right", () => {
+  const dbt = ["dbt:read", "dbt:manage", "dbt:develop"];
+  const picker = () => screen.getByRole("combobox", { name: "Git secret" }) as HTMLButtonElement;
+
+  it("locks the picker and says why when the user holds neither secret:use here nor secret:read", async () => {
+    renderSettings({ permissions: dbt }, meWith([]));
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    expect((await screen.findByText(GIT_SECRET_LOCKED, undefined, LONG)).getAttribute("role")).toBe("alert");
+    expect(picker().disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ["secret:use in this workspace", { permissions: [...dbt, "secret:use"] }, meWith([])],
+    ["the Platform secret:read", { permissions: dbt }, meWith(["secret:read"])],
+    ["platform_admin", { permissions: dbt }, meWith([], ["platform_admin"])],
+  ])("leaves the picker open with %s", async (_n, opts, me) => {
+    renderSettings(opts, me);
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/dbt/git-secrets"))).toBe(true), LONG);
+    expect(picker().disabled).toBe(false);
+    expect(screen.queryByText(GIT_SECRET_LOCKED)).toBeNull();
+  });
+
+  it("does not lock while the user is not known yet", async () => {
+    renderSettings({ permissions: dbt }, null);
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    expect(picker().disabled).toBe(false);
   });
 
   it("explains 422 repo_host_blocked on save", async () => {

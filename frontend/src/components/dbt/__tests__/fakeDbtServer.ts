@@ -23,6 +23,10 @@ export interface FakeOptions {
   /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
   features?: string[];
   userId?: string;
+  /** Holds a bind right (`secret:use` here or the Platform `secret:read`); when false a save that attaches a secret, or moves a credentialed repository to another host, answers 403. Default true. */
+  bindRight?: boolean;
+  /** The git secret already attached to the project (default none). */
+  attachedSecret?: string | null;
   /** What the session server reports as its dbt-core version once ready (default `1.9.4`; `null` = not reported). */
   runtimeDbtVersion?: string | null;
   /** The git status claims the branch is not protected, while a commit on it still gets 422. */
@@ -118,6 +122,9 @@ export class FakeDbtServer {
   permissions: string[];
   features: string[];
   userId: string;
+  bindRight: boolean;
+  attachedSecret: string | null;
+  repoUrl = "https://git.example.com/acme/shop.git";
   statusHidesProtection: boolean;
   lineagePaths: boolean;
   lintMode: "ok" | "501" | "409" | "400";
@@ -137,6 +144,8 @@ export class FakeDbtServer {
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
     this.features = opts.features ?? ["sql_lab", "dbt"];
     this.userId = opts.userId ?? "u1";
+    this.bindRight = opts.bindRight ?? true;
+    this.attachedSecret = opts.attachedSecret ?? null;
     this.runtimeDbtVersion = opts.runtimeDbtVersion === undefined ? "1.9.4" : opts.runtimeDbtVersion;
     this.statusHidesProtection = opts.statusHidesProtection ?? false;
     this.lineagePaths = opts.lineagePaths ?? false;
@@ -196,10 +205,10 @@ export class FakeDbtServer {
     return {
       id: PROJECT,
       name: "shop",
-      repo_url: "https://git.example.com/acme/shop.git",
+      repo_url: this.repoUrl,
       default_branch: this.defaultBranch,
       subdirectory: "",
-      git_secret_id: null,
+      git_secret_id: this.attachedSecret,
       engine_database_id: "db1",
       dev_catalog: "dev",
       dbt_version: "1.9",
@@ -277,6 +286,17 @@ export class FakeDbtServer {
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
+    if (rel === "" && method === "PATCH") {
+      const host = (u: string) => new URL(u).host;
+      const attaches = !!b.git_secret_id && b.git_secret_id !== this.attachedSecret;
+      const movesHost = !!this.attachedSecret && typeof b.repo_url === "string" && host(b.repo_url) !== host(this.repoUrl);
+      if (!this.bindRight && (attaches || movesHost)) {
+        return err(403, "forbidden", "You need secret:use in this workspace (or the Platform secret:read).");
+      }
+      if (typeof b.repo_url === "string") this.repoUrl = b.repo_url;
+      if ("git_secret_id" in b) this.attachedSecret = b.git_secret_id ?? null;
+      return { status: 200, body: this.project() };
+    }
     if (rel === "" && method === "DELETE") {
       if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
       this.projectDeleted = true;

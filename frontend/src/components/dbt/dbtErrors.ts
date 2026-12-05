@@ -73,9 +73,17 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
   }
 }
 
-/** Attaching a git secret needs `secret:read` on top of `dbt:manage`; a workspace admin does not imply it. */
+/** Attaching a git secret needs a bind right on top of `dbt:manage`: `secret:use` in the workspace, or the Platform `secret:read`. */
 export const GIT_SECRET_FORBIDDEN =
-  "You do not have permission to use workspace secrets (secret:read), so a git secret cannot be attached. Ask a workspace admin to grant it, or choose \"None\" for a public repository.";
+  "You do not have permission to attach workspace secrets (secret:use in this workspace, or the Platform secret:read), so a git secret cannot be attached. Ask a workspace admin to grant it, or choose \"None\" for a public repository.";
+
+/** Moving a repository that has a credential to another host would present that credential to the new host. */
+export const GIT_HOST_CHANGE_FORBIDDEN =
+  "This project has a git secret attached, and changing the repository to a different host would send that secret to the new host. That needs secret:use in this workspace (or the Platform secret:read). Ask a workspace admin to grant it, keep the current host, or detach the git secret first.";
+
+/** Shown in place of the picker when the user holds neither bind right. */
+export const GIT_SECRET_LOCKED =
+  "Attaching a git secret needs secret:use in this workspace (or the Platform secret:read). Ask a workspace admin to grant it. You can still save the project without one.";
 
 /** The reasons a session can fail after it opened, named by the code its `error` starts with. */
 export const SESSION_FAILURES = {
