@@ -15,7 +15,8 @@ import { ApiError } from "@/api/client";
 import { SYSTEM_SECRET_REASON } from "@/lib/systemSecrets";
 import { secretsQueryKey } from "@/routes/control-plane/ControlPlaneSecrets";
 import { SecretDataFields, type SecretDataHandle } from "@/routes/control-plane/SecretDataFields";
-import { SecretConsumers, SecretInUseDialog } from "@/routes/control-plane/SecretConsumers";
+import { toast } from "sonner";
+import { SecretConsumers, SecretInUseDialog, isInUseConflict } from "@/routes/control-plane/SecretConsumers";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -83,12 +84,16 @@ export default function SecretDetail() {
     mutationFn: () => deleteSecret(id),
     // Someone attached it after the page loaded: show what holds it instead of a bare error.
     onError: (e) => {
-      if (e.status === 409) {
+      if (e.status !== 409) return;
+      if (!isInUseConflict(e, secret?.system_managed)) {
         setDeleteOpen(false);
-        setBlockedOpen(true);
-        qc.invalidateQueries({ queryKey: secretsQueryKey });
-        qc.invalidateQueries({ queryKey: getControlPlaneSecretsUsedByQueryKey(id) });
+        toast.error(e.message);
+        return;
       }
+      setDeleteOpen(false);
+      setBlockedOpen(true);
+      qc.invalidateQueries({ queryKey: secretsQueryKey });
+      qc.invalidateQueries({ queryKey: getControlPlaneSecretsUsedByQueryKey(id) });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: secretsQueryKey });

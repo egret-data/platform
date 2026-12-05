@@ -44,7 +44,8 @@ import {
 } from "@/routes/control-plane/SecretDataFields";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
-import { SecretInUseDialog } from "@/routes/control-plane/SecretConsumers";
+import { toast } from "sonner";
+import { SecretInUseDialog, isInUseConflict } from "@/routes/control-plane/SecretConsumers";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
 
 export const secretsQueryKey = ["control-plane", "secrets"] as const;
@@ -68,8 +69,13 @@ export default function ControlPlaneSecrets() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: secretsQueryKey }),
     // Attached by someone since the list loaded: show what holds it.
     onError: (e, id) => {
+      const target = (secrets.data ?? []).find((x) => x.id === id) ?? null;
       if (e.status !== 409) return;
-      setBlocked((secrets.data ?? []).find((x) => x.id === id) ?? null);
+      if (!isInUseConflict(e, target?.system_managed)) {
+        toast.error(e.message);
+        return;
+      }
+      setBlocked(target);
       queryClient.invalidateQueries({ queryKey: secretsQueryKey });
     },
   });

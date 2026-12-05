@@ -16,6 +16,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
+import { useAuth } from "@/auth/useAuth";
+import type { ApiError } from "@/api/client";
 
 /** Heading, icon and the page of the object, for each kind of reference. */
 const KINDS: Record<ConsumerKind, { label: string; icon: LucideIcon; href?: (c: SecretConsumer) => string }> = {
@@ -34,11 +36,33 @@ export function groupConsumers(list: SecretConsumer[]): { kind: ConsumerKind; it
   return ORDER.map((kind) => ({ kind, items: list.filter((c) => c.kind === kind) })).filter((g) => g.items.length > 0);
 }
 
+/**
+ * A 409 on delete means "something still references it" only when the body says so and
+ * the secret is not one egret manages (those are refused for another reason).
+ */
+export function isInUseConflict(e: ApiError, systemManaged: boolean | undefined): boolean {
+  return e.status === 409 && !systemManaged && /in use/i.test(e.message);
+}
+
+/** The permission that opens the page of a kind; kinds without one link for anybody who got here. */
+const LINK_PERM: Partial<Record<ConsumerKind, string>> = {
+  storage_connection: "storage:read",
+  catalog_secret_ref: "catalog_registry:read",
+  engine_catalog_attachment: "engine:read",
+};
+
 export function consumerHref(c: SecretConsumer): string | undefined {
   return KINDS[c.kind]?.href?.(c);
 }
 
 export function ConsumerGroups({ items }: { items: SecretConsumer[] }) {
+  const { me } = useAuth();
+  const isAdmin = !!me?.platform_roles.includes("platform_admin");
+  // A link that 403s is worse than a plain name.
+  const canLink = (kind: ConsumerKind) => {
+    const perm = LINK_PERM[kind];
+    return !perm || isAdmin || !!me?.permissions.includes(perm);
+  };
   return (
     <div className="space-y-4">
       {groupConsumers(items).map(({ kind, items: rows }) => {
@@ -52,7 +76,7 @@ export function ConsumerGroups({ items }: { items: SecretConsumer[] }) {
             </h3>
             <ul className="divide-y rounded-md border">
               {rows.map((c) => {
-                const href = consumerHref(c);
+                const href = canLink(c.kind) ? consumerHref(c) : undefined;
                 return (
                   <li key={`${c.kind}:${c.id}:${c.name}`} className="px-3 py-2 text-sm">
                     {href ? (
