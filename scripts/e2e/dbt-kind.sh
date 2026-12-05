@@ -328,8 +328,13 @@ case "${1:-}" in
   all)
     # errexit stays on inside `up` only when it is not part of an && / || list.
     set +e
+    # Ctrl-C / SIGTERM must not leave the kind cluster behind (unless KEEP=1).
+    if [ "${KEEP:-}" != 1 ]; then
+      trap 'echo "interrupted, tearing down" >&2; trap - INT TERM; down; exit 130' INT TERM
+    fi
     ( set -e; up ); rc=$?
     if [ "$rc" -eq 0 ]; then verify; rc=$?; else echo "up failed ($rc)" >&2; fi
+    trap - INT TERM
     [ "${KEEP:-}" = 1 ] || down
     exit "$rc" ;;
   *) echo "usage: $0 up|verify|down|all" >&2; exit 2 ;;

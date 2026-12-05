@@ -8,8 +8,37 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Whether `s` is a non-negative Kubernetes quantity: decimal number, then nothing, a decimal
+/// suffix (`m k M G T P E`), a binary one (`Ki Mi Gi Ti Pi Ei`) or an exponent (`e3`, `E-2`).
+fn is_k8s_quantity(s: &str) -> bool {
+    let s = s.strip_prefix('+').unwrap_or(s);
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let mut rest = &s[digits..];
+    let mut frac = 0;
+    if let Some(r) = rest.strip_prefix('.') {
+        frac = r.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &r[frac..];
+    }
+    if digits + frac == 0 {
+        return false;
+    }
+    match rest {
+        "" | "m" | "k" | "M" | "G" | "T" | "P" | "E" | "Ki" | "Mi" | "Gi" | "Ti" | "Pi" | "Ei" => {
+            true
+        }
+        _ => match rest.strip_prefix(['e', 'E']) {
+            Some(exp) => {
+                let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+                !exp.is_empty() && exp.bytes().all(|b| b.is_ascii_digit())
+            }
+            None => false,
+        },
+    }
+}
+
 /// A Kubernetes quantity (`2`, `0.5`, `500m`, `2Gi`) is a string, but an environment variable
-/// that reads `2` reaches figment as a number; accept both and keep the text.
+/// that reads `2` reaches figment as a number; accept both, keep the text, and reject anything
+/// that is not a valid quantity so a typo fails at load (naming the key) rather than at pod creation.
 fn quantity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -19,12 +48,19 @@ fn quantity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
         I(i64),
         F(f64),
     }
-    Ok(match Q::deserialize(d)? {
+    let text = match Q::deserialize(d)? {
         Q::S(s) => s,
         Q::U(n) => n.to_string(),
         Q::I(n) => n.to_string(),
         Q::F(n) => n.to_string(),
-    })
+    };
+    if is_k8s_quantity(&text) {
+        Ok(text)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "invalid Kubernetes quantity {text:?} (expected e.g. 2, 0.5, 500m, 2Gi, 1e3)"
+        )))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3257,6 +3293,45 @@ mod tests {
             assert_eq!(cfg.apps.pod.cpu_limit, "1");
             Ok(())
         });
+    }
+
+    #[test]
+    fn string_quantities_load_and_invalid_ones_are_rejected_naming_the_key() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("EGRET_DBT__POD__CPU_REQUEST", "500m");
+            jail.set_env("EGRET_DBT__POD__MEM_LIMIT", "2Gi");
+            jail.set_env("EGRET_DBT__POD__PVC_SIZE", "10Gi");
+            jail.set_env("EGRET_APPS__POD__MEM_REQUEST", "1e21");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.dbt.pod.cpu_request, "500m");
+            assert_eq!(cfg.dbt.pod.mem_limit, "2Gi");
+            assert_eq!(cfg.dbt.pod.pvc_size, "10Gi");
+            assert!(is_k8s_quantity(&cfg.apps.pod.mem_request));
+            Ok(())
+        });
+        for (key, bad) in [
+            ("EGRET_DBT__POD__CPU_LIMIT", "abc"),
+            ("EGRET_DBT__POD__MEM_LIMIT", "-1"),
+            ("EGRET_DBT__POD__PVC_SIZE", "10GB"),
+            ("EGRET_APPS__POD__CPU_REQUEST", "-0.5"),
+        ] {
+            figment::Jail::expect_with(|jail| {
+                jail.clear_env();
+                jail.set_env(key, bad);
+                let err = Config::load().unwrap_err().to_string();
+                assert!(
+                    err.contains("invalid Kubernetes quantity"),
+                    "{key}={bad}: {err}"
+                );
+                assert!(
+                    err.to_lowercase()
+                        .contains(&key.rsplit("__").next().unwrap().to_lowercase()),
+                    "{err}"
+                );
+                Ok(())
+            });
+        }
     }
 
     /// KI-141: with `catalog.public_url` unset, it follows `server.port`, and
