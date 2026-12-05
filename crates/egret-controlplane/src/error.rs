@@ -177,10 +177,6 @@ impl IntoResponse for CpError {
         if let CpError::Coded(status, body) = self {
             return (status, Json(body)).into_response();
         }
-        if let CpError::InUse(_) = self {
-            let body = serde_json::json!({ "error": self.to_string(), "code": "secret_in_use" });
-            return (StatusCode::CONFLICT, Json(body)).into_response();
-        }
         let (status, msg) = match &self {
             CpError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_string()),
             CpError::ForbiddenBecause(_) => (StatusCode::FORBIDDEN, self.to_string()),
@@ -188,7 +184,11 @@ impl IntoResponse for CpError {
             CpError::AlreadyExists(_) => (StatusCode::CONFLICT, self.to_string()),
             CpError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             CpError::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
-            CpError::InUse(_) => unreachable!("answered above with its code"),
+            CpError::InUse(_) => {
+                let body =
+                    serde_json::json!({ "error": self.to_string(), "code": "secret_in_use" });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
             CpError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error".to_string(),
