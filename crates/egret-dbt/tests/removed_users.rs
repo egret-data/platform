@@ -106,6 +106,16 @@ async fn the_sweeper_revokes_removed_users_once_and_never_touches_active_ones() 
     set_status(&r, user, "active").await;
     start_and_stop(&r).await;
     assert!(!marked(&r, user).await);
+    // A mark that lands after the account came back (the revoke committed, the user was
+    // re-enabled and started, then the sweeper marks) is refused: the grant is in use again.
+    egret_dbt::SessionRepo::new(r.fx.db.clone())
+        .mark_schema_revoked(user, "dbt_dev")
+        .await
+        .unwrap();
+    assert!(
+        !marked(&r, user).await,
+        "an active user's schema is never marked"
+    );
     set_status(&r, user, "disabled").await;
     assert_eq!(mgr.reap_removed_users().await.unwrap(), (1, 0));
 

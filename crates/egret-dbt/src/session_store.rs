@@ -207,9 +207,13 @@ impl SessionRepo {
     }
 
     /// Mark the schema's grant as taken back; the row stays so the name is never reissued.
+    /// The revoke commits before this runs, outside its lock, so an account re-enabled in
+    /// between (and perhaps already started) must not be marked: the mark is refused while the
+    /// user is active. A deleted user has no row, which is "not active".
     pub async fn mark_schema_revoked(&self, user: Uuid, catalog: &str) -> Result<()> {
         sqlx::query(
-            "UPDATE dbt.personal_schemas SET revoked_at = now() WHERE user_id = $1 AND catalog = $2",
+            "UPDATE dbt.personal_schemas SET revoked_at = now() WHERE user_id = $1 AND catalog = $2 \
+               AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = $1 AND u.status = 'active')",
         )
         .bind(user)
         .bind(catalog)
