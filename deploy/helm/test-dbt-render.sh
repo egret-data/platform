@@ -42,6 +42,10 @@ chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delet
 chk.(blk["except"].uniq.size == blk["except"].size, "no duplicate except entries")
 puts "dbt render OK"
 '
+# the install id defaults to <release>-<namespace>, and can be set
+helm template egret . -n egret "${on[@]}" | grep -A1 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "egret-egret"' || { echo "default instance id"; exit 1; }
+helm template egret . -n egret "${on[@]}" --set dbt.instanceId=prod-a | grep 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "prod-a"' || { echo "instance id override"; exit 1; }
+echo "instanceId OK"
 # engineCidrs opens TCP 8443 to exactly those CIDRs (a private engine outside the cluster)
 helm template egret . -n egret "${on[@]}" --set 'dbt.pod.networkPolicy.engineCidrs={10.20.30.0/24}' | ruby -ryaml -e '
 docs = YAML.load_stream($stdin.read).compact

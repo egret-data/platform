@@ -50,6 +50,9 @@ const ANN_VOLUME_KEY: &str = "egret.io/volume-key";
 /// The project (simple UUID) a working-copy claim belongs to; set on claims created since
 /// project delete started removing them. Older claims are matched by `pvc_owner` instead.
 const LABEL_PROJECT: &str = "egret.io/dbt-project";
+/// The install (`dbt.instance_id`, see `instance_label`) that created a claim. The orphan reaper
+/// removes only claims whose label equals its own; claims without it are never reaped.
+const LABEL_INSTANCE: &str = "egret.io/dbt-instance";
 const ANN_SESSION: &str = "egret.io/session";
 const POD_PREFIX: &str = "dbt-s-";
 const KNOWN_HOSTS_DIR: &str = "/etc/egret-dbt";
@@ -68,6 +71,9 @@ pub struct K8sDbtConfig {
     pub storage_class: Option<String>,
     pub pvc_size: String,
     pub known_hosts_configmap: Option<String>,
+    /// This install's id (`dbt.instance_id`), stamped on every claim it creates; the orphan
+    /// reaper only removes claims that carry it.
+    pub instance_id: String,
     /// How long `launch` waits for the pod to become ready (`dbt.start_timeout_secs`).
     pub start_timeout: Duration,
 }
@@ -81,6 +87,23 @@ pub fn pod_name(spec: &LaunchSpec) -> String {
 /// short enough for a label value (the raw key is 98 characters).
 pub fn pvc_name(volume_key: &str) -> String {
     format!("dbt-wc-{}", volume_hash(volume_key))
+}
+
+/// `dbt.instance_id` as a Kubernetes label value: used as is when it already is one (at most 63
+/// characters, alphanumeric at both ends), otherwise `h-` and 24 hex of its sha256.
+pub fn instance_label(id: &str) -> String {
+    let valid = !id.is_empty()
+        && id.len() <= 63
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.ends_with(|c: char| c.is_ascii_alphanumeric());
+    if valid {
+        id.to_string()
+    } else {
+        format!("h-{}", &hex::encode(Sha256::digest(id.as_bytes()))[..24])
+    }
 }
 
 fn volume_hash(volume_key: &str) -> String {
@@ -124,6 +147,7 @@ pub fn build_pvc(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> PersistentVolumeClaim
                     ("app".to_string(), APP_LABEL.to_string()),
                     ("managed-by".to_string(), "egret".to_string()),
                     (LABEL_VOLUME.to_string(), volume_hash(&spec.volume_key)),
+                    (LABEL_INSTANCE.to_string(), instance_label(&cfg.instance_id)),
                 ])
                 .into_iter()
                 .chain(
@@ -415,6 +439,37 @@ fn pvc_owner(pvc: &PersistentVolumeClaim) -> Option<(uuid::Uuid, uuid::Uuid)> {
     Some((ws, project))
 }
 
+/// A claim already being deleted (`deletionTimestamp` set, e.g. waiting on a finalizer).
+fn is_terminating(pvc: &PersistentVolumeClaim) -> bool {
+    pvc.metadata.deletion_timestamp.is_some()
+}
+
+/// Which claims a cleanup of `(workspace, project)` may delete. `only_instance` is the reaper's
+/// restriction: just claims labelled with this install's id (an unlabelled or foreign claim is
+/// never touched); an explicit project delete passes `None`. Claims already terminating are
+/// skipped either way, so they are neither deleted again nor counted again.
+fn claims_to_delete(
+    claims: &[PersistentVolumeClaim],
+    workspace: uuid::Uuid,
+    project: uuid::Uuid,
+    only_instance: Option<&str>,
+) -> Vec<String> {
+    claims
+        .iter()
+        .filter(|c| pvc_owner(c) == Some((workspace, project)) && !is_terminating(c))
+        .filter(|c| only_instance.is_none_or(|i| has_instance(c, i)))
+        .filter_map(|c| c.metadata.name.clone())
+        .collect()
+}
+
+fn has_instance(pvc: &PersistentVolumeClaim, instance: &str) -> bool {
+    pvc.metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get(LABEL_INSTANCE))
+        .is_some_and(|v| v == &instance_label(instance))
+}
+
 fn is_our_pod_ref(r: &str) -> bool {
     r.strip_prefix(POD_PREFIX)
         .is_some_and(|h| h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
@@ -524,6 +579,30 @@ impl KubernetesDbtLauncher {
             .await
             .map(|l| l.items)
             .map_err(|e| api_err("list the working-copy volumes", e))
+    }
+
+    async fn delete_claims(
+        &self,
+        workspace: uuid::Uuid,
+        project: uuid::Uuid,
+        only_instance: Option<&str>,
+    ) -> VolumeCleanup {
+        let mut out = VolumeCleanup::default();
+        let claims = match self.managed_pvcs().await {
+            Ok(c) => c,
+            Err(e) => {
+                out.failed.push(e);
+                return out;
+            }
+        };
+        for name in claims_to_delete(&claims, workspace, project, only_instance) {
+            match self.pvcs().delete(&name, &DeleteParams::default()).await {
+                Ok(_) => out.removed += 1,
+                Err(e) if is_status(&e, 404) => {}
+                Err(e) => out.failed.push(format!("{name}: {}", api_err("delete", e))),
+            }
+        }
+        out
     }
 
     async fn delete_pod_and_secret(&self, name: &str) {
@@ -714,28 +793,16 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
         workspace: uuid::Uuid,
         project: uuid::Uuid,
     ) -> VolumeCleanup {
-        let mut out = VolumeCleanup::default();
-        let claims = match self.managed_pvcs().await {
-            Ok(c) => c,
-            Err(e) => {
-                out.failed.push(e);
-                return out;
-            }
-        };
-        for pvc in claims {
-            if pvc_owner(&pvc) != Some((workspace, project)) {
-                continue;
-            }
-            let Some(name) = pvc.metadata.name.as_deref() else {
-                continue;
-            };
-            match self.pvcs().delete(name, &DeleteParams::default()).await {
-                Ok(_) => out.removed += 1,
-                Err(e) if is_status(&e, 404) => {}
-                Err(e) => out.failed.push(format!("{name}: {}", api_err("delete", e))),
-            }
-        }
-        out
+        self.delete_claims(workspace, project, None).await
+    }
+
+    async fn delete_orphan_volumes(
+        &self,
+        workspace: uuid::Uuid,
+        project: uuid::Uuid,
+    ) -> VolumeCleanup {
+        self.delete_claims(workspace, project, Some(&self.cfg.instance_id))
+            .await
     }
 
     async fn volume_owners(&self) -> Result<Vec<(uuid::Uuid, uuid::Uuid)>, String> {
@@ -743,6 +810,7 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
             .managed_pvcs()
             .await?
             .iter()
+            .filter(|c| !is_terminating(c) && has_instance(c, &self.cfg.instance_id))
             .filter_map(pvc_owner)
             .collect();
         v.sort();
@@ -799,6 +867,7 @@ mod tests {
             storage_class: None,
             pvc_size: "5Gi".into(),
             known_hosts_configmap: None,
+            instance_id: "prod-egret".into(),
             start_timeout: Duration::from_secs(60),
         }
     }
@@ -1034,6 +1103,78 @@ mod tests {
         bare.metadata.annotations = None;
         assert_eq!(pvc_owner(&bare), None);
         assert_eq!(pvc_owner(&pvc_of("ws-proj-user", None)), None);
+    }
+
+    fn claim(key: &str, instance: Option<&str>, terminating: bool) -> PersistentVolumeClaim {
+        let mut pvc = pvc_of(key, None);
+        let labels = pvc.metadata.labels.as_mut().unwrap();
+        labels.remove(LABEL_INSTANCE);
+        if let Some(i) = instance {
+            labels.insert(LABEL_INSTANCE.into(), instance_label(i));
+        }
+        if terminating {
+            pvc.metadata.deletion_timestamp = Some(
+                k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Utc::now()),
+            );
+        }
+        pvc
+    }
+
+    #[test]
+    fn a_new_claim_carries_this_installs_label() {
+        let (k, _, _) = real_key();
+        let v = json(&build_pvc(
+            &LaunchSpec {
+                volume_key: k,
+                ..spec()
+            },
+            &cfg(),
+        ));
+        assert_eq!(v["metadata"]["labels"][LABEL_INSTANCE], "prod-egret");
+    }
+
+    #[test]
+    fn instance_ids_become_valid_label_values() {
+        assert_eq!(instance_label("egret-prod"), "egret-prod");
+        for bad in ["", "-x", "x-", "a b", "ns/rel", &"a".repeat(64)] {
+            let l = instance_label(bad);
+            assert!(l.starts_with("h-") && l.len() == 26, "{bad}: {l}");
+            assert_eq!(l, instance_label(bad), "stable");
+        }
+        assert_ne!(instance_label("a b"), instance_label("a  b"));
+    }
+
+    #[test]
+    fn the_reaper_only_takes_claims_labelled_with_its_own_instance() {
+        let (k, w, p) = real_key();
+        let mine = claim(&k, Some("prod-egret"), false);
+        let other = claim(&k, Some("staging-egret"), false);
+        let old = claim(&k, None, false);
+        let names =
+            |c: &PersistentVolumeClaim, only| claims_to_delete(std::slice::from_ref(c), w, p, only);
+        assert_eq!(names(&mine, Some("prod-egret")).len(), 1);
+        assert!(
+            names(&other, Some("prod-egret")).is_empty(),
+            "another install's claim"
+        );
+        assert!(
+            names(&old, Some("prod-egret")).is_empty(),
+            "a claim with no instance label"
+        );
+        // An explicit project delete still removes the older, unlabelled claim.
+        assert_eq!(names(&old, None).len(), 1);
+        assert_eq!(names(&other, None).len(), 1);
+        assert!(has_instance(&mine, "prod-egret") && !has_instance(&old, "prod-egret"));
+    }
+
+    #[test]
+    fn a_claim_already_terminating_is_not_deleted_again() {
+        let (k, w, p) = real_key();
+        let dying = claim(&k, Some("prod-egret"), true);
+        assert!(
+            claims_to_delete(std::slice::from_ref(&dying), w, p, Some("prod-egret")).is_empty()
+        );
+        assert!(claims_to_delete(std::slice::from_ref(&dying), w, p, None).is_empty());
     }
 
     #[test]

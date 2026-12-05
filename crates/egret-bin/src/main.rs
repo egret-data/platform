@@ -3954,6 +3954,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                             storage_class: pod.storage_class.clone(),
                             pvc_size: pod.pvc_size.clone(),
                             known_hosts_configmap: pod.known_hosts_configmap.clone(),
+                            instance_id: config.dbt.instance_id.clone(),
                             start_timeout: std::time::Duration::from_secs(
                                 config.dbt.start_timeout_secs,
                             ),

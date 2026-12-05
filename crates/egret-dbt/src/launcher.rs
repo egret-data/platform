@@ -64,7 +64,14 @@ pub trait DbtSessionLauncher: Send + Sync {
     async fn delete_project_volumes(&self, _workspace: Uuid, _project: Uuid) -> VolumeCleanup {
         VolumeCleanup::default()
     }
-    /// The (workspace, project) of every working copy this launcher holds, for the orphan reaper.
+    /// The orphan reaper's removal: like `delete_project_volumes` but restricted to what this
+    /// install provably made (another install sharing the storage, or a volume of unknown origin,
+    /// is left alone). Defaults to `delete_project_volumes` for launchers whose storage is private.
+    async fn delete_orphan_volumes(&self, workspace: Uuid, project: Uuid) -> VolumeCleanup {
+        self.delete_project_volumes(workspace, project).await
+    }
+    /// The (workspace, project) of every working copy this install made and the reaper may remove
+    /// (not ones already being deleted), for the orphan reaper.
     async fn volume_owners(&self) -> Result<Vec<(Uuid, Uuid)>, String> {
         Ok(Vec::new())
     }

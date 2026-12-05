@@ -526,7 +526,7 @@ impl SessionManager {
             if self.repo.workspace_of(project).await?.is_some() {
                 continue;
             }
-            let r = self.launcher.delete_project_volumes(ws, project).await;
+            let r = self.launcher.delete_orphan_volumes(ws, project).await;
             for f in &r.failed {
                 tracing::warn!(%project, failure = %f, "dbt: orphan working copy not removed");
             }
