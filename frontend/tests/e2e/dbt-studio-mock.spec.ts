@@ -365,4 +365,44 @@ test.describe("dbt Studio on the mock API", () => {
     await expect(page.getByRole("alert").filter({ hasText: "secret:read" })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
   });
+
+  test.describe("at 768px", () => {
+    async function open768(page: Page, theme: "light" | "dark") {
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await mockApi(page, new FakeDbtServer());
+      await openStudio(page, theme);
+      await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+      await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    }
+
+    for (const theme of ["light", "dark"] as const) {
+      test(`file names and the dbt command are not cut off, ${theme}`, async ({ page }) => {
+        await open768(page, theme);
+        const tree = page.getByRole("tree", { name: "Project files" });
+        const cut = await tree.locator("button span.truncate").evaluateAll((els) =>
+          els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+        expect(cut, "file names cut off").toEqual([]);
+        const input = page.getByLabel("dbt command");
+        await input.fill("dbt build --select orders+ --target dev");
+        expect(await input.evaluate((e: HTMLInputElement) => e.scrollWidth - e.clientWidth), "command cut off (1px is the caret)").toBeLessThanOrEqual(1);
+        // It gets a row of its own, wide enough for a real command, instead of squeezing beside Build.
+        expect((await input.boundingBox())!.width, "command box width").toBeGreaterThanOrEqual(320);
+        await page.screenshot({ path: `${SHOTS}/narrow-layout-${theme}-768.png` });
+      });
+
+      test(`the Formatted toast leaves the status bar clear, ${theme}`, async ({ page }) => {
+        await open768(page, theme);
+        await page.locator(".monaco-editor").first().click();
+        await page.keyboard.type("x");
+        await page.getByRole("button", { name: /^Format$/ }).click();
+        const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Formatted" });
+        await expect(toast).toBeVisible();
+        await page.waitForTimeout(700); // sonner animates it in
+        const t = (await toast.boundingBox())!;
+        const b = (await page.getByTestId("dbt-status-bar").boundingBox())!;
+        expect(t.y + t.height, "toast bottom above the status bar").toBeLessThanOrEqual(b.y);
+        await page.screenshot({ path: `${SHOTS}/toast-${theme}-768.png` });
+      });
+    }
+  });
 });

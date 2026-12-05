@@ -61,6 +61,8 @@ function StudioShellBody({
   onRestart: () => void;
   restarting: boolean;
 }) {
+  // Below the lg breakpoint the file tree starts wider, so names are not cut; the gutter still resizes it.
+  const [narrow] = useState(() => window.innerWidth < 1024);
   const branch = session.branch ?? session.git?.branch ?? "";
   const filesRef = useRef<ReturnType<typeof useStudioFiles> | null>(null);
   const git = useStudioGit(ws, projectId, () => filesRef.current?.reloadClean());
@@ -239,7 +241,7 @@ function StudioShellBody({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-background" data-testid="dbt-studio">
       <Group orientation="horizontal" className="min-h-0 flex-1">
-        <Panel defaultSize="24%" minSize="16%" maxSize="45%">
+        <Panel defaultSize={narrow ? "38%" : "24%"} minSize="16%" maxSize="50%">
           <div className="flex h-full min-h-0 flex-col">
             <GitPanel git={git} summary={session.git ?? null} onOpenDiff={setDiffPath} activeDiff={diffPath} />
             <div className="min-h-0 flex-1 overflow-auto border-t">
@@ -248,7 +250,7 @@ function StudioShellBody({
           </div>
         </Panel>
         <Separator className={`w-1.5 ${GUTTER}`} />
-        <Panel defaultSize="76%" minSize="30%">
+        <Panel defaultSize={narrow ? "62%" : "76%"} minSize="30%">
           <div className="flex h-full min-h-0 flex-col">
             <Toolbar
               activePath={activePath}

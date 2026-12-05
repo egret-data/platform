@@ -762,7 +762,7 @@ export default function App() {
             (32 call sites) is a no-op until this is mounted — it was defined in
             components/ui/sonner.tsx but never rendered. Sits inside ThemeProvider
             so it picks up light/dark; one instance, app-wide. */}
-        <Toaster />
+        <Toaster offset={{ bottom: 80, right: 16 }} />
       </ThemeProvider>
     </QueryClientProvider>
   );
