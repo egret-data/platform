@@ -1,3 +1,4 @@
+import { getControlPlaneSecretsUsedByQueryKey } from "@/api/generated/control-plane-secrets/control-plane-secrets";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -86,6 +87,7 @@ export default function SecretDetail() {
         setDeleteOpen(false);
         setBlockedOpen(true);
         qc.invalidateQueries({ queryKey: secretsQueryKey });
+        qc.invalidateQueries({ queryKey: getControlPlaneSecretsUsedByQueryKey(id) });
       }
     },
     onSuccess: () => {

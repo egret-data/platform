@@ -74,9 +74,21 @@ export function ConsumerGroups({ items }: { items: SecretConsumer[] }) {
 }
 
 /** What references a secret: loading, error and empty states included. */
-export function SecretConsumers({ secretId, enabled = true }: { secretId: string; enabled?: boolean }) {
-  const q = useControlPlaneSecretsUsedBy(secretId, { query: { retry: false, enabled } });
-  if (q.isLoading) return <ListSkeleton rows={3} cols={1} />;
+export function SecretConsumers({
+  secretId,
+  enabled = true,
+  fresh = false,
+}: {
+  secretId: string;
+  enabled?: boolean;
+  /** Refetch on mount and hold the empty state back until it lands: a cached `[]` may be out of date. */
+  fresh?: boolean;
+}) {
+  const q = useControlPlaneSecretsUsedBy(secretId, {
+    query: { retry: false, enabled, ...(fresh ? { refetchOnMount: "always" as const } : {}) },
+  });
+  const cachedEmpty = q.data?.status === 200 && q.data.data.length === 0;
+  if (q.isLoading || (fresh && q.isFetching && cachedEmpty)) return <ListSkeleton rows={3} cols={1} />;
   if (q.isError || (q.data && q.data.status !== 200)) {
     return (
       <Alert variant="destructive">
@@ -117,7 +129,7 @@ export function SecretInUseDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-80 overflow-y-auto" data-testid="secret-in-use-list">
-          <SecretConsumers secretId={secretId} enabled={open} />
+          <SecretConsumers secretId={secretId} enabled={open} fresh />
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
