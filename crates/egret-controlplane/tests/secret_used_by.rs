@@ -301,6 +301,8 @@ async fn a_foreign_key_the_count_does_not_know_still_refuses_the_delete_as_in_us
         .unwrap();
     assert_eq!(status, StatusCode::CONFLICT, "{err}");
     assert_eq!(err["error"], "secret is in use by 1 reference(s)");
+    // Machine-readable: the UI keys on this, not on the message.
+    assert_eq!(err["code"], "secret_in_use", "{err}");
     // The secret is still there.
     assert!(f.secrets.get_meta(None, sid).await.is_ok());
 }
