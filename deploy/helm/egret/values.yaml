@@ -243,6 +243,7 @@ dbt:
     # /etc/egret-dbt/known_hosts. Without it ssh git remotes are refused (https remotes work).
     knownHostsConfigMap: ""
     idleMinutes: 60         # a session unused this long is stopped (dbt.idle_minutes)
+    removedUserSweepMinutes: 10  # how often grants of deleted/deactivated users are taken back (dbt.removed_user_sweep_minutes)
     startTimeoutSecs: 120   # cold start incl. image pull and PVC attach (dbt.start_timeout_secs)
     engineTokenTtlS: 3600   # lifetime of the per-command engine token; a longer command is stopped
     networkPolicy:
