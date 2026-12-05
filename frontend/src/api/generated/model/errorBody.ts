@@ -20,8 +20,9 @@ export interface ErrorBody {
   error: string;
   /**
      * Machine-readable discriminant, present only where clients must branch on
-     * the reason. Currently only `"feature_disabled"`. Omitted otherwise, so
-     * no existing response changes shape.
+     * the reason: `"feature_disabled"`; on a secret conflict (409),
+     * `"secret_in_use"` (still referenced) or `"secret_system_managed"` (egret
+     * owns it). Omitted otherwise, so no existing response changes shape.
      * @nullable
      */
   code?: string | null;

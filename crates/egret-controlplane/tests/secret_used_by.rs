@@ -220,6 +220,7 @@ async fn used_by_lists_the_consumers_and_the_delete_refusal_counts_them() {
     let (status, err) = call(&f, "DELETE", &format!("/secrets/{sid}"), &token, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{err}");
     assert_eq!(err["error"], "secret is in use by 1 reference(s)");
+    assert_eq!(err["code"], "secret_in_use");
 }
 
 #[tokio::test]

@@ -184,7 +184,11 @@ impl IntoResponse for CpError {
             CpError::AlreadyExists(_) => (StatusCode::CONFLICT, self.to_string()),
             CpError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             CpError::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
-            CpError::InUse(_) => (StatusCode::CONFLICT, self.to_string()),
+            CpError::InUse(_) => {
+                let body =
+                    serde_json::json!({ "error": self.to_string(), "code": "secret_in_use" });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
             CpError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error".to_string(),

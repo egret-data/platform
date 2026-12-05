@@ -16226,7 +16226,7 @@
             }
           },
           "409": {
-            "description": "The new name clashes with an existing secret, or the secret is managed by egret",
+            "description": "The new name clashes with an existing secret, or the secret is managed by egret (`code: secret_system_managed`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -16317,7 +16317,7 @@
             }
           },
           "409": {
-            "description": "Secret is still referenced (by connections, catalogs, engines or dbt projects), or is managed by egret",
+            "description": "Secret is still referenced (by connections, catalogs, engines or dbt projects: `code: secret_in_use`), or is managed by egret (`code: secret_system_managed`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68805,7 +68805,7 @@
               "string",
               "null"
             ],
-            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason. Currently only `\"feature_disabled\"`. Omitted otherwise, so\nno existing response changes shape.",
+            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
           }
         }
