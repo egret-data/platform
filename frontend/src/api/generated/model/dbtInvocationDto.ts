@@ -21,4 +21,10 @@ export interface DbtInvocationDto {
   /** @nullable */
   finished_at?: string | null;
   summary?: null | DbtInvocationSummaryDto;
+  /**
+     * Why the run ended in `error`, one line without paths or tracebacks (for example
+     * `stopped: the engine token expired`). `null` while running and on success or cancel.
+     * @nullable
+     */
+  error?: string | null;
 }

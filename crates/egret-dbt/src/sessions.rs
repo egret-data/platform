@@ -27,6 +27,9 @@ pub struct Runtime {
     pub pod_ref: String,
     /// The working copy has been cloned (first proxied call does it, once).
     pub init: Arc<tokio::sync::Mutex<bool>>,
+    /// What the last `/init` said is pending (`default_branch_pending: ...`), shown on the
+    /// session until the next init clears it.
+    pub warning: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 pub struct SessionManager {
@@ -241,6 +244,7 @@ impl SessionManager {
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
                     init: Arc::new(tokio::sync::Mutex::new(false)),
+                    warning: Arc::new(std::sync::Mutex::new(None)),
                 };
                 self.runtimes.lock().unwrap().insert(id, rt.clone());
                 Some(rt)
@@ -403,6 +407,7 @@ impl SessionManager {
                 bearer: bearer.clone(),
                 pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
+                warning: Arc::new(std::sync::Mutex::new(None)),
             },
         );
         // Stopped while the pod was coming up: nobody wants it.
@@ -517,12 +522,36 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Stop every live session of a project (project delete), retrying ones stuck `stopping`.
-    pub async fn stop_project(&self, project: Uuid) -> Result<()> {
-        for rec in self.repo.live_for_project(project).await? {
-            self.stop_record(&rec, None).await?;
+    /// A `ready` session whose working copy cannot be opened as configured: fail it with the
+    /// reason (shown as `error`), drop the runtime and stop the pod. Does nothing if the session
+    /// already left `ready`.
+    pub async fn fail_ready(&self, id: Uuid, why: &str) -> Result<()> {
+        let pod = self.repo.get(id).await?.and_then(|r| r.pod_ref);
+        if !self
+            .repo
+            .transition(id, &[S::Ready], S::Failed, Some(&clip(why)))
+            .await?
+        {
+            return Ok(());
+        }
+        self.runtimes.lock().unwrap().remove(&id);
+        if let Some(p) = pod {
+            let _ = self.launcher.stop(&p).await;
         }
         Ok(())
+    }
+
+    /// Stop every live session of a project (project delete or a change to what a clone
+    /// holds), retrying ones stuck `stopping`. Returns the sessions it took down so the caller
+    /// can audit them.
+    pub async fn stop_project(&self, project: Uuid) -> Result<Vec<DbtSessionDto>> {
+        let mut stopped = Vec::new();
+        for rec in self.repo.live_for_project(project).await? {
+            if self.stop_record(&rec, None).await? {
+                stopped.push(rec.dto.clone());
+            }
+        }
+        Ok(stopped)
     }
 
     /// Stop sessions idle longer than the configured time and retry stops that did not finish;
@@ -606,6 +635,7 @@ impl SessionManager {
                                     // Not known to be cloned: the first call re-runs /init,
                                     // which is a no-op on an existing working copy.
                                     init: Arc::new(tokio::sync::Mutex::new(false)),
+                                    warning: Arc::new(std::sync::Mutex::new(None)),
                                 },
                             );
                             continue;

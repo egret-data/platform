@@ -118,8 +118,15 @@ pub struct DbtSessionDto {
     pub personal_schema: Option<String>,
     /// dbt-core version the session reports at runtime; `None` until `ready`.
     pub dbt_version: Option<String>,
-    /// Set when `state` is `failed`.
+    /// Set when `state` is `failed`. A working copy that cannot be opened as configured starts
+    /// with its code: `subdirectory_not_found` or `default_branch_not_found`.
     pub error: Option<String>,
+    /// A condition worth the user's attention on a `ready` session, code first. Today only
+    /// `default_branch_pending: ...`: the project's default branch changed but uncommitted or
+    /// untracked files stop the checkout, so the session stays on its current branch with the
+    /// files untouched. Commit or discard them and restart the session. `null` otherwise.
+    #[serde(default)]
+    pub warning: Option<String>,
     pub started_at: DateTime<Utc>,
     pub last_activity_at: DateTime<Utc>,
     /// Absent until `ready`.
@@ -424,6 +431,10 @@ pub struct DbtInvocationDto {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub summary: Option<DbtInvocationSummaryDto>,
+    /// Why the run ended in `error`, one line without paths or tracebacks (for example
+    /// `stopped: the engine token expired`). `null` while running and on success or cancel.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

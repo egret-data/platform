@@ -44,6 +44,33 @@ fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: 
     ));
 }
 
+/// One audit line per session a project change or delete took down: the user did not press
+/// stop, so without it the session would just vanish from the trail.
+fn audit_stopped(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    stopped: &[egret_dbt_api::DbtSessionDto],
+    reason: &str,
+    changed: &[&str],
+) {
+    for s in stopped {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            "dbt_session:stop",
+            "dbt_session",
+            Some(s.id.to_string()),
+            serde_json::json!({
+                "project_id": s.project_id,
+                "session_id": s.id,
+                "state": s.state,
+                "reason": reason,
+                "changed": changed,
+            }),
+        ));
+    }
+}
+
 /// The secret must be a git credential in this workspace (basic-auth PAT or ssh-auth key).
 async fn check_secret(st: &DbtState, ws: Uuid, id: Uuid) -> Result<(), Error> {
     match st.secrets.get_meta(Some(ws), id).await {
@@ -205,7 +232,13 @@ pub async fn update(
     ];
     if changed.iter().any(|c| session_inputs.contains(c)) {
         if let Some(m) = &st.studio {
-            m.stop_project(id).await?;
+            let stopped = m.stop_project(id).await?;
+            let hit: Vec<&str> = changed
+                .iter()
+                .copied()
+                .filter(|c| session_inputs.contains(c))
+                .collect();
+            audit_stopped(st, ctx, &stopped, "project_changed", &hit);
         }
     }
     audit(
@@ -223,7 +256,8 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
     let cur = st.projects.get(ws, id).await?;
     // Pods first: the cascade would drop the rows that say which pods exist.
     if let Some(m) = &st.studio {
-        m.stop_project(id).await?;
+        let stopped = m.stop_project(id).await?;
+        audit_stopped(st, ctx, &stopped, "project_deleted", &[]);
     }
     st.projects.delete(ws, id).await?;
     audit(

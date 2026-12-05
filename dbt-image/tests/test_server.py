@@ -363,3 +363,131 @@ class Hardening(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultBranchAndSubdirectory(Base):
+    """M1: a changed default branch is checked out by the next /init. L3: a missing subdirectory."""
+
+    def setUp(self):
+        super().setUp()
+        seed = os.path.join(self.tmp, "seed")
+        sh("git", "checkout", "-q", "-b", "develop", cwd=seed)
+        with open(os.path.join(seed, "proj", "models", "b.sql"), "w") as f:
+            f.write("select 2\n")
+        sh("git", "add", "-A", cwd=seed)
+        sh("git", "commit", "-qm", "develop", cwd=seed)
+        sh("git", "push", "-q", self.origin, "develop", cwd=seed)
+        self.repo = os.path.join(self.ws, "repo")
+
+    def reinit(self, branch, sub=None):
+        return self.call("POST", "/init", {"repo_url": self.origin, "branch": branch,
+                                            "subdirectory": sub or self.sub}, ctx=False)
+
+    def head(self):
+        out = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=self.repo,
+                             env=GIT_ENV, capture_output=True, check=True)
+        return out.stdout.decode().strip()
+
+    def test_a_new_default_branch_is_checked_out_on_the_next_init(self):
+        self.init()
+        self.assertEqual(self.head(), "main")
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertEqual(self.head(), "develop")
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, "proj", "models", "b.sql")))
+
+    def test_an_unchanged_default_branch_leaves_a_feature_branch_alone(self):
+        self.init()
+        sh("git", "checkout", "-q", "-b", "feature/x", cwd=self.repo)
+        self.assertEqual(self.reinit("main")[0], 200)
+        self.assertEqual(self.head(), "feature/x")
+
+    def test_uncommitted_changes_warn_keep_the_data_and_do_not_fail(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "a.sql")
+        with open(mine, "w") as f:
+            f.write("select 99\n")
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertTrue(b["warning"].startswith("default_branch_pending: "), b)
+        self.assertIn("proj/models/a.sql", b["warning"])
+        self.assertNotIn(self.repo, b["warning"])
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "select 99\n")
+        # still pending on the next init, and gone once the change is
+        self.assertTrue(self.reinit("develop")[1]["warning"])
+        sh("git", "checkout", "--", ".", cwd=self.repo)
+        s, b = self.reinit("develop")
+        self.assertEqual((s, b["warning"]), (200, None))
+        self.assertEqual(self.head(), "develop")
+
+    def test_an_untracked_file_in_the_way_warns_and_names_it(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "b.sql")
+        with open(mine, "w") as f:
+            f.write("mine\n")
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertIn("proj/models/b.sql", b["warning"])
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "mine\n")
+
+    def test_an_ignored_file_the_branch_tracks_warns_and_is_kept(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "b.sql")
+        with open(mine, "w") as f:
+            f.write("MINE-SECRET\n")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("proj/models/b.sql\n")
+        sh("git", "status", "--short", cwd=self.repo)
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertIn("proj/models/b.sql", b["warning"])
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "MINE-SECRET\n")
+
+    def test_an_ignored_file_the_branch_does_not_track_does_not_block(self):
+        self.init()
+        os.makedirs(os.path.join(self.repo, "target"), exist_ok=True)
+        with open(os.path.join(self.repo, "target", "x.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("target/\n")
+        s, b = self.reinit("develop")
+        self.assertEqual((s, b["warning"]), (200, None))
+        self.assertEqual(self.head(), "develop")
+
+    def test_the_warning_lists_a_few_files_and_counts_the_rest(self):
+        self.init()
+        for n in range(8):
+            with open(os.path.join(self.repo, f"f{n}.txt"), "w") as f:
+                f.write("x")
+        sh("git", "add", "-A", cwd=self.repo)
+        sh("git", "commit", "-qm", "more", cwd=self.repo)
+        for n in range(8):
+            with open(os.path.join(self.repo, f"f{n}.txt"), "w") as f:
+                f.write("y")
+        b = self.reinit("develop")[1]
+        self.assertIn("+3 more", b["warning"])
+        self.assertNotIn("\n", b["warning"])
+
+    def test_a_default_branch_missing_on_the_remote_is_its_own_code(self):
+        self.init()
+        s, b = self.reinit("nope")
+        self.assertEqual((s, b["code"]), (422, "default_branch_not_found"), b)
+        self.assertEqual(self.head(), "main")
+        s, b = self.call("POST", "/init", {"repo_url": self.origin, "branch": "main"}, ctx=False)
+        self.assertEqual(s, 200, b)  # the marker did not move
+
+    def test_a_first_clone_of_a_missing_branch_is_the_same_code(self):
+        s, b = self.reinit("nope")
+        self.assertEqual((s, b["code"]), (422, "default_branch_not_found"), b)
+
+    def test_a_missing_subdirectory_is_a_clear_init_error(self):
+        s, b = self.reinit("main", sub="nope")
+        self.assertEqual((s, b["code"]), (422, "subdirectory_not_found"))
+        self.assertEqual(b["error"], "the project subdirectory is not in the repository")
+        self.assertEqual(self.reinit("main")[0], 200)  # the clone stays usable for a fixed project

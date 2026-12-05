@@ -37,6 +37,14 @@ def check_branch(name, what="branch"):
     return name
 
 
+WARN_FILES = 5
+
+
+def clean_line(path):
+    """A path out of git, safe to show in one line."""
+    return "".join(c if c.isprintable() else "?" for c in path)
+
+
 def _redact(text, secrets):
     for s in secrets:
         if s and len(s) >= 4:
@@ -174,7 +182,10 @@ class Git:
             if check and p.returncode not in ok_codes:
                 secrets = remote.secrets() if remote is not None else []
                 msg = _redact(err.decode("utf-8", "replace"), secrets).strip()
-                line = next((ln for ln in msg.splitlines() if ln.strip()), "git failed")
+                lines = [ln for ln in msg.splitlines() if ln.strip()]
+                # git prints progress ("Cloning into ...") before the reason: show the reason
+                line = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))),
+                            lines[0] if lines else "git failed")
                 raise ApiError(422, "git_failed", line[:300])
             return out.decode("utf-8", "replace") if p.returncode in ok_codes else ""
         finally:
@@ -189,12 +200,74 @@ class Git:
         check_branch(branch)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         g = Git(dest, dest, branch)
-        g.run(
-            ["clone", "--branch", branch, "--", url, dest],
-            remote=remote,
-            cwd=os.path.dirname(dest),
-        )
+        try:
+            g.run(
+                ["clone", "--branch", branch, "--", url, dest],
+                remote=remote,
+                cwd=os.path.dirname(dest),
+            )
+        except ApiError as e:
+            if e.code == "git_failed" and "not found in upstream" in e.message:
+                raise ApiError(422, "default_branch_not_found",
+                               "the project's default branch is not on the remote")
+            raise
         return True
+
+    def switch_default(self, branch, remote):
+        """The project's default branch changed: check the new one out if that loses nothing.
+
+        Returns None once on `branch`, else a one-line warning (`default_branch_pending: ...`)
+        and leaves everything as it is: tracked files with uncommitted changes, or untracked
+        files the new branch would overwrite, stop the switch. The user commits or discards
+        them and the next init switches. A local branch of that name is reused as it is (never
+        reset); otherwise it is created from the remote one. A branch that is not on the remote
+        is 422 `default_branch_not_found`.
+        """
+        check_branch(branch)
+        cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
+        if cur == branch:
+            return None
+        try:
+            self.run(["fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+                     remote=remote)
+        except ApiError as e:
+            if e.code == "git_failed" and "couldn't find remote ref" in e.message:
+                raise ApiError(422, "default_branch_not_found",
+                               "the project's default branch is not on the remote")
+            raise
+        blocking = self._blocking_files(branch)
+        if blocking:
+            shown = ", ".join(blocking[:WARN_FILES])
+            more = f", +{len(blocking) - WARN_FILES} more" if len(blocking) > WARN_FILES else ""
+            return (
+                f"default_branch_pending: the default branch is now {branch} but the working "
+                f"copy is on {cur or 'a detached HEAD'} and {shown}{more} would be lost or "
+                "overwritten; commit or discard them, then restart the session"
+            )
+        have = self.run(["rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
+                        ok_codes=(0, 1)).strip()
+        if have:
+            self.run(["checkout", branch, "--"])
+        else:
+            self.run(["checkout", "-b", branch, "--track", f"origin/{branch}"])
+        return None
+
+    def _blocking_files(self, branch):
+        """Repo-relative paths that stop a checkout of `branch`: tracked files with changes, and
+        files the branch tracks that are on disk but not tracked here (untracked, or ignored:
+        checkout would silently overwrite an ignored one). Only the branch's own paths are
+        looked at, so ignored trees such as target/ or dbt_packages/ are never scanned."""
+        def lines(args):
+            raw = self.run(args)
+            return [clean_line(p) for p in raw.split("\x00") if p]
+
+        changed = lines(["diff", "--name-only", "-z", "HEAD", "--"])
+        here = set(lines(["ls-tree", "-r", "--name-only", "-z", "HEAD"]))
+        theirs = lines(["ls-tree", "-r", "--name-only", "-z", f"refs/remotes/origin/{branch}"])
+        top = self.run(["rev-parse", "--show-toplevel"]).strip()
+        in_the_way = [p for p in theirs
+                      if p not in here and os.path.lexists(os.path.join(top, p))]
+        return sorted(set(changed) | set(in_the_way))
 
     # -- status -----------------------------------------------------------------------
 

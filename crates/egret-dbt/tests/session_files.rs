@@ -587,3 +587,60 @@ async fn git_secrets_list_names_and_ids_only() {
     let (s, _) = r.fx.send("GET", "/git-secrets", Some(&viewer), false).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code() {
+    for (status, code, http) in [
+        (
+            422,
+            "subdirectory_not_found",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            422,
+            "default_branch_not_found",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (r, pod) = ready_rig().await;
+        pod.reply(
+            "POST /init",
+            status,
+            json!({"error": "the project subdirectory is not in the repository", "code": code}),
+        );
+        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+        assert_eq!((s, b["code"].as_str()), (http, Some(code)), "{b}");
+        let (_, now) = r.get(&r.dev).await;
+        assert_eq!(now["state"], "failed", "{now}");
+        assert!(
+            now["error"].as_str().unwrap_or("").starts_with(code),
+            "the session says why: {now}"
+        );
+        // The failed session no longer answers file calls; a new start is the way out.
+        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+        assert_eq!(
+            (s, b["code"].as_str()),
+            (StatusCode::CONFLICT, Some("session_not_ready"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pending_default_branch_leaves_the_session_ready_and_shows_the_warning() {
+    let (r, pod) = ready_rig().await;
+    let warning = "default_branch_pending: the default branch is now main but the working copy \
+                   is on feat and a.sql would be lost or overwritten; commit or discard them, \
+                   then restart the session";
+    pod.reply(
+        "POST /init",
+        200,
+        json!({"cloned": false, "dbt_version": "1.9.0", "warning": warning}),
+    );
+    pod.reply("GET /git/status", 200, status_body());
+    pod.reply("GET /fs/list", 200, json!({"path":"","entries":[]}));
+    let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, now) = r.get(&r.dev).await;
+    assert_eq!(now["state"], "ready", "{now}");
+    assert_eq!(now["warning"], warning, "{now}");
+}

@@ -93,6 +93,7 @@ impl From<Row> for SessionRecord {
                 personal_schema: r.personal_schema,
                 dbt_version: r.dbt_version,
                 error: r.error,
+                warning: None,
                 started_at: r.started_at,
                 last_activity_at: r.last_activity_at,
                 git: None,
