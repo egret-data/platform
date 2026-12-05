@@ -189,3 +189,93 @@ async fn a_session_started_again_on_another_pod_is_adopted_afresh() {
         "adopted the new pod once"
     );
 }
+
+fn manager_b(r: &Rig, launcher: Arc<FakeLauncher>) -> Arc<egret_dbt::SessionManager> {
+    r.fx.replica(Studio {
+        launcher,
+        provisioner: r.prov.clone(),
+        idle: std::time::Duration::from_secs(3600),
+    })
+    .1
+}
+
+#[tokio::test]
+async fn a_slow_adopt_blocks_only_its_own_session() {
+    let (r, _pod) = ready_rig_with(survivor()).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let lb = Arc::new(survivor());
+    *lb.adopt_gate.lock().unwrap() = Some(("pod-a".into(), gate.clone()));
+    let mgr = manager_b(&r, lb.clone());
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let slow = {
+        let mgr = mgr.clone();
+        tokio::spawn(async move { mgr.runtime_or_adopt(a, Some("pod-a")).await })
+    };
+    // A is inside `adopt`.
+    while lb.adopts.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // B is served while A's adopt is still pending.
+    let rt = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        mgr.runtime_or_adopt(b, Some("pod-b")),
+    )
+    .await
+    .expect("session B waited for session A's adopt");
+    assert_eq!(rt.unwrap().pod_ref, "pod-b");
+    assert!(!slow.is_finished());
+    gate.notify_one();
+    assert_eq!(slow.await.unwrap().unwrap().pod_ref, "pod-a");
+}
+
+#[tokio::test]
+async fn a_burst_on_one_session_adopts_once() {
+    let (r, _pod) = ready_rig_with(survivor()).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let lb = Arc::new(survivor());
+    *lb.adopt_gate.lock().unwrap() = Some(("pod-a".into(), gate.clone()));
+    let mgr = manager_b(&r, lb.clone());
+    let id = Uuid::new_v4();
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let mgr = mgr.clone();
+            tokio::spawn(async move { mgr.runtime_or_adopt(id, Some("pod-a")).await })
+        })
+        .collect();
+    while lb.adopts.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    gate.notify_one();
+    for c in calls {
+        assert_eq!(c.await.unwrap().unwrap().pod_ref, "pod-a");
+    }
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_session_restarted_on_another_pod_is_adopted_afresh() {
+    let (r, _pod) = ready_rig_with(survivor()).await;
+    let lb = Arc::new(survivor());
+    let mgr = manager_b(&r, lb.clone());
+    let id = Uuid::new_v4();
+    assert_eq!(
+        mgr.runtime_or_adopt(id, Some("pod-1"))
+            .await
+            .unwrap()
+            .pod_ref,
+        "pod-1"
+    );
+    // Cached: no second adopt for the same pod.
+    mgr.runtime_or_adopt(id, Some("pod-1")).await.unwrap();
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 1);
+    // The row now names another pod: the stale runtime is dropped.
+    assert_eq!(
+        mgr.runtime_or_adopt(id, Some("pod-2"))
+            .await
+            .unwrap()
+            .pod_ref,
+        "pod-2"
+    );
+    assert_eq!(lb.adopts.load(Ordering::SeqCst), 2);
+}
