@@ -1,21 +1,21 @@
+import { getControlPlaneSecretsUsedByQueryKey } from "@/api/generated/control-plane-secrets/control-plane-secrets";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HardDrive, KeyRound, Loader2, RotateCw, Trash2 } from "lucide-react";
+import { KeyRound, ListTree, Loader2, RotateCw, Trash2 } from "lucide-react";
 
 import {
   type Secret,
   type SecretUpdate,
   deleteSecret,
   listSecrets,
-  listStorage,
   updateSecret,
 } from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
 import { SYSTEM_SECRET_REASON } from "@/lib/systemSecrets";
 import { secretsQueryKey } from "@/routes/control-plane/ControlPlaneSecrets";
 import { SecretDataFields, type SecretDataHandle } from "@/routes/control-plane/SecretDataFields";
-import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { SecretConsumers, SecretInUseDialog } from "@/routes/control-plane/SecretConsumers";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -78,8 +78,18 @@ export default function SecretDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [rotateOpen, setRotateOpen] = useState(false);
 
+  const [blockedOpen, setBlockedOpen] = useState(false);
   const deleteMut = useMutation<void, ApiError, void>({
     mutationFn: () => deleteSecret(id),
+    // Someone attached it after the page loaded: show what holds it instead of a bare error.
+    onError: (e) => {
+      if (e.status === 409) {
+        setDeleteOpen(false);
+        setBlockedOpen(true);
+        qc.invalidateQueries({ queryKey: secretsQueryKey });
+        qc.invalidateQueries({ queryKey: getControlPlaneSecretsUsedByQueryKey(id) });
+      }
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: secretsQueryKey });
       navigate("/control-plane/secrets");
@@ -132,7 +142,7 @@ export default function SecretDetail() {
             <span>
               <span className="text-xs uppercase tracking-wide">Used by</span>{" "}
               <span className="text-foreground">
-                {secret.used_by} connection{secret.used_by === 1 ? "" : "s"}
+                {secret.used_by} reference{secret.used_by === 1 ? "" : "s"}
               </span>
             </span>
             <span>
@@ -158,15 +168,15 @@ export default function SecretDetail() {
               size="sm"
               variant="outline"
               className="text-destructive hover:text-destructive"
-              disabled={system || inUse}
+              disabled={system}
               title={
                 system
                   ? SYSTEM_SECRET_REASON
                   : inUse
-                    ? `In use by ${secret.used_by} connection${secret.used_by === 1 ? "" : "s"}`
+                    ? `In use by ${secret.used_by} reference${secret.used_by === 1 ? "" : "s"}: see what`
                     : undefined
               }
-              onClick={() => setDeleteOpen(true)}
+              onClick={() => (inUse ? setBlockedOpen(true) : setDeleteOpen(true))}
             >
               <Trash2 className="mr-1 h-4 w-4" /> Delete
             </Button>
@@ -181,7 +191,7 @@ export default function SecretDetail() {
             Overview
           </TabsTrigger>
           <TabsTrigger value="usage">
-            <HardDrive className="h-4 w-4" />
+            <ListTree className="h-4 w-4" />
             Used by
           </TabsTrigger>
         </TabsList>
@@ -195,6 +205,7 @@ export default function SecretDetail() {
       </Tabs>
 
       <RotateSecretDialog open={rotateOpen} onOpenChange={setRotateOpen} secret={secret} />
+      <SecretInUseDialog open={blockedOpen} onOpenChange={setBlockedOpen} secretId={id} secretName={secret.name} />
       <ConfirmDeleteDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
@@ -348,64 +359,15 @@ function OverviewTab({ secret }: { secret: Secret }) {
 }
 
 function UsageTab({ secretId }: { secretId: string }) {
-  const storageQ = useQuery({
-    queryKey: ["control-plane", "storage"],
-    queryFn: listStorage,
-    retry: false,
-  });
-  const rows = (storageQ.data ?? []).filter((s) => s.secret_ref === secretId);
-
   return (
     <section className="space-y-3">
       <div className="space-y-1">
-        <h2 className="flex items-center gap-2 text-base font-semibold">
-          <HardDrive className="h-4 w-4 text-muted-foreground" />
-          Storage connections
-        </h2>
+        <h2 className="text-base font-semibold">Used by</h2>
         <p className="text-sm text-muted-foreground">
-          Storage connections that reference this secret for their credentials.
+          Everything that references this secret. It cannot be deleted while any of these remain.
         </p>
       </div>
-      {storageQ.isLoading ? (
-        <ListSkeleton rows={3} cols={3} />
-      ) : rows.length === 0 ? (
-        <p className="rounded-md border bg-muted/40 px-4 py-6 text-sm text-muted-foreground">
-          No storage connections reference this secret.
-        </p>
-      ) : (
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Connection</TableHead>
-                <TableHead>Provider</TableHead>
-                <TableHead>Bucket</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((s) => (
-                <TableRow key={s.id}>
-                  <TableCell>
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <HardDrive className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <Link
-                        to={`/control-plane/storage/${s.id}`}
-                        className="truncate font-medium text-primary hover:underline"
-                      >
-                        {s.name}
-                      </Link>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary">{s.provider}</Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">{s.bucket}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+      <SecretConsumers secretId={secretId} />
     </section>
   );
 }
