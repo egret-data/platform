@@ -28,6 +28,8 @@ pub struct FakeLauncher {
     pub adopt_fails: bool,
     /// How many times `adopt` was called.
     pub adopts: AtomicUsize,
+    /// While set for a pod, `adopt` of that pod waits for it (a slow cluster call).
+    pub adopt_gate: Mutex<Option<(String, Arc<tokio::sync::Notify>)>>,
 }
 
 #[async_trait::async_trait]
@@ -67,6 +69,15 @@ impl DbtSessionLauncher for FakeLauncher {
     }
     async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
         self.adopts.fetch_add(1, Ordering::SeqCst);
+        let gate = self
+            .adopt_gate
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(p, _)| p == pod_ref);
+        if let Some((_, g)) = gate {
+            g.notified().await;
+        }
         if self.adopt_fails {
             return Err(format!("{pod_ref}: not found"));
         }

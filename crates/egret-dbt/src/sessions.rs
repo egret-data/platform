@@ -36,9 +36,10 @@ pub struct SessionManager {
     idle: Duration,
     provision_timeout: Duration,
     runtimes: Mutex<HashMap<Uuid, Runtime>>,
-    /// Serialises lazy adopts (one at a time, so a burst of requests adopts a pod once) and
-    /// remembers when each session's last adopt failed, to back off.
-    adopting: tokio::sync::Mutex<HashMap<Uuid, std::time::Instant>>,
+    /// One slot per session being adopted: the lock serialises that session's adopts (a burst
+    /// of requests adopts its pod once) and holds when its last adopt failed, to back off.
+    /// Sessions do not wait for each other: a slow adopt blocks only its own session.
+    adopting: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<Option<std::time::Instant>>>>>,
     /// Where system actions (reaper, reconcile) are audited; set once at wiring.
     audit: OnceLock<egret_audit::AuditSink>,
     client: reqwest::Client,
@@ -133,7 +134,7 @@ impl SessionManager {
             idle,
             provision_timeout,
             runtimes: Mutex::new(HashMap::new()),
-            adopting: tokio::sync::Mutex::new(HashMap::new()),
+            adopting: Mutex::new(HashMap::new()),
             audit: OnceLock::new(),
             client: crate::proxy::http_client(),
         })
@@ -186,45 +187,57 @@ impl SessionManager {
     /// it, or the one that reclaimed it). A failed adopt changes nothing in the database and
     /// is not retried for `ADOPT_BACKOFF`. Other launchers keep the single-node behaviour: no
     /// runtime means `None`.
-    pub async fn runtime_or_adopt(&self, id: Uuid) -> Option<Runtime> {
+    ///
+    /// `pod_ref` is the pod the database row names for this (ready) session, read by the caller
+    /// together with the session itself, so a request costs one read: a runtime cached for
+    /// another pod (the session was stopped and started again elsewhere) is dropped and
+    /// adopted afresh.
+    pub async fn runtime_or_adopt(&self, id: Uuid, pod_ref: Option<&str>) -> Option<Runtime> {
         if !self.launcher.survives_restart() {
             return self.runtime(id);
         }
-        // The row says which pod is current: a runtime cached for another pod (the session was
-        // stopped and started again on another replica) is dropped and adopted afresh.
-        let rec = self.repo.get(id).await.ok().flatten()?;
-        if let Some(rt) = self.runtime(id) {
-            if rec.pod_ref.as_deref() == Some(rt.pod_ref.as_str()) {
-                return Some(rt);
+        let fresh = |me: &Self| match me.runtime(id) {
+            Some(rt) if pod_ref == Some(rt.pod_ref.as_str()) => Some(rt),
+            Some(_) => {
+                me.forget(id);
+                None
             }
-            self.forget(id);
+            None => None,
+        };
+        if let Some(rt) = fresh(self) {
+            return Some(rt);
         }
-        let mut last_failed = self.adopting.lock().await;
-        // Another request adopted it while this one waited for the gate.
-        if let Some(rt) = self.runtime(id) {
-            if rec.pod_ref.as_deref() == Some(rt.pod_ref.as_str()) {
-                return Some(rt);
-            }
-            self.forget(id);
+        let slot = {
+            let mut m = self.adopting.lock().unwrap();
+            // Forget slots of finished work (nobody holds them, no failure to remember).
+            m.retain(|k, v| {
+                *k == id
+                    || Arc::strong_count(v) > 1
+                    || v.try_lock()
+                        .map(|f| f.is_some_and(|t| t.elapsed() < ADOPT_BACKOFF))
+                        .unwrap_or(true)
+            });
+            m.entry(id).or_default().clone()
+        };
+        let mut last_failed = slot.lock().await;
+        // Another request adopted it while this one waited for the slot.
+        if let Some(rt) = fresh(self) {
+            return Some(rt);
         }
-        if last_failed
-            .get(&id)
-            .is_some_and(|t| t.elapsed() < ADOPT_BACKOFF)
-        {
+        if last_failed.is_some_and(|t| t.elapsed() < ADOPT_BACKOFF) {
             return None;
         }
-        let pod = rec.pod_ref.as_deref().filter(|_| rec.dto.state == S::Ready);
-        let adopted = match pod {
+        let adopted = match pod_ref {
             Some(p) => self.launcher.adopt(p).await,
             None => Err("the session has no ready pod".into()),
         };
         match adopted {
             Ok(a) => {
-                last_failed.remove(&id);
+                *last_failed = None;
                 let rt = Runtime {
                     endpoint: a.endpoint,
                     bearer: a.bearer,
-                    pod_ref: pod.unwrap_or_default().to_string(),
+                    pod_ref: pod_ref.unwrap_or_default().to_string(),
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
                     init: Arc::new(tokio::sync::Mutex::new(false)),
@@ -234,9 +247,7 @@ impl SessionManager {
             }
             Err(e) => {
                 tracing::warn!(session = %id, error = %safe_error(&e, &[]), "dbt: lazy adopt failed");
-                // Forget entries of long-gone sessions so the map does not grow.
-                last_failed.retain(|_, t| t.elapsed() < ADOPT_BACKOFF);
-                last_failed.insert(id, std::time::Instant::now());
+                *last_failed = Some(std::time::Instant::now());
                 None
             }
         }
@@ -250,7 +261,20 @@ impl SessionManager {
 
     /// The caller's newest session for the project.
     pub async fn current(&self, project: Uuid, user: Uuid) -> Result<Option<DbtSessionDto>> {
-        Ok(self.repo.latest(project, user).await?.map(|r| r.dto))
+        Ok(self.current_with_pod(project, user).await?.map(|r| r.0))
+    }
+
+    /// `current` plus the pod the row names (one read, for the proxy's adopt check).
+    pub async fn current_with_pod(
+        &self,
+        project: Uuid,
+        user: Uuid,
+    ) -> Result<Option<(DbtSessionDto, Option<String>)>> {
+        Ok(self
+            .repo
+            .latest(project, user)
+            .await?
+            .map(|r| (r.dto, r.pod_ref)))
     }
 
     /// Idempotent: returns the live session, or starts one. The pod comes up in the background;

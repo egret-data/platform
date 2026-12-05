@@ -1,0 +1,37 @@
+# Manual end-to-end check of dbt Studio on kind + Calico (launcher=kubernetes, 2 replicas,
+# NetworkPolicy enforced). Never runs on push or pull_request: it builds both images (the backend
+# one takes 20-40 min cold) and needs the internet for Calico and a public dbt repo.
+# Run it before releasing a change to the k8s launcher, the chart's dbt block or its policies.
+# Same script you can run locally: scripts/e2e/dbt-kind.sh (see scripts/e2e/README.md).
+name: dbt-kind-e2e
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: Public https git repo with a dbt 1.x project
+        default: https://github.com/dbt-labs/jaffle_shop.git
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kind and helm
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: dbt Studio on kind
+        env:
+          DBT_REPO_URL: ${{ inputs.repo_url }}
+        run: scripts/e2e/dbt-kind.sh all
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n egret logs -l app=egret --tail=200 || true
