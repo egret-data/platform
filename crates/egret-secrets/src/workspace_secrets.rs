@@ -84,6 +84,17 @@ pub struct WorkspaceSecretStore {
     secrets: SecretStore,
 }
 
+/// SQL expression counting every row that references `ws.id`. Delete is blocked
+/// (`InUse`) while it is above zero, so a new consumer of `workspace_secrets(id)`
+/// must be added here. A secret id is unique across workspaces, so a project in
+/// another workspace can never match.
+const USED_BY: &str = "\
+    (SELECT count(*) FROM storage.storage_connections WHERE secret_ref = ws.id) \
+    + (SELECT count(*) FROM query.databases WHERE secret_id = ws.id) \
+    + (SELECT count(*) FROM registry.catalog_secret_refs WHERE secret_id = ws.id) \
+    + (SELECT count(*) FROM registry.engine_catalog_attachments WHERE credential_secret_id = ws.id) \
+    + (SELECT count(*) FROM dbt.projects WHERE git_secret_id = ws.id)";
+
 impl WorkspaceSecretStore {
     pub fn new(db: Db, secrets: SecretStore) -> Self {
         Self { db, secrets }
@@ -188,19 +199,16 @@ impl WorkspaceSecretStore {
         &self,
         workspace_id: Option<Uuid>,
     ) -> Result<Vec<WorkspaceSecretMeta>, SecretsError> {
-        let rows: Vec<MetaRow> = sqlx::query_as(
+        let rows: Vec<MetaRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT ws.id, ws.name, ws.description, ws.created_at, \
-             (SELECT count(*) FROM storage.storage_connections WHERE secret_ref = ws.id) \
-             + (SELECT count(*) FROM query.databases WHERE secret_id = ws.id) \
-             + (SELECT count(*) FROM registry.catalog_secret_refs WHERE secret_id = ws.id) \
-             + (SELECT count(*) FROM registry.engine_catalog_attachments WHERE credential_secret_id = ws.id) AS used_by, \
+             {USED_BY} AS used_by, \
              s.type, \
              ARRAY(SELECT key FROM secret_data WHERE secret_id = ws.secret_ref ORDER BY key) AS keys, \
              ws.system_managed \
              FROM workspace_secrets ws JOIN secrets s ON s.id = ws.secret_ref \
              WHERE ws.workspace_id IS NOT DISTINCT FROM $1 \
-             ORDER BY ws.name",
-        )
+             ORDER BY ws.name"
+        )))
         .bind(workspace_id)
         .fetch_all(&self.db.pool)
         .await?;
@@ -213,18 +221,15 @@ impl WorkspaceSecretStore {
         workspace_id: Option<Uuid>,
         id: Uuid,
     ) -> Result<WorkspaceSecretMeta, SecretsError> {
-        let row: Option<MetaRow> = sqlx::query_as(
+        let row: Option<MetaRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT ws.id, ws.name, ws.description, ws.created_at, \
-             (SELECT count(*) FROM storage.storage_connections WHERE secret_ref = ws.id) \
-             + (SELECT count(*) FROM query.databases WHERE secret_id = ws.id) \
-             + (SELECT count(*) FROM registry.catalog_secret_refs WHERE secret_id = ws.id) \
-             + (SELECT count(*) FROM registry.engine_catalog_attachments WHERE credential_secret_id = ws.id) AS used_by, \
+             {USED_BY} AS used_by, \
              s.type, \
              ARRAY(SELECT key FROM secret_data WHERE secret_id = ws.secret_ref ORDER BY key) AS keys, \
              ws.system_managed \
              FROM workspace_secrets ws JOIN secrets s ON s.id = ws.secret_ref \
-             WHERE ws.id = $1 AND ws.workspace_id IS NOT DISTINCT FROM $2",
-        )
+             WHERE ws.id = $1 AND ws.workspace_id IS NOT DISTINCT FROM $2"
+        )))
         .bind(id)
         .bind(workspace_id)
         .fetch_optional(&self.db.pool)
