@@ -33,7 +33,7 @@ pub enum EngineHttpError {
     #[error("conflict: {0}")]
     Conflict(String),
     /// A named secret is still referenced and cannot be deleted.
-    #[error("secret is in use by {0} connection(s)")]
+    #[error("secret is in use by {0} reference(s)")]
     InUse(i64),
     /// A Trino coordinator request failed (unreachable or non-2xx / non-JSON
     /// response) — surfaced to the UI as a 502 the monitor page can show.
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(
             body(resp).await,
-            serde_json::json!({ "error": "secret is in use by 2 connection(s)" })
+            serde_json::json!({ "error": "secret is in use by 2 reference(s)" })
         );
     }
 }

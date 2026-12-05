@@ -30,7 +30,7 @@ pub enum CpError {
     #[error("conflict: {0}")]
     Conflict(String),
     /// A named secret is still referenced and cannot be deleted.
-    #[error("secret is in use by {0} connection(s)")]
+    #[error("secret is in use by {0} reference(s)")]
     InUse(i64),
     /// A tag write (rename, classification) would create an order-ambiguous
     /// mask or row-filter pair. 409 with the structured body the perm routes
