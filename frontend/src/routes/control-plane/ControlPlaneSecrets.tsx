@@ -44,6 +44,7 @@ import {
 } from "@/routes/control-plane/SecretDataFields";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
+import { SecretInUseDialog } from "@/routes/control-plane/SecretConsumers";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
 
 export const secretsQueryKey = ["control-plane", "secrets"] as const;
@@ -61,9 +62,16 @@ export default function ControlPlaneSecrets() {
     retry: false,
   });
   const queryClient = useQueryClient();
+  const [blocked, setBlocked] = useState<Secret | null>(null);
   const deleteMutation = useMutation<void, ApiError, string>({
     mutationFn: deleteSecret,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: secretsQueryKey }),
+    // Attached by someone since the list loaded: show what holds it.
+    onError: (e, id) => {
+      if (e.status !== 409) return;
+      setBlocked((secrets.data ?? []).find((x) => x.id === id) ?? null);
+      queryClient.invalidateQueries({ queryKey: secretsQueryKey });
+    },
   });
 
   const [addOpen, setAddOpen] = useState(false);
@@ -142,7 +150,7 @@ export default function ControlPlaneSecrets() {
         const reason = s.system_managed
           ? SYSTEM_SECRET_REASON
           : inUse
-            ? `In use by ${s.used_by} connection${s.used_by === 1 ? "" : "s"}`
+            ? `In use by ${s.used_by} reference${s.used_by === 1 ? "" : "s"}: see what`
             : undefined;
         return (
           <div className="flex justify-end">
@@ -150,8 +158,8 @@ export default function ControlPlaneSecrets() {
               variant="ghost"
               size="sm"
               className="text-muted-foreground hover:text-destructive"
-              onClick={() => setDeleteTarget(s)}
-              disabled={s.system_managed || inUse}
+              onClick={() => (inUse ? setBlocked(s) : setDeleteTarget(s))}
+              disabled={s.system_managed}
               title={reason}
               aria-label={`Delete ${s.name}`}
             >
@@ -216,6 +224,15 @@ export default function ControlPlaneSecrets() {
       )}
 
       <AddSecretDialog open={addOpen} onOpenChange={setAddOpen} />
+
+      <SecretInUseDialog
+        open={blocked !== null}
+        onOpenChange={(o) => {
+          if (!o) setBlocked(null);
+        }}
+        secretId={blocked?.id ?? ""}
+        secretName={blocked?.name ?? ""}
+      />
 
       <ConfirmDeleteDialog
         open={deleteTarget !== null}
