@@ -185,6 +185,14 @@ pub static PERMISSIONS: &[Permission] = &[
         "Delete secrets",
         Scope::Platform
     ),
+    // Bind a secret of THIS workspace to an object (a git credential on a dbt project) without
+    // being able to read it. A bind right only: it never returns or reveals a value.
+    perm!(
+        "secret:use",
+        "Secrets",
+        "Bind a secret of this workspace to an object (git credential) without reading it",
+        Scope::Workspace
+    ),
     perm!(
         "service_account:read",
         "Data API",

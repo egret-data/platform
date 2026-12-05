@@ -132,7 +132,7 @@ export const getDbtListGitSecretsUrl = (workspace: string,) => {
 }
 
 /**
- * Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:read) so the editor can show a picker; attaching one to a project still needs secret:read.
+ * Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:use) so the editor can show a picker; attaching one to a project needs secret:use in this workspace (or the Platform secret:read).
  * @summary List git credentials a project can use
  */
 export const dbtListGitSecrets = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtListGitSecretsResponse> => {

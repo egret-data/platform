@@ -241,7 +241,7 @@ async fn list_projects(
     get,
     path = "/api/ws/{workspace}/dbt/git-secrets",
     summary = "List git credentials a project can use",
-    description = "Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:read) so the editor can show a picker; attaching one to a project still needs secret:read.",
+    description = "Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:use) so the editor can show a picker; attaching one to a project needs secret:use in this workspace (or the Platform secret:read).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -297,7 +297,7 @@ async fn list_git_secrets(
     responses(
         (status = 201, description = "OK", body = DbtProjectDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or secret:use in this workspace (or the Platform secret:read) when attaching a credential or moving a credentialed repository to another host, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
@@ -359,7 +359,7 @@ async fn get_project(
     responses(
         (status = 200, description = "OK", body = DbtProjectDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or secret:use in this workspace (or the Platform secret:read) when attaching a credential or moving a credentialed repository to another host, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "A project with this name already exists", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),

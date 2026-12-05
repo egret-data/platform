@@ -46,14 +46,19 @@ impl egret_egress::Resolver for FakeResolver {
     }
 }
 
-/// Test-only roles: `dbt_manager_only` has `dbt:manage` but not `secret:read`;
-/// `dbt_secret_manager` has both.
+/// Test-only roles: `dbt_manager_only` has `dbt:manage` but no bind right;
+/// `dbt_secret_manager` has `dbt:manage` and the Platform `secret:read` (the fallback);
+/// `dbt_secret_user` has `dbt:manage` and the workspace `secret:use`.
 async fn seed_roles(db: &Db) {
     for (name, perms) in [
         ("dbt_manager_only", &["dbt:read", "dbt:manage"][..]),
         (
             "dbt_secret_manager",
             &["dbt:read", "dbt:manage", "secret:read"][..],
+        ),
+        (
+            "dbt_secret_user",
+            &["dbt:read", "dbt:manage", "secret:use"][..],
         ),
     ] {
         sqlx::query(

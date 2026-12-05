@@ -34719,7 +34719,7 @@
           "dbt"
         ],
         "summary": "List git credentials a project can use",
-        "description": "Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:read) so the editor can show a picker; attaching one to a project still needs secret:read.",
+        "description": "Workspace secrets of type basic-auth (token) or ssh-auth (deploy key): id, name and kind only, never a value. Needs dbt:develop (not secret:use) so the editor can show a picker; attaching one to a project needs secret:use in this workspace (or the Platform secret:read).",
         "operationId": "list_git_secrets",
         "parameters": [
           {
@@ -34930,7 +34930,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:manage, or secret:use in this workspace (or the Platform secret:read) when attaching a credential or moving a credentialed repository to another host, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -35288,7 +35288,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:manage, or secret:read when attaching a credential or moving a credentialed repository, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:manage, or secret:use in this workspace (or the Platform secret:read) when attaching a credential or moving a credentialed repository to another host, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {

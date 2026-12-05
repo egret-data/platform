@@ -81,6 +81,8 @@ const EXTRA_FILES: &[&str] = &[
     "../egret-workflow/src/routes.rs",
     "../egret-dbt/src/lib.rs",
     "../egret-dbt/src/routes.rs",
+    // `secret:use` (#955) is gated in `require_bind` via the `SECRET_USE` const.
+    "../egret-dbt/src/projects.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a
