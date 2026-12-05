@@ -105,7 +105,9 @@ impl From<Row> for InvocationRecord {
                 started_at: r.started_at,
                 finished_at: r.finished_at,
                 summary: r.summary.and_then(|v| serde_json::from_value(v).ok()),
-                error: r.error.map(|e| e.lines().next().unwrap_or("").chars().take(300).collect()),
+                error: r
+                    .error
+                    .map(|e| e.lines().next().unwrap_or("").chars().take(300).collect()),
             },
         }
     }
@@ -375,7 +377,10 @@ mod dto_tests {
             Some("stopped: the engine token expired\nTraceback (most recent call last)"),
         )
         .into();
-        assert_eq!(r.dto.error.as_deref(), Some("stopped: the engine token expired"));
+        assert_eq!(
+            r.dto.error.as_deref(),
+            Some("stopped: the engine token expired")
+        );
         let ok: InvocationRecord = row("success", None).into();
         assert_eq!(ok.dto.error, None);
     }

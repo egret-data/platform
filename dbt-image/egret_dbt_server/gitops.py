@@ -196,6 +196,30 @@ class Git:
         )
         return True
 
+    def switch_default(self, branch, remote):
+        """The project's default branch changed: check the new one out.
+
+        Refused while tracked files carry uncommitted changes, so nothing is ever lost; the
+        caller retries once they are committed or reverted. A local branch of that name is
+        reused as it is (never reset); otherwise it is created from the remote one.
+        """
+        check_branch(branch)
+        if self.run(["status", "--porcelain", "--untracked-files=no"]).strip():
+            raise ApiError(
+                409,
+                "working_copy_dirty",
+                "uncommitted changes in the working copy; commit or revert them before "
+                f"the default branch can change to {branch}",
+            )
+        self.run(["fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+                 remote=remote)
+        have = self.run(["rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
+                        ok_codes=(0, 1)).strip()
+        if have:
+            self.run(["checkout", branch, "--"])
+        else:
+            self.run(["checkout", "-b", branch, "--track", f"origin/{branch}"])
+
     # -- status -----------------------------------------------------------------------
 
     def _prefix(self):

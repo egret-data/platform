@@ -359,3 +359,62 @@ class Hardening(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultBranchAndSubdirectory(Base):
+    """M1: a changed default branch is checked out by the next /init. L3: a missing subdirectory."""
+
+    def setUp(self):
+        super().setUp()
+        seed = os.path.join(self.tmp, "seed")
+        sh("git", "checkout", "-q", "-b", "develop", cwd=seed)
+        with open(os.path.join(seed, "proj", "models", "b.sql"), "w") as f:
+            f.write("select 2\n")
+        sh("git", "add", "-A", cwd=seed)
+        sh("git", "commit", "-qm", "develop", cwd=seed)
+        sh("git", "push", "-q", self.origin, "develop", cwd=seed)
+        self.repo = os.path.join(self.ws, "repo")
+
+    def reinit(self, branch, sub=None):
+        return self.call("POST", "/init", {"repo_url": self.origin, "branch": branch,
+                                            "subdirectory": sub or self.sub}, ctx=False)
+
+    def head(self):
+        out = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=self.repo,
+                             env=GIT_ENV, capture_output=True, check=True)
+        return out.stdout.decode().strip()
+
+    def test_a_new_default_branch_is_checked_out_on_the_next_init(self):
+        self.init()
+        self.assertEqual(self.head(), "main")
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertEqual(self.head(), "develop")
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, "proj", "models", "b.sql")))
+
+    def test_an_unchanged_default_branch_leaves_a_feature_branch_alone(self):
+        self.init()
+        sh("git", "checkout", "-q", "-b", "feature/x", cwd=self.repo)
+        self.assertEqual(self.reinit("main")[0], 200)
+        self.assertEqual(self.head(), "feature/x")
+
+    def test_uncommitted_changes_refuse_the_switch_and_keep_the_data(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "a.sql")
+        with open(mine, "w") as f:
+            f.write("select 99\n")
+        s, b = self.reinit("develop")
+        self.assertEqual((s, b["code"]), (409, "working_copy_dirty"))
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "select 99\n")
+        # once the change is gone the same call succeeds
+        sh("git", "checkout", "--", ".", cwd=self.repo)
+        self.assertEqual(self.reinit("develop")[0], 200)
+        self.assertEqual(self.head(), "develop")
+
+    def test_a_missing_subdirectory_is_a_clear_init_error(self):
+        s, b = self.reinit("main", sub="nope")
+        self.assertEqual((s, b["code"]), (422, "subdirectory_not_found"))
+        self.assertEqual(b["error"], "the project subdirectory is not in the repository")
+        self.assertEqual(self.reinit("main")[0], 200)  # the clone stays usable for a fixed project

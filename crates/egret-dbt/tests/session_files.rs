@@ -587,3 +587,36 @@ async fn git_secrets_list_names_and_ids_only() {
     let (s, _) = r.fx.send("GET", "/git-secrets", Some(&viewer), false).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code() {
+    for (status, code, http) in [
+        (
+            422,
+            "subdirectory_not_found",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (409, "working_copy_dirty", StatusCode::CONFLICT),
+    ] {
+        let (r, pod) = ready_rig().await;
+        pod.reply(
+            "POST /init",
+            status,
+            json!({"error": "the project subdirectory is not in the repository", "code": code}),
+        );
+        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+        assert_eq!((s, b["code"].as_str()), (http, Some(code)), "{b}");
+        let (_, now) = r.get(&r.dev).await;
+        assert_eq!(now["state"], "failed", "{now}");
+        assert!(
+            now["error"].as_str().unwrap_or("").starts_with(code),
+            "the session says why: {now}"
+        );
+        // The failed session no longer answers file calls; a new start is the way out.
+        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+        assert_eq!(
+            (s, b["code"].as_str()),
+            (StatusCode::CONFLICT, Some("session_not_ready"))
+        );
+    }
+}

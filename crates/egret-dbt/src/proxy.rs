@@ -99,9 +99,19 @@ pub(crate) async fn resolve(
             "subdirectory": t.project.subdirectory,
             "remote": remote,
         });
-        let v = t
-            .send(Method::POST, "/init", &[], Some(body), false)
-            .await?;
+        let v = match t.send(Method::POST, "/init", &[], Some(body), false).await {
+            Ok(v) => v,
+            Err(ApiError::Domain(
+                e @ (DbtHttpError::SubdirectoryNotFound | DbtHttpError::WorkingCopyDirty),
+            )) => {
+                // The project cannot be opened as configured: say so on the session instead
+                // of leaving a `ready` one whose every call fails.
+                let why = format!("{}: {}", e.code(), e.message());
+                let _ = mgr.fail_ready(t.session.id, &why).await;
+                return Err(ApiError::Domain(e));
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(ver) = v.get("dbt_version").and_then(Value::as_str) {
             let _ = mgr.record_version(t.session.id, ver).await;
         }
@@ -227,6 +237,8 @@ fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
         (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
         (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
+        (409, "working_copy_dirty") => ApiError::Domain(DbtHttpError::WorkingCopyDirty),
+        (422, "subdirectory_not_found") => ApiError::Domain(DbtHttpError::SubdirectoryNotFound),
         (409, _) => Error::Conflict(msg).into(),
         (422, "protected_branch") => ApiError::Domain(DbtHttpError::ProtectedBranch),
         (404, _) => Error::NotFound(msg).into(),
