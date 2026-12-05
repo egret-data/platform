@@ -670,6 +670,68 @@ async fn only_a_host_change_needs_the_bind_right() {
     );
 }
 
+/// The transport is part of where a credential goes: the same host and port over ssh instead
+/// of https is a different place, even when the port number is the same.
+#[tokio::test]
+async fn changing_only_the_transport_needs_the_bind_right() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Transport");
+    b["git_secret_id"] = json!(sid);
+    b["repo_url"] = json!("https://git.example.test:443/acme/a.git");
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    let to = |url: &str| json!({ "repo_url": url }).to_string();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &to("ssh://git@git.example.test:443/acme/a.git"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    // Same transport and port, other path: still fine.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &to("https://git.example.test/acme/b.git"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
+
+/// A policy engine that fails on `secret:use` is an error, never a second chance: the fallback to
+/// `secret:read` is for a refusal only.
+#[tokio::test]
+async fn a_failing_policy_engine_does_not_fall_back_to_secret_read() {
+    let (fx, full, eng) = setup().await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Broken");
+    b["git_secret_id"] = json!(sid);
+    // `full` holds secret:read, so a fallback on any error would let this through.
+    let broken = fx.router_failing_on("secret:use");
+    let (s, r) = fx
+        .send_via(&broken, "POST", "/projects", &full, &b.to_string())
+        .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{r}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.projects WHERE workspace_id = $1")
+        .bind(fx.ws.0)
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    // The healthy engine lets the same caller through via the fallback.
+    let (s, r) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+}
+
 /// The migration seeds `secret:use` for `ws_admin` and nobody else (editors and viewers keep
 /// out; custom roles get nothing automatically), and a seeded `ws_admin` can bind.
 #[tokio::test]

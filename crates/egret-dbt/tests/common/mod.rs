@@ -84,6 +84,29 @@ async fn seed_roles(db: &Db) {
     }
 }
 
+/// A policy engine that errors on one action and delegates everything else.
+struct FailingOn {
+    action: &'static str,
+    inner: Arc<dyn egret_core::authz::Pdp>,
+}
+
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for FailingOn {
+    async fn authorize(
+        &self,
+        subject: &egret_core::authz::Subject,
+        action: &str,
+        resource: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        if action == self.action {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                "policy engine unavailable"
+            )));
+        }
+        self.inner.authorize(subject, action, resource).await
+    }
+}
+
 pub struct User {
     pub token: String,
 }
@@ -227,6 +250,17 @@ impl Fixture {
             Some(studio),
         );
         (router, mgr.expect("studio given"))
+    }
+
+    /// The same routes behind a policy engine that fails (an internal error, not a refusal)
+    /// whenever it is asked about `action`, and otherwise answers like the real one.
+    #[allow(dead_code)]
+    pub fn router_failing_on(&self, action: &'static str) -> axum::Router {
+        let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(FailingOn {
+            action,
+            inner: self.pdp.clone(),
+        });
+        mount(&self.db, &pdp, &self.secrets, &self.audit_tx, None).0
     }
 
     /// Send through another replica's router (see `replica`).

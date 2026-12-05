@@ -67,7 +67,9 @@ pub struct RemoteHost {
     pub ssh: bool,
 }
 
-/// Host and port of a validated `repo_url` (https, ssh:// or scp-like).
+/// Host and port of a validated `repo_url` (https, ssh:// or scp-like). The ssh user is
+/// deliberately not returned: callers compare where a credential goes, and a different user on
+/// the same host still sends it to that host.
 pub fn remote_host(raw: &str) -> Option<RemoteHost> {
     if raw.starts_with("https://") || raw.starts_with("ssh://") {
         let ssh = raw.starts_with("ssh://");

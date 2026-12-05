@@ -37,6 +37,10 @@ async fn require_bind(st: &DbtState, ctx: &WorkspaceContext) -> Result<(), egret
 
 /// Where a credential would be presented: host, port and transport. Anything that does not parse
 /// counts as a different place, so a change to it needs the bind right.
+///
+/// The ssh user is not part of it: changing `git@h` to `other@h` on the same host and port needs
+/// no bind right, because the secret still goes to that same host (the user name only picks the
+/// account the host maps the key to).
 fn same_remote(a: &str, b: &str) -> bool {
     match (git::remote_host(a), git::remote_host(b)) {
         (Some(x), Some(y)) => {
