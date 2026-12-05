@@ -221,6 +221,13 @@ pub async fn update(
             egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
         }
     }
+    // Moving to another engine leaves the developers' personal-schema grants on the OLD engine;
+    // who loses them is read now, from the old engine and the session rows, before the update.
+    let engine_changed = next.engine_database_id != cur.engine_database_id;
+    let plan = match &st.studio {
+        Some(m) if engine_changed => m.plan_grant_revocation(&cur).await?,
+        _ => Vec::new(),
+    };
     let updated = st.projects.update(ws, id, &next).await?;
     // A live session holds a clone of the OLD repo/branch/subdirectory (and was handed the
     // OLD credential); keeping it would show one thing and push another.
@@ -229,6 +236,8 @@ pub async fn update(
         "git_secret_id",
         "subdirectory",
         "default_branch",
+        // The session's dbt profile and personal schema point at the old engine.
+        "engine_database_id",
     ];
     if changed.iter().any(|c| session_inputs.contains(c)) {
         if let Some(m) = &st.studio {
@@ -241,13 +250,18 @@ pub async fn update(
             audit_stopped(st, ctx, &stopped, "project_changed", &hit);
         }
     }
-    audit(
-        st,
-        ctx,
-        "dbt_project:update",
-        id,
-        serde_json::json!({ "name": updated.name, "changed": changed }),
-    );
+    // Sessions are stopped; take back the grants on the old engine. A failure is logged and
+    // counted, never blocks the update; the next start on the new engine provisions afresh.
+    let (revoked, failed) = match &st.studio {
+        Some(m) if engine_changed && !plan.is_empty() => m.revoke_grants(ws, &cur, &plan).await,
+        _ => (0, 0),
+    };
+    let mut detail = serde_json::json!({ "name": updated.name, "changed": changed });
+    if engine_changed {
+        detail["grants_revoked"] = revoked.into();
+        detail["grants_failed"] = failed.into();
+    }
+    audit(st, ctx, "dbt_project:update", id, detail);
     Ok(updated)
 }
 

@@ -1,4 +1,5 @@
-//! Deleting a dbt project takes back the personal-schema grants it was the reason for.
+//! Deleting a dbt project, or moving it to another engine, takes back the personal-schema
+//! grants it was the reason for.
 
 mod common;
 use axum::http::StatusCode;
@@ -170,4 +171,140 @@ async fn a_revoke_that_fails_is_counted_and_does_not_block_the_delete() {
     let d = delete_detail(&r).await;
     assert_eq!(d["grants_revoked"], 0);
     assert_eq!(d["grants_failed"], 1);
+}
+
+async fn patch(r: &Rig, admin: &User, project: Uuid, body: Value) -> (StatusCode, Value) {
+    r.fx.send_json(
+        "PATCH",
+        &format!("/projects/{project}"),
+        Some(admin),
+        true,
+        &body.to_string(),
+    )
+    .await
+}
+
+/// A second Trino connection in the workspace, enforced by Ranger like the first.
+async fn other_engine(r: &Rig) -> Uuid {
+    common::engine(&r.fx, r.fx.ws.0, "trino", Some("ranger"), 2).await
+}
+
+async fn engine_of(r: &Rig, project: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT engine_database_id FROM dbt.projects WHERE id = $1")
+        .bind(project)
+        .fetch_one(&r.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn update_detail(r: &Rig) -> Value {
+    for ev in r.fx.drain_audit().await {
+        if let egret_audit::AuditEvent::Mutation { action, detail, .. } = ev {
+            if action == "dbt_project:update" {
+                return detail;
+            }
+        }
+    }
+    panic!("no dbt_project:update audit");
+}
+
+#[tokio::test]
+async fn moving_a_project_to_another_engine_stops_sessions_and_revokes_on_the_old_engine() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let old = engine_of(&r, r.project).await;
+    let new = other_engine(&r).await;
+    let _ = r.fx.drain_audit().await;
+
+    let (s, b) = patch(&r, &admin, r.project, json!({ "engine_database_id": new })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let (_, v) =
+        r.fx.send(
+            "GET",
+            &format!("/projects/{}/session", r.project),
+            Some(&r.dev),
+            false,
+        )
+        .await;
+    assert_ne!(
+        v["state"], "ready",
+        "the session was running against the old engine: {v}"
+    );
+    let revoked = r.prov.revoked.lock().unwrap().clone();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(
+        revoked[0].engine_database_id, old,
+        "revoked where it was granted"
+    );
+    assert_eq!(revoked[0].catalog, "dbt_dev");
+    let d = update_detail(&r).await;
+    assert_eq!(d["grants_revoked"], 1, "{d}");
+    assert_eq!(d["grants_failed"], 0);
+    // Nothing is granted on the new engine until the developer starts a session there.
+    assert!(r
+        .prov
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|q| q.engine_database_id == old));
+}
+
+#[tokio::test]
+async fn a_grant_the_developer_still_uses_through_another_project_survives_an_engine_change() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    let other = second_project(&r, &admin, "Other").await;
+    run_session(&r, r.project, &r.dev).await;
+    stop_session(&r, r.project, &r.dev).await;
+    run_session(&r, other, &r.dev).await; // same old engine, same catalog, live
+    let new = other_engine(&r).await;
+
+    let (s, b) = patch(&r, &admin, r.project, json!({ "engine_database_id": new })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(
+        r.prov.revoked.lock().unwrap().is_empty(),
+        "the developer is live on the old engine and catalog through another project"
+    );
+}
+
+#[tokio::test]
+async fn an_unrelated_change_neither_stops_the_session_nor_revokes() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let (s, b) = patch(&r, &admin, r.project, json!({ "name": "Renamed" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, v) =
+        r.fx.send(
+            "GET",
+            &format!("/projects/{}/session", r.project),
+            Some(&r.dev),
+            false,
+        )
+        .await;
+    assert_eq!(v["state"], "ready", "{v}");
+    assert!(r.prov.revoked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_revoke_that_fails_on_an_engine_change_is_counted_and_does_not_block_it() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let new = other_engine(&r).await;
+    r.prov
+        .revoke_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = r.fx.drain_audit().await;
+    let (s, b) = patch(&r, &admin, r.project, json!({ "engine_database_id": new })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(engine_of(&r, r.project).await, new);
+    let d = update_detail(&r).await;
+    assert_eq!(
+        (d["grants_revoked"].clone(), d["grants_failed"].clone()),
+        (json!(0), json!(1))
+    );
 }
