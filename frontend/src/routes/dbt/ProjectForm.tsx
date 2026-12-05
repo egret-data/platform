@@ -7,12 +7,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import {
   getDbtGetProjectQueryKey,
   getDbtListProjectsQueryKey,
   useDbtCreateProject,
+  useDbtDeleteProject,
   useDbtGetProject,
   useDbtListGitSecrets,
   useDbtTestProjectConnection,
@@ -25,6 +27,10 @@ import { Forbidden } from "@/routes/Forbidden";
 import { dbtErrorKind, dbtErrorMessage, GIT_SECRET_FORBIDDEN } from "@/components/dbt/dbtErrors";
 
 const NO_SECRET = "__none__";
+
+/** Shown in the delete box: from #979 a project delete removes every user's working copy. */
+export const DELETE_WARNING =
+  "Deleting this project also deletes every user's working copy, including uncommitted changes and commits that were not pushed. This cannot be undone.";
 
 /** Create (`/dbt/new`) and edit (`/dbt/:id/settings`) — `dbt:manage` only. */
 export default function ProjectForm() {
@@ -65,6 +71,8 @@ export default function ProjectForm() {
   const create = useDbtCreateProject();
   const update = useDbtUpdateProject();
   const test = useDbtTestProjectConnection();
+  const remove = useDbtDeleteProject();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const saving = create.isPending || update.isPending;
 
   if (!can("dbt:manage")) {
@@ -118,6 +126,18 @@ export default function ProjectForm() {
       // Attaching a secret needs secret:read, which dbt:manage (or ws_admin) does not imply.
       if (dbtErrorKind(err) === "forbidden" && secretId !== NO_SECRET) setError(GIT_SECRET_FORBIDDEN);
       else setError(dbtErrorMessage(err, "Could not save the project."));
+    }
+  }
+
+  async function onDelete() {
+    if (!projectId) return;
+    try {
+      await remove.mutateAsync({ workspace: ws, id: projectId });
+      await qc.invalidateQueries({ queryKey: getDbtListProjectsQueryKey(ws) });
+      toast.success("Project deleted");
+      navigate("../..", { relative: "path" });
+    } catch (err) {
+      setError(dbtErrorMessage(err, "Could not delete the project."));
     }
   }
 
@@ -246,6 +266,31 @@ export default function ProjectForm() {
           ) : null}
         </div>
       </form>
+
+      {editing && project ? (
+        <section className="mt-8 space-y-2 rounded-md border border-destructive/50 p-4" aria-label="Danger zone" data-testid="dbt-danger-zone">
+          <h2 className="text-sm font-semibold text-destructive">Delete this project</h2>
+          <p className="text-sm text-muted-foreground">Deleting a project also deletes every user's working copy.</p>
+          <Button type="button" variant="destructive" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
+            Delete project
+          </Button>
+          <ConfirmDeleteDialog
+            open={confirmDelete}
+            onOpenChange={setConfirmDelete}
+            title={`Delete project ${project.name}?`}
+            description={
+              <span className="block space-y-2">
+                <span className="block font-medium text-destructive" data-testid="dbt-delete-warning">{DELETE_WARNING}</span>
+                <span className="block">Running sessions are stopped first.</span>
+              </span>
+            }
+            confirmText={project.name}
+            caseSensitive
+            confirmLabel="Delete project"
+            onConfirm={() => void onDelete()}
+          />
+        </section>
+      ) : null}
     </ListPageShell>
   );
 }

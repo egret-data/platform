@@ -98,6 +98,8 @@ export class FakeDbtServer {
   invocations: Inv[] = [];
   /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
   failNext = new Map<string, Reply>();
+  /** Set once `DELETE /projects/{id}` was accepted. */
+  projectDeleted = false;
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -259,6 +261,11 @@ export class FakeDbtServer {
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
+    if (rel === "" && method === "DELETE") {
+      if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
+      this.projectDeleted = true;
+      return { status: 204 };
+    }
     if (rel.startsWith("/session") && !this.permissions.includes("dbt:develop")) {
       return err(403, "forbidden", "You need the dbt:develop permission.");
     }

@@ -374,6 +374,37 @@ test.describe("dbt Studio on the mock API", () => {
     await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
   });
 
+  // Screenshots for the docs go to PVC_SHOTS (default: next to the others), never into the repo.
+  const PVC = process.env.PVC_SHOTS ?? SHOTS;
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`delete project box warns about working copies, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(PVC, { recursive: true });
+        const server = new FakeDbtServer();
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+        await page.getByRole("button", { name: "Delete project" }).click();
+        const dialog = page.getByRole("alertdialog");
+        await expect(dialog.getByTestId("dbt-delete-warning")).toContainText("every user's working copy, including uncommitted changes and commits that were not pushed. This cannot be undone.");
+        const confirm = dialog.getByRole("button", { name: "Delete project" });
+        await expect(confirm).toBeDisabled();
+        await dialog.getByRole("textbox").fill("shop");
+        await expect(confirm).toBeEnabled();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await expect(dialog).toBeInViewport({ ratio: 1 });
+        await page.screenshot({ path: `${PVC}/delete-project-${theme}-${vp.name}.png` });
+        await confirm.click();
+        await expect.poll(() => server.projectDeleted).toBe(true);
+      });
+    }
+  }
+
   test.describe("at 768px", () => {
     async function open768(page: Page, theme: "light" | "dark") {
       await page.setViewportSize({ width: 768, height: 1024 });
