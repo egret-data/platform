@@ -52,7 +52,7 @@ egret-server ── crate egret-dbt ─────────────► d
 
 - **New crates:** `egret-dbt-api` (port types, OpenAPI schemas) and `egret-dbt` (store, routes, session manager, launcher impls). Launcher copied and adapted from `egret-apps` (`DbtSessionLauncher` trait; `SubprocessDbtLauncher` with a host directory for dev/tests, `KubernetesDbtLauncher` with a PVC per (user, project) **not owned by the Pod** for prod). Shared pod/secret helpers are extracted only after both users exist.
 - **Session pod contract (internal, not public):** HTTP on a pod-local port, authenticated with a per-session bearer secret held by egret. The server holds **one persistent in-process `dbtRunner`** (re-parse 0.4–0.7 s vs ~5 s per CLI spawn, §11.3). Endpoints: `fs/*` (tree, read, write, move, delete), `git/*`, `dbt/invoke` (argv + env, streams log lines), `dbt/preview`, `dbt/compile`, `manifest`. The server never executes user SQL itself; it only forwards requests from egret.
-- **Image `egret-dbt`:** Python 3.12, `dbt-core>=1.10.23,<1.11` + `dbt-trino>=1.10.6,<1.11` (move to the next pair once dbt-trino supports it), `sqlfluff` + `sqlfluff-templater-dbt`, `shandy-sqlfmt`, `git`, `openssh-client`. Non-root, read-only root FS except `/workspace`, `/tmp`, `~/.dbt`. Built in CI like `apps-image`.
+- **Image `egret-dbt`:** Python 3.12, `dbt-core>=1.10.23,<1.11` + `dbt-trino>=1.10.6,<1.11` (move to the next pair once dbt-trino supports it), `sqlfluff==4.6.0` (jinja templater; the dbt templater is not installed, P2) + `shandy-sqlfmt==0.32.0`, `git`, `openssh-client`. Non-root, read-only root FS except `/workspace`, `/tmp`, `~/.dbt`. Built in CI like `apps-image`.
 - **Network:** two parts (§11.6): (a) `networkpolicy-dbt.yaml`, pod egress to DNS, egret, engine TCP 8443 and public 443/22 (pod/service/API-server/metadata CIDRs excepted); (b) one ingress rule added to `networkpolicy-engines.yaml` admitting `app: egret-dbt` on 8443. Configured, not authored by users.
 - **Engine TLS:** Trino JWT mode serves HTTPS 8443 only; the generated profile uses `http_scheme: https`, port 8443 and the engine CA bundle mounted from config (`cert: false` only in the demo stack).
 - **Relation listing:** dbt-trino reads `system.metadata.materialized_views`, which non-admin users cannot read. The image ships a `trino__list_relations_without_caching` override macro installed as an egret-owned package (not in the user's repo).
@@ -97,7 +97,7 @@ All under `/api/ws/{workspace}/dbt`. Session-scoped calls return 409 `session_no
 | `POST .../invocations/{id}/cancel` | Cancel |
 | `GET .../manifest/lineage?select=2+model+2` | DAG nodes/edges for the Lineage tab (from `manifest.json`) |
 | `GET .../manifest/index` | Models, sources, macros, columns for autocomplete |
-| `POST .../lint`, `POST .../format` | sqlfluff lint (diagnostics) / fix; sqlfmt or prettier format of one file (P2) |
+| `POST .../lint`, `POST .../format` | sqlfluff lint (diagnostics) / fix; sqlfmt format of one file (P2). Pod side: jinja templater (the dbt templater needs a warehouse connection and writes `target/`), dialect trino, project `.sqlfluff` overrides the egret defaults, input <= 1 MiB, 30 s deadline, two runs at a time (a third waits up to 5 s, then 409 `session_busy`), stdin/stdout only, the child gets the egret `HOME` so the default dialect does not depend on the launcher, tool errors are cut to one line without a traceback; audit records path and bytes |
 
 ### 6.1 Locked contract (2026-12-04, PR `feat/dbt-api-contract`, contract only)
 

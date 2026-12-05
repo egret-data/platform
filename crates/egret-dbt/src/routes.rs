@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use egret_auth::session::SessionService;
 use egret_core::authz::Pdp;
-use egret_core::http::{ApiError, ErrorBody};
+use egret_core::http::ErrorBody;
 use egret_core::WorkspacePath;
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
@@ -18,7 +18,7 @@ use egret_workspace::rbac::Authorizer;
 use egret_workspace::workspaces::WorkspaceRepo;
 use std::sync::Arc;
 
-use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::error::{DbtApiError, DbtResult};
 use crate::projects;
 use crate::proxy::{self, Call};
 use crate::runs;
@@ -95,10 +95,6 @@ struct SelectQuery {
 struct FilesQuery {
     path: Option<String>,
     recursive: Option<bool>,
-}
-
-fn not_implemented<T>() -> DbtResult<T> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
 
 /// Mounted under `/api` by `egret-server`, behind the CSRF layer.
@@ -1398,7 +1394,7 @@ async fn manifest_index(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/session/lint",
     summary = "Lint a SQL file",
-    description = "sqlfluff with the dbt templater.",
+    description = "sqlfluff (jinja templater, not the dbt templater, so no warehouse connection is needed) on the editor text in `sql`, or on the saved file when `sql` is absent. The project `.sqlfluff` wins over the egret defaults (dialect trino). With `fix` the response also carries `fixed_sql`; `diagnostics` always describe the input text.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1409,26 +1405,29 @@ async fn manifest_index(
         (status = 200, description = "OK", body = DbtLintResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 400, description = "Invalid request: bad path or body, a path that is not a .sql file, input over 1 MiB, a run over the 30 s deadline, or a tool failure (`lint_failed` / `format_failed`, one line, no traceback)", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
-        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned; `session_busy`: two lint or format runs are already in flight", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 501, description = "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn lint(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtLintRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtLintResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::lint(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/session/format",
     summary = "Format a SQL file",
-    description = "sqlfmt.",
+    description = "sqlfmt on the editor text in `sql`, or on the saved file when `sql` is absent. `unchanged` is true when the text was already formatted. A project `pyproject.toml` `[tool.sqlfmt]` is honoured.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1439,19 +1438,22 @@ async fn lint(
         (status = 200, description = "OK", body = DbtFormatResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 400, description = "Invalid request: bad path or body, a path that is not a .sql file, input over 1 MiB, a run over the 30 s deadline, or a tool failure (`lint_failed` / `format_failed`, one line, no traceback)", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
-        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned; `session_busy`: two lint or format runs are already in flight", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 501, description = "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn format(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtFormatRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtFormatResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(runs::format(&st, &ctx, id, req).await?))
 }
 
 /// OpenAPI fragment for `/api/ws/{workspace}/dbt…`. Component schemas carry a `Dbt` prefix

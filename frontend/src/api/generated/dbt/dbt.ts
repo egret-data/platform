@@ -2133,7 +2133,7 @@ export const getDbtFormatUrl = (workspace: string,
 }
 
 /**
- * sqlfmt.
+ * sqlfmt on the editor text in `sql`, or on the saved file when `sql` is absent. `unchanged` is true when the text was already formatted. A project `pyproject.toml` `[tool.sqlfmt]` is honoured.
  * @summary Format a SQL file
  */
 export const dbtFormat = async (workspace: string,
@@ -4305,7 +4305,7 @@ export const getDbtLintUrl = (workspace: string,
 }
 
 /**
- * sqlfluff with the dbt templater.
+ * sqlfluff (jinja templater, not the dbt templater, so no warehouse connection is needed) on the editor text in `sql`, or on the saved file when `sql` is absent. The project `.sqlfluff` wins over the egret defaults (dialect trino). With `fix` the response also carries `fixed_sql`; `diagnostics` always describe the input text.
  * @summary Lint a SQL file
  */
 export const dbtLint = async (workspace: string,

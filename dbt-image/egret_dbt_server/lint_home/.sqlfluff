@@ -1,0 +1,8 @@
+# egret defaults for lint. A .sqlfluff in the user's project overrides every key here.
+# The templater is always forced to jinja on the command line (see egret_dbt_server/lint.py).
+[sqlfluff]
+dialect = trino
+max_line_length = 120
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True

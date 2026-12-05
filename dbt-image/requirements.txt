@@ -1,6 +1,7 @@
-# egret-dbt session image pins (P1a-3b). dbt-trino 1.10.x declares dbt-core>=1.8; 1.12 would force dbt-core>=1.12.
+# egret-dbt session image pins (P1a-3b, lint/format P2). dbt-trino 1.10.x declares dbt-core>=1.8; 1.12 would force dbt-core>=1.12.
 dbt-core>=1.10.23,<1.11
 dbt-trino>=1.10.6,<1.11
-sqlfluff>=3.4,<4
-sqlfluff-templater-dbt>=3.4,<4
-shandy-sqlfmt[jinjafmt]>=0.26,<1
+# Lint and format are exact pins: their output is user-visible, so an upgrade is a reviewed change.
+# The sqlfluff dbt templater is not installed: lint uses the jinja templater (see egret_dbt_server/lint.py).
+sqlfluff==4.6.0
+shandy-sqlfmt[jinjafmt]==0.32.0

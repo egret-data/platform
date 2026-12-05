@@ -1,5 +1,5 @@
 # egret-dbt: the dbt Studio session image. Python 3.12, dbt-core 1.10.x + dbt-trino 1.10.x,
-# sqlfluff (+dbt templater), sqlfmt, git, ssh. Non-root; the pod makes the root FS read-only
+# sqlfluff (jinja templater), sqlfmt, git, ssh. Non-root; the pod makes the root FS read-only
 # and mounts /workspace (PVC), /tmp and /home/egret/.dbt as writable volumes.
 FROM python:3.12-slim
 RUN apt-get update \
