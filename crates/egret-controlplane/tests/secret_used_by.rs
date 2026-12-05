@@ -263,3 +263,43 @@ async fn used_by_needs_secret_read_and_an_existing_secret() {
     let (status, _) = call(&f, "GET", &format!("/secrets/{wsid}/used-by"), &admin, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The count behind `used_by` only knows the tables listed in `workspace_secrets.rs`. A table
+/// it does not know, but that holds a foreign key to `workspace_secrets(id)` (like the
+/// registry tables of migration 0256), must still refuse the delete as "in use", not as a 500.
+#[tokio::test]
+async fn a_foreign_key_the_count_does_not_know_still_refuses_the_delete_as_in_use() {
+    let f = setup().await;
+    let token = admin(&f).await;
+    let sid = f
+        .secrets
+        .create(None, &unique("fk"), None, "v")
+        .await
+        .unwrap();
+    let probe = format!("qa_fk_probe_{}", Uuid::new_v4().simple());
+    // AssertSqlSafe: audited. `probe` is built from a fixed prefix and a UUID in this test.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {probe} (secret_id uuid NOT NULL REFERENCES workspace_secrets(id) ON DELETE RESTRICT)"
+    )))
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {probe} (secret_id) VALUES ($1)"
+    )))
+    .bind(sid)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+
+    let (status, err) = call(&f, "DELETE", &format!("/secrets/{sid}"), &token, None).await;
+    // Drop the probe first so a failed assertion does not leave a table behind.
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {probe}")))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{err}");
+    assert_eq!(err["error"], "secret is in use by 1 reference(s)");
+    // The secret is still there.
+    assert!(f.secrets.get_meta(None, sid).await.is_ok());
+}

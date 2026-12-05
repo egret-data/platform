@@ -80,6 +80,23 @@ async fn seed_engine(store: &EngineMgmtStore) -> Uuid {
         .id
 }
 
+/// A global named secret (workspace_id NULL) on a throwaway vault row, for the
+/// FKs of migration 0256: a reference must name a secret that exists.
+async fn seed_secret(db: &Db) -> Uuid {
+    let vault: Uuid = sqlx::query_scalar("INSERT INTO secrets (kind) VALUES ('test') RETURNING id")
+        .fetch_one(&db.pool)
+        .await
+        .expect("seed vault row");
+    sqlx::query_scalar(
+        "INSERT INTO workspace_secrets (workspace_id, name, secret_ref) VALUES (NULL, $1, $2) RETURNING id",
+    )
+    .bind(format!("reg-secret-{}", Uuid::new_v4().simple()))
+    .bind(vault)
+    .fetch_one(&db.pool)
+    .await
+    .expect("seed secret")
+}
+
 fn is_check_violation(err: &sqlx::Error, constraint: &str) -> bool {
     matches!(err, sqlx::Error::Database(d) if d.constraint() == Some(constraint))
 }
@@ -283,7 +300,7 @@ async fn attachment_with_client_requires_a_credential_secret() {
     .bind(engine)
     .bind(catalog)
     .bind(Uuid::new_v4())
-    .bind(Uuid::new_v4())
+    .bind(seed_secret(&db).await)
     .execute(&db.pool)
     .await;
     ok.expect("catalog_client_id with credential_secret_id must be accepted");
@@ -455,7 +472,7 @@ async fn catalog_secret_refs_cascade_with_the_catalog() {
     .fetch_one(&db.pool)
     .await
     .expect("seed catalog");
-    let secret_id = Uuid::new_v4();
+    let secret_id = seed_secret(&db).await;
     sqlx::query("INSERT INTO registry.catalog_secret_refs (catalog_id, secret_id) VALUES ($1, $2)")
         .bind(catalog)
         .bind(secret_id)
@@ -477,6 +494,242 @@ async fn catalog_secret_refs_cascade_with_the_catalog() {
     .await
     .unwrap();
     assert_eq!(left, 0);
+}
+
+// -- migration 0256: a referenced secret must exist ---------------------------
+
+async fn seed_catalog(db: &Db, prefix: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config) VALUES ($1, 'generic', '{}'::jsonb) RETURNING id",
+    )
+    .bind(format!("{prefix}_{}", Uuid::new_v4().simple()))
+    .fetch_one(&db.pool)
+    .await
+    .expect("seed catalog")
+}
+
+fn is_fk_violation(err: &sqlx::Error, constraint: &str) -> bool {
+    matches!(err, sqlx::Error::Database(d)
+        if d.code().as_deref() == Some("23503") && d.constraint() == Some(constraint))
+}
+
+#[tokio::test]
+async fn a_secret_named_by_a_catalog_or_an_attachment_cannot_be_deleted_or_made_up() {
+    let db = harness_or_skip!();
+    let store = EngineMgmtStore::new(db.clone());
+    let engine = seed_engine(&store).await;
+    let catalog = seed_catalog(&db, "reg_fk").await;
+    let secret = seed_secret(&db).await;
+
+    // A reference to a secret that does not exist is refused.
+    let made_up_ref = sqlx::query(
+        "INSERT INTO registry.catalog_secret_refs (catalog_id, secret_id) VALUES ($1, $2)",
+    )
+    .bind(catalog)
+    .bind(Uuid::new_v4())
+    .execute(&db.pool)
+    .await
+    .expect_err("a made-up secret_id must be refused");
+    assert!(
+        is_fk_violation(&made_up_ref, "catalog_secret_refs_secret_fk"),
+        "{made_up_ref:?}"
+    );
+    let made_up_cred = sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments \
+           (engine_id, catalog_id, catalog_client_id, credential_secret_id) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(engine)
+    .bind(catalog)
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&db.pool)
+    .await
+    .expect_err("a made-up credential_secret_id must be refused");
+    assert!(
+        is_fk_violation(
+            &made_up_cred,
+            "engine_catalog_attachments_credential_secret_fk"
+        ),
+        "{made_up_cred:?}"
+    );
+
+    // A real secret is accepted, and then cannot be deleted from under either reference.
+    sqlx::query("INSERT INTO registry.catalog_secret_refs (catalog_id, secret_id) VALUES ($1, $2)")
+        .bind(catalog)
+        .bind(secret)
+        .execute(&db.pool)
+        .await
+        .expect("a real secret is accepted");
+    let blocked = sqlx::query("DELETE FROM workspace_secrets WHERE id = $1")
+        .bind(secret)
+        .execute(&db.pool)
+        .await
+        .expect_err("a secret a catalog references must not be deletable");
+    assert!(
+        is_fk_violation(&blocked, "catalog_secret_refs_secret_fk"),
+        "{blocked:?}"
+    );
+
+    sqlx::query("DELETE FROM registry.catalog_secret_refs WHERE catalog_id = $1")
+        .bind(catalog)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments \
+           (engine_id, catalog_id, catalog_client_id, credential_secret_id) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(engine)
+    .bind(catalog)
+    .bind(Uuid::new_v4())
+    .bind(secret)
+    .execute(&db.pool)
+    .await
+    .expect("a real credential secret is accepted");
+    let blocked = sqlx::query("DELETE FROM workspace_secrets WHERE id = $1")
+        .bind(secret)
+        .execute(&db.pool)
+        .await
+        .expect_err("a secret an attachment uses must not be deletable");
+    assert!(
+        is_fk_violation(&blocked, "engine_catalog_attachments_credential_secret_fk"),
+        "{blocked:?}"
+    );
+
+    // Once nothing references it, it deletes.
+    sqlx::query("DELETE FROM registry.engine_catalog_attachments WHERE engine_id = $1")
+        .bind(engine)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM workspace_secrets WHERE id = $1")
+        .bind(secret)
+        .execute(&db.pool)
+        .await
+        .expect("unreferenced secret deletes");
+}
+
+/// Runs the migration file itself over rows that dangle (the state 0147 allowed),
+/// inside one transaction that is rolled back: the constraints are dropped first so
+/// the dangling rows can exist, and nothing leaks to a concurrent test.
+#[tokio::test]
+async fn migration_0256_cleans_dangling_references_before_adding_the_foreign_keys() {
+    let db = harness_or_skip!();
+    let store = EngineMgmtStore::new(db.clone());
+    let engine_a = seed_engine(&store).await;
+    let engine_b = seed_engine(&store).await;
+    let engine_c = seed_engine(&store).await;
+    let live = seed_secret(&db).await;
+    let catalog = seed_catalog(&db, "reg_0256").await;
+    let (cat_a, cat_b, cat_c) = (
+        seed_catalog(&db, "reg_0256a").await,
+        seed_catalog(&db, "reg_0256b").await,
+        seed_catalog(&db, "reg_0256c").await,
+    );
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "ALTER TABLE registry.catalog_secret_refs DROP CONSTRAINT catalog_secret_refs_secret_fk",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE registry.engine_catalog_attachments \
+         DROP CONSTRAINT engine_catalog_attachments_credential_secret_fk",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let gone = Uuid::new_v4();
+    for secret in [gone, live] {
+        sqlx::query(
+            "INSERT INTO registry.catalog_secret_refs (catalog_id, secret_id) VALUES ($1, $2)",
+        )
+        .bind(catalog)
+        .bind(secret)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    let insert_att = "INSERT INTO registry.engine_catalog_attachments \
+           (engine_id, catalog_id, catalog_client_id, credential_secret_id) \
+         VALUES ($1, $2, $3, $4)";
+    // a: dangling credential with a minted client. b: dangling credential, no client.
+    // c: live credential, which must be left exactly as it was.
+    let client_c = Uuid::new_v4();
+    for (e, c, client, secret) in [
+        (engine_a, cat_a, Some(Uuid::new_v4()), Some(gone)),
+        (engine_b, cat_b, None, Some(gone)),
+        (engine_c, cat_c, Some(client_c), Some(live)),
+    ] {
+        sqlx::query(insert_att)
+            .bind(e)
+            .bind(c)
+            .bind(client)
+            .bind(secret)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+
+    // The migration file, constraint names and all, minus its comments.
+    let migration: String = include_str!("../../../migrations/0256_secret_ref_foreign_keys.sql")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(migration))
+        .execute(&mut *tx)
+        .await
+        .expect("migration runs over dangling rows");
+
+    let refs: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT secret_id FROM registry.catalog_secret_refs WHERE catalog_id = $1",
+    )
+    .bind(catalog)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        refs,
+        vec![live],
+        "the dangling ref is deleted, the live one kept"
+    );
+
+    for e in [engine_a, engine_b] {
+        let (cred, client): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT credential_secret_id, catalog_client_id \
+               FROM registry.engine_catalog_attachments WHERE engine_id = $1",
+        )
+        .bind(e)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            (cred, client),
+            (None, None),
+            "dangling credential is nulled, with its client"
+        );
+    }
+    let (cred, client): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT credential_secret_id, catalog_client_id \
+           FROM registry.engine_catalog_attachments WHERE engine_id = $1",
+    )
+    .bind(engine_c)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        (cred, client),
+        (Some(live), Some(client_c)),
+        "a live reference is untouched"
+    );
+
+    tx.rollback().await.unwrap();
 }
 
 // -- migration 0184: external engines and declared attachments ---------------
