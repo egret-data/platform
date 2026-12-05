@@ -118,7 +118,8 @@ pub struct DbtSessionDto {
     pub personal_schema: Option<String>,
     /// dbt-core version the session reports at runtime; `None` until `ready`.
     pub dbt_version: Option<String>,
-    /// Set when `state` is `failed`.
+    /// Set when `state` is `failed`. A working copy that cannot be opened as configured starts
+    /// with its code: `subdirectory_not_found` or `working_copy_dirty`.
     pub error: Option<String>,
     pub started_at: DateTime<Utc>,
     pub last_activity_at: DateTime<Utc>,

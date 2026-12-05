@@ -36273,7 +36273,7 @@
           "dbt"
         ],
         "summary": "List dbt project files",
-        "description": "Flat listing with git status flags; the client builds the tree.",
+        "description": "Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `working_copy_dirty`.",
         "operationId": "list_files",
         "parameters": [
           {
@@ -36364,7 +36364,17 @@
             }
           },
           "409": {
-            "description": "`session_not_ready`: the pod is starting or the personal schema is being provisioned",
+            "description": "`session_not_ready`: the pod is starting or the personal schema is being provisioned; or `working_copy_dirty`: the default branch changed but the working copy has uncommitted changes (the session is then `failed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`subdirectory_not_found`: the project subdirectory is not in the repository (the session is then `failed`; fix the project and start again). Reported by the first call after a start, which clones the repository",
             "content": {
               "application/json": {
                 "schema": {
@@ -66949,7 +66959,7 @@
               "string",
               "null"
             ],
-            "description": "Set when `state` is `failed`."
+            "description": "Set when `state` is `failed`. A working copy that cannot be opened as configured starts\nwith its code: `subdirectory_not_found` or `working_copy_dirty`."
           },
           "started_at": {
             "type": "string",

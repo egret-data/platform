@@ -22,16 +22,24 @@ pub enum DbtHttpError {
     PersonalSchemaUnsupported,
     /// 422: the repository host resolves to a blocked (internal) address.
     RepoHostBlocked,
+    /// 422: the project's subdirectory is not in the repository (found while cloning).
+    SubdirectoryNotFound,
+    /// 409: the default branch changed but the working copy has uncommitted changes.
+    WorkingCopyDirty,
 }
 
 impl DbtHttpError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::SessionNotReady | Self::SessionBusy | Self::FileChanged => StatusCode::CONFLICT,
-            Self::ProtectedBranch | Self::PersonalSchemaUnsupported | Self::RepoHostBlocked => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            Self::SessionNotReady
+            | Self::SessionBusy
+            | Self::FileChanged
+            | Self::WorkingCopyDirty => StatusCode::CONFLICT,
+            Self::ProtectedBranch
+            | Self::PersonalSchemaUnsupported
+            | Self::RepoHostBlocked
+            | Self::SubdirectoryNotFound => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -44,10 +52,12 @@ impl DbtHttpError {
             Self::ProtectedBranch => codes::PROTECTED_BRANCH,
             Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
             Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
+            Self::SubdirectoryNotFound => codes::SUBDIRECTORY_NOT_FOUND,
+            Self::WorkingCopyDirty => codes::WORKING_COPY_DIRTY,
         }
     }
 
-    fn message(&self) -> &'static str {
+    pub fn message(&self) -> &'static str {
         match self {
             Self::NotImplemented => "not implemented yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
@@ -55,6 +65,10 @@ impl DbtHttpError {
             Self::FileChanged => "the file changed since it was read",
             Self::ProtectedBranch => "the current branch is protected; create a branch first",
             Self::RepoHostBlocked => "the repository host is not allowed",
+            Self::SubdirectoryNotFound => "the project subdirectory is not in the repository",
+            Self::WorkingCopyDirty => {
+                "uncommitted changes in the working copy; commit or revert them before the default branch can change"
+            }
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -91,6 +105,12 @@ mod tests {
             (DbtHttpError::FileChanged, 409, "file_changed"),
             (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
             (DbtHttpError::RepoHostBlocked, 422, "repo_host_blocked"),
+            (
+                DbtHttpError::SubdirectoryNotFound,
+                422,
+                "subdirectory_not_found",
+            ),
+            (DbtHttpError::WorkingCopyDirty, 409, "working_copy_dirty"),
             (
                 DbtHttpError::PersonalSchemaUnsupported,
                 422,

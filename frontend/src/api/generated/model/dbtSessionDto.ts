@@ -31,7 +31,8 @@ export interface DbtSessionDto {
      */
   dbt_version?: string | null;
   /**
-     * Set when `state` is `failed`.
+     * Set when `state` is `failed`. A working copy that cannot be opened as configured starts
+     * with its code: `subdirectory_not_found` or `working_copy_dirty`.
      * @nullable
      */
   error?: string | null;

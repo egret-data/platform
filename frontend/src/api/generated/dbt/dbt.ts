@@ -1931,6 +1931,11 @@ export type dbtListFilesResponse409 = {
   status: 409
 }
 
+export type dbtListFilesResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dbtListFilesResponse500 = {
   data: ErrorBody
   status: 500
@@ -1944,7 +1949,7 @@ export type dbtListFilesResponse501 = {
 export type dbtListFilesResponseSuccess = (dbtListFilesResponse200) & {
   headers: Headers;
 };
-export type dbtListFilesResponseError = (dbtListFilesResponse401 | dbtListFilesResponse403 | dbtListFilesResponse404 | dbtListFilesResponse409 | dbtListFilesResponse500 | dbtListFilesResponse501) & {
+export type dbtListFilesResponseError = (dbtListFilesResponse401 | dbtListFilesResponse403 | dbtListFilesResponse404 | dbtListFilesResponse409 | dbtListFilesResponse422 | dbtListFilesResponse500 | dbtListFilesResponse501) & {
   headers: Headers;
 };
 
@@ -1968,7 +1973,7 @@ export const getDbtListFilesUrl = (workspace: string,
 }
 
 /**
- * Flat listing with git status flags; the client builds the tree.
+ * Flat listing with git status flags; the client builds the tree. The first call of a session clones the repository, so it also reports `subdirectory_not_found` and `working_copy_dirty`.
  * @summary List dbt project files
  */
 export const dbtListFiles = async (workspace: string,
