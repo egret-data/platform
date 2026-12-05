@@ -14,8 +14,9 @@ pub enum SecretsError {
     /// A named secret with this name already exists in the workspace.
     #[error("secret named {0:?} already exists")]
     AlreadyExists(String),
-    /// The named secret is still referenced by connections and cannot be deleted.
-    #[error("secret is in use by {0} connection(s)")]
+    /// The named secret is still referenced (by connections, catalogs, engines or dbt
+    /// projects) and cannot be deleted.
+    #[error("secret is in use by {0} reference(s)")]
     InUse(i64),
     /// Unknown/unsupported secret type.
     #[error("unknown secret type {0:?}")]

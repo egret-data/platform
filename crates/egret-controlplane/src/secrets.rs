@@ -11,7 +11,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use egret_auth::principal::Auth;
-use egret_secrets::WorkspaceSecretMeta;
+use egret_secrets::{SecretConsumer, WorkspaceSecretMeta};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -125,6 +125,7 @@ pub fn router() -> Router<CpState> {
     Router::new()
         .route("/secrets", get(list).post(create))
         .route("/secrets/{id}", axum::routing::put(update).delete(remove))
+        .route("/secrets/{id}/used-by", get(used_by))
 }
 
 #[utoipa::path(
@@ -233,7 +234,7 @@ async fn update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing secret:delete permission", body = ErrorBody),
         (status = 404, description = "No such secret", body = ErrorBody),
-        (status = 409, description = "Secret is still referenced by one or more connections, or is managed by egret", body = ErrorBody),
+        (status = 409, description = "Secret is still referenced (by connections, catalogs, engines or dbt projects), or is managed by egret", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -248,12 +249,39 @@ async fn remove(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/control-plane/secrets/{id}/used-by",
+    summary = "List what references a secret",
+    description = "Every storage connection, query database, catalog, engine catalog attachment \
+                   and dbt project that references the secret: `kind`, the object's `id` and a \
+                   `name` to show. The list has as many entries as the secret's `used_by` count. \
+                   Names only, never a value.",
+    tag = "control-plane-secrets",
+    params(("id" = Uuid, Path, description = "Secret id")),
+    responses(
+        (status = 200, description = "The secret's consumers, ordered by kind then name (empty when unused)", body = Vec<SecretConsumer>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing secret:read permission", body = ErrorBody),
+        (status = 404, description = "No such secret", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn used_by(
+    State(st): State<CpState>,
+    Auth(principal): Auth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<SecretConsumer>>, CpError> {
+    egret_core::authz::require(&*st.pdp, &principal, "secret:read").await?;
+    Ok(Json(st.secrets.consumers(None, id).await?))
+}
+
 /// OpenAPI fragment for the control-plane Secrets router. Merged into
 /// `egret_controlplane::openapi()`.
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, create, update, remove),
-    components(schemas(CreateSecretInput, UpdateSecretInput, SecretDto, Ack, ErrorBody)),
+    paths(list, create, update, remove, used_by),
+    components(schemas(CreateSecretInput, UpdateSecretInput, SecretDto, SecretConsumer, egret_secrets::ConsumerKind, Ack, ErrorBody)),
     tags((name = "control-plane-secrets", description = "Global named secrets (platform control plane)")),
 )]
 pub struct ControlPlaneSecretsApi;

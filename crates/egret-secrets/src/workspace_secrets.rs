@@ -73,6 +73,26 @@ impl From<MetaRow> for WorkspaceSecretMeta {
     }
 }
 
+/// What kind of thing references a named secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsumerKind {
+    StorageConnection,
+    QueryDatabase,
+    CatalogSecretRef,
+    EngineCatalogAttachment,
+    DbtProject,
+}
+
+/// One reference to a named secret. `id` is the referencing object's own id (for an engine
+/// catalog attachment, the engine's id), `name` a human label for it. Never a secret value.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct SecretConsumer {
+    pub kind: ConsumerKind,
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// Scoped store for named secrets. Every method is scoped by an optional
 /// `workspace_id`: `Some(ws)` targets that workspace's secrets, while `None`
 /// targets global / control-plane secrets (rows with a NULL `workspace_id`).
@@ -274,21 +294,91 @@ impl WorkspaceSecretStore {
         }
     }
 
-    /// Delete a named secret and its vault row. Blocked with `InUse` if any
-    /// connection still references it.
-    pub async fn delete(&self, workspace_id: Option<Uuid>, id: Uuid) -> Result<(), SecretsError> {
-        let meta = self.get_meta(workspace_id, id).await?;
-        if meta.used_by > 0 {
-            return Err(SecretsError::InUse(meta.used_by));
-        }
-        let secret_ref = self.secret_ref(workspace_id, id).await?;
-        sqlx::query(
-            "DELETE FROM workspace_secrets WHERE id = $1 AND workspace_id IS NOT DISTINCT FROM $2",
+    /// Everything that references the secret, ordered by kind then name. Must list exactly what
+    /// [`USED_BY`] counts. In a workspace scope only that workspace's own rows are listed; the
+    /// global scope (`None`, the control plane) lists them all, including the platform-level
+    /// ones (storage connections, catalogs, engine attachments) that belong to no workspace.
+    pub async fn consumers(
+        &self,
+        workspace_id: Option<Uuid>,
+        id: Uuid,
+    ) -> Result<Vec<SecretConsumer>, SecretsError> {
+        // Not found (or another scope's secret) before anything is listed.
+        self.get_meta(workspace_id, id).await?;
+        let rows: Vec<(String, Uuid, String)> = sqlx::query_as(
+            "SELECT kind, id, name FROM ( \
+               SELECT 'storage_connection' AS kind, id, name \
+                 FROM storage.storage_connections WHERE secret_ref = $1 AND $2::uuid IS NULL \
+               UNION ALL \
+               SELECT 'query_database', id, name \
+                 FROM query.databases WHERE secret_id = $1 \
+                  AND ($2::uuid IS NULL OR workspace_id = $2) \
+               UNION ALL \
+               SELECT 'catalog_secret_ref', c.id, c.name \
+                 FROM registry.catalog_secret_refs r JOIN registry.catalogs c ON c.id = r.catalog_id \
+                WHERE r.secret_id = $1 AND $2::uuid IS NULL \
+               UNION ALL \
+               SELECT 'engine_catalog_attachment', e.id, e.name || ' / ' || c.name \
+                 FROM registry.engine_catalog_attachments a \
+                 JOIN engine_mgmt.engines e ON e.id = a.engine_id \
+                 JOIN registry.catalogs c ON c.id = a.catalog_id \
+                WHERE a.credential_secret_id = $1 AND $2::uuid IS NULL \
+               UNION ALL \
+               SELECT 'dbt_project', id, name \
+                 FROM dbt.projects WHERE git_secret_id = $1 \
+                  AND ($2::uuid IS NULL OR workspace_id = $2) \
+             ) u ORDER BY kind, name, id",
         )
         .bind(id)
         .bind(workspace_id)
-        .execute(&self.db.pool)
+        .fetch_all(&self.db.pool)
         .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(kind, id, name)| SecretConsumer {
+                kind: match kind.as_str() {
+                    "storage_connection" => ConsumerKind::StorageConnection,
+                    "query_database" => ConsumerKind::QueryDatabase,
+                    "catalog_secret_ref" => ConsumerKind::CatalogSecretRef,
+                    "engine_catalog_attachment" => ConsumerKind::EngineCatalogAttachment,
+                    _ => ConsumerKind::DbtProject,
+                },
+                id,
+                name,
+            })
+            .collect())
+    }
+
+    /// Delete a named secret and its vault row. Blocked with `InUse` if anything still
+    /// references it. The secret row is locked `FOR UPDATE` before the count: a consumer being
+    /// created holds a key-share lock on it through its foreign key, so the delete waits for
+    /// that insert and then sees it, and an insert that arrives later fails on the missing row,
+    /// rather than the delete nulling a credential that was just attached.
+    pub async fn delete(&self, workspace_id: Option<Uuid>, id: Uuid) -> Result<(), SecretsError> {
+        let mut tx = self.db.pool.begin().await?;
+        let secret_ref: Option<Uuid> = sqlx::query_scalar(
+            "SELECT secret_ref FROM workspace_secrets \
+             WHERE id = $1 AND workspace_id IS NOT DISTINCT FROM $2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let secret_ref = secret_ref.ok_or(SecretsError::NotFound)?;
+        let used_by: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT {USED_BY} FROM workspace_secrets ws WHERE ws.id = $1"
+        )))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if used_by > 0 {
+            return Err(SecretsError::InUse(used_by));
+        }
+        sqlx::query("DELETE FROM workspace_secrets WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         self.secrets.delete(secret_ref).await
     }
 

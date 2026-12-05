@@ -28,6 +28,7 @@ import type {
   Ack,
   CreateSecretInput,
   ErrorBody,
+  SecretConsumer,
   SecretDto,
   UpdateSecretInput
 } from '../model';
@@ -516,3 +517,138 @@ export const useControlPlaneSecretsRemove = <TError = ErrorBody,
       > => {
       return useMutation(getControlPlaneSecretsRemoveMutationOptions(options), queryClient);
     }
+    export type controlPlaneSecretsUsedByResponse200 = {
+  data: SecretConsumer[]
+  status: 200
+}
+
+export type controlPlaneSecretsUsedByResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type controlPlaneSecretsUsedByResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type controlPlaneSecretsUsedByResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type controlPlaneSecretsUsedByResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type controlPlaneSecretsUsedByResponseSuccess = (controlPlaneSecretsUsedByResponse200) & {
+  headers: Headers;
+};
+export type controlPlaneSecretsUsedByResponseError = (controlPlaneSecretsUsedByResponse401 | controlPlaneSecretsUsedByResponse403 | controlPlaneSecretsUsedByResponse404 | controlPlaneSecretsUsedByResponse500) & {
+  headers: Headers;
+};
+
+export type controlPlaneSecretsUsedByResponse = (controlPlaneSecretsUsedByResponseSuccess | controlPlaneSecretsUsedByResponseError)
+
+export const getControlPlaneSecretsUsedByUrl = (id: string,) => {
+
+
+
+
+  return `/api/control-plane/secrets/${encodeURIComponent(id)}/used-by`
+}
+
+/**
+ * Every storage connection, query database, catalog, engine catalog attachment and dbt project that references the secret: `kind`, the object's `id` and a `name` to show. The list has as many entries as the secret's `used_by` count. Names only, never a value.
+ * @summary List what references a secret
+ */
+export const controlPlaneSecretsUsedBy = async (id: string, options?: Parameters<typeof customInstance>[1]): Promise<controlPlaneSecretsUsedByResponse> => {
+
+  return customInstance<controlPlaneSecretsUsedByResponse>(getControlPlaneSecretsUsedByUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getControlPlaneSecretsUsedByQueryKey = (id: string,) => {
+    return [
+    `/api/control-plane/secrets/${encodeURIComponent(id)}/used-by`
+    ] as const;
+    }
+
+
+export const getControlPlaneSecretsUsedByQueryOptions = <TData = Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError = ErrorBody>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getControlPlaneSecretsUsedByQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>> = ({ signal }) => controlPlaneSecretsUsedBy(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ControlPlaneSecretsUsedByQueryResult = NonNullable<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>>
+export type ControlPlaneSecretsUsedByQueryError = ErrorBody
+
+
+export function useControlPlaneSecretsUsedBy<TData = Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError = ErrorBody>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>,
+          TError,
+          Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useControlPlaneSecretsUsedBy<TData = Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError = ErrorBody>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>,
+          TError,
+          Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useControlPlaneSecretsUsedBy<TData = Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError = ErrorBody>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List what references a secret
+ */
+
+export function useControlPlaneSecretsUsedBy<TData = Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError = ErrorBody>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof controlPlaneSecretsUsedBy>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getControlPlaneSecretsUsedByQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+

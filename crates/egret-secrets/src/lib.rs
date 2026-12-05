@@ -9,4 +9,6 @@ mod workspace_secrets;
 pub use crypto::Crypto;
 pub use error::SecretsError;
 pub use store::{SecretStore, TypedSecret};
-pub use workspace_secrets::{NewSecret, WorkspaceSecretMeta, WorkspaceSecretStore};
+pub use workspace_secrets::{
+    ConsumerKind, NewSecret, SecretConsumer, WorkspaceSecretMeta, WorkspaceSecretStore,
+};

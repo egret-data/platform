@@ -16317,7 +16317,7 @@
             }
           },
           "409": {
-            "description": "Secret is still referenced by one or more connections, or is managed by egret",
+            "description": "Secret is still referenced (by connections, catalogs, engines or dbt projects), or is managed by egret",
             "content": {
               "application/json": {
                 "schema": {
@@ -16344,6 +16344,91 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/secrets/{id}/used-by": {
+      "get": {
+        "tags": [
+          "control-plane-secrets"
+        ],
+        "summary": "List what references a secret",
+        "description": "Every storage connection, query database, catalog, engine catalog attachment and dbt project that references the secret: `kind`, the object's `id` and a `name` to show. The list has as many entries as the secret's `used_by` count. Names only, never a value.",
+        "operationId": "used_by",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Secret id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The secret's consumers, ordered by kind then name (empty when unused)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SecretConsumer"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing secret:read permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -62954,6 +63039,17 @@
           }
         }
       },
+      "ConsumerKind": {
+        "type": "string",
+        "description": "What kind of thing references a named secret.",
+        "enum": [
+          "storage_connection",
+          "query_database",
+          "catalog_secret_ref",
+          "engine_catalog_attachment",
+          "dbt_project"
+        ]
+      },
       "ContractChange": {
         "type": "object",
         "description": "One difference, in the words an author has to act on.\n\nThere is deliberately **no `breaking` field**. Which list a change is in IS\nits classification ([`ContractDiff`]), so a flag and a kind cannot drift into\ndisagreeing — the failure mode of every \"carry the answer beside the\nquestion\" shape this codebase has removed.",
@@ -78828,6 +78924,27 @@
             "type": "string"
           },
           "kind": {
+            "type": "string"
+          }
+        }
+      },
+      "SecretConsumer": {
+        "type": "object",
+        "description": "One reference to a named secret. `id` is the referencing object's own id (for an engine\ncatalog attachment, the engine's id), `name` a human label for it. Never a secret value.",
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ConsumerKind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
             "type": "string"
           }
         }
