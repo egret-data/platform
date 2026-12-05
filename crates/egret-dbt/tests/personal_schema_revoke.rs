@@ -369,3 +369,40 @@ async fn a_grant_still_used_on_the_old_catalog_through_another_project_survives_
     assert_eq!(s, StatusCode::OK, "{b}");
     assert!(r.prov.revoked.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn changing_the_engine_and_the_dev_catalog_in_one_patch_revokes_once_on_the_old_pair() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let old = engine_of(&r, r.project).await;
+    let new = other_engine(&r).await;
+    let _ = r.fx.drain_audit().await;
+
+    let (s, b) = patch(
+        &r,
+        &admin,
+        r.project,
+        json!({ "engine_database_id": new, "dev_catalog": "dbt_dev2" }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // One plan, one revoke: on the engine and catalog the grant was made on.
+    let revoked = r.prov.revoked.lock().unwrap().clone();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(revoked[0].engine_database_id, old);
+    assert_eq!(revoked[0].catalog, "dbt_dev");
+    let d = update_detail(&r).await;
+    assert_eq!(d["grants_revoked"], 1, "{d}");
+    assert_eq!(d["grants_failed"], 0, "{d}");
+    let changed: Vec<&str> = d["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.as_str())
+        .collect();
+    assert!(changed.contains(&"engine_database_id"), "{d}");
+    assert!(changed.contains(&"dev_catalog"), "{d}");
+    assert_eq!(changed.len(), 2, "{d}");
+}
