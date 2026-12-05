@@ -8,6 +8,25 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A Kubernetes quantity (`2`, `0.5`, `500m`, `2Gi`) is a string, but an environment variable
+/// that reads `2` reaches figment as a number; accept both and keep the text.
+fn quantity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Q {
+        S(String),
+        U(u64),
+        I(i64),
+        F(f64),
+    }
+    Ok(match Q::deserialize(d)? {
+        Q::S(s) => s,
+        Q::U(n) => n.to_string(),
+        Q::I(n) => n.to_string(),
+        Q::F(n) => n.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RateLimitConfig {
     pub login_max_attempts: u32,
@@ -317,9 +336,13 @@ pub struct AppPodConfig {
     pub namespace: String,
     pub image: String,
     pub image_pull_policy: String,
+    #[serde(deserialize_with = "quantity")]
     pub cpu_request: String,
+    #[serde(deserialize_with = "quantity")]
     pub mem_request: String,
+    #[serde(deserialize_with = "quantity")]
     pub cpu_limit: String,
+    #[serde(deserialize_with = "quantity")]
     pub mem_limit: String,
     /// An existing `kubernetes.io/dockerconfigjson` Secret for pulling `image`.
     pub pull_secret: Option<String>,
@@ -636,13 +659,18 @@ pub struct DbtPodConfig {
     pub image_pull_policy: String,
     /// An existing `kubernetes.io/dockerconfigjson` Secret in `namespace` for pulling `image`.
     pub pull_secret: Option<String>,
+    #[serde(deserialize_with = "quantity")]
     pub cpu_request: String,
+    #[serde(deserialize_with = "quantity")]
     pub mem_request: String,
+    #[serde(deserialize_with = "quantity")]
     pub cpu_limit: String,
+    #[serde(deserialize_with = "quantity")]
     pub mem_limit: String,
     /// StorageClass of the working-copy PVC; unset = the cluster default.
     pub storage_class: Option<String>,
     /// Size of each working-copy PVC.
+    #[serde(deserialize_with = "quantity")]
     pub pvc_size: String,
     /// An existing ConfigMap in `namespace` with a `known_hosts` key, mounted at
     /// `/etc/egret-dbt/known_hosts`. Without it ssh git remotes are refused.
@@ -3209,6 +3237,26 @@ mod tests {
             "the compose RustFS must publish 9000, the port EGRET_STORAGE__ENDPOINT names"
         );
         assert_eq!(get("EGRET_STORAGE__ENDPOINT"), "http://localhost:9000");
+    }
+
+    /// Found by the dbt kind e2e: Helm renders `cpuLimit: 2` as the env value `2`, which figment
+    /// types as a number, and a `String` field refused it (the pods crash-looped on start).
+    /// Resource quantities are strings that may look like numbers.
+    #[test]
+    fn numeric_looking_quantities_load_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("EGRET_DBT__POD__CPU_LIMIT", "2");
+            jail.set_env("EGRET_DBT__POD__CPU_REQUEST", "0.5");
+            jail.set_env("EGRET_DBT__POD__MEM_LIMIT", "2147483648");
+            jail.set_env("EGRET_APPS__POD__CPU_LIMIT", "1");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.dbt.pod.cpu_limit, "2");
+            assert_eq!(cfg.dbt.pod.cpu_request, "0.5");
+            assert_eq!(cfg.dbt.pod.mem_limit, "2147483648");
+            assert_eq!(cfg.apps.pod.cpu_limit, "1");
+            Ok(())
+        });
     }
 
     /// KI-141: with `catalog.public_url` unset, it follows `server.port`, and
