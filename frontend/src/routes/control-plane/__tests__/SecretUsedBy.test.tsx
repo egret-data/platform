@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import SecretDetail from "@/routes/control-plane/SecretDetail";
 import ControlPlaneSecrets from "@/routes/control-plane/ControlPlaneSecrets";
-import { groupConsumers } from "@/routes/control-plane/SecretConsumers";
+import { AuthContext } from "@/auth/useAuth";
+import { ConsumerGroups, groupConsumers } from "@/routes/control-plane/SecretConsumers";
 import * as api from "@/api/controlPlane";
 import { ApiError } from "@/api/client";
 import type { SecretConsumer } from "@/api/generated/model/secretConsumer";
@@ -42,7 +43,11 @@ function wrap(ui: React.ReactNode, path = "/") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
+      <AuthContext.Provider
+        value={{ me: { user_id: "1", email: "a@b.c", platform_roles: [], permissions: ["catalog_registry:read", "engine:read"] }, isLoading: false }}
+      >
+        <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
+      </AuthContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -161,5 +166,55 @@ describe("deleting a secret that is in use", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
     const dlg = await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ });
     expect(within(dlg).getByRole("link", { name: "lake" })).toBeInTheDocument();
+  });
+});
+
+describe("follow-ups", () => {
+  const sys409 = () => new ApiError(409, "secret is managed by egret");
+
+  test("detail: a 409 that is not 'in use' does not open the Nothing-uses-this dialog", async () => {
+    ok([]);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(sys409());
+    detail("overview");
+    await userEvent.click(await screen.findByRole("button", { name: /^Delete/ }));
+    await userEvent.type(await screen.findByRole("textbox"), "delete");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+    await vi.waitFor(() => expect(api.deleteSecret).toHaveBeenCalled());
+    expect(screen.queryByText("Nothing uses this secret.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Can’t delete/ })).not.toBeInTheDocument();
+  });
+
+  test("list: a 409 that is not 'in use' does not open the blocked dialog", async () => {
+    ok([]);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(sys409());
+    wrap(<ControlPlaneSecrets />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete prod-s3" }));
+    await userEvent.type(await screen.findByRole("textbox"), "delete");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+    await vi.waitFor(() => expect(api.deleteSecret).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: /Can’t delete/ })).not.toBeInTheDocument();
+  });
+
+  const withPerms = (permissions: string[]) =>
+    wrap(
+      <AuthContext.Provider value={{ me: { user_id: "1", email: "a@b.c", platform_roles: [], permissions }, isLoading: false }}>
+        <ConsumerGroups items={CONSUMERS} />
+      </AuthContext.Provider>,
+    );
+
+  test("links to catalogs and engines need catalog_registry:read / engine:read", () => {
+    withPerms([]);
+    expect(screen.queryByRole("link", { name: "lake" })).not.toBeInTheDocument();
+    expect(screen.getByText("lake")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "trino-a / lake" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "raw-bucket" })).toBeInTheDocument();
+  });
+
+  test("with the permissions the catalog and engine rows are links", () => {
+    withPerms(["catalog_registry:read", "engine:read"]);
+    expect(screen.getByRole("link", { name: "lake" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "trino-a / lake" })).toBeInTheDocument();
   });
 });
