@@ -192,7 +192,9 @@ pub async fn update(
     }
     if let Some(v) = &req.dev_catalog {
         next.dev_catalog = validate::dev_catalog(v)?;
-        changed.push("dev_catalog");
+        if next.dev_catalog != cur.dev_catalog {
+            changed.push("dev_catalog");
+        }
     }
     if let Some(v) = &req.dbt_version {
         next.dbt_version = validate::dbt_version(v)?;
@@ -221,11 +223,13 @@ pub async fn update(
             egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
         }
     }
-    // Moving to another engine leaves the developers' personal-schema grants on the OLD engine;
-    // who loses them is read now, from the old engine and the session rows, before the update.
-    let engine_changed = next.engine_database_id != cur.engine_database_id;
+    // Moving to another engine or dev catalog leaves the developers' personal-schema grants on the
+    // OLD engine/catalog; who loses them is read now, from the old target and the session rows,
+    // before the update.
+    let target_changed =
+        next.engine_database_id != cur.engine_database_id || next.dev_catalog != cur.dev_catalog;
     let plan = match &st.studio {
-        Some(m) if engine_changed => m.plan_grant_revocation(&cur).await?,
+        Some(m) if target_changed => m.plan_grant_revocation(&cur).await?,
         _ => Vec::new(),
     };
     let updated = st.projects.update(ws, id, &next).await?;
@@ -238,6 +242,7 @@ pub async fn update(
         "default_branch",
         // The session's dbt profile and personal schema point at the old engine.
         "engine_database_id",
+        "dev_catalog",
     ];
     if changed.iter().any(|c| session_inputs.contains(c)) {
         if let Some(m) = &st.studio {
@@ -253,11 +258,11 @@ pub async fn update(
     // Sessions are stopped; take back the grants on the old engine. A failure is logged and
     // counted, never blocks the update; the next start on the new engine provisions afresh.
     let (revoked, failed) = match &st.studio {
-        Some(m) if engine_changed && !plan.is_empty() => m.revoke_grants(ws, &cur, &plan).await,
+        Some(m) if target_changed && !plan.is_empty() => m.revoke_grants(ws, &cur, &plan).await,
         _ => (0, 0),
     };
     let mut detail = serde_json::json!({ "name": updated.name, "changed": changed });
-    if engine_changed {
+    if target_changed {
         detail["grants_revoked"] = revoked.into();
         detail["grants_failed"] = failed.into();
     }

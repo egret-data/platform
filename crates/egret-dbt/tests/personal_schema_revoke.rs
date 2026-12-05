@@ -308,3 +308,64 @@ async fn a_revoke_that_fails_on_an_engine_change_is_counted_and_does_not_block_i
         (json!(0), json!(1))
     );
 }
+
+#[tokio::test]
+async fn changing_the_dev_catalog_stops_sessions_and_revokes_on_the_old_catalog() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let engine = engine_of(&r, r.project).await;
+    let _ = r.fx.drain_audit().await;
+
+    let (s, b) = patch(&r, &admin, r.project, json!({ "dev_catalog": "dbt_dev2" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let (_, v) =
+        r.fx.send(
+            "GET",
+            &format!("/projects/{}/session", r.project),
+            Some(&r.dev),
+            false,
+        )
+        .await;
+    assert_ne!(v["state"], "ready", "the session used the old catalog: {v}");
+    let revoked = r.prov.revoked.lock().unwrap().clone();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(revoked[0].catalog, "dbt_dev", "revoked on the OLD catalog");
+    assert_eq!(revoked[0].engine_database_id, engine);
+    let d = update_detail(&r).await;
+    assert_eq!(d["grants_revoked"], 1, "{d}");
+    assert_eq!(d["grants_failed"], 0);
+}
+
+#[tokio::test]
+async fn re_sending_the_same_dev_catalog_changes_nothing() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    run_session(&r, r.project, &r.dev).await;
+    let (s, b) = patch(&r, &admin, r.project, json!({ "dev_catalog": "dbt_dev" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, v) =
+        r.fx.send(
+            "GET",
+            &format!("/projects/{}/session", r.project),
+            Some(&r.dev),
+            false,
+        )
+        .await;
+    assert_eq!(v["state"], "ready", "{v}");
+    assert!(r.prov.revoked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_grant_still_used_on_the_old_catalog_through_another_project_survives_a_catalog_change() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    let other = second_project(&r, &admin, "Other").await;
+    run_session(&r, r.project, &r.dev).await;
+    stop_session(&r, r.project, &r.dev).await;
+    run_session(&r, other, &r.dev).await;
+    let (s, b) = patch(&r, &admin, r.project, json!({ "dev_catalog": "dbt_dev2" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(r.prov.revoked.lock().unwrap().is_empty());
+}
