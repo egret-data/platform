@@ -498,6 +498,89 @@ describe("dbt Studio: go to definition and previews", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Source" })); // Radix tabs activate on mousedown
     expect(await editor("README.md")).toBeTruthy();
   });
+
+  describe("a command that ended in error", () => {
+    it("shows the reason in one line, under the status, and keeps the log", async () => {
+      renderStudio();
+      const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+      await typeIn(bar, "dbt build --select fail");
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+      const reason = await screen.findByTestId("dbt-invocation-error", undefined, { timeout: 9000 });
+      expect(reason.textContent).toBe("stopped: the engine token expired");
+      expect(await screen.findByRole("log", { name: "Command log" })).toBeTruthy();
+    }, 15000);
+
+    it("shows nothing extra for a run that succeeded", async () => {
+      renderStudio();
+      const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+      await typeIn(bar, "dbt build --select orders+");
+      await userEvent.click(screen.getByRole("button", { name: "Run" }));
+      await screen.findByText(/3 ok/, undefined, { timeout: 9000 });
+      expect(screen.queryByTestId("dbt-invocation-error")).toBeNull();
+    }, 15000);
+  });
+
+  describe("a session that fails once the repository is read", () => {
+    it("subdirectory_not_found: says what is wrong and links to the project settings", async () => {
+      renderStudio({});
+      server.openFailure = { status: 422, code: "subdirectory_not_found", message: "the project subdirectory is not in the repository" };
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "The project folder is not in the repository" })).toBeTruthy();
+      expect(screen.getByText(/Correct the Subdirectory in the project settings/)).toBeTruthy();
+      const link = screen.getByRole("link", { name: "Open project settings" });
+      expect(link.getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/settings`);
+    }, 15000);
+
+    it("subdirectory_not_found without dbt:manage: no link, asks for someone who can", async () => {
+      renderStudio({ permissions: ["dbt:read", "dbt:develop"] });
+      server.openFailure = { status: 422, code: "subdirectory_not_found", message: "the project subdirectory is not in the repository" };
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Open project settings" })).toBeNull();
+      expect(screen.getByText(/dbt:manage permission/)).toBeTruthy();
+    }, 15000);
+
+    it("default_branch_not_found: names the branch setting and links to the project settings", async () => {
+      renderStudio({});
+      server.openFailure = { status: 422, code: "default_branch_not_found", message: "the default branch is not in the repository" };
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "The default branch is not in the repository" })).toBeTruthy();
+      expect(screen.getByText(/Correct the Default branch in the project settings/)).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Open project settings" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/settings`);
+    }, 15000);
+
+    it("default_branch_not_found without dbt:manage: no link, asks for someone who can", async () => {
+      renderStudio({ permissions: ["dbt:read", "dbt:develop"] });
+      server.openFailure = { status: 422, code: "default_branch_not_found", message: "the default branch is not in the repository" };
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Open project settings" })).toBeNull();
+      expect(screen.getByText(/dbt:manage permission to change the Default branch/)).toBeTruthy();
+    }, 15000);
+  });
+
+  describe("the session warning", () => {
+    const PENDING = "default_branch_pending: the default branch is now main but the working copy is on feat and a.sql, b.sql would be lost or overwritten (+2 more)";
+
+    it("default_branch_pending: a banner that does not block the Studio, with the detail and a restart", async () => {
+      renderStudio({ warning: PENDING });
+      const banner = await screen.findByTestId("dbt-session-warning", undefined, { timeout: 9000 });
+      expect(banner.textContent).toMatch(/still on the old branch/);
+      expect(screen.getByTestId("dbt-session-warning-detail").textContent).toContain("a.sql, b.sql");
+      expect(screen.getByTestId("dbt-studio")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Restart session" })).toBeTruthy();
+    }, 15000);
+
+    it("an unknown code is shown as the server wrote it", async () => {
+      renderStudio({ warning: "something_new: look at this" });
+      const detail = await screen.findByTestId("dbt-session-warning-detail", undefined, { timeout: 9000 });
+      expect(detail.textContent).toBe("something_new: look at this");
+    }, 15000);
+
+    it("no warning: no banner", async () => {
+      renderStudio({});
+      await screen.findByTestId("dbt-studio", undefined, { timeout: 9000 });
+      expect(screen.queryByTestId("dbt-session-warning")).toBeNull();
+    }, 15000);
+  });
 });
 
 

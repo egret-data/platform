@@ -113,6 +113,69 @@ test.describe("dbt Studio on the mock API", () => {
     }
   }
 
+  // Screenshots for the docs go to P1C_SHOTS (default: next to the others), never into the repo.
+  const P1C = process.env.P1C_SHOTS ?? SHOTS;
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      for (const failure of [
+        { code: "subdirectory_not_found", status: 422, message: "the project subdirectory is not in the repository", heading: "The project folder is not in the repository" },
+        { code: "default_branch_not_found", status: 422, message: "the default branch is not in the repository", heading: "The default branch is not in the repository" },
+      ]) {
+        test(`a session failed with ${failure.code}, ${theme} at ${vp.name}`, async ({ page }) => {
+          mkdirSync(P1C, { recursive: true });
+          const server = new FakeDbtServer();
+          server.openFailure = { status: failure.status, code: failure.code, message: failure.message };
+          await page.setViewportSize({ width: vp.width, height: vp.height });
+          await mockApi(page, server);
+          await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+          await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
+          // The first files call fails; the gate then shows why, and the Studio is gone.
+          await expect(page.getByTestId("dbt-session-failed")).toBeVisible({ timeout: 20_000 });
+          await expect(page.getByRole("heading", { name: failure.heading })).toBeVisible();
+          await expect(page.getByRole("link", { name: "Open project settings" })).toBeVisible();
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          expect(overflow).toBeLessThanOrEqual(0);
+          await page.screenshot({ path: `${P1C}/session-${failure.code}-${theme}-${vp.name}.png` });
+        });
+      }
+
+      test(`a ready session with a default_branch_pending warning, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(P1C, { recursive: true });
+        const server = new FakeDbtServer();
+        server.warning = "default_branch_pending: the default branch is now main but the working copy is on feat and models/a.sql, models/b.sql would be lost or overwritten (+3 more)";
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await openStudio(page, theme);
+        const banner = page.getByTestId("dbt-session-warning");
+        await expect(banner).toBeVisible();
+        await expect(banner).toContainText("still on the old branch");
+        await expect(banner.getByRole("button", { name: "Restart session" })).toBeVisible();
+        // The Studio stays usable and nothing spills out sideways.
+        await expect(page.getByTestId("dbt-status-bar")).toBeInViewport();
+        await expect(page.getByRole("tree", { name: "Project files" })).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: `${P1C}/session-warning-default_branch_pending-${theme}-${vp.name}.png` });
+      });
+
+      test(`a command that ended in error shows its reason, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(P1C, { recursive: true });
+        const server = new FakeDbtServer();
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await openStudio(page, theme);
+        await page.getByLabel("dbt command").fill("dbt build --select fail");
+        await page.getByRole("button", { name: "Run", exact: true }).click();
+        await expect(page.getByTestId("dbt-invocation-error")).toHaveText("stopped: the engine token expired", { timeout: 20_000 });
+        await expect(page.getByRole("log", { name: "Command log" })).toBeVisible();
+        await page.screenshot({ path: `${P1C}/command-error-${theme}-${vp.name}.png` });
+      });
+    }
+  }
+
   test("lineage tab and commands tab, light at 1440", async ({ page }) => {
     const server = new FakeDbtServer();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -373,6 +436,37 @@ test.describe("dbt Studio on the mock API", () => {
     await expect(page.getByRole("alert").filter({ hasText: "secret:read" })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
   });
+
+  // Screenshots for the docs go to PVC_SHOTS (default: next to the others), never into the repo.
+  const PVC = process.env.PVC_SHOTS ?? SHOTS;
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`delete project box warns about working copies, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(PVC, { recursive: true });
+        const server = new FakeDbtServer();
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+        await page.getByRole("button", { name: "Delete project" }).click();
+        const dialog = page.getByRole("alertdialog");
+        await expect(dialog.getByTestId("dbt-delete-warning")).toContainText("every user's working copy, including uncommitted changes and commits that were not pushed. This cannot be undone.");
+        const confirm = dialog.getByRole("button", { name: "Delete project" });
+        await expect(confirm).toBeDisabled();
+        await dialog.getByRole("textbox").fill("shop");
+        await expect(confirm).toBeEnabled();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await expect(dialog).toBeInViewport({ ratio: 1 });
+        await page.screenshot({ path: `${PVC}/delete-project-${theme}-${vp.name}.png` });
+        await confirm.click();
+        await expect.poll(() => server.projectDeleted).toBe(true);
+      });
+    }
+  }
 
   test.describe("at 768px", () => {
     async function open768(page: Page, theme: "light" | "dark") {

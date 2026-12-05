@@ -1,9 +1,10 @@
 {{- /*
 What egret's service account may do in the dbt namespace, and nothing beyond it. It creates and
 deletes the session Pod and its Secret (the Secret holds the session bearer), lists pods by label
-to clear a stale holder of a volume, creates the working-copy PVC (get + create; it never deletes
-or resizes one: the working copy is kept), and patches the Secret to make the Pod its owner.
-No `list` on secrets or PVCs, no `update`, no `pods/exec`, no `pods/log`.
+to clear a stale holder of a volume, creates the working-copy PVC (get + create; it never resizes
+one), lists and deletes working-copy PVCs only when a project is deleted (or by the orphan reaper;
+it filters by its own labels and re-checks the claim's name before deleting), and patches the
+Secret to make the Pod its owner. No `list` on secrets, no `update`, no `pods/exec`, no `pods/log`.
 */ -}}
 {{- if eq .Values.dbt.launcher "kubernetes" }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -18,7 +19,7 @@ rules:
     verbs: ["get","create","delete","patch"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get","create"]
+    verbs: ["get","list","create","delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -38,10 +38,14 @@ rules = eng_np["spec"]["ingress"].select { |r| r["from"].any? { |f| (f.dig("podS
 chk.(rules.size == 1 && rules[0]["ports"].map { |p| p["port"] } == [8443], "engine ingress rule")
 role = get.("Role", "egret-dbt-pod-manager")
 res = role["rules"].map { |r| [r["resources"][0], r["verbs"].sort] }.to_h
-chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delete get patch], "persistentvolumeclaims" => %w[create get] }, "rbac #{res}")
+chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delete get patch], "persistentvolumeclaims" => %w[create delete get list] }, "rbac #{res}")
 chk.(blk["except"].uniq.size == blk["except"].size, "no duplicate except entries")
 puts "dbt render OK"
 '
+# the install id defaults to <release>-<namespace>, and can be set
+helm template egret . -n egret "${on[@]}" | grep -A1 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "egret-egret"' || { echo "default instance id"; exit 1; }
+helm template egret . -n egret "${on[@]}" --set dbt.instanceId=prod-a | grep 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "prod-a"' || { echo "instance id override"; exit 1; }
+echo "instanceId OK"
 # engineCidrs opens TCP 8443 to exactly those CIDRs (a private engine outside the cluster)
 helm template egret . -n egret "${on[@]}" --set 'dbt.pod.networkPolicy.engineCidrs={10.20.30.0/24}' | ruby -ryaml -e '
 docs = YAML.load_stream($stdin.read).compact

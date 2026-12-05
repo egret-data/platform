@@ -31,3 +31,12 @@ database) are inserted by SQL and a loop in `seed` stands in for the Ranger plug
 answers every statement with fixed rows (`DELAY` env makes statements slow). No secrets are
 committed: the TLS key of the fake Trino is generated per run and the admin password is the
 chart's public dev default.
+
+## Working copies (PVC) — `dbt-kind.sh volumes`
+
+Section 9 of `verify` (also runnable alone, on a freshly `up`ed cluster, because the seed is not
+re-runnable): project delete removes the PVC and audits `volumes_removed >= 1`; the orphan reaper
+(every 10 minutes, so the run takes about 13 minutes) removes only a claim labelled with this
+install's `egret.io/dbt-instance` and leaves a foreign-instance and an unlabelled claim; the egret
+service account may list/delete PVCs in the dbt namespace and nowhere else (`egret-engines` has its
+own older Role). Hand-made claims need the `egret.io/volume` label too, or the launcher ignores them.

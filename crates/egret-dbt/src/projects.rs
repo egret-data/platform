@@ -266,6 +266,16 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
         None => Vec::new(),
     };
     st.projects.delete(ws, id).await?;
+    // The row is gone; the working copies (uncommitted work of every user) go with it. A failure
+    // here never blocks the delete: it is audited and the orphan reaper retries it.
+    let vol = match &st.studio {
+        Some(m) => m.delete_project_volumes(ws, id).await,
+        None => Default::default(),
+    };
+    for f in &vol.failed {
+        tracing::warn!(project = %id, failure = %f, "dbt: working copy not removed on project delete");
+    }
+    // Then the developers' personal-schema grants this project was the reason for.
     let (revoked, failed) = match &st.studio {
         Some(m) if !plan.is_empty() => m.revoke_grants(ws, &cur, &plan).await,
         _ => (0, 0),
@@ -277,6 +287,7 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
         id,
         serde_json::json!({
             "name": cur.name, "repo_url": cur.repo_url,
+            "volumes_removed": vol.removed, "volumes_failed": vol.failed.len(),
             "grants_revoked": revoked, "grants_failed": failed,
         }),
     );

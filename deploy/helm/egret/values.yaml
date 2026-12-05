@@ -220,14 +220,23 @@ workflow:
 dbt:
   launcher: none            # "kubernetes" starts one hardened Pod per session + a PVC per (user, project)
   pod:
+    # MUST be a namespace used only by this egret install's dbt sessions: the Role lets egret list
+    # and delete PersistentVolumeClaims across the whole namespace, and the orphan reaper deletes
+    # working copies in it (only those labelled with `instanceId`). Never point it at a shared one.
     namespace: egret-dbt    # chart-managed; Pod Security `restricted` is enforced there
+    # Names this install on the working-copy PVCs (label egret.io/dbt-instance); the reaper only
+    # removes PVCs carrying it, so two installs sharing a namespace cannot reap each other's.
+    # Empty = <release name>-<release namespace>. Keep it stable: changing it orphans old PVCs
+    # (they are kept, never reaped).
+    instanceId: ""
     image: ""               # empty = ghcr.io/egret-data/egret-dbt:<appVersion> (dbt-image/Dockerfile)
     imagePullPolicy: IfNotPresent
     imagePullSecret: ""     # an existing dockerconfigjson Secret in the dbt namespace
     resources: { cpuRequest: 250m, memRequest: 512Mi, cpuLimit: "2", memLimit: 2Gi }
     # Working copy: one PVC per (workspace, project, user), created on first use and KEPT when the
-    # pod is stopped or reaped (uncommitted edits survive). egret never deletes it: remove the PVC
-    # (label app=egret-dbt) or use a StorageClass with reclaimPolicy Delete to reclaim the space.
+    # pod is stopped or reaped (uncommitted edits survive). egret deletes it only when the project is
+    # deleted (and the reaper retries that for volumes carrying this install's `instanceId`); PVCs
+    # from before `instanceId` existed are removed only by a project delete or by an operator.
     storageClass: ""        # empty = the cluster's default StorageClass
     pvcSize: 5Gi
     # An existing ConfigMap in the dbt namespace with a `known_hosts` key, mounted at

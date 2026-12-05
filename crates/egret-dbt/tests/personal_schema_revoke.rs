@@ -85,6 +85,10 @@ async fn deleting_a_project_revokes_its_developers_grants() {
     let d = delete_detail(&r).await;
     assert_eq!(d["grants_revoked"], 1);
     assert_eq!(d["grants_failed"], 0);
+    assert!(
+        d.get("volumes_removed").is_some(),
+        "volume counts and grant counts share one audit line"
+    );
 }
 
 #[tokio::test]

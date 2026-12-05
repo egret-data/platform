@@ -31,6 +31,7 @@ export interface FakeOptions {
   lintMode?: "ok" | "501" | "409" | "400";
   /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
   lineagePaths?: boolean;
+  warning?: string | null;
 }
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
@@ -95,9 +96,20 @@ export class FakeDbtServer {
   ahead = 0;
   sessionStates: string[];
   sessionError: string | null = null;
+  /**
+   * The first `GET /session/files` after a start clones the repository: when it cannot open the
+   * working copy it answers with this refusal and the session turns `failed` with `error` starting
+   * with the code (`subdirectory_not_found` or `default_branch_not_found`, both 422).
+   */
+  openFailure: { status: number; code: string; message: string } | null = null;
+  private openFailed: string | null = null;
+  /** `warning` of a ready session, code first (`default_branch_pending: ...`). */
+  warning: string | null = null;
   invocations: Inv[] = [];
   /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
   failNext = new Map<string, Reply>();
+  /** Set once `DELETE /projects/{id}` was accepted. */
+  projectDeleted = false;
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -127,6 +139,7 @@ export class FakeDbtServer {
     this.statusHidesProtection = opts.statusHidesProtection ?? false;
     this.lineagePaths = opts.lineagePaths ?? false;
     this.lintMode = opts.lintMode ?? "ok";
+    this.warning = opts.warning ?? null;
   }
 
   /** An outside edit of a file (someone else pushed): makes the next save a 409. */
@@ -156,7 +169,8 @@ export class FakeDbtServer {
     };
   }
 
-  private sessionDto(state: string) {
+  private sessionDto(requested: string) {
+    const state = this.openFailed ? "failed" : requested;
     const ch = this.changes().length;
     return {
       id: "s1",
@@ -165,7 +179,8 @@ export class FakeDbtServer {
       branch: state === "ready" ? this.branch : null,
       personal_schema: state === "ready" ? "dbt_alice" : null,
       dbt_version: state === "ready" ? this.runtimeDbtVersion : null,
-      error: state === "failed" ? (this.sessionError ?? "Could not clone the repository.") : null,
+      warning: state === "ready" ? this.warning : null,
+      error: state === "failed" ? (this.openFailed ?? this.sessionError ?? "Could not clone the repository.") : null,
       started_at: "2026-12-04T08:00:00Z",
       last_activity_at: "2026-12-04T08:05:00Z",
       git:
@@ -227,6 +242,7 @@ export class FakeDbtServer {
       status: i.status,
       started_at: i.started_at,
       finished_at: i.finished_at,
+      error: !active && i.status === "error" ? "stopped: the engine token expired" : null,
       summary: active ? null : { success: 3, error: 0, skipped: 0, warn: 0, pass: 0, fail: 0 },
     };
   }
@@ -259,6 +275,11 @@ export class FakeDbtServer {
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
+    if (rel === "" && method === "DELETE") {
+      if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
+      this.projectDeleted = true;
+      return { status: 204 };
+    }
     if (rel.startsWith("/session") && !this.permissions.includes("dbt:develop")) {
       return err(403, "forbidden", "You need the dbt:develop permission.");
     }
@@ -271,6 +292,11 @@ export class FakeDbtServer {
     }
     if (this.sessionStates.length) return err(409, "session_not_ready", "The session is not ready.");
 
+    if (rel === "/session/files" && method === "GET" && this.openFailure) {
+      const f = this.openFailure;
+      this.openFailed = `${f.code}: ${f.message}`;
+      return err(f.status, f.code, f.message);
+    }
     if (rel === "/session/files" && method === "GET") {
       const entries: unknown[] = [];
       const dirs = new Set<string>();

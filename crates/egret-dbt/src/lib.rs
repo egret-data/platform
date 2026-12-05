@@ -28,8 +28,8 @@ pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use invocation_store::{Finish, InvocationRepo};
 pub use launcher::{
-    Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
-    SubprocessDbtLauncher,
+    parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,
+    ProvisionRequest, SubprocessDbtLauncher, VolumeCleanup,
 };
 pub use provisioner::RangerProvisioner;
 pub use replica::{Replica, BEAT_EVERY};

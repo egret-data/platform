@@ -57,6 +57,47 @@ pub trait DbtSessionLauncher: Send + Sync {
     async fn adopt(&self, _pod_ref: &str) -> Result<Adopted, String> {
         Err("this launcher cannot adopt a pod".into())
     }
+    /// Delete every working copy of one project (all users), after its sessions are stopped.
+    /// Only what this launcher created for exactly this (workspace, project) is removed.
+    /// Best effort and idempotent: failures are reported, never raised, so a project delete is
+    /// not blocked by them (the orphan reaper retries).
+    async fn delete_project_volumes(&self, _workspace: Uuid, _project: Uuid) -> VolumeCleanup {
+        VolumeCleanup::default()
+    }
+    /// The orphan reaper's removal: like `delete_project_volumes` but restricted to what this
+    /// install provably made (another install sharing the storage, or a volume of unknown origin,
+    /// is left alone). Defaults to `delete_project_volumes` for launchers whose storage is private.
+    async fn delete_orphan_volumes(&self, workspace: Uuid, project: Uuid) -> VolumeCleanup {
+        self.delete_project_volumes(workspace, project).await
+    }
+    /// The (workspace, project) of every working copy this install made and the reaper may remove
+    /// (not ones already being deleted), for the orphan reaper.
+    async fn volume_owners(&self) -> Result<Vec<(Uuid, Uuid)>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// What a working-copy cleanup did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VolumeCleanup {
+    pub removed: usize,
+    /// One short line per working copy that could not be removed.
+    pub failed: Vec<String>,
+}
+
+/// `(workspace, project, user)` of a volume key `<ws>-<project>-<user>` (simple UUIDs), or `None`
+/// for anything else.
+pub fn parse_volume_key(key: &str) -> Option<(Uuid, Uuid, Uuid)> {
+    let mut it = key.split('-');
+    let (w, p, u) = (it.next()?, it.next()?, it.next()?);
+    if it.next().is_some() || [w, p, u].iter().any(|x| x.len() != 32) {
+        return None;
+    }
+    Some((
+        Uuid::try_parse(w).ok()?,
+        Uuid::try_parse(p).ok()?,
+        Uuid::try_parse(u).ok()?,
+    ))
 }
 
 pub struct SubprocessDbtLauncher {
@@ -206,6 +247,58 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
 
     fn survives_restart(&self) -> bool {
         false
+    }
+
+    async fn delete_project_volumes(&self, workspace: Uuid, project: Uuid) -> VolumeCleanup {
+        let mut out = VolumeCleanup::default();
+        for (key, (w, p, _)) in self.volume_dirs() {
+            if w != workspace || p != project {
+                continue;
+            }
+            let dir = self.data_dir.join(&key);
+            // A symlink (or anything but a plain directory) is never followed or removed.
+            let plain = std::fs::symlink_metadata(&dir)
+                .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if !plain {
+                out.failed.push(format!("{key}: not a plain directory"));
+                continue;
+            }
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => out.removed += 1,
+                Err(e) => out.failed.push(format!("{key}: {e}")),
+            }
+            let _ = std::fs::remove_file(self.data_dir.join(format!("{key}.port")));
+        }
+        out
+    }
+
+    async fn volume_owners(&self) -> Result<Vec<(Uuid, Uuid)>, String> {
+        let mut v: Vec<(Uuid, Uuid)> = self
+            .volume_dirs()
+            .into_iter()
+            .map(|(_, (w, p, _))| (w, p))
+            .collect();
+        v.sort();
+        v.dedup();
+        Ok(v)
+    }
+}
+
+impl SubprocessDbtLauncher {
+    /// Entries of `data_dir` named like a volume key. Names come from the directory listing and
+    /// must parse as three UUIDs, so nothing here can point outside `data_dir`.
+    fn volume_dirs(&self) -> Vec<(String, (Uuid, Uuid, Uuid))> {
+        let Ok(rd) = std::fs::read_dir(&self.data_dir) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let ids = parse_volume_key(&name)?;
+                Some((name, ids))
+            })
+            .collect()
     }
 }
 
@@ -373,5 +466,108 @@ mod tests {
             .unwrap();
         let st = String::from_utf8_lossy(&out.stdout);
         !st.trim().is_empty() && !st.trim().starts_with('Z')
+    }
+
+    /// A scratch directory removed on drop.
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new() -> Self {
+            let d = std::env::temp_dir().join(format!("egret-dbt-v-{}", Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&d).unwrap();
+            Tmp(d)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn key(ws: Uuid, p: Uuid, u: Uuid) -> String {
+        format!("{}-{}-{}", ws.simple(), p.simple(), u.simple())
+    }
+
+    fn launcher_in(dir: &std::path::Path) -> SubprocessDbtLauncher {
+        SubprocessDbtLauncher::new(
+            vec!["true".into()],
+            dir.to_path_buf(),
+            Duration::from_secs(1),
+        )
+    }
+
+    #[test]
+    fn volume_keys_parse_only_in_the_exact_shape() {
+        let (w, p, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(parse_volume_key(&key(w, p, u)), Some((w, p, u)));
+        for bad in [
+            "",
+            "k",
+            "ws-proj-user",
+            "../x-y-z",
+            &format!("{}-{}", w.simple(), p.simple()),
+        ] {
+            assert_eq!(parse_volume_key(bad), None, "{bad}");
+        }
+        assert_eq!(parse_volume_key(&format!("{}-x", key(w, p, u))), None);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_project_removes_its_working_copies_and_nothing_else() {
+        let root = Tmp::new();
+        let (ws, other_ws) = (Uuid::new_v4(), Uuid::new_v4());
+        let (p, q) = (Uuid::new_v4(), Uuid::new_v4());
+        let (u1, u2) = (Uuid::new_v4(), Uuid::new_v4());
+        let mine = [key(ws, p, u1), key(ws, p, u2)];
+        let keep = [key(ws, q, u1), key(other_ws, p, u1)];
+        for k in mine.iter().chain(keep.iter()) {
+            std::fs::create_dir_all(root.path().join(k).join("repo")).unwrap();
+            std::fs::write(root.path().join(k).join("repo/x.sql"), "select 1").unwrap();
+            std::fs::write(root.path().join(format!("{k}.port")), "1").unwrap();
+        }
+        let l = launcher_in(root.path());
+        let r = l.delete_project_volumes(ws, p).await;
+        assert_eq!(
+            r,
+            VolumeCleanup {
+                removed: 2,
+                failed: vec![]
+            }
+        );
+        for k in &mine {
+            assert!(!root.path().join(k).exists(), "{k}");
+            assert!(!root.path().join(format!("{k}.port")).exists());
+        }
+        for k in &keep {
+            assert!(root.path().join(k).join("repo/x.sql").exists(), "{k}");
+        }
+        // Idempotent.
+        assert_eq!(l.delete_project_volumes(ws, p).await.removed, 0);
+    }
+
+    #[tokio::test]
+    async fn a_symlinked_working_copy_is_never_followed() {
+        let root = Tmp::new();
+        let outside = Tmp::new();
+        std::fs::write(outside.path().join("precious"), "x").unwrap();
+        let (ws, p, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        std::os::unix::fs::symlink(outside.path(), root.path().join(key(ws, p, u))).unwrap();
+        let r = launcher_in(root.path()).delete_project_volumes(ws, p).await;
+        assert_eq!(r.removed, 0);
+        assert_eq!(r.failed.len(), 1, "{r:?}");
+        assert!(outside.path().join("precious").exists());
+    }
+
+    #[tokio::test]
+    async fn volume_owners_lists_only_well_formed_dirs() {
+        let root = Tmp::new();
+        let (ws, p, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        std::fs::create_dir_all(root.path().join(key(ws, p, u))).unwrap();
+        std::fs::create_dir_all(root.path().join("notes")).unwrap();
+        std::fs::write(root.path().join(format!("{}.port", key(ws, p, u))), "1").unwrap();
+        let owners = launcher_in(root.path()).volume_owners().await.unwrap();
+        assert_eq!(owners, vec![(ws, p)]);
     }
 }

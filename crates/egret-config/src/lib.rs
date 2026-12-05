@@ -677,14 +677,22 @@ pub struct DbtConfig {
     /// Lifetime of the per-invocation engine token a dbt command runs with. A command still
     /// running when it expires is stopped (a dbt run cannot refresh its token). Max 14400.
     pub engine_token_ttl_s: u64,
+    /// Names this egret install on the working-copy volumes it creates (label
+    /// `egret.io/dbt-instance`). The orphan reaper only ever removes volumes carrying ITS id, so
+    /// two installs sharing a namespace (staging and prod, or a restored database) cannot reap
+    /// each other's. Volumes without the label (older ones) are never reaped, only removed by an
+    /// explicit project delete. Helm sets it to `<release>-<namespace>`; keep it stable, because
+    /// changing it orphans the volumes made under the old id (they are then kept, not reaped).
+    pub instance_id: String,
     /// `launcher = "kubernetes"`: the session pods (`EGRET_DBT__POD__<KEY>`).
     pub pod: DbtPodConfig,
 }
 
 /// `[dbt.pod]` — the Kubernetes session pods. One hardened Pod per session; the working copy
 /// lives on a PVC per (workspace, project, user) that is **kept** when the pod is stopped or
-/// reaped (the user's uncommitted edits survive) and is never deleted by egret: an operator
-/// reclaims it (delete the PVC, or set a `Delete` reclaim policy on the storage class).
+/// reaped (the user's uncommitted edits survive). egret deletes it only when the project is
+/// deleted (the orphan reaper retries that, for volumes labelled with `dbt.instance_id`); an
+/// operator reclaims any other (delete the PVC, or set a `Delete` reclaim policy on the class).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct DbtPodConfig {
@@ -884,6 +892,9 @@ impl DbtConfig {
                 self.validate_timing()
             }
             "kubernetes" => {
+                if self.instance_id.trim().is_empty() || self.instance_id.len() > 253 {
+                    return Err("dbt.instance_id must be 1 to 253 characters".into());
+                }
                 self.pod.validate()?;
                 self.validate_timing()
             }
@@ -906,6 +917,7 @@ impl Default for DbtConfig {
             allow_dev_launcher: false,
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
+            instance_id: "default".into(),
             pod: DbtPodConfig::default(),
         }
     }
@@ -3273,6 +3285,25 @@ mod tests {
             "the compose RustFS must publish 9000, the port EGRET_STORAGE__ENDPOINT names"
         );
         assert_eq!(get("EGRET_STORAGE__ENDPOINT"), "http://localhost:9000");
+    }
+
+    #[test]
+    fn dbt_instance_id_defaults_is_settable_and_required_for_kubernetes() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            assert_eq!(Config::load()?.dbt.instance_id, "default");
+            jail.set_env("EGRET_DBT__INSTANCE_ID", "egret-prod");
+            assert_eq!(Config::load()?.dbt.instance_id, "egret-prod");
+            Ok(())
+        });
+        let mut d = DbtConfig {
+            launcher: "kubernetes".into(),
+            ..DbtConfig::default()
+        };
+        d.pod.image = "img:1".into();
+        assert!(d.validate().is_ok(), "{:?}", d.validate());
+        d.instance_id = "  ".into();
+        assert!(d.validate().unwrap_err().contains("instance_id"));
     }
 
     /// Found by the dbt kind e2e: Helm renders `cpuLimit: 2` as the env value `2`, which figment
