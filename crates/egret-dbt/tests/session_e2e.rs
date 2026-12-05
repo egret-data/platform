@@ -85,6 +85,8 @@ async fn files_and_git_through_the_real_session_server() {
             fail: false,
             panics: Default::default(),
             seen: Mutex::new(vec![]),
+            revoked: Mutex::new(vec![]),
+            revoke_fails: Default::default(),
         }),
         idle: Duration::from_secs(3600),
     }))

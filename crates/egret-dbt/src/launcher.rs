@@ -308,6 +308,13 @@ impl SubprocessDbtLauncher {
 #[async_trait]
 pub trait PersonalSchemaProvisioner: Send + Sync {
     async fn provision(&self, req: &ProvisionRequest) -> Result<(), String>;
+
+    /// Withdraws the grant `provision` made for this user on this schema, recompiles, and says
+    /// whether a grant was actually removed. Idempotent. The default does nothing: the dev
+    /// opt-out never granted anything, so it has nothing to take back.
+    async fn revoke(&self, _req: &ProvisionRequest) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone)]
