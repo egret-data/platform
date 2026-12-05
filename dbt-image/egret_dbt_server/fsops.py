@@ -9,7 +9,7 @@ import time
 from .errors import ApiError
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
-HIDDEN = {".git"}
+HIDDEN = {".git"}  # egret's own runtime macro is hidden per root, see Root.managed
 MAX_ENTRIES = 5000
 
 
@@ -39,7 +39,17 @@ class Root:
         if full != self.path and not full.startswith(self.path + os.sep):
             return False
         tail = full[len(self.path):].split(os.sep)
-        return not any(_hidden(t) for t in tail)
+        return not any(_hidden(t) for t in tail) and not self.managed(full)
+
+    def managed(self, full):
+        """True for the one file egret installs into the project (right path and marker), so a
+        user's own `egret_overrides.sql` elsewhere stays visible and editable."""
+        from . import runner  # late: runner imports heavy modules
+
+        if os.path.basename(full).lower() != runner.OVERRIDE_FILE:
+            return False
+        return os.path.realpath(full).lower() == os.path.realpath(
+            runner.managed_path(self.path)).lower() and runner.is_managed(full)
 
     def resolve(self, rel, must_exist=True, follow=True):
         """Return (rel, absolute path). With follow=False the last component is not resolved
@@ -52,7 +62,7 @@ class Root:
         else:
             parent = os.path.realpath(os.path.dirname(joined))
             full = os.path.join(parent, os.path.basename(joined))
-            ok = self._inside(parent)
+            ok = self._inside(parent) and not self.managed(full)
         # realpath follows symlinks: a link pointing outside the root (or into .git) fails.
         if not ok:
             raise ApiError(400, "invalid_path", "path escapes the project")
@@ -90,7 +100,7 @@ def list_dir(root, rel, recursive, git_status):
         except OSError:
             return
         for name in names:
-            if _hidden(name):
+            if _hidden(name) or root.managed(os.path.join(dir_full, name)):
                 continue
             if len(entries) >= MAX_ENTRIES:
                 return
