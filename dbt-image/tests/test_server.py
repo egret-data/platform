@@ -398,20 +398,63 @@ class DefaultBranchAndSubdirectory(Base):
         self.assertEqual(self.reinit("main")[0], 200)
         self.assertEqual(self.head(), "feature/x")
 
-    def test_uncommitted_changes_refuse_the_switch_and_keep_the_data(self):
+    def test_uncommitted_changes_warn_keep_the_data_and_do_not_fail(self):
         self.init()
         mine = os.path.join(self.repo, "proj", "models", "a.sql")
         with open(mine, "w") as f:
             f.write("select 99\n")
         s, b = self.reinit("develop")
-        self.assertEqual((s, b["code"]), (409, "working_copy_dirty"))
+        self.assertEqual(s, 200, b)
+        self.assertTrue(b["warning"].startswith("default_branch_pending: "), b)
+        self.assertIn("proj/models/a.sql", b["warning"])
+        self.assertNotIn(self.repo, b["warning"])
         self.assertEqual(self.head(), "main")
         with open(mine) as f:
             self.assertEqual(f.read(), "select 99\n")
-        # once the change is gone the same call succeeds
+        # still pending on the next init, and gone once the change is
+        self.assertTrue(self.reinit("develop")[1]["warning"])
         sh("git", "checkout", "--", ".", cwd=self.repo)
-        self.assertEqual(self.reinit("develop")[0], 200)
+        s, b = self.reinit("develop")
+        self.assertEqual((s, b["warning"]), (200, None))
         self.assertEqual(self.head(), "develop")
+
+    def test_an_untracked_file_in_the_way_warns_and_names_it(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "b.sql")
+        with open(mine, "w") as f:
+            f.write("mine\n")
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertIn("proj/models/b.sql", b["warning"])
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "mine\n")
+
+    def test_the_warning_lists_a_few_files_and_counts_the_rest(self):
+        self.init()
+        for n in range(8):
+            with open(os.path.join(self.repo, f"f{n}.txt"), "w") as f:
+                f.write("x")
+        sh("git", "add", "-A", cwd=self.repo)
+        sh("git", "commit", "-qm", "more", cwd=self.repo)
+        for n in range(8):
+            with open(os.path.join(self.repo, f"f{n}.txt"), "w") as f:
+                f.write("y")
+        b = self.reinit("develop")[1]
+        self.assertIn("+3 more", b["warning"])
+        self.assertNotIn("\n", b["warning"])
+
+    def test_a_default_branch_missing_on_the_remote_is_its_own_code(self):
+        self.init()
+        s, b = self.reinit("nope")
+        self.assertEqual((s, b["code"]), (422, "default_branch_not_found"), b)
+        self.assertEqual(self.head(), "main")
+        s, b = self.call("POST", "/init", {"repo_url": self.origin, "branch": "main"}, ctx=False)
+        self.assertEqual(s, 200, b)  # the marker did not move
+
+    def test_a_first_clone_of_a_missing_branch_is_the_same_code(self):
+        s, b = self.reinit("nope")
+        self.assertEqual((s, b["code"]), (422, "default_branch_not_found"), b)
 
     def test_a_missing_subdirectory_is_a_clear_init_error(self):
         s, b = self.reinit("main", sub="nope")
