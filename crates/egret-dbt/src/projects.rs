@@ -262,7 +262,7 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
     // Which developers hold a personal-schema grant only because of this project; the delete
     // cascades the session rows that say so.
     let plan = match &st.studio {
-        Some(m) => m.plan_grant_revocation(ws, &cur).await?,
+        Some(m) => m.plan_grant_revocation(&cur).await?,
         None => Vec::new(),
     };
     st.projects.delete(ws, id).await?;

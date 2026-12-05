@@ -557,11 +557,10 @@ impl SessionManager {
     /// Who loses their personal-schema grant when `project` is deleted. Call before the delete.
     pub async fn plan_grant_revocation(
         &self,
-        ws: Uuid,
         project: &DbtProjectDto,
     ) -> Result<Vec<(Uuid, String)>> {
         self.repo
-            .grants_to_revoke(ws, project.id, &project.dev_catalog)
+            .grants_to_revoke(project.id, &project.dev_catalog)
             .await
     }
 

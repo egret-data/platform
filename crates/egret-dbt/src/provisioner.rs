@@ -25,8 +25,10 @@ const EXISTING_GRANT_SQL: &str = "SELECT g.id FROM perm.grants g \
         AND g.column_name IS NULL AND g.effect = 'allow'::perm.effect \
         AND g.origin = 'explicit' \
         AND g.actions @> ARRAY['read','write','create','manage']::text[] \
+        AND g.actions <@ ARRAY['read','write','create','manage']::text[] \
         AND p.kind = 'user'::perm.principal_kind AND p.ref = $3 \
-        AND p.mode = 'include'::perm.principal_mode";
+        AND p.mode = 'include'::perm.principal_mode \
+        AND (SELECT count(*) FROM perm.grant_principals x WHERE x.grant_id = g.id) = 1";
 
 pub struct RangerProvisioner {
     pool: PgPool,
@@ -212,6 +214,25 @@ impl RangerProvisioner {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        // A session started after the caller decided to revoke (any workspace: the grant is per
+        // user + catalog) is using this grant right now; its own start re-grants otherwise.
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM dbt.sessions o \
+                 JOIN dbt.projects op ON op.id = o.project_id \
+                 JOIN query.databases od ON od.id = op.engine_database_id \
+                WHERE o.user_id = $1 AND op.dev_catalog = $2 AND od.engine_id = $3 \
+                  AND o.state IN ('starting','provisioning','ready','stopping'))",
+        )
+        .bind(req.user_id)
+        .bind(&req.catalog)
+        .bind(engine_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if live {
+            return Ok(None);
+        }
         let ids: Vec<Uuid> = sqlx::query_scalar(EXISTING_GRANT_SQL)
             .bind(catalog_id)
             .bind(&req.schema)

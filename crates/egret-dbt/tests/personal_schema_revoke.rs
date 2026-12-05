@@ -115,6 +115,37 @@ async fn a_grant_still_in_use_by_a_live_session_elsewhere_is_kept() {
 }
 
 #[tokio::test]
+async fn a_live_session_in_another_workspace_on_the_same_engine_and_catalog_keeps_the_grant() {
+    let r = rig().await;
+    let admin = r.fx.member("dbt_secret_manager").await;
+    let other = second_project(&r, &admin, "Other").await;
+    run_session(&r, r.project, &r.dev).await;
+    stop_session(&r, r.project, &r.dev).await;
+    run_session(&r, other, &r.dev).await;
+    // The other project belongs to a different workspace whose database points at the same engine.
+    let ws2 = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $2)")
+        .bind(ws2)
+        .bind(format!("w{}", ws2.simple()))
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.projects SET workspace_id = $1 WHERE id = $2")
+        .bind(ws2)
+        .bind(other)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+
+    let (s, b) = delete(&r, &admin, r.project).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert!(
+        r.prov.revoked.lock().unwrap().is_empty(),
+        "the grant is per user + catalog + engine, not per workspace"
+    );
+}
+
+#[tokio::test]
 async fn a_user_who_never_ran_a_session_is_not_touched() {
     let r = rig().await;
     let admin = r.fx.member("dbt_secret_manager").await;

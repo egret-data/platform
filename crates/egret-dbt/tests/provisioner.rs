@@ -478,3 +478,158 @@ async fn grant_and_revoke_audit_carry_the_engine_and_no_secret() {
     assert_eq!(revoke["user_id"], w.user.to_string().as_str());
     p.abort();
 }
+
+/// An explicit allow written by someone else, on the same schema, for `users`.
+async fn foreign_allow(
+    w: &World,
+    schema: &str,
+    users: &[Uuid],
+    actions: Vec<egret_perm::model::Action>,
+) -> Uuid {
+    use egret_perm::model::*;
+    let catalog_id: Uuid = sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+        .bind(&w.catalog)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let mut include = Vec::new();
+    for u in users {
+        include.push(Principal {
+            kind: PrincipalKind::User,
+            r#ref: username(w, *u).await,
+        });
+    }
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    let id = egret_perm::store::create_grant_in_tx(
+        &mut tx,
+        &Grant {
+            id: Uuid::nil(),
+            effect: Effect::Allow,
+            actions,
+            scope: Scope {
+                catalog_id,
+                schema: Some(schema.into()),
+                table: None,
+                column: None,
+            },
+            principals: PrincipalSet {
+                include,
+                exclude: Vec::new(),
+            },
+            origin: GrantOrigin::Explicit,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn grant_exists(w: &World, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM perm.grants WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn revoke_never_removes_a_grant_shared_with_another_user() {
+    use egret_perm::model::Action::*;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let b = another_user(&w).await;
+    let shared = foreign_allow(
+        &w,
+        "dbt_sh",
+        &[w.user, b],
+        vec![Read, Write, Create, Manage],
+    )
+    .await;
+    // Our start must not adopt the shared grant as its own: it makes one for this user alone.
+    prov(&w, 5000).provision(&req(&w, "dbt_sh")).await.unwrap();
+    assert_eq!(grants(&w, "dbt_sh").await, 2);
+    assert!(prov(&w, 5000).revoke(&req(&w, "dbt_sh")).await.unwrap());
+    assert!(grant_exists(&w, shared).await, "B keeps the shared grant");
+    assert_eq!(grants(&w, "dbt_sh").await, 1);
+    // With only the shared grant left, revoke has nothing of dbt's to remove.
+    assert!(!prov(&w, 5000).revoke(&req(&w, "dbt_sh")).await.unwrap());
+    assert!(grant_exists(&w, shared).await);
+    p.abort();
+}
+
+#[tokio::test]
+async fn revoke_never_removes_a_hand_written_grant_with_more_actions() {
+    use egret_perm::model::Action::*;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let hand = foreign_allow(
+        &w,
+        "dbt_hw",
+        &[w.user],
+        vec![Browse, Read, Write, Create, Manage],
+    )
+    .await;
+    prov(&w, 5000).provision(&req(&w, "dbt_hw")).await.unwrap();
+    assert!(prov(&w, 5000).revoke(&req(&w, "dbt_hw")).await.unwrap());
+    assert!(grant_exists(&w, hand).await, "the operator's grant stays");
+    assert!(!prov(&w, 5000).revoke(&req(&w, "dbt_hw")).await.unwrap());
+    assert!(grant_exists(&w, hand).await);
+    p.abort();
+}
+
+#[tokio::test]
+async fn revoke_skips_a_user_who_has_a_live_session_on_the_same_engine_and_catalog() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_live"))
+        .await
+        .unwrap();
+    // A session of ANOTHER workspace's project on a database that points at the same engine.
+    let ws2 = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $2)")
+        .bind(ws2)
+        .bind(format!("w{}", ws2.simple()))
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let db2: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id, engine_id) \
+         VALUES ($1,'trino','127.0.0.1',1,$2,$3) RETURNING id",
+    )
+    .bind(format!("db2-{}", ws2.simple()))
+    .bind(ws2)
+    .bind(w.engine)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+         VALUES ($1,'p2','https://example.com/r.git',$2,$3) RETURNING id",
+    )
+    .bind(ws2)
+    .bind(db2)
+    .bind(&w.catalog)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO dbt.sessions (project_id, user_id, state) VALUES ($1,$2,'ready')")
+        .bind(project)
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(
+        !prov(&w, 5000).revoke(&req(&w, "dbt_live")).await.unwrap(),
+        "the grant is in use under the same engine and catalog, whatever the workspace"
+    );
+    assert_eq!(grants_of(&w, "dbt_live", w.user).await, 1);
+    sqlx::query("UPDATE dbt.sessions SET state = 'stopped' WHERE project_id = $1")
+        .bind(project)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(prov(&w, 5000).revoke(&req(&w, "dbt_live")).await.unwrap());
+    p.abort();
+}
