@@ -254,15 +254,20 @@ class Git:
 
     def _blocking_files(self, branch):
         """Repo-relative paths that stop a checkout of `branch`: tracked files with changes, and
-        untracked files the branch also has."""
+        files the branch tracks that are on disk but not tracked here (untracked, or ignored:
+        checkout would silently overwrite an ignored one). Only the branch's own paths are
+        looked at, so ignored trees such as target/ or dbt_packages/ are never scanned."""
         def lines(args):
             raw = self.run(args)
             return [clean_line(p) for p in raw.split("\x00") if p]
 
         changed = lines(["diff", "--name-only", "-z", "HEAD", "--"])
-        untracked = set(lines(["ls-files", "--others", "--exclude-standard", "-z"]))
-        theirs = set(lines(["ls-tree", "-r", "--name-only", "-z", f"refs/remotes/origin/{branch}"]))
-        return sorted(set(changed) | (untracked & theirs))
+        here = set(lines(["ls-tree", "-r", "--name-only", "-z", "HEAD"]))
+        theirs = lines(["ls-tree", "-r", "--name-only", "-z", f"refs/remotes/origin/{branch}"])
+        top = self.run(["rev-parse", "--show-toplevel"]).strip()
+        in_the_way = [p for p in theirs
+                      if p not in here and os.path.lexists(os.path.join(top, p))]
+        return sorted(set(changed) | set(in_the_way))
 
     # -- status -----------------------------------------------------------------------
 

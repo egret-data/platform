@@ -430,6 +430,32 @@ class DefaultBranchAndSubdirectory(Base):
         with open(mine) as f:
             self.assertEqual(f.read(), "mine\n")
 
+    def test_an_ignored_file_the_branch_tracks_warns_and_is_kept(self):
+        self.init()
+        mine = os.path.join(self.repo, "proj", "models", "b.sql")
+        with open(mine, "w") as f:
+            f.write("MINE-SECRET\n")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("proj/models/b.sql\n")
+        sh("git", "status", "--short", cwd=self.repo)
+        s, b = self.reinit("develop")
+        self.assertEqual(s, 200, b)
+        self.assertIn("proj/models/b.sql", b["warning"])
+        self.assertEqual(self.head(), "main")
+        with open(mine) as f:
+            self.assertEqual(f.read(), "MINE-SECRET\n")
+
+    def test_an_ignored_file_the_branch_does_not_track_does_not_block(self):
+        self.init()
+        os.makedirs(os.path.join(self.repo, "target"), exist_ok=True)
+        with open(os.path.join(self.repo, "target", "x.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("target/\n")
+        s, b = self.reinit("develop")
+        self.assertEqual((s, b["warning"]), (200, None))
+        self.assertEqual(self.head(), "develop")
+
     def test_the_warning_lists_a_few_files_and_counts_the_rest(self):
         self.init()
         for n in range(8):
