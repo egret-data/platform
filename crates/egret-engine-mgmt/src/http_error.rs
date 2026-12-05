@@ -382,9 +382,14 @@ impl IntoResponse for EngineHttpError {
             EngineHttpError::NotFound | EngineHttpError::NotFoundNamed(_) => {
                 error_json(StatusCode::NOT_FOUND, msg)
             }
-            EngineHttpError::AlreadyExists(_)
-            | EngineHttpError::Conflict(_)
-            | EngineHttpError::InUse(_) => error_json(StatusCode::CONFLICT, msg),
+            EngineHttpError::InUse(_) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": msg, "code": "secret_in_use" })),
+            )
+                .into_response(),
+            EngineHttpError::AlreadyExists(_) | EngineHttpError::Conflict(_) => {
+                error_json(StatusCode::CONFLICT, msg)
+            }
             EngineHttpError::BadRequest(_) => error_json(StatusCode::BAD_REQUEST, msg),
             EngineHttpError::BadGateway => error_json(StatusCode::BAD_GATEWAY, msg),
             EngineHttpError::Internal => error_json(StatusCode::INTERNAL_SERVER_ERROR, msg),
@@ -482,7 +487,10 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(
             body(resp).await,
-            serde_json::json!({ "error": "secret is in use by 2 reference(s)" })
+            serde_json::json!({
+                "error": "secret is in use by 2 reference(s)",
+                "code": "secret_in_use",
+            })
         );
     }
 }

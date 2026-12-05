@@ -112,11 +112,18 @@ fn resolve_type_data(
 async fn refuse_system_managed(st: &CpState, id: Uuid) -> Result<(), CpError> {
     let meta = st.secrets.get_meta(None, id).await?;
     if meta.system_managed {
-        return Err(CpError::Conflict(format!(
-            "{} is managed by egret: it is rotated and deleted with the engine or catalog \
-             that created it, not here",
-            meta.name
-        )));
+        // The text is what `CpError::Conflict` printed ("conflict: ..."), so only `code` is new.
+        return Err(CpError::Coded(
+            axum::http::StatusCode::CONFLICT,
+            serde_json::json!({
+                "error": format!(
+                    "conflict: {} is managed by egret: it is rotated and deleted with the \
+                     engine or catalog that created it, not here",
+                    meta.name
+                ),
+                "code": "secret_system_managed",
+            }),
+        ));
     }
     Ok(())
 }
@@ -198,7 +205,7 @@ async fn create(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing secret:update permission", body = ErrorBody),
         (status = 404, description = "No such secret", body = ErrorBody),
-        (status = 409, description = "The new name clashes with an existing secret, or the secret is managed by egret", body = ErrorBody),
+        (status = 409, description = "The new name clashes with an existing secret, or the secret is managed by egret (`code: secret_system_managed`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -234,7 +241,7 @@ async fn update(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing secret:delete permission", body = ErrorBody),
         (status = 404, description = "No such secret", body = ErrorBody),
-        (status = 409, description = "Secret is still referenced (by connections, catalogs, engines or dbt projects), or is managed by egret", body = ErrorBody),
+        (status = 409, description = "Secret is still referenced (by connections, catalogs, engines or dbt projects: `code: secret_in_use`), or is managed by egret (`code: secret_system_managed`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

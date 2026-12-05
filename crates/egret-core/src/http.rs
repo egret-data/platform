@@ -38,8 +38,9 @@ pub struct ErrorBody {
     #[schema(example = "not found: user")]
     pub error: String,
     /// Machine-readable discriminant, present only where clients must branch on
-    /// the reason. Currently only `"feature_disabled"`. Omitted otherwise, so
-    /// no existing response changes shape.
+    /// the reason: `"feature_disabled"`; on a secret conflict (409),
+    /// `"secret_in_use"` (still referenced) or `"secret_system_managed"` (egret
+    /// owns it). Omitted otherwise, so no existing response changes shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "feature_disabled")]
     pub code: Option<String>,

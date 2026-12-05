@@ -204,9 +204,11 @@ async fn a_system_secret_is_marked_and_cannot_be_renamed_rotated_or_deleted() {
                 .contains("managed by egret"),
             "the 409 says why: {err}"
         );
+        assert_eq!(err["code"], "secret_system_managed", "PUT: {err}");
     }
     let (status, err) = call(&f, "DELETE", &format!("/secrets/{sys}"), &token, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "DELETE: {err}");
+    assert_eq!(err["code"], "secret_system_managed", "DELETE: {err}");
 
     // Nothing changed.
     let meta = f.secrets.get_meta(None, sys).await.expect("still there");
