@@ -3,6 +3,7 @@ use super::{engine, Fixture, Studio, User};
 use axum::http::StatusCode;
 use egret_dbt::{
     Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner, ProvisionRequest,
+    VolumeCleanup,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +29,12 @@ pub struct FakeLauncher {
     pub adopt_fails: bool,
     /// How many times `adopt` was called.
     pub adopts: AtomicUsize,
+    /// Working copies the fake holds, as (workspace, project) per user.
+    pub volumes: Mutex<Vec<(Uuid, Uuid)>>,
+    /// Every `delete_project_volumes` call.
+    pub volume_deletes: Mutex<Vec<(Uuid, Uuid)>>,
+    /// While true, removing a working copy fails.
+    pub volume_delete_fails: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -64,6 +71,28 @@ impl DbtSessionLauncher for FakeLauncher {
     }
     fn survives_restart(&self) -> bool {
         self.survives
+    }
+    async fn delete_project_volumes(&self, ws: Uuid, project: Uuid) -> VolumeCleanup {
+        self.volume_deletes.lock().unwrap().push((ws, project));
+        let mut v = self.volumes.lock().unwrap();
+        let n = v.iter().filter(|x| **x == (ws, project)).count();
+        if self.volume_delete_fails.load(Ordering::SeqCst) {
+            return VolumeCleanup {
+                removed: 0,
+                failed: vec!["storage api unreachable".into(); n],
+            };
+        }
+        v.retain(|x| *x != (ws, project));
+        VolumeCleanup {
+            removed: n,
+            failed: vec![],
+        }
+    }
+    async fn volume_owners(&self) -> Result<Vec<(Uuid, Uuid)>, String> {
+        let mut v = self.volumes.lock().unwrap().clone();
+        v.sort();
+        v.dedup();
+        Ok(v)
     }
     async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
         self.adopts.fetch_add(1, Ordering::SeqCst);

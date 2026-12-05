@@ -4022,6 +4022,19 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                                 Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
                             }
                         }
+                        // Every 10 minutes: working copies of projects that no longer exist.
+                        if tick.is_multiple_of(20) {
+                            match reaper.reap_orphan_volumes().await {
+                                Ok(0) => {}
+                                Ok(n) => tracing::info!(
+                                    projects = n,
+                                    "dbt: orphan working copies removed"
+                                ),
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "dbt: orphan volume reaper failed")
+                                }
+                            }
+                        }
                     }
                 });
                 Some(m)

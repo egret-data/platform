@@ -38,7 +38,7 @@ rules = eng_np["spec"]["ingress"].select { |r| r["from"].any? { |f| (f.dig("podS
 chk.(rules.size == 1 && rules[0]["ports"].map { |p| p["port"] } == [8443], "engine ingress rule")
 role = get.("Role", "egret-dbt-pod-manager")
 res = role["rules"].map { |r| [r["resources"][0], r["verbs"].sort] }.to_h
-chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delete get patch], "persistentvolumeclaims" => %w[create get] }, "rbac #{res}")
+chk.(res == { "pods" => %w[create delete get list], "secrets" => %w[create delete get patch], "persistentvolumeclaims" => %w[create delete get list] }, "rbac #{res}")
 chk.(blk["except"].uniq.size == blk["except"].size, "no duplicate except entries")
 puts "dbt render OK"
 '

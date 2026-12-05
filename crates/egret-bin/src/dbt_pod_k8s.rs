@@ -9,8 +9,9 @@
 //!   the API audit log do not show it. The Secret is owned by the Pod (its deletion follows the
 //!   Pod's). The token is not in annotations, labels, errors or logs either.
 //! * **The working copy is a PVC, not owned by the Pod.** It is created on first use and kept
-//!   when the Pod is stopped, reaped or fails: the user's uncommitted edits survive. egret never
-//!   deletes it (an operator does, or the StorageClass reclaim policy); the PVC is named from a
+//!   when the Pod is stopped, reaped or fails: the user's uncommitted edits survive. egret deletes
+//!   it only when the PROJECT is deleted (`delete_project_volumes`, then the orphan reaper's
+//!   retry), and only claims it can prove it made (see `pvc_owner`); the PVC is named from a
 //!   hash of the volume key, so it is DNS-safe and stable.
 //! * **A fixed port** (8080, the image's `EGRET_DBT_PORT`) and an HTTP readiness probe on the
 //!   unauthenticated `/healthz`.
@@ -27,7 +28,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use egret_dbt::{Adopted, DbtSessionLauncher, LaunchSpec, Launched};
+use egret_dbt::{Adopted, DbtSessionLauncher, LaunchSpec, Launched, VolumeCleanup};
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMapVolumeSource, Container, ContainerPort, EmptyDirVolumeSource, EnvVar,
     EnvVarSource, HTTPGetAction, KeyToPath, LocalObjectReference, PersistentVolumeClaim,
@@ -46,6 +47,9 @@ pub const DBT_PORT: i32 = 8080;
 pub const APP_LABEL: &str = "egret-dbt";
 const LABEL_VOLUME: &str = "egret.io/volume";
 const ANN_VOLUME_KEY: &str = "egret.io/volume-key";
+/// The project (simple UUID) a working-copy claim belongs to; set on claims created since
+/// project delete started removing them. Older claims are matched by `pvc_owner` instead.
+const LABEL_PROJECT: &str = "egret.io/dbt-project";
 const ANN_SESSION: &str = "egret.io/session";
 const POD_PREFIX: &str = "dbt-s-";
 const KNOWN_HOSTS_DIR: &str = "/etc/egret-dbt";
@@ -115,11 +119,19 @@ pub fn build_pvc(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> PersistentVolumeClaim
         metadata: ObjectMeta {
             name: Some(pvc_name(&spec.volume_key)),
             namespace: Some(cfg.namespace.clone()),
-            labels: Some(BTreeMap::from([
-                ("app".to_string(), APP_LABEL.to_string()),
-                ("managed-by".to_string(), "egret".to_string()),
-                (LABEL_VOLUME.to_string(), volume_hash(&spec.volume_key)),
-            ])),
+            labels: Some(
+                BTreeMap::from([
+                    ("app".to_string(), APP_LABEL.to_string()),
+                    ("managed-by".to_string(), "egret".to_string()),
+                    (LABEL_VOLUME.to_string(), volume_hash(&spec.volume_key)),
+                ])
+                .into_iter()
+                .chain(
+                    egret_dbt::parse_volume_key(&spec.volume_key)
+                        .map(|(_, p, _)| (LABEL_PROJECT.to_string(), p.simple().to_string())),
+                )
+                .collect(),
+            ),
             annotations: Some(BTreeMap::from([(
                 ANN_VOLUME_KEY.to_string(),
                 spec.volume_key.clone(),
@@ -377,6 +389,32 @@ fn is_status(e: &kube::Error, code: u16) -> bool {
 }
 
 /// `stop` only ever touches names it could have generated.
+/// The (workspace, project) a working-copy claim belongs to, only when egret can prove it made
+/// it: egret's labels, the annotated volume key parses, the claim's name is the hash of that key
+/// (so a renamed or hand-made claim is skipped), and a project label, when present, agrees.
+/// Claims from before the project label existed are matched through the key alone.
+fn pvc_owner(pvc: &PersistentVolumeClaim) -> Option<(uuid::Uuid, uuid::Uuid)> {
+    if !is_egret_dbt(&pvc.metadata) {
+        return None;
+    }
+    let key = pvc.metadata.annotations.as_ref()?.get(ANN_VOLUME_KEY)?;
+    let (ws, project, _) = egret_dbt::parse_volume_key(key)?;
+    if pvc.metadata.name.as_deref() != Some(pvc_name(key).as_str()) {
+        return None;
+    }
+    if let Some(l) = pvc
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get(LABEL_PROJECT))
+    {
+        if *l != project.simple().to_string() {
+            return None;
+        }
+    }
+    Some((ws, project))
+}
+
 fn is_our_pod_ref(r: &str) -> bool {
     r.strip_prefix(POD_PREFIX)
         .is_some_and(|h| h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
@@ -476,6 +514,16 @@ impl KubernetesDbtLauncher {
 
     fn pvcs(&self) -> Api<PersistentVolumeClaim> {
         Api::namespaced(self.client.clone(), &self.cfg.namespace)
+    }
+
+    /// Every claim egret's dbt launcher made in the session namespace (by label).
+    async fn managed_pvcs(&self) -> Result<Vec<PersistentVolumeClaim>, String> {
+        let sel = format!("app={APP_LABEL},managed-by=egret");
+        self.pvcs()
+            .list(&ListParams::default().labels(&sel))
+            .await
+            .map(|l| l.items)
+            .map_err(|e| api_err("list the working-copy volumes", e))
     }
 
     async fn delete_pod_and_secret(&self, name: &str) {
@@ -659,6 +707,47 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
 
     fn survives_restart(&self) -> bool {
         true
+    }
+
+    async fn delete_project_volumes(
+        &self,
+        workspace: uuid::Uuid,
+        project: uuid::Uuid,
+    ) -> VolumeCleanup {
+        let mut out = VolumeCleanup::default();
+        let claims = match self.managed_pvcs().await {
+            Ok(c) => c,
+            Err(e) => {
+                out.failed.push(e);
+                return out;
+            }
+        };
+        for pvc in claims {
+            if pvc_owner(&pvc) != Some((workspace, project)) {
+                continue;
+            }
+            let Some(name) = pvc.metadata.name.as_deref() else {
+                continue;
+            };
+            match self.pvcs().delete(name, &DeleteParams::default()).await {
+                Ok(_) => out.removed += 1,
+                Err(e) if is_status(&e, 404) => {}
+                Err(e) => out.failed.push(format!("{name}: {}", api_err("delete", e))),
+            }
+        }
+        out
+    }
+
+    async fn volume_owners(&self) -> Result<Vec<(uuid::Uuid, uuid::Uuid)>, String> {
+        let mut v: Vec<_> = self
+            .managed_pvcs()
+            .await?
+            .iter()
+            .filter_map(pvc_owner)
+            .collect();
+        v.sort();
+        v.dedup();
+        Ok(v)
     }
 
     async fn adopt(&self, pod_ref: &str) -> Result<Adopted, String> {
@@ -854,6 +943,97 @@ mod tests {
             let v = vols.iter().find(|v| v["name"] == n).unwrap();
             assert!(v["emptyDir"]["sizeLimit"].is_string(), "{n} unbounded");
         }
+    }
+
+    fn pvc_of(key: &str, project_label: Option<&str>) -> PersistentVolumeClaim {
+        let mut pvc = build_pvc(
+            &LaunchSpec {
+                volume_key: key.into(),
+                ..spec()
+            },
+            &cfg(),
+        );
+        if project_label.is_none() {
+            // A claim made before the project label existed.
+            pvc.metadata.labels.as_mut().unwrap().remove(LABEL_PROJECT);
+        }
+        if let Some(l) = project_label {
+            pvc.metadata
+                .labels
+                .as_mut()
+                .unwrap()
+                .insert(LABEL_PROJECT.into(), l.into());
+        }
+        pvc
+    }
+
+    fn real_key() -> (String, uuid::Uuid, uuid::Uuid) {
+        let (w, p, u) = (
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        );
+        (
+            format!("{}-{}-{}", w.simple(), p.simple(), u.simple()),
+            w,
+            p,
+        )
+    }
+
+    #[test]
+    fn a_new_claim_is_labelled_with_its_project() {
+        let (k, w, p) = real_key();
+        let pvc = json(&build_pvc(
+            &LaunchSpec {
+                volume_key: k,
+                ..spec()
+            },
+            &cfg(),
+        ));
+        assert_eq!(
+            pvc["metadata"]["labels"][LABEL_PROJECT],
+            p.simple().to_string()
+        );
+        assert_eq!(
+            pvc_owner(&serde_json::from_value(pvc).unwrap()),
+            Some((w, p))
+        );
+    }
+
+    #[test]
+    fn an_older_unlabelled_claim_is_matched_by_its_recomputed_name() {
+        let (k, w, p) = real_key();
+        assert_eq!(pvc_owner(&pvc_of(&k, None)), Some((w, p)));
+    }
+
+    #[test]
+    fn claims_egret_cannot_prove_it_made_are_never_matched() {
+        let (k, _, p) = real_key();
+        let other = uuid::Uuid::new_v4().simple().to_string();
+        // Someone else's claim: no managed-by.
+        let mut foreign = pvc_of(&k, None);
+        foreign
+            .metadata
+            .labels
+            .as_mut()
+            .unwrap()
+            .insert("managed-by".into(), "helm".into());
+        assert_eq!(pvc_owner(&foreign), None);
+        // The name is not the hash of the annotated key.
+        let mut renamed = pvc_of(&k, None);
+        renamed.metadata.name = Some("dbt-wc-0000000000000000000000000000000000000000".into());
+        assert_eq!(pvc_owner(&renamed), None);
+        // The label disagrees with the key.
+        assert_eq!(pvc_owner(&pvc_of(&k, Some(&other))), None);
+        assert_eq!(
+            pvc_owner(&pvc_of(&k, Some(&p.simple().to_string()))).map(|x| x.1),
+            Some(p)
+        );
+        // No annotation, or a key of another shape.
+        let mut bare = pvc_of(&k, None);
+        bare.metadata.annotations = None;
+        assert_eq!(pvc_owner(&bare), None);
+        assert_eq!(pvc_owner(&pvc_of("ws-proj-user", None)), None);
     }
 
     #[test]

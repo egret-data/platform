@@ -226,12 +226,24 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
         m.stop_project(id).await?;
     }
     st.projects.delete(ws, id).await?;
+    // The row is gone; the working copies (uncommitted work of every user) go with it. A failure
+    // here never blocks the delete: it is audited and the orphan reaper retries it.
+    let vol = match &st.studio {
+        Some(m) => m.delete_project_volumes(ws, id).await,
+        None => Default::default(),
+    };
+    for f in &vol.failed {
+        tracing::warn!(project = %id, failure = %f, "dbt: working copy not removed on project delete");
+    }
     audit(
         st,
         ctx,
         "dbt_project:delete",
         id,
-        serde_json::json!({ "name": cur.name, "repo_url": cur.repo_url }),
+        serde_json::json!({
+            "name": cur.name, "repo_url": cur.repo_url,
+            "volumes_removed": vol.removed, "volumes_failed": vol.failed.len(),
+        }),
     );
     Ok(())
 }
