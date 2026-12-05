@@ -46,6 +46,7 @@ export function isInUseConflict(e: ApiError, systemManaged: boolean | undefined)
 
 /** The permission that opens the page of a kind; kinds without one link for anybody who got here. */
 const LINK_PERM: Partial<Record<ConsumerKind, string>> = {
+  storage_connection: "storage:read",
   catalog_secret_ref: "catalog_registry:read",
   engine_catalog_attachment: "engine:read",
 };
