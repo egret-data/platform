@@ -126,6 +126,23 @@ describe("deleting a secret that is in use", () => {
     expect(await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ })).toBeInTheDocument();
   });
 
+  test("detail: after a 409 the list is fetched fresh, not read from a cache that still says empty", async () => {
+    // The real bug: the page loaded when nothing used the secret, so the cached used-by list was [].
+    // Opening the dialog must refetch, and must not show "Nothing uses this secret" while it does.
+    vi.mocked(gen.useControlPlaneSecretsUsedBy).mockImplementation(((_id: string, o?: { query?: { refetchOnMount?: unknown } }) =>
+      o?.query?.refetchOnMount === "always"
+        ? { isLoading: false, isFetching: true, isError: false, data: { status: 200, data: [] } }
+        : { isLoading: false, isFetching: false, isError: false, data: { status: 200, data: [] } }) as never);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(new ApiError(409, "secret is in use by 1 reference(s)"));
+    detail("overview");
+    await userEvent.click(await screen.findByRole("button", { name: /Delete/ }));
+    await userEvent.type(await screen.findByRole("textbox"), "delete");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+    const dlg = await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ });
+    expect(within(dlg).queryByText("Nothing uses this secret.")).not.toBeInTheDocument();
+  });
+
   test("list: Delete on an in-use secret opens the list", async () => {
     ok(CONSUMERS);
     wrap(<ControlPlaneSecrets />);
