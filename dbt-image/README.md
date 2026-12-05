@@ -11,7 +11,11 @@ One container per (user, project) session. `egret_dbt_server` is a stdlib-only H
   macro over the adapter's when the root `dbt_project.yml` has a `dispatch:` entry, which user
   projects do not, so the server copies the file as `egret_overrides.sql` into the first
   `macro-paths` directory of the project before each dbt run, hides it from the file tree and
-  lists it in `.git/info/exclude`. A macro of that name already in the project wins and nothing is
-  copied.
+  lists it (anchored, gitignore-escaped) in `.git/info/exclude`. The file starts with an
+  `egret-managed` marker line: only a file with it, at that path, is overwritten or hidden. Nothing
+  is installed (and a warning is logged to the pod log) when the project defines the macro itself,
+  when its own `egret_overrides.sql` sits at the target path, or when the path is a link/directory.
+  `macro-paths` is read with PyYAML: lists (block/flow), a single string, or absent (`macros`);
+  Jinja, absolute and `..` entries are dropped, and an unparsable `dbt_project.yml` means `macros`.
 - Tests: `python3 -m unittest discover -s tests -t .` (needs `git`; no dbt required).
 - Dev without a cluster: `dbt.launcher = "subprocess"` and `dbt.allow_dev_launcher = true` (config validation refuses subprocess otherwise) with `dbt.command = ["env", "PYTHONPATH=/abs/dbt-image", "EGRET_DBT_OVERRIDES=/abs/dbt-image/packages/egret_overrides", "python3", "-m", "egret_dbt_server"]`

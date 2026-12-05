@@ -5,3 +5,4 @@ dbt-trino>=1.10.6,<1.11
 # The sqlfluff dbt templater is not installed: lint uses the jinja templater (see egret_dbt_server/lint.py).
 sqlfluff==4.6.0
 shandy-sqlfmt[jinjafmt]==0.32.0
+pyyaml>=6,<7  # parses dbt_project.yml (already a dbt-core dependency)
