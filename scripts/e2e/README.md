@@ -1,0 +1,33 @@
+# dbt Studio on kind (manual e2e)
+
+`dbt-kind.sh` checks the Kubernetes launcher for real: kind with **Calico** (kindnet does not
+enforce NetworkPolicy), the Helm chart with `dbt.launcher=kubernetes` and **2 egret replicas**,
+and a fake Trino (HTTPS on 8443) in the engine namespace.
+
+```sh
+scripts/e2e/dbt-kind.sh all      # up + verify + delete the cluster (KEEP=1 keeps it)
+scripts/e2e/dbt-kind.sh up       # cluster, Calico, images, chart, fake Trino
+scripts/e2e/dbt-kind.sh verify   # the checks; prints PASS/FAIL per item, exit 1 on any FAIL
+scripts/e2e/dbt-kind.sh down
+```
+
+Needs docker, kind, helm, kubectl, curl, jq, openssl, and the internet (Calico manifest, a public
+dbt repo, image pulls). Env: `CLUSTER` (default `egret-dbt-e2e`), `SKIP_BUILD=1` to reuse
+`egret-backend:dev` / `egret-dbt:dev`, `DBT_REPO_URL` (a public dbt **1.x** project;
+default `dbt-labs/jaffle_shop`), `CALICO_VERSION`.
+The backend image build is 20-40 min cold (cached afterwards). Not part of CI per PR; the
+`dbt-kind-e2e` workflow is `workflow_dispatch` only.
+
+What `verify` covers: pod labels / securityContext / limits against the chart; proxy (files,
+compile, preview) through **both** replicas, so one of them adopts the pod lazily; NetworkPolicy
+(session pod cannot reach Postgres, Valkey, RustFS, egret's API or the kube API; other pods cannot
+reach the session pod; engine on 8443 and the internet on 443 stay open); deleting the session pod
+(409 `session_not_ready`, then start again); killing the replica that owns a running command (the
+session survives, the command is reclaimed); stop deletes the pod; the idle reaper (TTL 1 min).
+
+Limits: there is no Ranger here. The rows an engine setup would leave (service, engine, catalog,
+database) are inserted by SQL and a loop in `seed` stands in for the Ranger plugin heartbeat
+(`policy.ranger_plugin_downloads`) that the personal-schema provisioner waits for. The fake Trino
+answers every statement with fixed rows (`DELAY` env makes statements slow). No secrets are
+committed: the TLS key of the fake Trino is generated per run and the admin password is the
+chart's public dev default.

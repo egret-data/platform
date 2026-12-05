@@ -66,8 +66,8 @@ pub(crate) async fn resolve(
     let mgr = manager(st)?;
     let ws = ctx.workspace_id.0;
     let p = st.projects.get(ws, project).await?;
-    let session = mgr
-        .current(project, ctx.principal.user_id.0)
+    let (session, pod_ref) = mgr
+        .current_with_pod(project, ctx.principal.user_id.0)
         .await?
         .ok_or_else(|| Error::NotFound("no dbt session for this project".into()))?;
     if session.state != DbtSessionState::Ready {
@@ -75,7 +75,7 @@ pub(crate) async fn resolve(
         return Err(not_ready());
     }
     let rt = mgr
-        .runtime_or_adopt(session.id)
+        .runtime_or_adopt(session.id, pod_ref.as_deref())
         .await
         .ok_or_else(not_ready)?;
     if touch {
