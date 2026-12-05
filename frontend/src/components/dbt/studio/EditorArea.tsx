@@ -12,6 +12,7 @@ import { useDbtGitDiff } from "@/api/generated/dbt/dbt";
 import { baseName } from "../fileTree";
 import { languageFor } from "../fileTree";
 import { definitionAt, type DefinitionTarget } from "../jinjaContext";
+import type { LintMarker } from "../lintMarkers";
 import { isDirty } from "../openFiles";
 import type { StudioShortcut } from "../shortcuts";
 import { CsvPreviewTable, MarkdownPreview } from "./FilePreview";
@@ -22,7 +23,16 @@ import type { StudioFiles } from "./useStudioFiles";
 export interface EditorHandle {
   getSelection(): string;
   focus(): void;
+  /** Replace the whole text as one undoable edit (Ctrl/Cmd-Z brings the old text back). False when no editor is open. */
+  replaceAll(text: string): boolean;
+  /** Squiggles for the file at `path`; `[]` clears them. */
+  setMarkers(path: string, markers: LintMarker[]): void;
+  /** Put the cursor at a 1-based position and scroll to it. */
+  reveal(line: number, column: number): void;
 }
+
+/** Marker owner: Lint's squiggles only, so clearing them leaves every other owner alone. */
+const MARKER_OWNER = "dbt-lint";
 
 const OPTIONS = {
   minimap: { enabled: false },
@@ -48,6 +58,7 @@ export const EditorArea = forwardRef<
   }
 >(function EditorArea({ ws, projectId, files, diffPath, onCloseDiff, onShortcut, onDefinition }, ref) {
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const shortcut = useRef(onShortcut);
   const definition = useRef(onDefinition);
   useEffect(() => {
@@ -65,6 +76,28 @@ export const EditorArea = forwardRef<
       return ed.getModel()?.getValueInRange(sel) ?? "";
     },
     focus: () => editorRef.current?.focus(),
+    replaceAll: (text) => {
+      const ed = editorRef.current;
+      const model = ed?.getModel();
+      if (!ed || !model) return false;
+      ed.pushUndoStop();
+      ed.executeEdits("dbt-format", [{ range: model.getFullModelRange(), text, forceMoveMarkers: true }]);
+      ed.pushUndoStop();
+      return true;
+    },
+    setMarkers: (path, markers) => {
+      const monaco = monacoRef.current;
+      if (!monaco) return;
+      const model = monaco.editor.getModel(monaco.Uri.parse(`dbt:///${path}`));
+      if (model) monaco.editor.setModelMarkers(model, MARKER_OWNER, markers);
+    },
+    reveal: (line, column) => {
+      const ed = editorRef.current;
+      if (!ed) return;
+      ed.setPosition({ lineNumber: line, column });
+      ed.revealPositionInCenterIfOutsideViewport({ lineNumber: line, column });
+      ed.focus();
+    },
   }));
 
   const tab = files.activeTab;
@@ -75,11 +108,14 @@ export const EditorArea = forwardRef<
 
   const onMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
     setupDbtMonaco(monaco);
     const M = monaco.KeyMod;
     editor.addCommand(M.CtrlCmd | monaco.KeyCode.KeyS, () => shortcut.current("save"));
     editor.addCommand(M.CtrlCmd | monaco.KeyCode.Enter, () => shortcut.current("preview"));
     editor.addCommand(M.CtrlCmd | M.Shift | monaco.KeyCode.Enter, () => shortcut.current("compile"));
+    // Monaco's own Shift-Alt-F (Format Document) has no provider for dbt-sql: the server formats.
+    editor.addCommand(M.Shift | M.Alt | monaco.KeyCode.KeyF, () => shortcut.current("format"));
 
     const goTo = (pos: { lineNumber: number; column: number } | null): boolean => {
       const model = editor.getModel();

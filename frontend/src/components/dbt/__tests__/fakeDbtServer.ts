@@ -27,6 +27,8 @@ export interface FakeOptions {
   runtimeDbtVersion?: string | null;
   /** The git status claims the branch is not protected, while a commit on it still gets 422. */
   statusHidesProtection?: boolean;
+  /** What Lint, Format and Fix answer: `ok`, or one refusal (`501`, `409` session_busy, `400` with the server's sentence). */
+  lintMode?: "ok" | "501" | "409" | "400";
   /** Lineage nodes carry `original_file_path` (the server fills it from P1a-4 on). */
   lineagePaths?: boolean;
 }
@@ -104,6 +106,7 @@ export class FakeDbtServer {
   userId: string;
   statusHidesProtection: boolean;
   lineagePaths: boolean;
+  lintMode: "ok" | "501" | "409" | "400";
   gitSecrets = [
     { id: "sec1", name: "github-pat", kind: "token" },
     { id: "sec2", name: "deploy-key", kind: "deploy_key" },
@@ -123,6 +126,7 @@ export class FakeDbtServer {
     this.runtimeDbtVersion = opts.runtimeDbtVersion === undefined ? "1.9.4" : opts.runtimeDbtVersion;
     this.statusHidesProtection = opts.statusHidesProtection ?? false;
     this.lineagePaths = opts.lineagePaths ?? false;
+    this.lintMode = opts.lintMode ?? "ok";
   }
 
   /** An outside edit of a file (someone else pushed): makes the next save a 409. */
@@ -377,6 +381,28 @@ export class FakeDbtServer {
     }
     if (rel === "/session/compile" && method === "POST") {
       return { status: 200, body: { compiled_sql: String(b.sql).replace(/\{\{\s*ref\('(\w+)'\)\s*\}\}/g, "dev.dbt_alice.$1").replace(/\{\{[^}]*\}\}/g, "") } };
+    }
+    if ((rel === "/session/lint" || rel === "/session/format") && method === "POST") {
+      const mode = this.lintMode;
+      if (mode === "501") return err(501, "not_implemented", "lint is not built yet");
+      if (mode === "409") return err(409, "session_busy", "another command is running");
+      if (mode === "400") return err(400, "invalid_sql", "Line 2: the SQL could not be parsed (unterminated string).");
+      const text = String(b.sql ?? this.files.get(String(b.path)) ?? "");
+      // sqlfluff in miniature: lower-case keywords (CP01) and trailing spaces (LT01).
+      const tidy = (t: string) => t.replace(/[ \t]+$/gm, "").replace(/\b(select|from|where)\b/g, (m) => m.toUpperCase());
+      if (rel === "/session/format") {
+        const formatted = tidy(text);
+        return { status: 200, body: { formatted, unchanged: formatted === text } };
+      }
+      const diagnostics: { rule: string; message: string; line: number; column: number; end_line?: number; end_column?: number }[] = [];
+      text.split("\n").forEach((line, i) => {
+        for (const m of line.matchAll(/\b(select|from|where)\b/g)) {
+          diagnostics.push({ rule: "CP01", message: "Keywords must be consistently upper case.", line: i + 1, column: m.index! + 1, end_line: i + 1, end_column: m.index! + 1 + m[0].length });
+        }
+        const trail = /[ \t]+$/.exec(line);
+        if (trail) diagnostics.push({ rule: "LT01", message: "Unnecessary trailing whitespace.", line: i + 1, column: trail.index + 1 });
+      });
+      return { status: 200, body: { diagnostics, fixed_sql: b.fix ? tidy(text) : null } };
     }
     if (rel === "/session/manifest/lineage") return { status: 200, body: this.lineage() };
     if (rel === "/session/manifest/index") return { status: 200, body: this.manifestIndex };

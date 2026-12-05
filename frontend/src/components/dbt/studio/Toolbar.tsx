@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
-import { ChevronDown, FileCode2, Hammer, Play } from "lucide-react";
+import { AlignLeft, ChevronDown, FileCode2, Hammer, ListChecks, Play, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent,
@@ -24,6 +25,8 @@ const SCOPES: { scope: BuildScope; label: string; needsModel: boolean }[] = [
   { scope: "all", label: "All models", needsModel: false },
 ];
 
+const hasSqlFile = (p: string | null) => p !== null && p.toLowerCase().endsWith(".sql");
+
 export function Toolbar({
   activePath,
   previewing,
@@ -32,6 +35,13 @@ export function Toolbar({
   onCompile,
   onBuild,
   onCommandLine,
+  lintReady,
+  lintBusy,
+  lintOnSave,
+  onLint,
+  onFix,
+  onFormat,
+  onLintOnSave,
 }: {
   activePath: string | null;
   previewing: boolean;
@@ -41,7 +51,18 @@ export function Toolbar({
   onBuild: (command: DbtCommand, select: string | undefined) => void;
   /** Resolves to an error message, or null when the command started. */
   onCommandLine: (line: string) => Promise<string | null>;
+  /** The session is ready: Lint, Fix and Format call it. */
+  lintReady: boolean;
+  lintBusy: boolean;
+  lintOnSave: boolean;
+  onLint: () => void;
+  onFix: () => void;
+  onFormat: () => void;
+  onLintOnSave: (on: boolean) => void;
 }) {
+  const lintOk = hasSqlFile(activePath) && lintReady && !lintBusy;
+  const lintTitle = (what: string, keys = "") =>
+    !hasSqlFile(activePath) ? "Open a .sql file first" : !lintReady ? "The session is not ready yet" : what + keys;
   const hasSql = activePath !== null && activePath.toLowerCase().endsWith(".sql");
   const hasModel = activePath !== null && isModelPath(activePath);
   const user = useStorageUser();
@@ -49,6 +70,7 @@ export function Toolbar({
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>(() => loadHistory(user));
   const listId = useId();
+  const lintOnSaveId = useId();
 
   const submit = async () => {
     const text = line.trim();
@@ -72,6 +94,19 @@ export function Toolbar({
         <Button size="sm" variant="outline" className="h-8" onClick={onCompile} disabled={!hasSql || compiling} title={hasSql ? "Compile (Ctrl/Cmd-Shift-Enter)" : "Open a .sql file to compile it"}>
           <FileCode2 className="mr-1 h-4 w-4" /> Compile
         </Button>
+        <Button size="sm" variant="outline" className="h-8" onClick={onFormat} disabled={!lintOk} title={lintTitle("Format this file with the project's SQL style", " (Shift-Alt-F). Undo with Ctrl/Cmd-Z.")}>
+          <AlignLeft className="mr-1 h-4 w-4" /> Format
+        </Button>
+        <Button size="sm" variant="outline" className="h-8" onClick={onLint} disabled={!lintOk} title={lintTitle("Check this file for style problems")}>
+          <ListChecks className="mr-1 h-4 w-4" /> Lint
+        </Button>
+        <Button size="sm" variant="outline" className="h-8" onClick={onFix} disabled={!lintOk} title={lintTitle("Apply the automatic fixes to this file", ". Undo with Ctrl/Cmd-Z.")}>
+          <Wrench className="mr-1 h-4 w-4" /> Fix
+        </Button>
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground" title="Check the file for problems each time you save it">
+          <Checkbox id={lintOnSaveId} checked={lintOnSave} onCheckedChange={(c) => onLintOnSave(c === true)} />
+          <label htmlFor={lintOnSaveId}>Lint on save</label>
+        </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="outline" className="h-8">

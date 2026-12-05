@@ -9,14 +9,16 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useDbtManifestLineage } from "@/api/generated/dbt/dbt";
 import type { DbtInvocationDto, DbtInvocationStatus, DbtLineageNodeDto } from "@/api/generated/model";
+import { toProblems } from "../lintMarkers";
 import { modelNameFromPath } from "../modelRef";
 import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
 import { useInvocationLogs } from "./useInvocationLogs";
+import type { LintState } from "./useStudioLint";
 
 /** The graph is its own chunk: xyflow and dagre load when the Lineage tab opens. */
 const LineageGraph = lazy(() => import("./LineageGraph"));
 
-export type ConsoleTab = "results" | "compiled" | "lineage" | "commands";
+export type ConsoleTab = "results" | "compiled" | "lineage" | "commands" | "problems";
 
 const STATUS_TONE_OF: Record<DbtInvocationStatus, StatusTone> = {
   queued: "neutral",
@@ -41,6 +43,9 @@ export function ConsolePanel({
   tab,
   onTab,
   activePath,
+  activeText,
+  lint,
+  onGoTo,
   onOpenNode,
 }: {
   ws: string;
@@ -49,14 +54,28 @@ export function ConsolePanel({
   tab: ConsoleTab;
   onTab: (t: ConsoleTab) => void;
   activePath: string | null;
+  /** The editor's text now: a lint of an older text is flagged, not shown as current. */
+  activeText: string;
+  lint: LintState;
+  /** A Problems row was clicked: 1-based line and column. */
+  onGoTo: (line: number, column: number) => void;
   onOpenNode: (node: DbtLineageNodeDto) => void;
 }) {
+  const count = lint.status === "done" && lint.path === activePath && lint.text === activeText ? lint.diagnostics.length : 0;
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as ConsoleTab)} className="flex h-full min-h-0 flex-col" data-testid="dbt-console">
       <TabsList variant="underline" aria-label="Console" className="shrink-0">
         <TabsTrigger value="results">Results</TabsTrigger>
         <TabsTrigger value="compiled">Compiled code</TabsTrigger>
         <TabsTrigger value="lineage">Lineage</TabsTrigger>
+        <TabsTrigger value="problems">
+          Problems
+          {count > 0 ? (
+            <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs tabular-nums" aria-label={`${count} problem${count === 1 ? "" : "s"}`}>
+              {count}
+            </span>
+          ) : null}
+        </TabsTrigger>
         <TabsTrigger value="commands">
           Commands
           {runs.anyRunning ? <span className="ml-1.5 h-2 w-2 animate-pulse rounded-full bg-primary" aria-label="A command is running" /> : null}
@@ -71,10 +90,71 @@ export function ConsolePanel({
       <TabsContent value="lineage" className="mt-0 min-h-0 flex-1 overflow-hidden">
         {tab === "lineage" ? <LineageTab ws={ws} projectId={projectId} activePath={activePath} onOpenNode={onOpenNode} /> : null}
       </TabsContent>
+      <TabsContent value="problems" className="mt-0 min-h-0 flex-1 overflow-hidden">
+        <ProblemsTab lint={lint} activePath={activePath} activeText={activeText} onGoTo={onGoTo} />
+      </TabsContent>
       <TabsContent value="commands" className="mt-0 min-h-0 flex-1 overflow-hidden">
         <CommandsTab ws={ws} projectId={projectId} runs={runs} />
       </TabsContent>
     </Tabs>
+  );
+}
+
+function ProblemsTab({
+  lint,
+  activePath,
+  activeText,
+  onGoTo,
+}: {
+  lint: LintState;
+  activePath: string | null;
+  activeText: string;
+  onGoTo: (line: number, column: number) => void;
+}) {
+  const note = (text: string) => <p className="p-4 text-sm text-muted-foreground">{text}</p>;
+  if (activePath === null || !activePath.toLowerCase().endsWith(".sql")) return note("Open a .sql file and choose Lint to check it.");
+  if (lint.status === "idle" || lint.path !== activePath) return note("No lint results for this file yet. Choose Lint to check it.");
+  if (lint.status === "running") return <p role="status" className="p-4 text-sm text-muted-foreground">Linting {lint.path}…</p>;
+  if (lint.status === "error") {
+    return (
+      <p role="alert" className="p-4 text-sm text-destructive">
+        {lint.message}
+      </p>
+    );
+  }
+  if (lint.fixed) return note("Fixes applied. Choose Lint to see what is left.");
+  const stale = lint.text !== activeText;
+  const problems = toProblems(lint.diagnostics, lint.text);
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="dbt-problems">
+      <p role="status" className="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground">
+        {stale
+          ? "You edited this file after linting, so the positions may have moved. Choose Lint again."
+          : problems.length === 0
+            ? "No problems found."
+            : `${problems.length} problem${problems.length === 1 ? "" : "s"}`}
+      </p>
+      {problems.length > 0 ? (
+        <ul aria-label="Problems" className="min-h-0 flex-1 overflow-auto text-sm">
+          {problems.map((p, i) => (
+            <li key={i}>
+              <button
+                type="button"
+                disabled={stale}
+                onClick={() => onGoTo(p.line, p.column)}
+                className="flex w-full items-baseline gap-3 px-3 py-1 text-left hover:bg-accent disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+              >
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">{p.rule}</span>
+                <span className="min-w-0 flex-1">{p.message}</span>
+                <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                  {p.line}:{p.column}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 

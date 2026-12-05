@@ -500,3 +500,145 @@ describe("dbt Studio: go to definition and previews", () => {
   });
 });
 
+
+describe("dbt Studio: Lint, Format and Fix", () => {
+  const PATH = "models/staging/stg_customers.sql";
+  const DIRTY = "select id,  \n  name from t\n";
+
+  /** Open the model and replace its text with SQL that has a lint problem or two. */
+  async function openDirty() {
+    await openFile(PATH);
+    const box = (await editor(PATH)) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).not.toBe(""), LONG);
+    fireEvent.change(box, { target: { value: DIRTY } });
+    await waitFor(() => expect(box.value).toBe(DIRTY), LONG);
+    return box;
+  }
+  const button = (name: string) => screen.findByRole("button", { name: new RegExp(`^${name}`) }, LONG) as Promise<HTMLButtonElement>;
+  const calls = (part: string) => server.calls.filter((c) => c.path.includes(part));
+
+  it("Format replaces the text with the formatter's, sends the unsaved text, and does not save", async () => {
+    renderStudio();
+    const box = await openDirty();
+    await userEvent.click(await button("Format"));
+    await waitFor(() => expect(box.value).toBe("SELECT id,\n  name FROM t\n"), LONG);
+    expect(calls("/session/format")[0]?.body).toMatchObject({ path: PATH, sql: DIRTY });
+    expect(calls("/session/file").filter((c) => c.method === "PUT")).toHaveLength(0);
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("Format says so, quietly, when nothing changes", async () => {
+    renderStudio();
+    await openFile(PATH);
+    const box = (await editor(PATH)) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).not.toBe(""), LONG);
+    fireEvent.change(box, { target: { value: "SELECT 1\n" } });
+    await userEvent.click(await button("Format"));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("Already formatted."), LONG);
+    expect(box.value).toBe("SELECT 1\n");
+  });
+
+  it("Shift-Alt-F in the editor and anywhere else formats", async () => {
+    renderStudio();
+    const box = await openDirty();
+    runEditorCommand("format");
+    await waitFor(() => expect(box.value).toBe("SELECT id,\n  name FROM t\n"), LONG);
+    fireEvent.change(box, { target: { value: DIRTY } });
+    await waitFor(() => expect(box.value).toBe(DIRTY), LONG);
+    fireEvent.keyDown(window, { key: "ƒ", code: "KeyF", shiftKey: true, altKey: true });
+    await waitFor(() => expect(calls("/session/format")).toHaveLength(2), LONG);
+  });
+
+  it("Lint sets markers at the 1-based positions and lists them under Problems; a row jumps there", async () => {
+    renderStudio();
+    await openDirty();
+    await userEvent.click(await button("Lint"));
+    const list = await screen.findByRole("list", { name: "Problems" }, LONG);
+    const rows = within(list).getAllByRole("button");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "CP01Keywords must be consistently upper case.1:1",
+      "LT01Unnecessary trailing whitespace.1:11",
+      expect.stringContaining("CP01"),
+    ]);
+    expect(calls("/session/lint")[0]?.body).toMatchObject({ path: PATH, sql: DIRTY });
+    expect(calls("/session/lint")[0]?.body).not.toHaveProperty("fix", true);
+    const markers = stub.markers.get(`dbt:///${PATH}`) as { code: string; startLineNumber: number; startColumn: number }[];
+    expect(markers.map((m) => [m.code, m.startLineNumber, m.startColumn])).toEqual([
+      ["CP01", 1, 1],
+      ["LT01", 1, 11],
+      ["CP01", 2, 8],
+    ]);
+    await userEvent.click(rows[1]!);
+    expect(stub.position).toEqual({ lineNumber: 1, column: 11 });
+  });
+
+  it("flags the list as out of date once the text is edited, and clears the markers", async () => {
+    renderStudio();
+    const box = await openDirty();
+    await userEvent.click(await button("Lint"));
+    await screen.findByRole("list", { name: "Problems" }, LONG);
+    fireEvent.change(box, { target: { value: DIRTY + "-- more\n" } });
+    expect(await screen.findByText(/You edited this file after linting/, undefined, LONG)).toBeTruthy();
+    await waitFor(() => expect(stub.markers.get(`dbt:///${PATH}`)).toEqual([]), LONG);
+  });
+
+  it("Fix calls with fix: true and applies fixed_sql to the editor", async () => {
+    renderStudio();
+    const box = await openDirty();
+    await userEvent.click(await button("Fix"));
+    await waitFor(() => expect(box.value).toBe("SELECT id,\n  name FROM t\n"), LONG);
+    expect(calls("/session/lint")[0]?.body).toMatchObject({ path: PATH, sql: DIRTY, fix: true });
+    expect(await screen.findByText(/Fixes applied/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("does nothing until asked: typing never lints, and Lint on save is off by default", async () => {
+    renderStudio();
+    const box = await openDirty();
+    runEditorCommand("save");
+    await waitFor(() => expect(calls("/session/file").some((c) => c.method === "PUT")).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(calls("/session/lint")).toHaveLength(0);
+    expect((screen.getByRole("checkbox", { name: "Lint on save" }) as HTMLElement).getAttribute("aria-checked")).toBe("false");
+    expect(box.value).toBe(DIRTY);
+  });
+
+  it("Lint on save lints the saved text once the save succeeded", async () => {
+    renderStudio();
+    await openDirty();
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Lint on save" }, LONG));
+    runEditorCommand("save");
+    await waitFor(() => expect(calls("/session/lint")).toHaveLength(1), LONG);
+    expect(calls("/session/lint")[0]?.body).toMatchObject({ sql: DIRTY });
+  });
+
+  it("is disabled for a file that is not .sql", async () => {
+    renderStudio();
+    await openFile("models/schema.yml");
+    await editor("models/schema.yml");
+    for (const name of ["Format", "Lint", "Fix"]) expect((await button(name)).disabled).toBe(true);
+  });
+
+  it("501 says the server does not support it yet, in the Problems tab (Lint) or a toast (Format)", async () => {
+    renderStudio({ lintMode: "501" });
+    await openDirty();
+    await userEvent.click(await button("Lint"));
+    expect((await screen.findByRole("alert", undefined, LONG)).textContent).toBe("Lint is not supported on this server yet.");
+    await userEvent.click(await button("Format"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Format is not supported on this server yet."), LONG);
+  });
+
+  it("409 session_busy says the session is busy; the text is left alone", async () => {
+    renderStudio({ lintMode: "409" });
+    const box = await openDirty();
+    await userEvent.click(await button("Format"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("busy with another command")), LONG);
+    expect(box.value).toBe(DIRTY);
+  });
+
+  it("400 shows the server's own sentence", async () => {
+    renderStudio({ lintMode: "400" });
+    await openDirty();
+    await userEvent.click(await button("Fix"));
+    expect((await screen.findByRole("alert", undefined, LONG)).textContent).toContain("Line 2: the SQL could not be parsed");
+  });
+});

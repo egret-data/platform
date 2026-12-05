@@ -172,6 +172,17 @@ test.describe("dbt Studio on the mock API", () => {
     return page.locator(".suggest-widget .monaco-list-row");
   }
 
+  /**
+   * Put the text in the editor in one edit and wait until the editor shows it. Typing it key by key
+   * raced Monaco's auto-closed quote and re-render: on a busy machine the caret jumped (`ref('s')}}t_`),
+   * so the suggestions were asked for in the wrong place. The trigger character is then replaced by an
+   * explicit Ctrl+Space in `suggestionsFor`.
+   */
+  async function putText(page: Page, text: string) {
+    await page.keyboard.insertText(text);
+    await expect(page.locator(".monaco-editor .view-lines").first()).toContainText(text.replace(/\s/g, " "));
+  }
+
   /** The trigger character can land before the editor re-reads the line on a busy machine: ask again. */
   async function suggestionsFor(page: Page, rows: Locator, text: string) {
     await expect(async () => {
@@ -183,8 +194,7 @@ test.describe("dbt Studio on the mock API", () => {
   test.describe("autocomplete from the manifest index", () => {
     test("ref('…'): models, seeds and snapshots, never sources or tests", async ({ page }) => {
       const rows = await emptyEditor(page);
-      await page.keyboard.insertText("select * from {{ ref(");
-      await page.keyboard.type("'stg_", { delay: 120 });
+      await putText(page, "select * from {{ ref('stg_");
       await suggestionsFor(page, rows, "stg_orders");
       await expect(rows.filter({ hasText: "stg_customers" })).toHaveCount(1);
       await expect(rows.filter({ hasText: "countries" })).toHaveCount(0);
@@ -193,16 +203,14 @@ test.describe("dbt Studio on the mock API", () => {
 
     test("source('src', 'table'): two levels", async ({ page }) => {
       const rows = await emptyEditor(page);
-      await page.keyboard.insertText("select * from {{ source(");
-      await page.keyboard.type("'", { delay: 120 });
+      await putText(page, "select * from {{ source('");
       await suggestionsFor(page, rows, "raw");
       await page.keyboard.press("Enter");
       await expect(page.locator(".monaco-editor .view-lines").first()).toContainText("source('raw");
       // Level two starts from a known text: the caret's place after accepting a suggestion depends on
       // the auto-closed quote and timing, which made this step flaky on a busy machine.
       await clearEditor(page);
-      await page.keyboard.insertText("select * from {{ source('raw', ");
-      await page.keyboard.type("'", { delay: 120 });
+      await putText(page, "select * from {{ source('raw', '");
       await suggestionsFor(page, rows, "orders");
       await expect(rows.filter({ hasText: "customers" })).toHaveCount(1);
       await page.screenshot({ path: `${SHOTS}/autocomplete-source-light-1440.png` });
@@ -274,6 +282,82 @@ test.describe("dbt Studio on the mock API", () => {
     await expect(page.locator(".monaco-editor").first()).toBeVisible();
   });
 
+  test.describe("lint and format", () => {
+    const DIRTY = "select id,  ";
+
+    /** Open stg_customers with `lintMode`, and put a line with a lower-case keyword and trailing spaces in it. */
+    async function dirtyEditor(page: Page, lintMode: "ok" | "501" | "409" | "400" = "ok") {
+      const server = new FakeDbtServer({ lintMode });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockApi(page, server);
+      await openStudio(page, "light");
+      await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "staging", "stg_customers.sql"]);
+      await expect(page.locator(".monaco-editor").first()).toBeVisible();
+      await clearEditor(page);
+      await page.keyboard.insertText(`${DIRTY}\nname from t`);
+      await expect(page.getByLabel("Unsaved changes")).toBeVisible();
+      return server;
+    }
+    const lines = (page: Page) => page.locator(".monaco-editor .view-lines").first();
+
+    test("Format replaces the text, undo brings it back, nothing is saved", async ({ page }) => {
+      const server = await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Format/ }).click();
+      await expect(lines(page)).toContainText("SELECT id,");
+      await expect(lines(page)).toContainText("name FROM t");
+      await page.screenshot({ path: `${SHOTS}/format-light-1440.png` });
+      expect(server.calls.some((c) => c.method === "PUT")).toBe(false);
+      await expect(page.getByLabel("Unsaved changes")).toBeVisible();
+      await page.locator(".monaco-editor").first().click();
+      await page.keyboard.press("Control+z");
+      await expect(lines(page)).toContainText("select id,");
+    });
+
+    test("Shift-Alt-F formats", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.keyboard.press("Shift+Alt+f");
+      await expect(lines(page)).toContainText("SELECT id,");
+    });
+
+    test("Lint marks the lines and fills Problems; a row jumps to its place", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      const list = page.getByRole("list", { name: "Problems" });
+      await expect(list.getByRole("button")).toHaveCount(3);
+      await expect(page.getByRole("tab", { name: /Problems/ })).toContainText("3");
+      await expect(page.locator(".monaco-editor .squiggly-warning").first()).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-problems-light-1440.png` });
+      await list.getByRole("button").nth(2).click();
+      // The caret is now at 2:8, just before "from": typing lands there.
+      await page.keyboard.insertText("X");
+      await expect(lines(page)).toContainText("name Xfrom t");
+    });
+
+    test("Fix applies the fixed text", async ({ page }) => {
+      await dirtyEditor(page);
+      await page.getByRole("button", { name: /^Fix/ }).click();
+      await expect(lines(page)).toContainText("SELECT id,");
+      await expect(page.getByText("Fixes applied. Choose Lint to see what is left.")).toBeVisible();
+    });
+
+    test("501, 409 and 400 each say what happened", async ({ page }) => {
+      await dirtyEditor(page, "501");
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "Lint is not supported on this server yet." })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-not-supported-light-1440.png` });
+    });
+
+    test("409 session_busy and 400 are explained", async ({ page }) => {
+      const server = await dirtyEditor(page, "409");
+      await page.getByRole("button", { name: /^Format/ }).click();
+      await expect(page.getByText(/busy with another command/)).toBeVisible();
+      server.lintMode = "400";
+      await page.getByRole("button", { name: /^Lint$/ }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "Line 2: the SQL could not be parsed" })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/lint-error-400-light-1440.png` });
+    });
+  });
+
   test("project settings: git secret picker and the 403 explanation", async ({ page }) => {
     const server = new FakeDbtServer();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -288,5 +372,45 @@ test.describe("dbt Studio on the mock API", () => {
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByRole("alert").filter({ hasText: "secret:read" })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
+  });
+
+  test.describe("at 768px", () => {
+    async function open768(page: Page, theme: "light" | "dark") {
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await mockApi(page, new FakeDbtServer());
+      await openStudio(page, theme);
+      await openPath(page.getByRole("tree", { name: "Project files" }), ["models", "marts", "orders.sql"]);
+      await expect(page.locator(".monaco-editor").first()).toBeVisible();
+    }
+
+    for (const theme of ["light", "dark"] as const) {
+      test(`file names and the dbt command are not cut off, ${theme}`, async ({ page }) => {
+        await open768(page, theme);
+        const tree = page.getByRole("tree", { name: "Project files" });
+        const cut = await tree.locator("button span.truncate").evaluateAll((els) =>
+          els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent));
+        expect(cut, "file names cut off").toEqual([]);
+        const input = page.getByLabel("dbt command");
+        await input.fill("dbt build --select orders+ --target dev");
+        expect(await input.evaluate((e: HTMLInputElement) => e.scrollWidth - e.clientWidth), "command cut off (1px is the caret)").toBeLessThanOrEqual(1);
+        // It gets a row of its own, wide enough for a real command, instead of squeezing beside Build.
+        expect((await input.boundingBox())!.width, "command box width").toBeGreaterThanOrEqual(320);
+        await page.screenshot({ path: `${SHOTS}/narrow-layout-${theme}-768.png` });
+      });
+
+      test(`the Formatted toast leaves the status bar clear, ${theme}`, async ({ page }) => {
+        await open768(page, theme);
+        await page.locator(".monaco-editor").first().click();
+        await page.keyboard.type("x");
+        await page.getByRole("button", { name: /^Format$/ }).click();
+        const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Formatted" });
+        await expect(toast).toBeVisible();
+        await page.waitForTimeout(700); // sonner animates it in
+        const t = (await toast.boundingBox())!;
+        const b = (await page.getByTestId("dbt-status-bar").boundingBox())!;
+        expect(t.y + t.height, "toast bottom above the status bar").toBeLessThanOrEqual(b.y);
+        await page.screenshot({ path: `${SHOTS}/toast-${theme}-768.png` });
+      });
+    }
   });
 });
