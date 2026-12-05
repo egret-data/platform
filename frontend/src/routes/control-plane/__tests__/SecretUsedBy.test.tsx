@@ -150,4 +150,16 @@ describe("deleting a secret that is in use", () => {
     const dlg = await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ });
     expect(within(dlg).getByRole("link", { name: "lake" })).toBeInTheDocument();
   });
+
+  test("list: a 409 on delete (attached since the list loaded) opens the same list", async () => {
+    ok(CONSUMERS);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(new ApiError(409, "secret is in use by 1 reference(s)"));
+    wrap(<ControlPlaneSecrets />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete prod-s3" }));
+    await userEvent.type(await screen.findByRole("textbox"), "delete");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+    const dlg = await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ });
+    expect(within(dlg).getByRole("link", { name: "lake" })).toBeInTheDocument();
+  });
 });
