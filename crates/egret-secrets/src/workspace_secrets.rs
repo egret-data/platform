@@ -73,7 +73,7 @@ impl From<MetaRow> for WorkspaceSecretMeta {
     }
 }
 
-/// What kind of thing references a named secret (see [`SecretConsumer`]).
+/// What kind of thing references a named secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsumerKind {

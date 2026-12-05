@@ -7,7 +7,7 @@
  */
 
 /**
- * What kind of thing references a named secret (see [`SecretConsumer`]).
+ * What kind of thing references a named secret.
  */
 export type ConsumerKind = typeof ConsumerKind[keyof typeof ConsumerKind];
 

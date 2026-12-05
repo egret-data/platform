@@ -63041,7 +63041,7 @@
       },
       "ConsumerKind": {
         "type": "string",
-        "description": "What kind of thing references a named secret (see [`SecretConsumer`]).",
+        "description": "What kind of thing references a named secret.",
         "enum": [
           "storage_connection",
           "query_database",
