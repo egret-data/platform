@@ -13,6 +13,7 @@ import { ConsolePanel, type ConsoleTab } from "./ConsolePanel";
 import { EditorArea, type EditorHandle } from "./EditorArea";
 import { FileExplorer } from "./FileExplorer";
 import { GitPanel } from "./GitPanel";
+import { SessionWarning } from "./SessionWarning";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
 import { useManifestIndex } from "./useManifestIndex";
@@ -240,6 +241,7 @@ function StudioShellBody({
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-background" data-testid="dbt-studio">
+      <SessionWarning warning={session.warning} onRestart={onRestart} busy={restarting || runs.starting} />
       <Group orientation="horizontal" className="min-h-0 flex-1">
         <Panel defaultSize={narrow ? "38%" : "24%"} minSize="16%" maxSize="50%">
           <div className="flex h-full min-h-0 flex-col">

@@ -316,6 +316,7 @@ function CommandsTab({ ws, projectId, runs }: { ws: string; projectId: string; r
                   <StatusBadge tone={STATUS_TONE_OF[i.status]}>{i.status}</StatusBadge>
                   <span>{durationText(i.started_at, i.finished_at)}</span>
                 </span>
+                {i.status === "error" && i.error ? <span className="truncate text-destructive" title={i.error}>{i.error}</span> : null}
               </button>
             </li>
           ))
@@ -389,6 +390,12 @@ function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: s
           </Button>
         )}
       </div>
+      {inv.status === "error" && inv.error ? (
+        // Why the run ended, from the server. The log below stays as it is.
+        <p role="alert" data-testid="dbt-invocation-error" className="shrink-0 border-b bg-destructive/10 px-3 py-1 text-xs text-destructive">
+          {inv.error}
+        </p>
+      ) : null}
       {results.length > 0 ? (
         <ul aria-label="Node results" className="max-h-32 shrink-0 overflow-y-auto border-b text-xs">
           {results.map((r) => (
