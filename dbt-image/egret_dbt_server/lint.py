@@ -18,6 +18,7 @@
 * Errors: a tool's stderr is never passed on as is (it may be a traceback with paths of the
   image); `_reason` keeps the exception line (or the last non-frame line), without absolute paths.
 """
+import configparser
 import json
 import os
 import re
@@ -66,6 +67,41 @@ def _reason(err, fallback):
         line = keep[-1] if keep else fallback
     line = _PATH_RE.sub(lambda m: m.group(0).rsplit("/", 1)[-1] or "?", line)
     return line[:300] or fallback
+
+
+def _check_config(project_dir):
+    """A project `.sqlfluff` that is not valid ini is named up front, in one plain line.
+
+    sqlfluff reports it as a traceback from deep inside its config loader, which says nothing
+    about which file is wrong."""
+    path = os.path.join(project_dir, ".sqlfluff")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return
+    why = None
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            why = "the file is too large"
+        else:
+            configparser.ConfigParser(interpolation=None).read_string(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        why = "the file is not UTF-8 text"
+    except configparser.MissingSectionHeaderError as e:
+        why = f"no section header (line {e.lineno})"
+    except configparser.ParsingError as e:
+        why = f"syntax error at line {e.errors[0][0]}" if e.errors else "syntax error"
+    except configparser.DuplicateSectionError as e:
+        why = f"duplicate section [{e.section}]" + (f" (line {e.lineno})" if e.lineno else "")
+    except configparser.DuplicateOptionError as e:
+        why = f"duplicate option {e.option} in [{e.section}]" + (
+            f" (line {e.lineno})" if e.lineno else "")
+    except configparser.Error:
+        why = "cannot be read"
+    except OSError:
+        return
+    if why:
+        raise ApiError(400, "lint_failed", f"invalid .sqlfluff: {why}")
 
 
 def _text(root, body, what):
@@ -164,12 +200,16 @@ def lint(root, project_dir, body):
     fix = body.get("fix")
     if fix is not None and not isinstance(fix, bool):
         raise ApiError(400, "invalid_input", "fix must be true or false")
+    _check_config(project_dir)
     common = ["--templater", "jinja", "--stdin-filename", full]
     code, out, err = _run(
         SQLFLUFF + ["lint", "--format", "json", *common, "-"], project_dir, sql)
     found = _violations(out) if code in (0, 1) else None
     if found is None:
-        raise ApiError(400, "lint_failed", _reason(err or out, "sqlfluff failed"))
+        why = _reason(err or out, "sqlfluff failed")
+        if ".sqlfluff" in (err or out):
+            why = f"invalid .sqlfluff: {why}"
+        raise ApiError(400, "lint_failed", why)
     res = {"diagnostics": found, "fixed_sql": None}
     if fix:
         code, out, err = _run(SQLFLUFF + ["fix", *common, "-"], project_dir, sql)

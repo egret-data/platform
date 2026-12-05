@@ -132,6 +132,34 @@ class Lint(Base):
                          "ValueError: bad b.py (line 4)")
         self.assertLessEqual(len(lint._reason("x" * 1000, "f")), 300)
 
+    def test_a_broken_sqlfluff_is_one_plain_line(self):
+        for text, want in [
+            ("select this is not ini\n", "no section header"),
+            ("[sqlfluff]\ndialect trino\n", "line 2"),
+            ("[sqlfluff]\ndialect = a\n[sqlfluff]\n", "duplicate"),
+        ]:
+            with open(self.proj(".sqlfluff"), "w") as f:
+                f.write(text)
+            s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+            self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+            self.assertTrue(b["error"].startswith("invalid .sqlfluff: "), b)
+            self.assertIn(want, b["error"])
+            for bad in ("\n", "Traceback", "/", "Error"):
+                self.assertNotIn(bad, b["error"])
+
+    def test_a_valid_sqlfluff_still_lints(self):
+        with open(self.proj(".sqlfluff"), "w") as f:
+            f.write("[sqlfluff]\ndialect = trino\n")
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "select 1\n"})
+        self.assertEqual(s, 200, b)
+
+    def test_a_tool_that_rejects_the_config_is_named_the_same_way(self):
+        with open(self.proj(".sqlfluff"), "w") as f:
+            f.write("[sqlfluff]\ndialect = foo\n")
+        s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "BADCFG\n"})
+        self.assertEqual((s, b["code"]), (400, "lint_failed"), b)
+        self.assertEqual(b["error"], "invalid .sqlfluff: ValueError: unknown dialect 'foo' in .sqlfluff")
+
     def test_the_child_gets_the_egret_home_not_the_launchers(self):
         s, b = self.call("POST", "/lint", {"path": "models/a.sql", "sql": "x"})
         home = {d["rule"]: d for d in b["diagnostics"]}["HOME"]["message"]

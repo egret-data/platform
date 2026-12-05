@@ -22,6 +22,9 @@ if "SLEEP" in sql:
         with open(sql.split(":", 1)[1].strip(), "w") as f:
             f.write(str(os.getpid()))
     time.sleep(60)
+if "BADCFG" in sql:
+    sys.stderr.write("ValueError: unknown dialect 'foo' in /workspace/repo/proj/.sqlfluff\n")
+    sys.exit(2)
 if "CRASH" in sql:
     sys.stderr.write("boom\n")
     sys.exit(2)
