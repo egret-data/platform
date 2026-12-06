@@ -551,4 +551,42 @@ test.describe("dbt Studio on the mock API", () => {
       });
     }
   });
+  // P3 5a/5b: Environments and Jobs tabs. Screenshots for the docs, light and dark, at both widths.
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`environments and jobs tabs, ${theme} at ${vp.name}`, async ({ page }) => {
+        const server = new FakeDbtServer({
+          permissions: ["dbt:read", "dbt:environment:read", "dbt:environment:manage", "dbt:environment:set_run_as", "dbt:job:read", "dbt:job:manage"],
+        });
+        const stamp = "2026-12-01T00:00:00Z";
+        server.environments.push(
+          { id: "env1", project_id: PROJECT, name: "prod", kind: "deployment", deployment_type: "production", git_ref: null, target_catalog: "analytics", target_schema: "marts", dbt_version: "1.9.4", env_vars: { REGION: "eu" }, run_as: { principal: "svc_dbt_acme_prod" }, job_count: 0, state: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+          { id: "env2", project_id: PROJECT, name: "stage", kind: "deployment", deployment_type: "staging", git_ref: "release", target_catalog: "analytics", target_schema: "stage", dbt_version: "1.9.4", env_vars: {}, run_as: { principal: "svc_dbt_acme_stage" }, job_count: 0, state: { run_id: "r1", at: stamp }, created_by: "u1", created_at: stamp, updated_at: stamp },
+        );
+        server.jobs.push(
+          { id: "job1", project_id: PROJECT, environment_id: "env1", name: "nightly", enabled: true, steps: ["build"], generate_docs: true, defer_to: null, timeout_s: 3600, schedule: { cron: "0 6 * * *", timezone: "UTC" }, api_trigger: false, on_overlap: "skip", notifications: {}, last_run: null, next_run_at: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+          { id: "job2", project_id: PROJECT, environment_id: "env2", name: "adhoc", enabled: false, steps: ["run", "test"], generate_docs: false, defer_to: null, timeout_s: 1800, schedule: null, api_trigger: true, on_overlap: "queue", notifications: {}, last_run: null, next_run_at: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+        );
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=environments`);
+        await expect(page.getByText("analytics.marts")).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-environments-${theme}-${vp.name}.png` });
+        await page.getByRole("button", { name: "Edit prod" }).click();
+        await expect(page.getByRole("textbox", { name: "Run as" })).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-environment-form-${theme}-${vp.name}.png` });
+        await page.keyboard.press("Escape");
+        await page.getByRole("tab", { name: "Jobs" }).click();
+        await expect(page.getByText("nightly")).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-jobs-${theme}-${vp.name}.png` });
+        await page.getByRole("button", { name: "Edit nightly" }).click();
+        await expect(page.getByText("Next runs:")).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-job-form-${theme}-${vp.name}.png` });
+      });
+    }
+  }
 });

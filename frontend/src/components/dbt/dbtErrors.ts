@@ -18,6 +18,10 @@ export type DbtErrorKind =
   | "not_implemented"
   | "git_secret_bind_forbidden"
   | "git_host_change_requires_bind"
+  | "environment_has_jobs"
+  | "production_environment_exists"
+  | "job_is_deferred_to"
+  | "run_as_not_allowed"
   | "forbidden"
   | "not_found"
   | "other";
@@ -38,6 +42,10 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "not_implemented":
     case "git_secret_bind_forbidden":
     case "git_host_change_requires_bind":
+    case "environment_has_jobs":
+    case "production_environment_exists":
+    case "job_is_deferred_to":
+    case "run_as_not_allowed":
       return error.code;
   }
   if (error.status === 403) return "forbidden";
@@ -72,6 +80,14 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return SESSION_FAILURES.default_branch_not_found.what;
     case "feature_disabled":
       return "dbt Studio is switched off for this workspace.";
+    case "environment_has_jobs":
+      return "Jobs still run in, or defer to, this environment. Delete those jobs or move them to another environment first.";
+    case "production_environment_exists":
+      return "This project already has a production environment, and it can have only one. Choose staging, or edit the existing one.";
+    case "job_is_deferred_to":
+      return "Another job defers to this job. Remove that deferral first.";
+    case "run_as_not_allowed":
+      return "That run-as principal is not one egret manages for this environment. Keep the default.";
     default:
       return (error instanceof Error && error.message) || fallback;
   }
