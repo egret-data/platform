@@ -2524,7 +2524,7 @@ async fn case_17_permission_matrix_for_the_seven_p3_permissions() {
     }
 }
 
-// ============================ #1029 review 2: who may start a scheduled run ============================
+// ============================ #1029 review 2: who may start a scheduled run =====================
 
 /// An execution of a flow in this workspace, as the workflow engine would record it.
 async fn flow_execution(c: &E2e, namespace: &str, flow_id: &str, managed_by: Option<&str>) -> Uuid {
@@ -2591,4 +2591,59 @@ async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
         egret_dbt_api::ports::ScheduledStart::Queued(_)
     ));
     assert_eq!(runs_of(&c, &job).await, 1);
+=======
+// ── QA: guards of the state query that no case above exercises on its own ──────────────────
+// (test-only; green on this head, red when the guard in `RunRepo::env_state` is removed)
+
+/// The state query is scoped by workspace and project in its own SQL, not only by the
+/// `get_environment` check the routes make first (`runs::start` reaches it from a session's
+/// recorded environment, with no such check).
+#[tokio::test]
+async fn qa_env_state_query_is_scoped_to_its_workspace_and_project() {
+    let c = setup().await;
+    let env = c.env("prod").await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let repo = RunRepo::new(c.fx.db.clone());
+    let env_id: Uuid = env.parse().unwrap();
+    let ok = repo.env_state(c.fx.ws.0, c.project, env_id).await.unwrap();
+    assert_eq!(ok.map(|s| s.run_id.to_string()), Some(r.clone()));
+    assert!(
+        repo.env_state(Uuid::new_v4(), c.project, env_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another workspace must not see the state"
+    );
+    assert!(
+        repo.env_state(c.fx.ws.0, Uuid::new_v4(), env_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another project must not see the state"
+    );
+}
+
+/// Only a `success` run is state, by the query itself: a run that did not succeed and somehow
+/// holds a `manifest.json` (a future change that keeps artifacts of failed runs, say) is not it.
+#[tokio::test]
+async fn qa_env_state_query_ignores_a_failed_run_even_if_it_holds_a_manifest() {
+    let c = setup().await;
+    let env = c.env("prod").await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let good = c.run_ok(&job, None).await;
+    c.wait_status(&good, "success").await;
+    let bad = c.run_ok(&job, Some(json!(["build --select fail"]))).await;
+    c.wait_status(&bad, "error").await;
+    let repo = RunRepo::new(c.fx.db.clone());
+    repo.put_artifact(bad.parse().unwrap(), "manifest.json", br#"{"poison":1}"#)
+        .await
+        .unwrap();
+    let s = repo
+        .env_state(c.fx.ws.0, c.project, env.parse().unwrap())
+        .await
+        .unwrap()
+        .expect("state");
+    assert_eq!(s.run_id.to_string(), good, "an error run must never be the state");
 }
