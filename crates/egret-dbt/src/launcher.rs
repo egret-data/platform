@@ -193,6 +193,9 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
         let _ = std::fs::remove_file(&git_port_file);
         let sock =
             std::env::temp_dir().join(format!("egret-gitd-{}.sock", spec.session_id.simple()));
+        // The sidecar's mirrors, which the server reads (a path in dev, a read-only mount in a pod).
+        let mirror =
+            std::env::temp_dir().join(format!("egret-gitd-{}.mirror", spec.session_id.simple()));
         let mut gcmd = Command::new(program);
         gcmd.args(args)
             .env_clear()
@@ -204,6 +207,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .env("EGRET_GITD_HOST", "127.0.0.1")
             .env("EGRET_GITD_PORT_FILE", &git_port_file)
             .env("EGRET_GITD_SOCKET", &sock)
+            .env("EGRET_GITD_MIRROR", &mirror)
             .env("EGRET_DBT_WORKSPACE", &dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -230,6 +234,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .env("EGRET_DBT_TOKEN", &spec.bearer)
             .env("EGRET_DBT_WORKSPACE", &dir)
             .env("EGRET_GITD_SOCKET", &sock)
+            .env("EGRET_GITD_MIRROR", &mirror)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

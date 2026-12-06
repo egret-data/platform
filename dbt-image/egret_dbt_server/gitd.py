@@ -12,14 +12,22 @@ environment, nor the temporary ssh key file. Two listeners:
   handle is the capability: it lives in the server's memory, is short-lived, and the operations
   are fixed (clone, fetch, push, ls-remote) against the URL egret registered, never argv.
 
-A git that holds a credential never reads a config dbt can write. The working copy's `.git/config`
-(url-scoped `http.<url>.proxy`, `sslVerify`, `credential.*`, `insteadOf`, `remote.*`) beats any
-global `-c` override, so the network step runs in a bare mirror that only gitd owns (under gitd's
-own temp dir, never on the shared volume), with `GIT_DIR` pinned to it. Objects move between the
-mirror and the working copy by a second, credential-free git over the `file` transport. Every call
-also overrides the config that could redirect or leak the credential (hooks, proxy, helpers, TLS
+Invariant: gitd never runs git on a directory dbt can write (the working copy, any path under
+the shared volume), and every git it starts has `GIT_DIR` pinned to a bare mirror that gitd owns.
+Config, hooks and alternates (`alternateRefsCommand`, submodules, url-scoped `http.<url>.proxy`,
+`credential.*`, `insteadOf`) are therefore only ever read from the mirror. The network step runs
+in that mirror. Objects reach the working copy by the dbt server itself, as its own uid and with no
+credential: it clones or fetches FROM the mirror, which is mounted read-only into its container.
+They reach the mirror, for a push, as a `git bundle` the dbt server writes into the shared
+incoming directory: gitd copies the regular file into its own scratch (never following a link)
+and fetches from the copy, which reads the pack and its ref list, nothing else. Every call also
+overrides the config that could redirect or leak the credential (hooks, proxy, helpers, TLS
 checks), takes the URL from the grant, and scopes the https header to that URL. The protected
 (default) branch is part of the grant egret registers, never a parameter of the caller.
+
+Remaining limit: the git that reads a pushed bundle parses data dbt wrote (a pack), so a memory
+bug in git's pack parser would run in gitd's uid. The credential is not in that process's
+environment, and gitd is not dumpable.
 
 In the dev launcher gitd runs as the same uid as the dbt server, so there this is defence in
 depth, not a boundary; the boundary is the pod profile (separate uid, own container).
@@ -35,6 +43,7 @@ import shlex
 import shutil
 import signal
 import socketserver
+from stat import S_ISREG as stat_isreg
 import subprocess
 import sys
 import tempfile
@@ -56,6 +65,9 @@ _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 ALL_HEADS = "+refs/heads/*:refs/remotes/origin/*"
 ALL_TO_MIRROR = "+refs/heads/*:refs/heads/*"
 PUSH_REF = "refs/egret/push"
+INCOMING = ".egret-incoming"  # in the working volume: where dbt drops a bundle to push
+MAX_BUNDLE = 1024 * 1024 * 1024
+_BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.bundle$")
 
 
 def harden_process():
@@ -127,9 +139,8 @@ class Grant:
 
 
 class Gitd:
-    def __init__(self, workspace, token, protocols=None):
+    def __init__(self, workspace, token, protocols=None, mirror_root=None):
         self.workspace = os.path.realpath(workspace)
-        self.repo_dir = os.path.join(self.workspace, "repo")
         self.token = token
         self.protocols = protocols or os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh")
         self.grants = {}
@@ -138,6 +149,11 @@ class Gitd:
         self.state = tempfile.mkdtemp(prefix="egret-gitd-")
         os.chmod(self.state, 0o700)
         self.git_lock = threading.Lock()
+        # The mirrors: gitd's, never writable by dbt. In a pod this is a volume gitd mounts
+        # read-write and the dbt container read-only, so the dbt server can clone and fetch from it.
+        self.mirror_root = os.path.realpath(mirror_root or os.path.join(self.state, "mirrors"))
+        os.makedirs(self.mirror_root, mode=0o755, exist_ok=True)
+        os.chmod(self.mirror_root, 0o755)
 
     # -- grants -----------------------------------------------------------------------
 
@@ -204,62 +220,88 @@ class Gitd:
         return fn(g, p)
 
     def _mirror(self, g):
-        """The bare repository the credentialed git runs in: gitd's own, one per URL."""
-        d = os.path.join(self.state, hashlib.sha256(g.url.encode()).hexdigest()[:16])
+        """The bare repository every git runs in: gitd's own, one per URL. Returns
+        `(dir, bare, rel)`; `rel` is what the dbt server needs to find it under its read-only
+        mount."""
+        h = hashlib.sha256(g.url.encode()).hexdigest()[:16]
+        d = os.path.join(self.mirror_root, h)
         bare = os.path.join(d, "mirror.git")
         if not os.path.isdir(bare):
-            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.makedirs(d, mode=0o755, exist_ok=True)
             self._local(["init", "--bare", "-q", bare], cwd=d, git_dir=bare)
-        return d, bare
+        return d, bare, f"{h}/mirror.git"
 
     def _remote(self, g, args):
         """A git with the credential, over the mirror only. Returns stdout."""
-        d, bare = self._mirror(g)
+        d, bare, _ = self._mirror(g)
         return self._git(g, args, cwd=d, git_dir=bare)
 
     def _clone(self, g, p):
+        """Bring every branch into the mirror and check `branch` is there. The dbt server makes
+        the working copy itself, from the mirror, as its own uid."""
         branch = check_branch(p.get("branch"))
-        if os.path.isdir(os.path.join(self.repo_dir, ".git")):
-            return {"cloned": False}
-        os.makedirs(self.workspace, exist_ok=True)
         with self.git_lock:
-            _, bare = self._mirror(g)
-            self._remote(g, ["fetch", "--prune", "--", g.url, ALL_TO_MIRROR])
+            _, bare, rel = self._mirror(g)
+            self._remote(g, ["fetch", "--prune", "--no-recurse-submodules", "--", g.url, ALL_TO_MIRROR])
             if self._local(
                 ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=bare, git_dir=bare,
                 check=False,
             ).strip() == "":
                 raise ApiError(422, "git_failed", f"fatal: Remote branch {branch} not found in upstream origin")
-            # No credential from here: a local clone of the mirror, then point it at the real url.
-            self._local(
-                ["clone", "--branch", branch, "-c", "core.sharedRepository=group", "--", bare,
-                 self.repo_dir],
-                cwd=self.workspace,
-            )
-            self._local(["remote", "set-url", "origin", g.url], cwd=self.repo_dir)
-        return {"cloned": True}
+        return {"mirror": rel, "url": g.url}
 
     def _fetch(self, g, p):
-        """`branch`: one branch; none: every branch (optionally `prune`)."""
+        """`branch`: one branch; none: every branch (optionally `prune`). Into the mirror only;
+        the dbt server then fetches from the mirror."""
         prune = bool(p.get("prune"))
         if p.get("branch") is not None:
             b = check_branch(p["branch"])
             into_mirror = f"+refs/heads/{b}:refs/heads/{b}"
-            into_repo = f"+refs/heads/{b}:refs/remotes/origin/{b}"
         else:
             into_mirror = ALL_TO_MIRROR
-            into_repo = ALL_HEADS
         with self.git_lock:
-            _, bare = self._mirror(g)
+            _, _, rel = self._mirror(g)
             self._remote(
-                g, ["fetch", *(["--prune"] if prune and p.get("branch") is None else []), "--",
+                g, ["fetch", "--no-recurse-submodules", *(["--prune"] if prune and p.get("branch") is None else []), "--",
                     g.url, into_mirror],
             )
-            self._local(
-                ["fetch", *(["--prune"] if prune else []), "--", bare, into_repo],
-                cwd=self.repo_dir,
+        return {"mirror": rel, "url": g.url}
+
+    def _take_bundle(self, name, dest_dir):
+        """Copy the bundle dbt left in the incoming directory into gitd's scratch. A link, a
+        directory or an oversized file is refused; the copy is what git reads."""
+        if not isinstance(name, str) or not _BUNDLE_RE.fullmatch(name):
+            raise ApiError(400, "invalid_input", "invalid bundle name")
+        try:
+            dfd = os.open(
+                os.path.join(self.workspace, INCOMING),
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
             )
-        return {}
+        except OSError:
+            raise ApiError(422, "git_failed", "no bundle to push")
+        try:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            except OSError:
+                raise ApiError(422, "git_failed", "no bundle to push")
+        finally:
+            os.close(dfd)
+        try:
+            st = os.fstat(fd)
+            if not stat_isreg(st.st_mode) or st.st_size > MAX_BUNDLE:
+                raise ApiError(422, "git_failed", "the bundle is not a regular file or is too large")
+            out = os.path.join(dest_dir, "in.bundle")
+            with open(out, "wb") as o, os.fdopen(fd, "rb", closefd=False) as f:
+                left = MAX_BUNDLE
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    o.write(chunk)
+                    left -= len(chunk)
+            return out
+        finally:
+            os.close(fd)
 
     def _push(self, g, p):
         branch = check_branch(p.get("branch"))
@@ -267,15 +309,22 @@ class Gitd:
             raise ApiError(
                 422, "protected_branch", "the current branch is protected; create a branch first"
             )
-        with self.git_lock:
-            _, bare = self._mirror(g)
-            # Objects come over the credential-free local transport, then the credentialed
-            # push runs in the mirror.
-            self._local(
-                ["fetch", "--no-tags", "--", self.repo_dir, f"+refs/heads/{branch}:{PUSH_REF}"],
-                cwd=bare, git_dir=bare,
-            )
-            self._remote(g, ["push", "--", g.url, f"{PUSH_REF}:refs/heads/{branch}"])
+        scratch = tempfile.mkdtemp(prefix="egret-bundle-", dir=self.state)
+        os.chmod(scratch, 0o700)
+        try:
+            copy = self._take_bundle(p.get("bundle"), scratch)
+            with self.git_lock:
+                _, bare, _ = self._mirror(g)
+                # The objects come from a bundle (a pack and its ref list), read in the mirror
+                # with no credential and no working copy; then the credentialed push runs there.
+                self._local(
+                    ["fetch", "--no-tags", "--no-recurse-submodules", "--", copy,
+                     f"+refs/heads/{branch}:{PUSH_REF}"],
+                    cwd=bare, git_dir=bare,
+                )
+                self._remote(g, ["push", "--", g.url, f"{PUSH_REF}:refs/heads/{branch}"])
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         return {}
 
     def _ls_remote(self, g, p):
@@ -304,7 +353,6 @@ class Gitd:
             ("core.sshCommand", ""),
             ("core.gitProxy", ""),
             ("core.askPass", ""),
-            ("core.sharedRepository", "group"),
             ("credential.helper", ""),
             ("http.proxy", ""),
             ("http.sslVerify", "true"),
@@ -352,14 +400,20 @@ class Gitd:
             env[f"GIT_CONFIG_VALUE_{i}"] = v
         return env
 
-    def _local(self, args, cwd, git_dir=None, check=True):
-        """A git with NO credential (init, local clone/fetch between gitd's mirror and the working
-        copy). Only the `file` transport is allowed. In the working copy `GIT_DIR` is unset so git
-        finds `.git`; the repository's config is read here, but nothing secret is in reach."""
+    def _local(self, args, cwd, git_dir, check=True):
+        """A git with NO credential, in a mirror (init, rev-parse, reading a bundle). Only the
+        `file` transport is allowed, and `GIT_DIR` is always the mirror."""
         g = Grant("-", None, None, "-", "")
-        return self._git(g, args, cwd=cwd, git_dir=git_dir, local=True, check=check, work=True)
+        return self._git(g, args, cwd=cwd, git_dir=git_dir, local=True, check=check)
 
-    def _git(self, g, args, cwd, git_dir, local=False, check=True, work=False):
+    def _git(self, g, args, cwd, git_dir, local=False, check=True):
+        if not git_dir:
+            raise RuntimeError("git must run in a pinned mirror")
+        for path in (cwd, git_dir):
+            real = os.path.realpath(path)
+            if real != self.mirror_root and not real.startswith(self.mirror_root + os.sep):
+                # Never a directory dbt can write: not the working copy, not the shared volume.
+                raise RuntimeError("git must run inside gitd's own mirror directory")
         if g.cred and g.cred.get("kind") == "ssh" and not os.path.isfile(KNOWN_HOSTS):
             raise ApiError(
                 422,
@@ -370,11 +424,7 @@ class Gitd:
         os.chmod(tmpdir, 0o700)
         try:
             env = self._env(g, tmpdir)
-            # Never discover a repository: the one git works in is gitd's own.
-            if git_dir:
-                env["GIT_DIR"] = git_dir
-            elif not work:
-                env["GIT_DIR"] = os.path.join(tmpdir, "none.git")
+            env["GIT_DIR"] = git_dir
             if local:
                 env["GIT_ALLOW_PROTOCOL"] = "file"
             # `-c` after `clone`'s subcommand is a clone option; global ones go before it.
@@ -483,9 +533,9 @@ class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
         return req, ("unix", 0)
 
 
-def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None):
+def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None):
     """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both."""
-    app = Gitd(workspace, token, protocols)
+    app = Gitd(workspace, token, protocols, mirror_root)
     # Egret registers grants (token required); the dbt server runs operations (handle required).
     tcp = ThreadingHTTPServer((host, port), _handler(app, {("POST", "/grants"): app.register}, token))
     tcp.daemon_threads = True
@@ -506,14 +556,15 @@ def main():
         return 2
     os.environ.pop("EGRET_GIT_TOKEN", None)
     harden_process()
-    # Group-writable files: the dbt uid (same group) works in what gitd clones and fetches.
-    os.umask(0o002)
+    # The mirror is read by the dbt uid through a read-only mount: world-readable, owner-writable.
+    os.umask(0o022)
     tcp, unix, _ = serve(
         os.environ.get("EGRET_DBT_WORKSPACE", "/workspace"),
         token,
         int(os.environ.get("EGRET_GITD_PORT", "8081")),
         os.environ.get("EGRET_GITD_SOCKET", "/run/egret-gitd/gitd.sock"),
         os.environ.get("EGRET_GITD_HOST", "0.0.0.0"),
+        mirror_root=os.environ.get("EGRET_GITD_MIRROR") or None,
     )
     port_file = os.environ.get("EGRET_GITD_PORT_FILE")
     if port_file:

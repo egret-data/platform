@@ -50,6 +50,9 @@ pub const GITD_PORT: i32 = 8081;
 /// group is the shared 1000, so the working copy stays group-writable for both.
 pub const GITD_UID: i64 = 2000;
 const GITD_RUN_DIR: &str = "/run/egret-gitd";
+/// The sidecar's bare mirrors: read-write for gitd, read-only for dbt, which clones and fetches
+/// from here itself (#1009). The sidecar never runs git on the dbt-writable workspace.
+const GITD_MIRROR_DIR: &str = "/run/egret-mirror";
 pub const APP_LABEL: &str = "egret-dbt";
 const LABEL_VOLUME: &str = "egret.io/volume";
 const ANN_VOLUME_KEY: &str = "egret.io/volume-key";
@@ -247,17 +250,21 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         empty_dir("gitd-tmp", "64Mi"),
         // The unix socket the session server reaches the sidecar on.
         empty_dir("gitd-run", "1Mi"),
+        // The mirrors the sidecar fetches into; dbt gets it read-only.
+        empty_dir("gitd-mirror", "2Gi"),
     ];
     let mounts = vec![
         mount("workspace", WORKSPACE_DIR, false),
         mount("home", "/home/egret", false),
         mount("tmp", "/tmp", false),
         mount("gitd-run", GITD_RUN_DIR, false),
+        mount("gitd-mirror", GITD_MIRROR_DIR, true),
     ];
     let mut git_mounts = vec![
         mount("workspace", WORKSPACE_DIR, false),
         mount("gitd-tmp", "/tmp", false),
         mount("gitd-run", GITD_RUN_DIR, false),
+        mount("gitd-mirror", GITD_MIRROR_DIR, false),
     ];
     if let Some(cm) = &cfg.known_hosts_configmap {
         volumes.push(Volume {
@@ -292,6 +299,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             plain("EGRET_DBT_HOST", "0.0.0.0"),
             plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
             plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
+            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
             from_secret(&name, "EGRET_DBT_TOKEN"),
         ]),
         resources: Some(ResourceRequirements {
@@ -349,6 +357,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             plain("EGRET_GITD_HOST", "0.0.0.0"),
             plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
             plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
             from_secret(&name, "EGRET_GIT_TOKEN"),
         ]),
         resources: Some(ResourceRequirements {
@@ -1083,6 +1092,18 @@ mod tests {
         };
         assert!(mounted(git, "gitd-tmp") && !mounted(dbt, "gitd-tmp"));
         assert!(mounted(git, "gitd-run") && mounted(dbt, "gitd-run"));
+        // The mirror: gitd writes it, dbt only reads it, so dbt cannot plant config in it.
+        assert!(mounted(git, "gitd-mirror") && mounted(dbt, "gitd-mirror"));
+        let ro = |c: &serde_json::Value| {
+            c["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == "gitd-mirror")
+                .unwrap()["readOnly"]
+                == true
+        };
+        assert!(ro(dbt) && !ro(git));
         assert!(mounted(git, "workspace") && mounted(dbt, "workspace"));
         // the git token is in the Secret next to the dbt one, never in the pod spec
         let secret = build_secret(&s, &c).string_data.unwrap();
@@ -1122,6 +1143,7 @@ mod tests {
                 "EGRET_DBT_HOST",
                 "EGRET_DBT_WORKSPACE",
                 "EGRET_GITD_SOCKET",
+                "EGRET_GITD_MIRROR",
                 "EGRET_DBT_TOKEN"
             ]
         );
@@ -1163,7 +1185,13 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            ["/workspace", "/home/egret", "/tmp", "/run/egret-gitd"]
+            [
+                "/workspace",
+                "/home/egret",
+                "/tmp",
+                "/run/egret-gitd",
+                "/run/egret-mirror"
+            ]
         );
         // Scratch dirs are bounded.
         for n in ["home", "tmp"] {

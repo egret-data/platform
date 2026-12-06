@@ -11,11 +11,17 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import uuid
 
 from . import gitd_client
 from .errors import ApiError
 from .fsops import clean_rel
 
+# The sidecar's mirrors, mounted read-only here: the working copy is cloned and fetched FROM them
+# by this process, as this uid, with no credential (#1009). The sidecar never runs git here.
+MIRROR_ROOT = os.environ.get("EGRET_GITD_MIRROR", "/run/egret-mirror")
+INCOMING = ".egret-incoming"  # next to the working copy: where a bundle to push is left
+_MIRROR_RE = re.compile(r"^[0-9a-f]{16}/mirror\.git$")
 MAX_DIFF_BYTES = 5 * 1024 * 1024
 TIMEOUT_LOCAL = 60
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
@@ -84,12 +90,15 @@ class Git:
             env[f"GIT_CONFIG_VALUE_{i}"] = v
         return env
 
-    def run(self, args, cwd=None, ok_codes=(0,), check=True, input_=None):
+    def run(self, args, cwd=None, ok_codes=(0,), check=True, input_=None, file_transport=False):
         """Run a local git; the whole process group is killed on timeout. Returns stdout text."""
         tmpdir = tempfile.mkdtemp(prefix="egret-git-")
         os.chmod(tmpdir, 0o700)
         try:
             env = self._env(tmpdir)
+            if file_transport:
+                # a path, never a network: the sidecar's mirror
+                env["GIT_ALLOW_PROTOCOL"] = "file"
             ident = []
             if self.author.get("name"):
                 ident = [
@@ -130,18 +139,44 @@ class Git:
     # -- clone ------------------------------------------------------------------------
 
     @staticmethod
+    def _mirror_path(resp):
+        rel = resp.get("mirror") if isinstance(resp, dict) else None
+        if not isinstance(rel, str) or not _MIRROR_RE.fullmatch(rel):
+            raise ApiError(502, "git_failed", "the git sidecar returned no mirror")
+        return os.path.join(MIRROR_ROOT, rel)
+
+    def _from_mirror(self, resp, branch=None, prune=False):
+        """Fetch from the sidecar's mirror into this working copy: this uid, no credential."""
+        mirror = self._mirror_path(resp)
+        spec = (f"+refs/heads/{branch}:refs/remotes/origin/{branch}" if branch
+                else "+refs/heads/*:refs/remotes/origin/*")
+        self.run(["fetch", "--no-tags", "--no-recurse-submodules", *(["--prune"] if prune else []),
+                  "--", mirror, spec], file_transport=True)
+
+    @staticmethod
     def clone(branch, dest, remote):
-        """The sidecar clones (it holds the credential); the url is the one egret registered."""
+        """The sidecar brings the branches into its mirror (it holds the credential); this
+        process clones from the mirror and points `origin` at the url egret registered."""
         if os.path.isdir(os.path.join(dest, ".git")):
             return False
         check_branch(branch)
         try:
-            return bool(gitd_client.call(remote.grant, "clone", {"branch": branch})["cloned"])
+            resp = gitd_client.call(remote.grant, "clone", {"branch": branch})
         except ApiError as e:
             if e.code == "git_failed" and "not found in upstream" in e.message:
                 raise ApiError(422, "default_branch_not_found",
                                "the project's default branch is not on the remote")
             raise
+        url = resp.get("url")
+        if not isinstance(url, str) or not url or url.startswith("-"):
+            raise ApiError(502, "git_failed", "the git sidecar returned no url")
+        parent = os.path.dirname(os.path.abspath(dest))
+        os.makedirs(parent, exist_ok=True)
+        g = Git(dest, parent, branch)
+        g.run(["clone", "--branch", branch, "--no-hardlinks", "--no-recurse-submodules", "--",
+               Git._mirror_path(resp), dest], cwd=parent, file_transport=True)
+        g.run(["remote", "set-url", "origin", url], cwd=dest)
+        return True
 
     def switch_default(self, branch, remote):
         """The project's default branch changed: check the new one out if that loses nothing.
@@ -158,7 +193,8 @@ class Git:
         if cur == branch:
             return None
         try:
-            gitd_client.call(remote.grant, "fetch", {"branch": branch})
+            resp = gitd_client.call(remote.grant, "fetch", {"branch": branch})
+            self._from_mirror(resp, branch)
         except ApiError as e:
             if e.code == "git_failed" and "couldn't find remote ref" in e.message:
                 raise ApiError(422, "default_branch_not_found",
@@ -349,7 +385,7 @@ class Git:
 
     def pull(self, rebase, remote):
         # The sidecar fetches; the merge or rebase runs here, with no credential and no network.
-        gitd_client.call(remote.grant, "fetch")
+        self._from_mirror(gitd_client.call(remote.grant, "fetch"))
         up = self.run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
                       ok_codes=(0, 128), check=False).strip()
         if not up:
@@ -380,7 +416,21 @@ class Git:
     def push(self, set_upstream, remote):
         cur = self._refuse_protected()
         _, upstream, _, _, _ = self.status_map()
-        gitd_client.call(remote.grant, "push", {"branch": cur})
+        # The objects leave as a bundle in the incoming directory; the sidecar copies that
+        # regular file into its own scratch and reads it there. It never opens this repository.
+        inc = os.path.join(os.path.dirname(os.path.abspath(self.repo)), INCOMING)
+        os.makedirs(inc, mode=0o750, exist_ok=True)
+        name = f"{uuid.uuid4().hex}.bundle"
+        path = os.path.join(inc, name)
+        try:
+            self.run(["bundle", "create", "--quiet", path, f"refs/heads/{cur}"])
+            os.chmod(path, 0o640)
+            gitd_client.call(remote.grant, "push", {"branch": cur, "bundle": name})
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         # The sidecar pushed to the registered url, so the tracking ref is updated here.
         self.run(["update-ref", f"refs/remotes/origin/{cur}", "HEAD"])
         if upstream is None and set_upstream is not False:
@@ -410,7 +460,7 @@ class Git:
         return {"status": self.status(), "sha": None, "message": None}
 
     def prune(self, remote):
-        gitd_client.call(remote.grant, "fetch", {"prune": True})
+        self._from_mirror(gitd_client.call(remote.grant, "fetch", {"prune": True}), prune=True)
         cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
         raw = self.run(["for-each-ref", "--format=%(refname:short)%09%(upstream:track)", "refs/heads"])
         gone = [

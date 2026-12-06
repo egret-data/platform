@@ -14,7 +14,7 @@ os.environ["EGRET_DBT_OVERRIDES"] = os.path.join(
     os.path.dirname(__file__), "..", "packages", "egret_overrides"
 )
 
-from egret_dbt_server import gitd, gitd_client  # noqa: E402
+from egret_dbt_server import gitd, gitd_client, gitops  # noqa: E402
 from egret_dbt_server.server import serve  # noqa: E402
 
 TOKEN = "t" * 32
@@ -61,6 +61,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self._stop_gitd)
         self.old_sock = gitd_client.SOCKET
         gitd_client.SOCKET = self.sock
+        self.old_mirror = gitops.MIRROR_ROOT
+        gitops.MIRROR_ROOT = self.gitd.mirror_root
         self.grant = self.gitd.register({"url": self.origin, "default_branch": "main"})["grant"]
         self.srv = serve("127.0.0.1", 0, self.ws, TOKEN)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -70,6 +72,7 @@ class Base(unittest.TestCase):
 
     def _stop_gitd(self):
         gitd_client.SOCKET = self.old_sock
+        gitops.MIRROR_ROOT = self.old_mirror
         for sv in (self.gtcp, self.gunix):
             sv.shutdown()
             sv.server_close()
