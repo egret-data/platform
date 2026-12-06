@@ -174,5 +174,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 56, "the contract declares 56 operations");
+    assert_eq!(checked, 58, "the contract declares 58 operations");
 }

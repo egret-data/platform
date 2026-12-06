@@ -20,6 +20,10 @@ pub enum DbtHttpError {
     GitSecretBindForbidden,
     /// 403: the caller lacks the bind right to move a credentialed project to another remote.
     GitHostChangeRequiresBind,
+    /// 409: the git credential is still attached to a project.
+    SecretInUse,
+    /// 409: a secret with this name already exists.
+    SecretNameTaken,
     /// 422: commit or push on the project's default branch.
     ProtectedBranch,
     /// 422: the engine profile cannot enforce a personal schema.
@@ -56,7 +60,9 @@ impl DbtHttpError {
             | Self::ProductionEnvironmentExists
             | Self::JobIsDeferredTo
             | Self::JobOverlapSkipped
-            | Self::NoDeferralState => StatusCode::CONFLICT,
+            | Self::NoDeferralState
+            | Self::SecretInUse
+            | Self::SecretNameTaken => StatusCode::CONFLICT,
             Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
@@ -74,6 +80,8 @@ impl DbtHttpError {
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionBusy => codes::SESSION_BUSY,
             Self::FileChanged => codes::FILE_CHANGED,
+            Self::SecretInUse => codes::SECRET_IN_USE,
+            Self::SecretNameTaken => codes::SECRET_NAME_TAKEN,
             Self::ProtectedBranch => codes::PROTECTED_BRANCH,
             Self::PersonalSchemaUnsupported => codes::PERSONAL_SCHEMA_UNSUPPORTED,
             Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
@@ -96,6 +104,8 @@ impl DbtHttpError {
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionBusy => "another dbt command is running in this session",
             Self::FileChanged => "the file changed since it was read",
+            Self::SecretInUse => "the credential is attached to a project; detach it first",
+            Self::SecretNameTaken => "a secret with this name already exists",
             Self::ProtectedBranch => "the current branch is protected; create a branch first",
             Self::RepoHostBlocked => "the repository host is not allowed",
             Self::SubdirectoryNotFound => "the project subdirectory is not in the repository",
@@ -154,6 +164,8 @@ mod tests {
                 "git_host_change_requires_bind",
             ),
             (DbtHttpError::FileChanged, 409, "file_changed"),
+            (DbtHttpError::SecretInUse, 409, "secret_in_use"),
+            (DbtHttpError::SecretNameTaken, 409, "secret_name_taken"),
             (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
             (DbtHttpError::RepoHostBlocked, 422, "repo_host_blocked"),
             (

@@ -34785,6 +34785,211 @@
             "session_cookie_host": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a git credential",
+        "description": "Seals a token (username + personal access token) or an ssh deploy key as a workspace secret a project can then use. The value is write-only: no response, list or audit line carries it. Needs dbt:manage and the bind right (secret:use in this workspace, or the Platform secret:read).",
+        "operationId": "create_git_secret",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateGitSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtGitSecretDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid field (unknown kind, missing username or value, bad name)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:manage, or the dbt module is disabled for this workspace; `code: git_secret_bind_forbidden` when only the bind right is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A secret with this name exists (`code: secret_name_taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/git-secrets/{id}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a git credential",
+        "description": "Only a git credential of this workspace; anything else is 404. Blocked while a project uses it.",
+        "operationId": "delete_git_secret",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Secret id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:manage, or the dbt module is disabled for this workspace; `code: git_secret_bind_forbidden` when only the bind right is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such git credential in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Still attached to a project (`code: secret_in_use`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
       }
     },
     "/api/ws/{workspace}/dbt/projects": {
@@ -68395,6 +68600,36 @@
                 "description": "Default: the principal egret creates for this environment. Setting it needs\n`dbt:environment:set_run_as`."
               }
             ]
+          }
+        }
+      },
+      "DbtCreateGitSecretRequest": {
+        "type": "object",
+        "description": "Create a git credential. The value is write-only: it is sealed and never returned.",
+        "required": [
+          "name",
+          "kind",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique among the workspace's secrets."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`token` (username + personal access token) or `deploy_key` (ssh private key)."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for `token`; ignored for `deploy_key`."
+          },
+          "value": {
+            "type": "string",
+            "description": "The token, or the private key."
           }
         }
       },

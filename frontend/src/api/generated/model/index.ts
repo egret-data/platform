@@ -251,6 +251,7 @@ export * from './dbtCompileRequest';
 export * from './dbtCompileResponse';
 export * from './dbtCreateEnvironmentRequest';
 export * from './dbtCreateEnvironmentRequestEnvVars';
+export * from './dbtCreateGitSecretRequest';
 export * from './dbtCreateJobRequest';
 export * from './dbtCreateProjectRequest';
 export * from './dbtDeferTo';
