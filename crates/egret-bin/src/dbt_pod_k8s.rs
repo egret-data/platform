@@ -246,8 +246,9 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         },
         empty_dir("home", "256Mi"),
         empty_dir("tmp", "1Gi"),
-        // The sidecar's own scratch (its temporary ssh key files): dbt's container never mounts it.
-        empty_dir("gitd-tmp", "64Mi"),
+        // The sidecar's own scratch (its temporary ssh key files, and the copy of a bundle to
+        // push, at most 1 GiB: `MAX_BUNDLE` in gitd.py): dbt's container never mounts it.
+        empty_dir("gitd-tmp", "1280Mi"),
         // The unix socket the session server reaches the sidecar on.
         empty_dir("gitd-run", "1Mi"),
         // The mirrors the sidecar fetches into; dbt gets it read-only.
@@ -1198,6 +1199,30 @@ mod tests {
             let v = vols.iter().find(|v| v["name"] == n).unwrap();
             assert!(v["emptyDir"]["sizeLimit"].is_string(), "{n} unbounded");
         }
+    }
+
+    /// The sidecar copies a pushed bundle (at most `MAX_BUNDLE` in `gitd.py`, 1 GiB) into its
+    /// scratch volume: a smaller `sizeLimit` would get the pod evicted mid-push.
+    #[test]
+    fn gitd_scratch_holds_the_largest_bundle_the_sidecar_accepts() {
+        let py = include_str!("../../../dbt-image/egret_dbt_server/gitd.py");
+        assert!(
+            py.contains("MAX_BUNDLE = 1024 * 1024 * 1024"),
+            "gitd.py MAX_BUNDLE changed: update GITD_TMP_LIMIT_MI with it"
+        );
+        let pod = json(&build_pod(&spec(), &cfg()));
+        let v = pod["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "gitd-tmp")
+            .unwrap();
+        let lim = v["emptyDir"]["sizeLimit"].as_str().unwrap();
+        let mi: u64 = lim.strip_suffix("Mi").expect("Mi").parse().unwrap();
+        assert!(
+            mi >= 1024 + 64,
+            "gitd-tmp {lim} cannot hold a 1 GiB bundle plus key files"
+        );
     }
 
     fn pvc_of(key: &str, project_label: Option<&str>) -> PersistentVolumeClaim {
