@@ -164,6 +164,7 @@ pub struct Fixture {
 
 /// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
 /// egret process.
+#[allow(clippy::too_many_arguments)]
 fn mount(
     db: &Db,
     pdp: &Arc<dyn egret_core::authz::Pdp>,
@@ -171,6 +172,7 @@ fn mount(
     audit_tx: &egret_audit::AuditSink,
     studio: Option<Studio>,
     exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
+    flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
     ws: Uuid,
 ) -> (axum::Router, Option<Arc<egret_dbt::SessionManager>>) {
     let db = db.clone();
@@ -214,6 +216,7 @@ fn mount(
             audit_tx.clone(),
         )
         .for_workspace(ws),
+        flows,
     };
     // Mounted as production mounts it: under `/api`, behind the CSRF layer.
     let router = axum::Router::new()
@@ -244,16 +247,29 @@ impl Fixture {
     }
 
     pub async fn with_studio(studio: Option<Studio>) -> Self {
-        Self::build(studio, None).await
+        Self::build(studio, None, None).await
     }
 
     /// Job runs go to `exec` (a fake pod in tests).
     #[allow(dead_code)]
     pub async fn with_executor(exec: Arc<dyn egret_dbt::JobExecutor>) -> Self {
-        Self::build(None, Some(exec)).await
+        Self::build(None, Some(exec), None).await
     }
 
-    async fn build(studio: Option<Studio>, exec: Option<Arc<dyn egret_dbt::JobExecutor>>) -> Self {
+    /// As `with_executor`, and the hidden flows of scheduled jobs go to `flows`.
+    #[allow(dead_code)]
+    pub async fn with_flows(
+        exec: Arc<dyn egret_dbt::JobExecutor>,
+        flows: Arc<dyn egret_dbt_api::ports::JobFlowPort>,
+    ) -> Self {
+        Self::build(None, Some(exec), Some(flows)).await
+    }
+
+    async fn build(
+        studio: Option<Studio>,
+        exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
+        flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+    ) -> Self {
         let url = egret_test_db::url()
             .await
             .expect("test database (DATABASE_URL)");
@@ -281,7 +297,16 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
-        let (router, manager) = mount(&db, &pdp, &secrets, &audit_tx, studio, exec.clone(), ws.0);
+        let (router, manager) = mount(
+            &db,
+            &pdp,
+            &secrets,
+            &audit_tx,
+            studio,
+            exec.clone(),
+            flows,
+            ws.0,
+        );
         Self {
             db,
             router,
@@ -307,6 +332,7 @@ impl Fixture {
             &self.audit_tx,
             Some(studio),
             None,
+            None,
             self.ws.0,
         );
         (router, mgr.expect("studio given"))
@@ -325,6 +351,7 @@ impl Fixture {
             &pdp,
             &self.secrets,
             &self.audit_tx,
+            None,
             None,
             None,
             self.ws.0,

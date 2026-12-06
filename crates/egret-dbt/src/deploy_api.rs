@@ -1204,6 +1204,7 @@ mod jobs {
         let created = r
             .insert_job(ws, project, ctx.principal.user_id.0, &new)
             .await?;
+        crate::job_flows::sync_job(&st.flows, ws, &created, Some(ctx.principal.user_id.0)).await;
         audit(
             st,
             ctx,
@@ -1299,6 +1300,7 @@ mod jobs {
         )
         .await?;
         let updated = r.update_job(ws, project, job, &new).await?;
+        crate::job_flows::sync_job(&st.flows, ws, &updated, Some(ctx.principal.user_id.0)).await;
         audit(
             st,
             ctx,
@@ -1328,6 +1330,7 @@ mod jobs {
                 e.into()
             }
         })?;
+        crate::job_flows::remove_job(&st.flows, ws, job).await;
         audit(
             st,
             ctx,
@@ -1504,7 +1507,9 @@ mod run_ops {
             .await?;
         let id = match created {
             Created::Run(id) => id,
-            Created::Overlap => return Err(ApiError::Domain(DbtHttpError::JobOverlapSkipped)),
+            Created::Overlap | Created::Skipped(_) => {
+                return Err(ApiError::Domain(DbtHttpError::JobOverlapSkipped))
+            }
         };
         audit(
             st,

@@ -484,7 +484,11 @@ async fn jobs_crud_defaults_validation_and_audit() {
     assert_eq!(j["timeout_s"], 3600);
     assert_eq!(j["on_overlap"], "skip");
     assert_eq!(j["last_run"], Value::Null);
-    assert_eq!(j["next_run_at"], Value::Null);
+    // 06:00 +07 is 23:00 UTC the evening before (BE#3: `next_run_at` is computed)
+    assert!(
+        j["next_run_at"].as_str().unwrap().contains("T23:00:00"),
+        "{j}"
+    );
     let jid = id(&j);
 
     let (s, up) = c

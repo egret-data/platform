@@ -547,8 +547,27 @@ struct JobRow {
     updated_at: DateTime<Utc>,
 }
 
+/// The next time a schedule fires after now, in UTC; `None` without a schedule or one that
+/// never fires. A job switched off has no next run (the caller checks), and a re-enabled job
+/// never catches up on the runs it missed: this is only ever a time in the future.
+pub(crate) fn next_run_at(cron: Option<&str>, timezone: Option<&str>) -> Option<DateTime<Utc>> {
+    use chrono::TimeZone;
+    use std::str::FromStr;
+    let tz = chrono_tz::Tz::from_str(timezone?).ok()?;
+    let c = croner::Cron::from_str(cron?.trim()).ok()?;
+    let now = tz.from_utc_datetime(&Utc::now().naive_utc());
+    c.find_next_occurrence(&now, false)
+        .ok()
+        .map(|n| n.with_timezone(&Utc))
+}
+
 impl From<JobRow> for DbtJobDto {
     fn from(r: JobRow) -> Self {
+        let next = if r.enabled {
+            next_run_at(r.schedule_cron.as_deref(), r.schedule_timezone.as_deref())
+        } else {
+            None
+        };
         DbtJobDto {
             id: r.id,
             project_id: r.project_id,
@@ -575,7 +594,7 @@ impl From<JobRow> for DbtJobDto {
             },
             notifications: serde_json::from_value(r.notifications).unwrap_or_default(),
             last_run: None,
-            next_run_at: None,
+            next_run_at: next,
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,

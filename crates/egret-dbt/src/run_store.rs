@@ -68,6 +68,9 @@ pub enum Created {
     Run(Uuid),
     /// `on_overlap: skip` and the job already has an active run.
     Overlap,
+    /// As [`Created::Overlap`], for a run its schedule asked for: nobody is waiting on an
+    /// answer, so the skip is recorded as a finished run (`overlap_skipped`), kept in history.
+    Skipped(Uuid),
 }
 
 /// A queued run with what the runner needs to start it. Names, never secrets.
@@ -181,7 +184,23 @@ impl RunRepo {
             .await
             .map_err(internal)?;
             if active {
-                return Ok(Created::Overlap);
+                if !matches!(by, Trigger::Schedule) {
+                    return Ok(Created::Overlap);
+                }
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, \
+                     triggered_kind, finished_at, error, overlap_skipped) \
+                     VALUES ($1,$2,$3,'cancelled','schedule', now(), 'job_overlap_skipped', true) \
+                     RETURNING id",
+                )
+                .bind(project)
+                .bind(job)
+                .bind(env)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(internal)?;
+                tx.commit().await.map_err(internal)?;
+                return Ok(Created::Skipped(id));
             }
         }
         let (kind, user) = by.parts();
@@ -334,14 +353,68 @@ impl RunRepo {
     }
 
     /// Queued runs, oldest first; of one workspace when `ws` is given.
-    pub async fn queued(&self, limit: i64, ws: Option<Uuid>) -> Result<Vec<Uuid>> {
+    /// Queued runs that may start now, oldest first: a workspace never has more than `cap` runs
+    /// running, so the rest wait `queued` until one ends. Other workspaces are not held back.
+    pub async fn queued(&self, limit: i64, ws: Option<Uuid>, cap: i64) -> Result<Vec<Uuid>> {
         sqlx::query_scalar(
-            "SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
-             WHERE r.status = 'queued' AND ($2::uuid IS NULL OR p.workspace_id = $2) \
-             ORDER BY r.queued_at, r.id LIMIT $1",
+            "SELECT q.id FROM ( \
+               SELECT r.id, r.queued_at, p.workspace_id, \
+                      row_number() OVER (PARTITION BY p.workspace_id ORDER BY r.queued_at, r.id) AS rn \
+                 FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+                WHERE r.status = 'queued' AND ($2::uuid IS NULL OR p.workspace_id = $2)) q \
+             WHERE q.rn <= $3 - (SELECT count(*) FROM dbt.job_runs rr \
+                                   JOIN dbt.projects pp ON pp.id = rr.project_id \
+                                  WHERE rr.status = 'running' AND pp.workspace_id = q.workspace_id) \
+             ORDER BY q.queued_at, q.id LIMIT $1",
         )
         .bind(limit)
         .bind(ws)
+        .bind(cap)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The project of an enabled job of `ws`; `None` when the job is gone, of another workspace or
+    /// switched off.
+    pub async fn runnable_job(&self, ws: Uuid, job: Uuid) -> Result<Option<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT j.project_id FROM dbt.jobs j JOIN dbt.projects p ON p.id = j.project_id \
+             WHERE j.id = $1 AND p.workspace_id = $2 AND j.enabled",
+        )
+        .bind(job)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// A run's status and error, scoped to the workspace.
+    pub async fn progress_of(
+        &self,
+        ws: Uuid,
+        run: Uuid,
+    ) -> Result<Option<(String, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT r.status, r.error FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE r.id = $1 AND p.workspace_id = $2",
+        )
+        .bind(run)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Every job with a schedule: (workspace, job, cron, timezone, enabled, created_by).
+    pub async fn scheduled_jobs(
+        &self,
+    ) -> Result<Vec<(Uuid, Uuid, String, String, bool, Option<Uuid>)>> {
+        sqlx::query_as(
+            "SELECT p.workspace_id, j.id, j.schedule_cron, j.schedule_timezone, j.enabled, j.created_by \
+             FROM dbt.jobs j JOIN dbt.projects p ON p.id = j.project_id \
+             WHERE j.schedule_cron IS NOT NULL AND j.schedule_timezone IS NOT NULL",
+        )
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)
@@ -365,17 +438,43 @@ impl RunRepo {
 
     /// queued -> running. `false` when it is no longer queued (cancelled meanwhile) or the job
     /// already has a running run (the unique index): the run stays as it is.
-    pub async fn claim(&self, run: Uuid, owner: &str) -> Result<bool> {
-        match sqlx::query(
+    /// Take a queued run, unless its workspace already has `cap` runs running. The check and the
+    /// update are one transaction under a per-workspace lock, so replicas cannot overshoot it.
+    pub async fn claim(&self, run: Uuid, owner: &str, cap: i64) -> Result<bool> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let ws: Option<Uuid> = sqlx::query_scalar(
+            "SELECT p.workspace_id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some(ws) = ws else { return Ok(false) };
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('dbt-run-slots:' || $1::text, 0))",
+        )
+        .bind(ws)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let res = sqlx::query(
             "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
-             heartbeat_at=now() WHERE id=$1 AND status='queued'",
+             heartbeat_at=now() WHERE id=$1 AND status='queued' \
+             AND (SELECT count(*) FROM dbt.job_runs rr JOIN dbt.projects pp ON pp.id = rr.project_id \
+                   WHERE rr.status = 'running' AND pp.workspace_id = $3) < $4",
         )
         .bind(run)
         .bind(owner)
-        .execute(&self.db.pool)
-        .await
-        {
-            Ok(r) => Ok(r.rows_affected() == 1),
+        .bind(ws)
+        .bind(cap)
+        .execute(&mut *tx)
+        .await;
+        match res {
+            Ok(r) => {
+                tx.commit().await.map_err(internal)?;
+                Ok(r.rows_affected() == 1)
+            }
             Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(false),
             Err(e) => Err(internal(e)),
         }
