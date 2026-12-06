@@ -6,7 +6,7 @@
 //! of another workspace is a 404, never a read.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -40,6 +40,11 @@ async fn need(st: &DbtState, ctx: &egret_core::WorkspaceContext, perms: &[&str])
         egret_core::authz::require(&*st.pdp, ctx, p).await?;
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct RunLogQuery {
+    after: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -442,16 +447,18 @@ async fn delete_job(
         (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn list_runs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtRunPage>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    not_implemented()
+    Ok(Json(
+        run_ops::list(&st, &ctx, id, None, raw.as_deref()).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -476,16 +483,18 @@ async fn list_runs(
         (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn list_job_runs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, job)): Path<(String, Uuid, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtRunPage>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    not_implemented()
+    Ok(Json(
+        run_ops::list(&st, &ctx, id, Some(job), raw.as_deref()).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -506,17 +515,24 @@ async fn list_job_runs(
         (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn run_job(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
-    _body: Option<Json<DbtRunJobRequest>>,
+    Path((_ws, id, job)): Path<(String, Uuid, Uuid)>,
+    body: Option<Json<DbtRunJobRequest>>,
 ) -> DbtResult<(StatusCode, Json<DbtRunDto>)> {
     need(&st, &ctx, &[DBT_JOB_RUN]).await?;
-    not_implemented()
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    if req.git_ref.is_some() || req.steps.is_some() {
+        // An override changes what runs as the environment's principal: managing the job.
+        need(&st, &ctx, &[DBT_JOB_MANAGE]).await?;
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(run_ops::start(&st, &ctx, id, job, req).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -535,16 +551,15 @@ async fn run_job(
         (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn get_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, run)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtRunDto>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    not_implemented()
+    Ok(Json(st.jobs.repo.get(ctx.workspace_id.0, id, run).await?))
 }
 
 #[utoipa::path(
@@ -564,16 +579,15 @@ async fn get_run(
         (status = 409, description = "The run has already finished", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn cancel_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, run)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtRunDto>> {
     need(&st, &ctx, &[DBT_JOB_RUN]).await?;
-    not_implemented()
+    Ok(Json(run_ops::cancel(&st, &ctx, id, run).await?))
 }
 
 #[utoipa::path(
@@ -595,16 +609,28 @@ async fn cancel_run(
         (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn run_step_logs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _run, _step)): Path<(String, Uuid, Uuid, u32)>,
-) -> DbtResult<Json<DbtRunLogPage>> {
+    Path((_ws, id, run, step)): Path<(String, Uuid, Uuid, u32)>,
+    Query(q): Query<RunLogQuery>,
+    headers: axum::http::HeaderMap,
+) -> DbtResult<axum::response::Response> {
+    use axum::response::IntoResponse;
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    not_implemented()
+    let (ws, after, idx) = (ctx.workspace_id.0, q.after.unwrap_or(0), step as i32);
+    // Ownership and existence first; a run of another workspace is a 404 here.
+    let page = st.jobs.repo.logs_after(ws, id, run, idx, after).await?;
+    let wants_json = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("application/json"));
+    if wants_json {
+        return Ok(Json(page).into_response());
+    }
+    Ok(run_ops::log_stream(st.jobs.repo.clone(), ws, id, run, idx, after).into_response())
 }
 
 #[utoipa::path(
@@ -625,16 +651,29 @@ async fn run_step_logs(
         (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn run_artifact(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _run, _name)): Path<(String, Uuid, Uuid, String)>,
-) -> DbtResult<Json<serde_json::Value>> {
+    Path((_ws, id, run, name)): Path<(String, Uuid, Uuid, String)>,
+) -> DbtResult<axum::response::Response> {
+    use axum::response::IntoResponse;
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    not_implemented()
+    // Only the four names; the lookup key is (workspace, project, run, name), built here.
+    if !crate::job_runner::ARTIFACT_NAMES.contains(&name.as_str()) {
+        return Err(Error::NotFound("dbt run artifact".into()).into());
+    }
+    let bytes = st
+        .jobs
+        .repo
+        .artifact(ctx.workspace_id.0, id, run, &name)
+        .await?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        bytes,
+    )
+        .into_response())
 }
 
 #[utoipa::path(
@@ -1355,3 +1394,196 @@ mod jobs {
     ))
 )]
 pub struct DeployApi;
+
+mod run_ops {
+    use super::*;
+    use crate::deploy_validate as v;
+    use crate::run_store::{Created, RunFilter, Trigger};
+
+    fn audit(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        action: &str,
+        run: Uuid,
+        d: serde_json::Value,
+    ) {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            action,
+            "dbt_run",
+            Some(run.to_string()),
+            d,
+        ));
+    }
+
+    fn parse_status(s: &str) -> Option<DbtRunStatus> {
+        serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+    }
+
+    pub async fn list(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        job: Option<Uuid>,
+        raw: Option<&str>,
+    ) -> DbtResult<DbtRunPage> {
+        let bad = |m: &str| -> DbtApiError { Error::InvalidInput(m.into()).into() };
+        let mut f = RunFilter {
+            job,
+            ..Default::default()
+        };
+        let (mut limit, mut cursor) = (25u32, None);
+        for (k, val) in url::form_urlencoded::parse(raw.unwrap_or("").as_bytes()) {
+            match &*k {
+                "job" if job.is_none() => {
+                    f.job = Some(val.parse().map_err(|_| bad("job is not a uuid"))?)
+                }
+                "environment" => {
+                    f.environment = Some(val.parse().map_err(|_| bad("environment is not a uuid"))?)
+                }
+                "status" | "status[]" => f
+                    .status
+                    .push(parse_status(&val).ok_or_else(|| bad("unknown status"))?),
+                "since" => {
+                    f.since = Some(val.parse().map_err(|_| bad("since is not a timestamp"))?)
+                }
+                "until" => {
+                    f.until = Some(val.parse().map_err(|_| bad("until is not a timestamp"))?)
+                }
+                "limit" => {
+                    limit = val.parse().map_err(|_| bad("limit is not a number"))?;
+                    if !(1..=100).contains(&limit) {
+                        return Err(bad("limit must be between 1 and 100"));
+                    }
+                }
+                "cursor" => cursor = Some(val.into_owned()),
+                _ => {}
+            }
+        }
+        let ws = ctx.workspace_id.0;
+        st.projects.get(ws, project).await?;
+        Ok(st
+            .jobs
+            .repo
+            .list(ws, project, &f, cursor.as_deref(), limit)
+            .await?)
+    }
+
+    pub async fn start(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        job: Uuid,
+        req: DbtRunJobRequest,
+    ) -> DbtResult<DbtRunDto> {
+        let ws = ctx.workspace_id.0;
+        st.projects.get(ws, project).await?;
+        if !st.jobs.enabled() {
+            return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+        }
+        let git_ref = req.git_ref.as_deref().map(v::git_ref).transpose()?;
+        let steps = req.steps.as_deref().map(v::steps).transpose()?;
+        let created = st
+            .jobs
+            .repo
+            .create(
+                ws,
+                project,
+                job,
+                Trigger::User(ctx.principal.user_id.0),
+                git_ref.as_deref(),
+                steps.as_deref(),
+            )
+            .await?;
+        let id = match created {
+            Created::Run(id) => id,
+            Created::Overlap => return Err(ApiError::Domain(DbtHttpError::JobOverlapSkipped)),
+        };
+        audit(
+            st,
+            ctx,
+            "dbt.job.run",
+            id,
+            serde_json::json!({"job_id": job, "git_ref": git_ref, "steps_overridden": steps.is_some()}),
+        );
+        let _ = st.jobs.tick().await;
+        Ok(st.jobs.repo.get(ws, project, id).await?)
+    }
+
+    pub async fn cancel(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        run: Uuid,
+    ) -> DbtResult<DbtRunDto> {
+        let ws = ctx.workspace_id.0;
+        st.jobs.repo.get(ws, project, run).await?;
+        if !st.jobs.cancel(run).await? {
+            return Err(Error::Conflict("the run has already finished".into()).into());
+        }
+        audit(st, ctx, "dbt.run.cancel", run, serde_json::json!({}));
+        Ok(st.jobs.repo.get(ws, project, run).await?)
+    }
+
+    pub type LogStream = crate::runs::LogStream;
+
+    /// `text/event-stream` of a step's log: like an invocation's, `id` is the `seq`; `event: end`
+    /// after the step has ended and every line was sent.
+    pub fn log_stream(
+        repo: crate::run_store::RunRepo,
+        ws: Uuid,
+        project: Uuid,
+        run: Uuid,
+        idx: i32,
+        after: u64,
+    ) -> LogStream {
+        use axum::response::sse::{Event, KeepAlive};
+        use futures_util::StreamExt;
+        struct S {
+            repo: crate::run_store::RunRepo,
+            after: u64,
+            queue: std::collections::VecDeque<Event>,
+            ended: bool,
+        }
+        let init = S {
+            repo,
+            after,
+            queue: Default::default(),
+            ended: false,
+        };
+        let stream = futures_util::stream::unfold(init, move |mut s| async move {
+            loop {
+                if let Some(ev) = s.queue.pop_front() {
+                    return Some((Ok(ev), s));
+                }
+                if s.ended {
+                    return None;
+                }
+                match s.repo.logs_after(ws, project, run, idx, s.after).await {
+                    Ok(page) if !page.lines.is_empty() => {
+                        for l in page.lines {
+                            s.after = l.seq;
+                            if let Ok(ev) = Event::default().id(l.seq.to_string()).json_data(&l) {
+                                s.queue.push_back(ev);
+                            }
+                        }
+                    }
+                    // The status is read before the lines, so `complete` plus an empty page
+                    // means nothing more will come.
+                    Ok(page) if page.complete => {
+                        s.ended = true;
+                        s.queue.push_back(Event::default().event("end").data("end"));
+                    }
+                    Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                    Err(_) => {
+                        s.ended = true;
+                        s.queue
+                            .push_back(Event::default().event("end").data("error"));
+                    }
+                }
+            }
+        });
+        axum::response::Sse::new(stream.boxed()).keep_alive(KeepAlive::default())
+    }
+}

@@ -168,6 +168,8 @@ fn mount(
     secrets: &egret_secrets::WorkspaceSecretStore,
     audit_tx: &egret_audit::AuditSink,
     studio: Option<Studio>,
+    exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
+    ws: Uuid,
 ) -> (axum::Router, Option<Arc<egret_dbt::SessionManager>>) {
     let db = db.clone();
     let audit_tx = audit_tx.clone();
@@ -202,6 +204,14 @@ fn mount(
             tokens: Arc::new(FakeTokens),
             token_ttl_s: 3600,
         },
+        jobs: egret_dbt::JobRunner::new(
+            egret_dbt::RunRepo::new(db.clone()),
+            exec,
+            Arc::new(FakeTokens),
+            egret_dbt::EngineDirectory::new(db.clone()),
+            audit_tx.clone(),
+        )
+        .for_workspace(ws),
     };
     // Mounted as production mounts it: under `/api`, behind the CSRF layer.
     let router = axum::Router::new()
@@ -232,6 +242,16 @@ impl Fixture {
     }
 
     pub async fn with_studio(studio: Option<Studio>) -> Self {
+        Self::build(studio, None).await
+    }
+
+    /// Job runs go to `exec` (a fake pod in tests).
+    #[allow(dead_code)]
+    pub async fn with_executor(exec: Arc<dyn egret_dbt::JobExecutor>) -> Self {
+        Self::build(None, Some(exec)).await
+    }
+
+    async fn build(studio: Option<Studio>, exec: Option<Arc<dyn egret_dbt::JobExecutor>>) -> Self {
         let url = egret_test_db::url()
             .await
             .expect("test database (DATABASE_URL)");
@@ -259,7 +279,7 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
-        let (router, manager) = mount(&db, &pdp, &secrets, &audit_tx, studio);
+        let (router, manager) = mount(&db, &pdp, &secrets, &audit_tx, studio, exec.clone(), ws.0);
         Self {
             db,
             router,
@@ -284,6 +304,8 @@ impl Fixture {
             &self.secrets,
             &self.audit_tx,
             Some(studio),
+            None,
+            self.ws.0,
         );
         (router, mgr.expect("studio given"))
     }
@@ -296,7 +318,16 @@ impl Fixture {
             action,
             inner: self.pdp.clone(),
         });
-        mount(&self.db, &pdp, &self.secrets, &self.audit_tx, None).0
+        mount(
+            &self.db,
+            &pdp,
+            &self.secrets,
+            &self.audit_tx,
+            None,
+            None,
+            self.ws.0,
+        )
+        .0
     }
 
     /// Send through another replica's router (see `replica`).
@@ -519,9 +550,21 @@ impl egret_dbt::DbtEngineTokens for FakeTokens {
         name: &str,
         ttl_s: u64,
     ) -> Result<egret_dbt::EngineIdentity, String> {
+        if DISABLED.lock().unwrap().iter().any(|n| n == name) {
+            return Err("the principal is disabled".into());
+        }
         Ok(egret_dbt::EngineIdentity {
             username: name.to_string(),
             token: format!("TEST-SERVICE-JWT-ttl{ttl_s}"),
         })
     }
+}
+
+static DISABLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// From now on `FakeTokens` refuses to mint for `name` (a disabled run-as principal). Names carry
+/// the test's own workspace slug, so tests do not disturb each other.
+#[allow(dead_code)]
+pub fn disable_principal(name: &str) {
+    DISABLED.lock().unwrap().push(name.to_string());
 }

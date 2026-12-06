@@ -47,6 +47,8 @@ pub struct DbtState {
     pub studio: Option<Arc<crate::sessions::SessionManager>>,
     /// dbt runs: invocation history, engine lookup and the per-run engine token.
     pub runs: crate::runs::Runs,
+    /// Job runs: the ephemeral-pod runner and its store.
+    pub jobs: crate::job_runner::JobRunner,
 }
 
 impl FromRef<DbtState> for SessionService {
