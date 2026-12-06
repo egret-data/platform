@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { DbtLogLineDto } from "@/api/generated/model";
 import { useInvocationLogs } from "./useInvocationLogs";
 
 /**
@@ -22,6 +23,21 @@ export function LogViewer({
   filter?: string;
 }) {
   const { lines, error } = useInvocationLogs(ws, projectId, invocationId, running);
+  return <LogLines lines={lines} error={error} running={running} filter={filter} />;
+}
+
+/** The scrolling log box, for any source of lines (an invocation, a job-run step). */
+export function LogLines({
+  lines,
+  error,
+  running,
+  filter = "",
+}: {
+  lines: DbtLogLineDto[];
+  error: string | null;
+  running: boolean;
+  filter?: string;
+}) {
   const q = filter.trim().toLowerCase();
   const shown = q ? lines.filter((l) => l.message.toLowerCase().includes(q)) : lines;
 
