@@ -58,4 +58,11 @@ export interface FlowDto {
      */
   worker_enabled: boolean;
   concurrency?: null | Concurrency;
+  /**
+     * Which part of egret owns this flow (`"dbt"`: the schedule of a dbt job), or null for a
+     * flow a person wrote. An owned flow is hidden from the flow list, search and export, can
+     * be read here, and refuses every change through this API with `409 flow_system_managed`.
+     * @nullable
+     */
+  managed_by?: string | null;
 }

@@ -192,6 +192,10 @@ pub struct FlowRow {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// Which part of egret owns the flow (`dbt`), null for an author's flow (migration 0260).
+    /// `#[sqlx(default)]`: the reads that name their columns do not select it.
+    #[sqlx(default)]
+    pub managed_by: Option<String>,
 }
 
 /// A frozen, immutable published version.
