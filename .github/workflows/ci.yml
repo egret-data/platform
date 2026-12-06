@@ -43,6 +43,7 @@ jobs:
       code: ${{ steps.code.outputs.code }}
       frontend_docs: ${{ steps.frontend_docs.outputs.frontend_docs }}
       opa: ${{ steps.opa.outputs.opa }}
+      dbt_image: ${{ steps.dbt_image.outputs.dbt_image }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: code
@@ -67,6 +68,13 @@ jobs:
               - 'docs/vi/frontend-rules.md'
               - 'docs/en/ui-conventions.md'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: dbt_image
+        with:
+          filters: |
+            dbt_image:
+              - 'dbt-image/**'
+              - '.github/workflows/ci.yml'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: opa
         with:
           # What can change the end-to-end OPA differential (opa-e2e). Every crate, by inclusion
@@ -83,6 +91,20 @@ jobs:
               - 'deploy/opa-e2e/**'
               - 'scripts/opa-e2e/**'
               - '.github/workflows/ci.yml'
+
+  # The session image's own unit tests (no dbt needed): a real server over real git repos, plus the
+  # #1002 credential-isolation tests, which are expectedFailure until the fix lands (they run, they
+  # do not block). A change to dbt-image/** or to this workflow runs it; so does a changes failure.
+  dbt-image:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.dbt_image == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: dbt-image unit tests
+        run: python3 -I -m unittest discover -s dbt-image/tests -t dbt-image -v
 
   rust:
     needs: changes
