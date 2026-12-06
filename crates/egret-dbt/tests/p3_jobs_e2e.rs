@@ -2654,5 +2654,9 @@ async fn qa_env_state_query_ignores_a_failed_run_even_if_it_holds_a_manifest() {
         .await
         .unwrap()
         .expect("state");
-    assert_eq!(s.run_id.to_string(), good, "an error run must never be the state");
+    assert_eq!(
+        s.run_id.to_string(),
+        good,
+        "an error run must never be the state"
+    );
 }
