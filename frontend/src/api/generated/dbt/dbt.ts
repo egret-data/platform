@@ -1794,15 +1794,10 @@ export type dbtEnvironmentStateResponse500 = {
   status: 500
 }
 
-export type dbtEnvironmentStateResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtEnvironmentStateResponseSuccess = (dbtEnvironmentStateResponse200) & {
   headers: Headers;
 };
-export type dbtEnvironmentStateResponseError = (dbtEnvironmentStateResponse401 | dbtEnvironmentStateResponse403 | dbtEnvironmentStateResponse404 | dbtEnvironmentStateResponse409 | dbtEnvironmentStateResponse500 | dbtEnvironmentStateResponse501) & {
+export type dbtEnvironmentStateResponseError = (dbtEnvironmentStateResponse401 | dbtEnvironmentStateResponse403 | dbtEnvironmentStateResponse404 | dbtEnvironmentStateResponse409 | dbtEnvironmentStateResponse500) & {
   headers: Headers;
 };
 
@@ -4268,15 +4263,10 @@ export type dbtSessionDeferResponse500 = {
   status: 500
 }
 
-export type dbtSessionDeferResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtSessionDeferResponseSuccess = (dbtSessionDeferResponse200) & {
   headers: Headers;
 };
-export type dbtSessionDeferResponseError = (dbtSessionDeferResponse401 | dbtSessionDeferResponse403 | dbtSessionDeferResponse404 | dbtSessionDeferResponse409 | dbtSessionDeferResponse500 | dbtSessionDeferResponse501) & {
+export type dbtSessionDeferResponseError = (dbtSessionDeferResponse401 | dbtSessionDeferResponse403 | dbtSessionDeferResponse404 | dbtSessionDeferResponse409 | dbtSessionDeferResponse500) & {
   headers: Headers;
 };
 
