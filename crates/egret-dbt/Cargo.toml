@@ -8,6 +8,7 @@ license.workspace = true
 # P1a step 1 is the CONTRACT only: every route is declared and authorised, and answers
 # 501 until its handler lands.
 [dependencies]
+libc.workspace = true
 egret-core = { workspace = true, features = ["http"] }
 egret-dbt-api.workspace = true
 egret-auth.workspace = true
@@ -41,7 +42,6 @@ croner.workspace = true
 chrono-tz.workspace = true
 
 [dev-dependencies]
-libc.workspace = true
 tower.workspace = true
 egret-test-db.workspace = true
 egret-events.workspace = true

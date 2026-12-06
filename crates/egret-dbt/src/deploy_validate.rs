@@ -84,31 +84,68 @@ pub fn is_secret_like_env_name(name: &str) -> bool {
         || up.starts_with("DBT_ENV_SECRET_")
 }
 
+/// Names a job's environment may never set: they change how the runner, git, python or the TLS
+/// stack behave, or point dbt at files of the runner. Anything else is allowed only inside the
+/// allowlist shape below.
+pub fn is_reserved_env_name(name: &str) -> bool {
+    const EXACT: [&str; 14] = [
+        "PATH",
+        "HOME",
+        "SHELL",
+        "ENV",
+        "BASH_ENV",
+        "IFS",
+        "TMPDIR",
+        "NODE_OPTIONS",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "DBT_PROFILES_DIR",
+        "DBT_TARGET_PATH",
+        "DBT_PROJECT_DIR",
+        "DBT_LOG_PATH",
+    ];
+    const PREFIX: [&str; 6] = ["LD_", "DYLD_", "PYTHON", "GIT_", "SSL_", "EGRET_"];
+    EXACT.contains(&name)
+        || PREFIX.iter().any(|p| name.starts_with(p))
+        || name.ends_with("_PROXY")
+        || name.ends_with("_proxy")
+}
+
+/// The allowlist: `DBT_ENV_*`, or an upper-case name (`[A-Z][A-Z0-9_]*`) that is not reserved and
+/// not secret-like. Lower-case names are refused: `http_proxy` and friends are read by tools in
+/// that spelling.
+pub fn env_name_allowed(k: &str) -> bool {
+    let mut chars = k.chars();
+    let shape = k.len() <= 64
+        && chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    shape && !is_reserved_env_name(k) && !(k.starts_with("DBT_ENV_SECRET_"))
+}
+
+/// A value the runner can pass on without it becoming more than one variable or a cut string.
+pub fn env_value_allowed(v: &str) -> bool {
+    v.len() <= MAX_ENV_VALUE && !v.contains(['\0', '\n', '\r'])
+}
+
 pub fn env_vars(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Error> {
     if raw.len() > MAX_ENV_VARS {
         return Err(bad(format!("at most {MAX_ENV_VARS} environment variables")));
     }
     for (k, v) in raw {
-        let mut chars = k.chars();
-        let ok = k.len() <= 64
-            && chars
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !ok {
-            return Err(bad(
-                "environment variable names are letters, digits and _, not starting with a digit",
-            ));
-        }
         if is_secret_like_env_name(k) {
             // The value is never echoed.
             return Err(bad(format!(
                 "environment variable {k} looks like a secret (*_TOKEN, *_SECRET, *_PASSWORD, EGRET_*): secrets are not environment variables"
             )));
         }
-        if v.len() > MAX_ENV_VALUE || v.contains('\0') {
+        if !env_name_allowed(k) {
             return Err(bad(format!(
-                "environment variable {k}: value too long or contains NUL"
+                "environment variable {k} is not allowed: names are upper-case letters, digits and _ (DBT_ENV_* or A-Z0-9_), and not PATH, HOME, LD_*, DYLD_*, PYTHON*, GIT_*, SSL_*, *_PROXY, REQUESTS_CA_BUNDLE, DBT_PROFILES_DIR, DBT_TARGET_PATH, DBT_PROJECT_DIR or EGRET_*"
+            )));
+        }
+        if !env_value_allowed(v) {
+            return Err(bad(format!(
+                "environment variable {k}: value too long or contains a newline or NUL"
             )));
         }
     }
@@ -286,6 +323,53 @@ pub fn principal_for(workspace_slug: &str, env_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_names_are_an_allowlist_with_a_reserved_denylist() {
+        for ok in ["DBT_ENV_REGION", "DBT_FOO", "MY_FLAG", "A1", "DBT_ENV_X"] {
+            assert!(env_name_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "PATH",
+            "HOME",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONPATH",
+            "PYTHONSTARTUP",
+            "GIT_SSH_COMMAND",
+            "GIT_CONFIG_COUNT",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE",
+            "DBT_PROFILES_DIR",
+            "DBT_TARGET_PATH",
+            "DBT_PROJECT_DIR",
+            "EGRET_X",
+            "BASH_ENV",
+            "NODE_OPTIONS",
+            "lower",
+            "1X",
+            "_X",
+            "A-B",
+            "",
+            "A B",
+            "DBT_ENV_SECRET_X",
+        ] {
+            assert!(!env_name_allowed(bad), "{bad}");
+        }
+        assert!(!env_name_allowed(&"A".repeat(65)));
+    }
+
+    #[test]
+    fn env_values_carry_no_newline_cr_or_nul() {
+        assert!(env_value_allowed("a b=c;d"));
+        for bad in ["a\nPATH=/x", "a\rb", "a\0b"] {
+            assert!(!env_value_allowed(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn secret_like_names_are_refused_in_every_case() {

@@ -2719,15 +2719,10 @@ export type dbtRunJobResponse500 = {
   status: 500
 }
 
-export type dbtRunJobResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRunJobResponseSuccess = (dbtRunJobResponse202) & {
   headers: Headers;
 };
-export type dbtRunJobResponseError = (dbtRunJobResponse401 | dbtRunJobResponse403 | dbtRunJobResponse404 | dbtRunJobResponse409 | dbtRunJobResponse500 | dbtRunJobResponse501) & {
+export type dbtRunJobResponseError = (dbtRunJobResponse401 | dbtRunJobResponse403 | dbtRunJobResponse404 | dbtRunJobResponse409 | dbtRunJobResponse500) & {
   headers: Headers;
 };
 
@@ -2833,15 +2828,10 @@ export type dbtListJobRunsResponse500 = {
   status: 500
 }
 
-export type dbtListJobRunsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListJobRunsResponseSuccess = (dbtListJobRunsResponse200) & {
   headers: Headers;
 };
-export type dbtListJobRunsResponseError = (dbtListJobRunsResponse401 | dbtListJobRunsResponse403 | dbtListJobRunsResponse404 | dbtListJobRunsResponse500 | dbtListJobRunsResponse501) & {
+export type dbtListJobRunsResponseError = (dbtListJobRunsResponse401 | dbtListJobRunsResponse403 | dbtListJobRunsResponse404 | dbtListJobRunsResponse500) & {
   headers: Headers;
 };
 
@@ -3012,15 +3002,10 @@ export type dbtListRunsResponse500 = {
   status: 500
 }
 
-export type dbtListRunsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListRunsResponseSuccess = (dbtListRunsResponse200) & {
   headers: Headers;
 };
-export type dbtListRunsResponseError = (dbtListRunsResponse401 | dbtListRunsResponse403 | dbtListRunsResponse404 | dbtListRunsResponse500 | dbtListRunsResponse501) & {
+export type dbtListRunsResponseError = (dbtListRunsResponse401 | dbtListRunsResponse403 | dbtListRunsResponse404 | dbtListRunsResponse500) & {
   headers: Headers;
 };
 
@@ -3183,15 +3168,10 @@ export type dbtGetRunResponse500 = {
   status: 500
 }
 
-export type dbtGetRunResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetRunResponseSuccess = (dbtGetRunResponse200) & {
   headers: Headers;
 };
-export type dbtGetRunResponseError = (dbtGetRunResponse401 | dbtGetRunResponse403 | dbtGetRunResponse404 | dbtGetRunResponse500 | dbtGetRunResponse501) & {
+export type dbtGetRunResponseError = (dbtGetRunResponse401 | dbtGetRunResponse403 | dbtGetRunResponse404 | dbtGetRunResponse500) & {
   headers: Headers;
 };
 
@@ -3338,15 +3318,10 @@ export type dbtRunArtifactResponse500 = {
   status: 500
 }
 
-export type dbtRunArtifactResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRunArtifactResponseSuccess = (dbtRunArtifactResponse200) & {
   headers: Headers;
 };
-export type dbtRunArtifactResponseError = (dbtRunArtifactResponse401 | dbtRunArtifactResponse403 | dbtRunArtifactResponse404 | dbtRunArtifactResponse500 | dbtRunArtifactResponse501) & {
+export type dbtRunArtifactResponseError = (dbtRunArtifactResponse401 | dbtRunArtifactResponse403 | dbtRunArtifactResponse404 | dbtRunArtifactResponse500) & {
   headers: Headers;
 };
 
@@ -3507,15 +3482,10 @@ export type dbtCancelRunResponse500 = {
   status: 500
 }
 
-export type dbtCancelRunResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCancelRunResponseSuccess = (dbtCancelRunResponse200) & {
   headers: Headers;
 };
-export type dbtCancelRunResponseError = (dbtCancelRunResponse401 | dbtCancelRunResponse403 | dbtCancelRunResponse404 | dbtCancelRunResponse409 | dbtCancelRunResponse500 | dbtCancelRunResponse501) & {
+export type dbtCancelRunResponseError = (dbtCancelRunResponse401 | dbtCancelRunResponse403 | dbtCancelRunResponse404 | dbtCancelRunResponse409 | dbtCancelRunResponse500) & {
   headers: Headers;
 };
 
@@ -3620,15 +3590,10 @@ export type dbtRunStepLogsResponse500 = {
   status: 500
 }
 
-export type dbtRunStepLogsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRunStepLogsResponseSuccess = (dbtRunStepLogsResponse200) & {
   headers: Headers;
 };
-export type dbtRunStepLogsResponseError = (dbtRunStepLogsResponse401 | dbtRunStepLogsResponse403 | dbtRunStepLogsResponse404 | dbtRunStepLogsResponse500 | dbtRunStepLogsResponse501) & {
+export type dbtRunStepLogsResponseError = (dbtRunStepLogsResponse401 | dbtRunStepLogsResponse403 | dbtRunStepLogsResponse404 | dbtRunStepLogsResponse500) & {
   headers: Headers;
 };
 

@@ -139,12 +139,9 @@ async fn every_documented_operation_is_mounted() {
             let (status, body) = fx
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
-            // P3 run, log, artifact, state and defer routes are declared and answer 501 after
-            // their permission check until the runner (BE#2) and state (BE#4) land.
-            let declared_501 = path.contains("/runs")
-                || path.ends_with("/run")
-                || path.ends_with("/state")
-                || path.ends_with("/session/defer");
+            // P3 state and defer routes are declared and answer 501 after their permission
+            // check until state (BE#4) lands; run routes are real (404 for unknown ids).
+            let declared_501 = path.ends_with("/state") || path.ends_with("/session/defer");
             if declared_501 {
                 assert_eq!(
                     status,
