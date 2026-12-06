@@ -600,11 +600,28 @@ impl SessionManager {
     /// Periodic: take back the personal-schema grants of users who were deleted or deactivated
     /// (the delete and the status change live in egret-auth, which cannot call into dbt). Safe
     /// on every replica: the revoke serializes on the grant's advisory lock and is idempotent.
-    /// A row is marked once its grant is gone, so it is not looked at again; a failure or a user
-    /// who still has a live session is retried next time. Returns `(revoked, failed)`.
+    /// Live sessions of those users are stopped first (audited as `dbt_session:user_removed_stop`). A
+    /// row is marked once its grant is gone, so it is not looked at again; a failure is retried
+    /// next time. Returns `(revoked, failed)`.
     pub async fn reap_removed_users(&self) -> Result<(usize, usize)> {
         let (mut done, mut failed) = (0, 0);
         for (user, catalog, schema) in self.repo.removed_user_schemas(100).await? {
+            // The account is gone or disabled: its sessions must not outlive it, or the grant
+            // could never be taken back until the idle reaper stopped them.
+            for rec in self.repo.live_for_user(user).await? {
+                match self.stop_record(&rec, None).await {
+                    Ok(true) => {
+                        self.audit_system(&rec, "dbt_session:user_removed_stop", "user removed")
+                            .await;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(%user, session = %rec.dto.id, error = %e,
+                            "dbt: could not stop a removed user's session");
+                        failed += 1;
+                    }
+                }
+            }
             match self
                 .provisioner
                 .revoke_for_removed_user(user, &catalog, &schema)

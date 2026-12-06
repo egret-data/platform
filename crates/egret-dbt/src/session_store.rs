@@ -399,6 +399,21 @@ impl SessionRepo {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// Live sessions of one user, in every project (the removed-user sweep stops them).
+    pub async fn live_for_user(&self, user: Uuid) -> Result<Vec<SessionRecord>> {
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            cols!(),
+            " FROM dbt.sessions WHERE user_id = $1 \
+             AND state IN ('starting','provisioning','ready','stopping')"
+        ))
+        .bind(user)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     /// Take over every non-terminal session whose owner is not a live replica, and return them.
     /// One UPDATE: two replicas racing for the same row cannot both get it. `include_own` is the
     /// startup pass, which also takes this process's own id (a restart that reuses it).
