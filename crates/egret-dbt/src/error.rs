@@ -46,6 +46,9 @@ pub enum DbtHttpError {
     NoDeferralState,
     /// 422: the run-as principal is not one egret manages for this workspace.
     RunAsNotAllowed,
+    /// 422: the first clone (or fetch) failed. Carries a fixed, redacted reason; the raw git
+    /// message (host, user, path, sometimes a credential) is never shown.
+    CloneFailed(&'static str),
 }
 
 impl DbtHttpError {
@@ -68,7 +71,8 @@ impl DbtHttpError {
             | Self::RepoHostBlocked
             | Self::SubdirectoryNotFound
             | Self::DefaultBranchNotFound
-            | Self::RunAsNotAllowed => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::RunAsNotAllowed
+            | Self::CloneFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -93,6 +97,7 @@ impl DbtHttpError {
             Self::JobOverlapSkipped => codes::JOB_OVERLAP_SKIPPED,
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
+            Self::CloneFailed(_) => codes::GIT_CLONE_FAILED,
         }
     }
 
@@ -120,6 +125,7 @@ impl DbtHttpError {
             Self::RunAsNotAllowed => {
                 "run_as must be a principal egret manages for this workspace"
             }
+            Self::CloneFailed(why) => why,
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -197,6 +203,11 @@ mod tests {
             (DbtHttpError::JobOverlapSkipped, 409, "job_overlap_skipped"),
             (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
             (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
+            (
+                DbtHttpError::CloneFailed("git clone failed"),
+                422,
+                "git_clone_failed",
+            ),
         ];
         for (e, status, code) in all {
             assert_eq!(e.status().as_u16(), status);
