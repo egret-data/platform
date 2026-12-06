@@ -263,10 +263,12 @@ class ProcessHardening(unittest.TestCase):
 
         code = ("from egret_dbt_server.gitd import harden_process;"
                 "assert harden_process();"
-                "print(open('/proc/self/status').read())")
+                # PR_GET_DUMPABLE: /proc/self/status has no Dumpable line on every kernel.
+                "import ctypes;"
+                "print('dumpable=%d' % ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))")
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                              cwd=os.path.dirname(os.path.dirname(__file__)), check=True).stdout
-        self.assertIn("\nDumpable:\t0", out)
+        self.assertEqual(out.strip(), "dumpable=0")
 
 
 if __name__ == "__main__":
