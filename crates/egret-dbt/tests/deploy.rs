@@ -876,28 +876,33 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
 }
 
 #[tokio::test]
-async fn session_defer_needs_dbt_develop_and_the_state_route_is_declared_501() {
+async fn session_defer_needs_dbt_develop_and_the_state_route_is_real() {
     let c = setup().await;
     let (_, e) = c.env("prod", "production").await;
     let (_, _j) = c.job(&id(&e), "nightly", json!({})).await;
     let editor = c.fx.member("ws_editor").await; // dbt:read + dbt:develop
     let viewer = c.fx.member("ws_viewer").await;
     let body = json!({"environment": id(&e)});
+    // The editor holds dbt:develop, so this is never a permission error.
     let (s, b) = c
         .call("POST", "/session/defer", &editor, body.clone())
         .await;
-    assert_eq!(
-        (s, b["code"].as_str()),
-        (StatusCode::NOT_IMPLEMENTED, Some("not_implemented"))
-    );
+    assert_ne!(s, StatusCode::FORBIDDEN);
+    // (with no launcher configured the session itself is 501; the real path is in session_runs)
+    let _ = b;
     let (s, _) = c.call("POST", "/session/defer", &viewer, body).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    for (m, rest) in [("GET", format!("/environments/{}/state", id(&e)))] {
-        let (s, b) = c.call(m, &rest, &c.admin, json!({})).await;
-        assert_eq!(
-            (s, b["code"].as_str()),
-            (StatusCode::NOT_IMPLEMENTED, Some("not_implemented")),
-            "{m} {rest}"
-        );
-    }
+    // No run has succeeded yet: the state is 409 no_deferral_state, not 501.
+    let (s, b) = c
+        .call(
+            "GET",
+            &format!("/environments/{}/state", id(&e)),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("no_deferral_state"))
+    );
 }

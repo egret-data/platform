@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import fsops, lint, manifest, runner
-from .invocations import Invocations
+from .invocations import Invocations, defer_state_dir
 from .errors import ApiError
 from .gitops import Git, Remote, check_branch
 
@@ -64,6 +64,28 @@ class App:
         if last != branch:
             with open(marker, "w") as f:
                 f.write(branch + "\n")
+        return None
+
+    def put_defer_state(self, body):
+        """Stage the manifest dbt `--defer --state` reads. Written whole, then renamed into place
+        (a command never sees half of it), and made read-only for the file's owner."""
+        manifest = body.get("manifest")
+        if not isinstance(manifest, dict):
+            raise ApiError(400, "invalid_input", "manifest must be a JSON object")
+        d = defer_state_dir(self.workspace)
+        os.makedirs(d, mode=0o755, exist_ok=True)
+        tmp = os.path.join(d, ".manifest.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(manifest, f)
+        os.chmod(tmp, 0o444)
+        os.replace(tmp, os.path.join(d, "manifest.json"))
+        return {"staged": True, "run_id": body.get("run_id")}
+
+    def clear_defer_state(self):
+        try:
+            os.remove(os.path.join(defer_state_dir(self.workspace), "manifest.json"))
+        except FileNotFoundError:
+            pass
         return None
 
     def project_dir(self, sub):
@@ -198,6 +220,8 @@ def routes(app):
         uuid_of(inv), after(q))
     out[("POST", "/invocations/*/cancel")] = lambda h, q, body, inv: app.invocations.cancel(
         uuid_of(inv))
+    out[("PUT", "/defer-state")] = lambda h, q, body: app.put_defer_state(body)
+    out[("DELETE", "/defer-state")] = lambda h, q, body: app.clear_defer_state()
     out[("POST", "/init")] = lambda h, q, body: app.init(body)
     out[("GET", "/info")] = lambda h, q, body: {"dbt_version": runner.dbt_version()}
     return out

@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
-use egret_dbt_api::{DbtSessionDto, DbtSessionState};
+use egret_dbt_api::{DbtSessionDeferDto, DbtSessionDto, DbtSessionState};
 use egret_metastore::Db;
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -29,12 +29,15 @@ struct Row {
     error: Option<String>,
     last_activity_at: DateTime<Utc>,
     started_at: DateTime<Utc>,
+    defer_environment_id: Option<Uuid>,
+    defer_run_id: Option<Uuid>,
+    defer_at: Option<DateTime<Utc>>,
 }
 
 macro_rules! cols {
     () => {
         "id, project_id, user_id, state, pod_ref, branch, personal_schema, dbt_version, error, \
-         last_activity_at, started_at"
+         last_activity_at, started_at, defer_environment_id, defer_run_id, defer_at"
     };
 }
 
@@ -97,7 +100,16 @@ impl From<Row> for SessionRecord {
                 started_at: r.started_at,
                 last_activity_at: r.last_activity_at,
                 git: None,
-                defer: None,
+                defer: match (r.defer_environment_id, r.defer_run_id, r.defer_at) {
+                    (Some(environment), Some(state_run_id), Some(state_at)) => {
+                        Some(DbtSessionDeferDto {
+                            environment,
+                            state_run_id,
+                            state_at,
+                        })
+                    }
+                    _ => None,
+                },
             },
         }
     }
@@ -278,6 +290,28 @@ impl SessionRepo {
         Err(Error::Internal(anyhow::anyhow!(
             "no free personal schema name"
         )))
+    }
+
+    /// Record what the session defers to (all `None`: it does not).
+    pub async fn set_defer(
+        &self,
+        id: Uuid,
+        env: Option<Uuid>,
+        run: Option<Uuid>,
+        at: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.sessions SET defer_environment_id = $2, defer_run_id = $3, defer_at = $4 \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(env)
+        .bind(run)
+        .bind(at)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
     }
 
     /// Compare-and-set the state: `false` when the session is no longer in one of `from`

@@ -120,8 +120,8 @@ pub fn build(
     for key in flags.keys() {
         if key == "defer" {
             return Err(
-                "flag defer is not supported yet: defer needs a production manifest and arrives \
-                 with the production phase (P3)"
+                "flag defer is not a command option: defer the session with POST \
+                 /session/defer"
                     .into(),
             );
         }
