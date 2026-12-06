@@ -839,6 +839,7 @@ async fn update_flow(
     Json(body): Json<UpdateFlowRequest>,
 ) -> std::result::Result<Json<FlowDto>, WriteError> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let (namespace, flow_id, plan) = parse_draft(&body.source)?;
     require_secret_use(&st, &ctx, &body.source).await?;
     // Same containment as `create_flow`, and for the identical reason: a PUT
@@ -912,6 +913,7 @@ async fn delete_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<Ack>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     st.repo.soft_delete(ctx.workspace_id.0, id).await?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
@@ -955,6 +957,7 @@ async fn restore_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<FlowDto>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let restored = st.repo.restore(ctx.workspace_id.0, id).await?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
@@ -999,6 +1002,7 @@ async fn purge_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<Ack>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let gone = st.repo.purge(ctx.workspace_id.0, id).await?;
     // The names go in the detail: the row is gone, and the trail is the only
     // record left of which flow this id was.
@@ -2461,6 +2465,9 @@ async fn flow_bulk_check(
     if row.deleted_at.is_some() {
         return Err(invalid_id(id, "in the trash"));
     }
+    if row.managed_by.is_some() {
+        return Err(invalid_id(id, "managed by egret"));
+    }
     match op {
         FlowBulkOp::Delete => Ok(()),
         FlowBulkOp::Enable | FlowBulkOp::Disable => {
@@ -2813,6 +2820,7 @@ async fn publish_flow(
     body: Option<Json<PublishFlowRequest>>,
 ) -> std::result::Result<Json<FlowVersionDto>, WriteError> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     // I3: the draft `publish_gated` is about to freeze. Read here as well as
     // there: a draft stored before this gate existed (or by a writer that is
     // not these routes) must not be published by someone without the
@@ -2916,6 +2924,7 @@ async fn delete_flow_revisions(
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> EgretResult<StatusCode> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let mut versions = Vec::new();
     for (k, v) in crate::webhook_routes::parse_query(raw.as_deref()) {
         if k == "revisions" {
@@ -3686,6 +3695,21 @@ pub(crate) async fn require_flow(
 }
 
 /// Per-object `can_manage` for a flow response (compare `apps::caps`).
+/// Refuse a change to a flow egret owns (`409 flow_system_managed`). Called by every route that
+/// writes a flow by id, after the permission check, so a caller learns nothing about a flow they
+/// may not manage.
+async fn refuse_managed(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+) -> EgretResult<()> {
+    let row = st.repo.get(ctx.workspace_id.0, id).await?;
+    if row.managed_by.is_some() {
+        return Err(Error::Conflict(crate::repo::FLOW_SYSTEM_MANAGED.into()));
+    }
+    Ok(())
+}
+
 pub(crate) async fn flow_caller_may_manage(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,
