@@ -14,7 +14,7 @@ import shlex
 import socket
 import subprocess
 
-from egret_dbt_server import gitd_client
+from egret_dbt_server import gitd, gitd_client, gitops
 from egret_dbt_server.errors import ApiError
 from tests.test_gitd import ENV, Base, sh
 
@@ -30,11 +30,32 @@ OPS = [
 
 
 class WorkingCopyConfigRunsNothing(Base):
+    def setUp(self):
+        super().setUp()
+        # The mirror design (#1009): dbt clones from gitd's mirror itself, so the sidecar and the
+        # dbt side talk through these module settings.
+        for mod, attr, val in ((gitd_client, "SOCKET", self.sock),
+                               (gitops, "MIRROR_ROOT", self.app.mirror_root)):
+            old = getattr(mod, attr)
+            setattr(mod, attr, val)
+            self.addCleanup(setattr, mod, attr, old)
+
+    def clone(self, g):
+        """What dbt does on session start: ask gitd for the mirror, clone from it as itself."""
+        gitops.Git.clone("main", os.path.join(self.ws, "repo"), gitops.Remote({"grant": g}))
+
+    def bundle(self, repo, branch):
+        """What dbt does to push: leave a bundle for gitd in the incoming directory."""
+        inc = os.path.join(self.ws, gitd.INCOMING)
+        os.makedirs(inc, exist_ok=True)
+        sh("git", "-C", repo, "bundle", "create", os.path.join(inc, f"{branch}.bundle"),
+           f"refs/heads/{branch}")
+
     def prepare(self):
         """A clone, a `topic` branch with one commit; every git command is done before the config
         is planted, so the planted key can only be run by gitd (asserted by the caller)."""
         g = self.grant()
-        gitd_client.call(g, "clone", {"branch": "main"}, path=self.sock)
+        self.clone(g)
         repo = os.path.join(self.ws, "repo")
         marker = os.path.join(self.tmp, "ran")
         sh("git", "-C", repo, "checkout", "-q", "-b", "topic")
@@ -55,7 +76,10 @@ class WorkingCopyConfigRunsNothing(Base):
 
     def run_ops(self, g, marker, what):
         self.assertFalse(os.path.exists(marker), "marker exists before gitd ran: bad setup")
+        self.bundle(os.path.join(self.ws, "repo"), "topic")
         for op, params in OPS:
+            if op == "push":
+                params = {**params, "bundle": "topic.bundle"}
             try:
                 gitd_client.call(g, op, params, path=self.sock)
             except ApiError:
@@ -64,6 +88,10 @@ class WorkingCopyConfigRunsNothing(Base):
                 os.path.exists(marker),
                 f"{what}: a command planted by dbt ran as gitd after `{op} {params}`",
             )
+        # Not vacuous: the operations really ran (the push reached the remote).
+        heads = subprocess.run(["git", "-C", self.origin, "branch", "--list", "topic"],
+                               capture_output=True, text=True, env=ENV).stdout
+        self.assertIn("topic", heads, f"{what}: the push never happened, so nothing was exercised")
 
     def cmd(self, marker):
         return f"touch {shlex.quote(marker)}; true"
@@ -86,7 +114,7 @@ class WorkingCopyConfigRunsNothing(Base):
         # a submodule's git dir lives under .git/modules/<name>: another config dbt writes, read
         # when a fetch recurses into submodules
         g = self.grant()
-        gitd_client.call(g, "clone", {"branch": "main"}, path=self.sock)
+        self.clone(g)
         repo = os.path.join(self.ws, "repo")
         marker = os.path.join(self.tmp, "ran")
         subsrc = os.path.join(self.tmp, "subsrc")
@@ -125,7 +153,10 @@ class WorkingCopyConfigRunsNothing(Base):
         os.makedirs(info, exist_ok=True)
         with open(os.path.join(info, "http-alternates"), "w") as f:
             f.write(f"http://127.0.0.1:{srv.getsockname()[1]}/objects\n")
+        self.bundle(repo, "topic")
         for op, params in OPS:
+            if op == "push":
+                params = {**params, "bundle": "topic.bundle"}
             try:
                 gitd_client.call(g, op, params, path=self.sock)
             except ApiError:
