@@ -601,12 +601,19 @@ fn every_flows_writer_calls_sync() {
         vec![
             "create",
             "purge",
+            // P3 BE#3 `managed.rs` (`HiddenJobFlows`): `sync` has three statements
+            // (update, insert, go live), `remove` one; each sits in a fn that calls
+            // `scheduler::sync`.
+            "remove",
             "restore",
             "set_live",
             "soft_delete",
+            "sync",
+            "sync",
+            "sync",
             "update"
         ],
-        "positive control: the scanner must find exactly today's six writers"
+        "positive control: the scanner must find exactly today's writers (six, and the hidden flows')"
     );
     assert!(
         offenders.is_empty(),

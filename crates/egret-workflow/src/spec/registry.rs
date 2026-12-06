@@ -98,6 +98,13 @@ pub struct TaskTypeSpec {
 /// flow using an unwired type gets is the per-deployment refusal above, not a
 /// startup panic.
 pub const TASK_TYPES: &[TaskTypeSpec] = &[
+    // P3 BE#3: the task of the hidden flow of a dbt job schedule. `job` is a dbt job id, not a
+    // name an author resolves, so no `RefField`.
+    TaskTypeSpec {
+        r#type: "io.egret.dbt.RunJob",
+        aliases: &[],
+        references: &[],
+    },
     TaskTypeSpec {
         r#type: "egret.sql",
         aliases: &[],

@@ -119,6 +119,9 @@ egret-audit.workspace = true
 #
 # `egret-query` itself is a DEV-dependency below, for the live test only.
 egret-query-api.workspace = true
+# `io.egret.dbt.RunJob` and the hidden flow of a dbt job schedule speak to dbt through the
+# ports of this leaf contract crate; `egret-bin` implements and injects them (P3 BE#3).
+egret-dbt-api.workspace = true
 
 # Task 7's `refs.rs`: the real `WorkflowRefPort` implementation resolves
 # `RefKind::DataApiEndpoint` through this LEAF contract crate (no sqlx/axum,
