@@ -206,9 +206,19 @@ pub async fn start(
     let eng = engine(st, ctx, &t, ttl).await?;
     let id = Uuid::new_v4();
     let command = argv::command_name(req.command);
+    // A session that defers hands its commands the current state of the environment, restaged
+    // now (a newer production run may have replaced it); no state: nothing runs bare.
+    let deferred_to = match t.defer().map(|d| d.environment) {
+        Some(env) if crate::job_runner::DEFER_COMMANDS.contains(&command) => {
+            let row = crate::session_defer::stage(st, &t, ctx.workspace_id.0, project, env).await?;
+            let _ = t.set_defer(Some(env), Some(row.run_id), Some(row.at)).await;
+            Some(env)
+        }
+        _ => None,
+    };
     st.runs
         .repo
-        .insert(id, t.session_id(), command, &argv)
+        .insert(id, t.session_id(), command, &argv, deferred_to)
         .await?;
     let body = with_engine(
         json!({
@@ -217,6 +227,7 @@ pub async fn start(
             "select": req.select,
             "flags": req.flags.clone().unwrap_or_default(),
             "deadline_s": ttl,
+            "defer": deferred_to.is_some(),
         }),
         eng,
     );
