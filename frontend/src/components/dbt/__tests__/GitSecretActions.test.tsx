@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RequireFeature } from "@/components/explore/RequireFeature";
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { toast } from "sonner";
+import { GitSecretActions } from "@/routes/dbt/GitSecretActions";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -14,6 +15,7 @@ vi.setConfig({ testTimeout: 20000 });
 const LONG = { timeout: 6000 };
 
 let server: FakeDbtServer;
+let queryClient: QueryClient;
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
@@ -24,6 +26,7 @@ function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0]) {
   server = new FakeDbtServer(opts);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  queryClient = client;
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
@@ -155,5 +158,47 @@ describe("git secret create and delete", () => {
     await selectAndDelete(/github-pat/, "github-pat");
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/project still uses this git secret/)), LONG);
     expect(screen.getByRole("combobox", { name: "Git secret" }).textContent).toMatch(/github-pat/);
+  });
+
+  it("keeps no secret value in the mutation cache after a failed create and after a create", async () => {
+    renderSettings({ permissions: PERMS });
+    // The value is write-only: react-query would otherwise hold the request's `variables` until gcTime.
+    const held = () => queryClient.getMutationCache().getAll().filter((m) => JSON.stringify(m.state.variables ?? null).includes("SECRET-VALUE"));
+    const dlg = await openDialog();
+    await userEvent.type(within(dlg).getByLabelText("Name"), "github-pat");
+    await userEvent.type(within(dlg).getByLabelText("Username"), "u");
+    await userEvent.type(within(dlg).getByLabelText("Personal access token"), "SECRET-VALUE");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Create" }));
+    await screen.findByText(/secret with this name already exists/, undefined, LONG);
+    await waitFor(() => expect(held()).toHaveLength(0), LONG);
+    await userEvent.clear(within(dlg).getByLabelText("Name"));
+    await userEvent.type(within(dlg).getByLabelText("Name"), "fresh-one");
+    await userEvent.type(within(dlg).getByLabelText("Personal access token"), "SECRET-VALUE");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Git secret created"), LONG);
+    await waitFor(() => expect(held()).toHaveLength(0), LONG);
+  });
+});
+
+describe("who is offered the create and delete buttons", () => {
+  function renderActions(canManage: boolean) {
+    const client = new QueryClient();
+    return render(
+      <QueryClientProvider client={client}>
+        <GitSecretActions ws={WS} canManage={canManage} selected="sec1" selectedName="github-pat" onCreated={() => {}} onDeleted={() => {}} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("renders nothing when canManage is false", () => {
+    const { container } = renderActions(false);
+    expect(container.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Add git secret" })).toBeNull();
+  });
+
+  it("offers Add and Delete when canManage is true", () => {
+    renderActions(true);
+    expect(screen.getByRole("button", { name: "Add git secret" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete github-pat" })).toBeTruthy();
   });
 });

@@ -39,8 +39,11 @@ export function GitSecretActions({
   onDeleted: () => void;
 }) {
   const qc = useQueryClient();
-  const create = useDbtCreateGitSecret();
-  const remove = useDbtDeleteGitSecret();
+  // The request carries the secret value. react-query keeps a finished mutation's `variables` until gcTime
+  // (5 min), so the value would sit in the cache after we cleared the field: gcTime 0 drops it as soon as
+  // reset() detaches the observer.
+  const create = useDbtCreateGitSecret({ mutation: { gcTime: 0 } });
+  const remove = useDbtDeleteGitSecret({ mutation: { gcTime: 0 } });
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState("");
@@ -82,6 +85,8 @@ export function GitSecretActions({
     } catch (err) {
       // The value was cleared above: it is never kept after a failure, so the user pastes it again.
       setError(dbtErrorMessage(err, "Could not create the git secret."));
+    } finally {
+      create.reset();
     }
   }
 
@@ -98,6 +103,8 @@ export function GitSecretActions({
         onDeleted();
       }
       toast.error(dbtErrorMessage(err, "Could not delete the git secret."));
+    } finally {
+      remove.reset();
     }
   }
 
