@@ -54319,7 +54319,7 @@
             }
           },
           "404": {
-            "description": "An id names no flow in this workspace; nothing is exported",
+            "description": "An id names no flow in this workspace; nothing is exported (a flow managed by egret, as the flow of a dbt job schedule is, answers the same)",
             "content": {
               "application/json": {
                 "schema": {
@@ -55827,7 +55827,7 @@
             }
           },
           "409": {
-            "description": "The flow is disabled — by its `state` column or by its own YAML's `disabled: true`",
+            "description": "The flow is disabled — by its `state` column or by its own YAML's `disabled: true`; or the flow is managed by egret (the flow of a dbt job schedule): `code: flow_system_managed`, start the job from the dbt API instead",
             "content": {
               "application/json": {
                 "schema": {
@@ -57288,7 +57288,7 @@
             }
           },
           "409": {
-            "description": "`code: trigger_disabled_in_source` (switching on a trigger whose flow or trigger YAML says `disabled: true`; switching it off is accepted), `trigger_not_supported` (a trigger type egret does not run), or `recover_missed_unknown` (re-enabling a switched-off `Schedule` with `recover_missed: true` and its `recoverMissedSchedules` is not ALL, NONE or LAST)",
+            "description": "`code: trigger_disabled_in_source` (switching on a trigger whose flow or trigger YAML says `disabled: true`; switching it off is accepted), `trigger_not_supported` (a trigger type egret does not run), or `recover_missed_unknown` (re-enabling a switched-off `Schedule` with `recover_missed: true` and its `recoverMissedSchedules` is not ALL, NONE or LAST); `flow_system_managed` (the flow is managed by egret, as the flow of a dbt job schedule is; nothing is written)",
             "content": {
               "application/json": {
                 "schema": {
