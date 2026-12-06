@@ -289,6 +289,10 @@ export class FakeDbtServer {
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
+    // P3 deploy sections: empty until the openapi is fixed and the real DTOs land.
+    if ((rel === "/environments" || rel === "/jobs") && method === "GET") return { status: 200, body: [] };
+    if (/^\/jobs\/[^/]+\/runs$/.test(rel) && method === "GET") return { status: 200, body: [] };
+
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
     if (rel === "" && method === "PATCH") {
       const remote = (u: string) => { const x = new URL(u); return `${x.protocol}//${x.host}`; };

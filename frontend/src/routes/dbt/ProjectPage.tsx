@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Settings, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
@@ -10,6 +11,8 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { useDbtGetProject } from "@/api/generated/dbt/dbt";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { DeployTabPanel } from "@/routes/dbt/ProjectDeployTabs";
+import { activeProjectTab, visibleProjectTabs } from "@/routes/dbt/projectTabs";
 
 /**
  * A project's read-only page. `dbt:read` sees this and nothing more; the
@@ -19,6 +22,7 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 export default function ProjectPage() {
   const { workspace: ws = "", projectId = "" } = useParams();
   const can = useWorkspacePermission();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { data, isLoading, isError, error } = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const project = data?.status === 200 ? data.data : undefined;
 
@@ -52,6 +56,32 @@ export default function ProjectPage() {
     ["Updated", <RelativeTime key="u" iso={project.updated_at} />],
   ];
 
+  const tabs = visibleProjectTabs(can);
+  const tab = activeProjectTab(searchParams.get("tab"), tabs);
+  const setTab = (v: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (v === "overview") next.delete("tab");
+    else next.set("tab", v);
+    setSearchParams(next);
+  };
+  const overview = (
+    <>
+        <dl className="mt-4 grid max-w-2xl grid-cols-[10rem_1fr] gap-y-2 text-sm">
+          {rows.map(([k, v]) => (
+            <div key={k} className="contents">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd className="min-w-0 break-all">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        {!can("dbt:develop") ? (
+          <p className="mt-6 text-sm text-muted-foreground">
+            You can view this project. Developing in it needs the dbt:develop permission.
+          </p>
+        ) : null}
+    </>
+  );
+
   return (
     <PageContainer>
       <DetailHeader
@@ -76,19 +106,27 @@ export default function ProjectPage() {
           </>
         }
       />
-      <dl className="mt-4 grid max-w-2xl grid-cols-[10rem_1fr] gap-y-2 text-sm">
-        {rows.map(([k, v]) => (
-          <div key={k} className="contents">
-            <dt className="text-muted-foreground">{k}</dt>
-            <dd className="min-w-0 break-all">{v}</dd>
-          </div>
-        ))}
-      </dl>
-      {!can("dbt:develop") ? (
-        <p className="mt-6 text-sm text-muted-foreground">
-          You can view this project. Developing in it needs the dbt:develop permission.
-        </p>
-      ) : null}
+      {tabs.length > 1 ? (
+        <Tabs value={tab} onValueChange={setTab} className="mt-4">
+          <TabsList>
+            {tabs.map((t) => (
+              <TabsTrigger key={t.id} value={t.id}>
+                {t.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value="overview">{overview}</TabsContent>
+          {tabs
+            .filter((t) => t.id !== "overview")
+            .map((t) => (
+              <TabsContent key={t.id} value={t.id}>
+                <DeployTabPanel id={t.id as Exclude<typeof t.id, "overview">} />
+              </TabsContent>
+            ))}
+        </Tabs>
+      ) : (
+        overview
+      )}
     </PageContainer>
   );
 }
