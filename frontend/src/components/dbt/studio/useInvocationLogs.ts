@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/api/client";
-import { getDbtInvocationLogsUrl } from "@/api/generated/dbt/dbt";
+import { getDbtInvocationLogsUrl, getDbtRunStepLogsUrl } from "@/api/generated/dbt/dbt";
 import type { DbtLogLineDto } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { capTail, stripAnsi } from "../logText";
@@ -27,16 +27,45 @@ const MAX_RETRIES = 8;
 export const retryDelay = (attempt: number) => Math.min(1000 * 2 ** attempt, 30_000);
 
 export function useInvocationLogs(ws: string, projectId: string, invocationId: string | null, running: boolean) {
+  const notReady = useNotReadyRefresh(ws, projectId);
+  return useLogStream(
+    `${ws}/${projectId}/${invocationId ?? ""}`,
+    invocationId ? (after) => getDbtInvocationLogsUrl(ws, projectId, invocationId, after ? { after } : undefined) : null,
+    running,
+    notReady,
+  );
+}
+
+/**
+ * One step of a job run. A run belongs to the project, not to a Studio session, so a 409 is not
+ * a "session not ready" here and there is nothing to refresh.
+ */
+export function useRunStepLogs(ws: string, projectId: string, runId: string, step: number | null, running: boolean) {
+  return useLogStream(
+    `${ws}/${projectId}/run/${runId}/${step ?? ""}`,
+    step === null ? null : (after) => getDbtRunStepLogsUrl(ws, projectId, runId, step, after ? { after } : undefined),
+    running,
+  );
+}
+
+/** `buildUrl` is `null` until there is something to follow; `key` changes when the log is a different one. */
+function useLogStream(
+  logId: string,
+  buildUrl: ((after: number) => string) | null,
+  running: boolean,
+  onNotReady?: (e: unknown) => boolean,
+) {
   const [lines, setLines] = useState<DbtLogLineDto[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const notReady = useNotReadyRefresh(ws, projectId);
-  const notReadyRef = useRef(notReady);
-  notReadyRef.current = notReady;
+  const notReadyRef = useRef(onNotReady);
+  notReadyRef.current = onNotReady;
   const runningRef = useRef(running);
   runningRef.current = running;
+  const buildRef = useRef(buildUrl);
+  buildRef.current = buildUrl;
+  const active = buildUrl !== null;
 
   // A different run starts from an empty log (adjusted while rendering, not in an effect).
-  const logId = `${ws}/${projectId}/${invocationId ?? ""}`;
   const [seenId, setSeenId] = useState(logId);
   if (logId !== seenId) {
     setSeenId(logId);
@@ -45,7 +74,7 @@ export function useInvocationLogs(ws: string, projectId: string, invocationId: s
   }
 
   useEffect(() => {
-    if (!invocationId) return;
+    if (!active) return;
     const ctl = new AbortController();
     let last = 0;
     let failures = 0;
@@ -53,7 +82,7 @@ export function useInvocationLogs(ws: string, projectId: string, invocationId: s
     const pump = async () => {
       while (!ctl.signal.aborted) {
         try {
-          const url = getDbtInvocationLogsUrl(ws, projectId, invocationId, last > 0 ? { after: last } : undefined);
+          const url = buildRef.current!(last);
           const res = await apiFetch(url.replace(/^\/api/, ""), {
             headers: { Accept: "text/event-stream" },
             signal: ctl.signal,
@@ -84,7 +113,7 @@ export function useInvocationLogs(ws: string, projectId: string, invocationId: s
           failures = 0;
         } catch (e) {
           if (ctl.signal.aborted) return;
-          if (notReadyRef.current(e)) return;
+          if (notReadyRef.current?.(e)) return;
           setError(e instanceof Error ? e.message : "The log stream was interrupted.");
           // Not allowed or gone: retrying cannot help.
           if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return;
@@ -98,7 +127,7 @@ export function useInvocationLogs(ws: string, projectId: string, invocationId: s
     };
     void pump();
     return () => ctl.abort();
-  }, [ws, projectId, invocationId]);
+  }, [logId, active]);
 
   return { lines, error };
 }
