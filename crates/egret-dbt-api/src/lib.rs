@@ -23,6 +23,12 @@ pub mod codes {
     pub const FILE_CHANGED: &str = "file_changed";
     /// 409: another dbt command is already running in this session.
     pub const SESSION_BUSY: &str = "session_busy";
+    /// 403: attaching a git credential needs the bind right (`secret:use` in the workspace, or
+    /// the Platform `secret:read`) and the caller has neither.
+    pub const GIT_SECRET_BIND_FORBIDDEN: &str = "git_secret_bind_forbidden";
+    /// 403: the move would send the attached credential to another host, port or transport, which
+    /// needs the bind right again, and the caller has neither `secret:use` nor `secret:read`.
+    pub const GIT_HOST_CHANGE_REQUIRES_BIND: &str = "git_host_change_requires_bind";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
 }

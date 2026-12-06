@@ -16,11 +16,49 @@ use crate::store::{EngineInfo, NewProject};
 use crate::validate;
 use egret_core::http::ApiError;
 
-/// Attaching a credential to a repository (or moving a credentialed repository) makes the
-/// server present that credential to the repository host, so it needs the same right as
-/// reading the secret. `dbt:manage` alone must not turn any workspace secret into one the
-/// caller can point at a host they run.
+/// Attaching a credential to a repository (or moving a credentialed repository to another host)
+/// makes the server present that credential to the repository host. `dbt:manage` alone must not
+/// turn any workspace secret into one the caller can point at a host they run, so it takes a bind
+/// right: `secret:use` in this workspace, or (fallback for custom roles that already hold it) the
+/// Platform `secret:read`. The bind right never reads a value.
+const SECRET_USE: &str = "secret:use";
 const SECRET_READ: &str = "secret:read";
+
+/// The bind right: `secret:use` here, else the Platform `secret:read`. Only a refusal falls
+/// through to the fallback; a failing policy engine is an error, not a second chance.
+/// A refusal comes back as `refused` (a 403 with its own `code`), so a client need not compare
+/// URLs to tell why.
+async fn require_bind(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    refused: DbtHttpError,
+) -> DbtResult<()> {
+    let r = match egret_core::authz::require(&*st.pdp, ctx, SECRET_USE).await {
+        Err(egret_core::Error::Forbidden) => {
+            egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await
+        }
+        other => other,
+    };
+    match r {
+        Err(egret_core::Error::Forbidden) => Err(ApiError::Domain(refused)),
+        other => Ok(other?),
+    }
+}
+
+/// Where a credential would be presented: host, port and transport. Anything that does not parse
+/// counts as a different place, so a change to it needs the bind right.
+///
+/// The ssh user is not part of it: changing `git@h` to `other@h` on the same host and port needs
+/// no bind right, because the secret still goes to that same host (the user name only picks the
+/// account the host maps the key to).
+fn same_remote(a: &str, b: &str) -> bool {
+    match (git::remote_host(a), git::remote_host(b)) {
+        (Some(x), Some(y)) => {
+            x.host.eq_ignore_ascii_case(&y.host) && x.port == y.port && x.ssh == y.ssh
+        }
+        _ => false,
+    }
+}
 
 /// The repository host must not be internal address space (operator allow-list applies).
 async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
@@ -127,7 +165,7 @@ pub async fn create(
     };
     check_repo_host(st, &p.repo_url).await?;
     if let Some(sid) = p.git_secret_id {
-        egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
+        require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
         check_secret(st, ws, sid).await?;
     }
     check_engine(st, ws, p.engine_database_id).await?;
@@ -142,6 +180,7 @@ pub async fn create(
             "repo_url": created.repo_url,
             "default_branch": created.default_branch,
             "git_secret_id": created.git_secret_id,
+            "git_host": git::remote_host(&created.repo_url).map(|h| h.host),
             "engine_database_id": created.engine_database_id,
             "dev_catalog": created.dev_catalog,
         }),
@@ -202,7 +241,7 @@ pub async fn update(
     }
     if let Some(sid) = req.git_secret_id {
         if Some(sid) != cur.git_secret_id {
-            egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
+            require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
         }
         check_secret(st, ws, sid).await?;
         next.git_secret_id = Some(sid);
@@ -218,9 +257,11 @@ pub async fn update(
     }
     if next.repo_url != cur.repo_url {
         check_repo_host(st, &next.repo_url).await?;
-        // The attached credential would now be presented to a different host.
-        if next.git_secret_id.is_some() {
-            egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await?;
+        // The attached credential would now be presented to a different host (or port, or over
+        // another transport); a move inside the same remote, such as another path, is not a
+        // re-bind. Judged on the final state, so it covers a PATCH that also sets the secret.
+        if next.git_secret_id.is_some() && !same_remote(&cur.repo_url, &next.repo_url) {
+            require_bind(st, ctx, DbtHttpError::GitHostChangeRequiresBind).await?;
         }
     }
     // Moving to another engine or dev catalog leaves the developers' personal-schema grants on the
@@ -262,6 +303,12 @@ pub async fn update(
         _ => (0, 0),
     };
     let mut detail = serde_json::json!({ "name": updated.name, "changed": changed });
+    // Who may present which credential to which host is what a reviewer asks later: record the
+    // secret id (never a value) and the host it now points at.
+    if changed.contains(&"git_secret_id") || changed.contains(&"repo_url") {
+        detail["git_secret_id"] = serde_json::json!(updated.git_secret_id);
+        detail["git_host"] = serde_json::json!(git::remote_host(&updated.repo_url).map(|h| h.host));
+    }
     if target_changed {
         detail["grants_revoked"] = revoked.into();
         detail["grants_failed"] = failed.into();

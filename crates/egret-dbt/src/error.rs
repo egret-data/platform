@@ -16,6 +16,10 @@ pub enum DbtHttpError {
     SessionBusy,
     /// 409: the file changed since the caller read it.
     FileChanged,
+    /// 403: the caller lacks the bind right to attach a git credential.
+    GitSecretBindForbidden,
+    /// 403: the caller lacks the bind right to move a credentialed project to another remote.
+    GitHostChangeRequiresBind,
     /// 422: commit or push on the project's default branch.
     ProtectedBranch,
     /// 422: the engine profile cannot enforce a personal schema.
@@ -31,6 +35,7 @@ pub enum DbtHttpError {
 impl DbtHttpError {
     pub fn status(&self) -> StatusCode {
         match self {
+            Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => StatusCode::FORBIDDEN,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::SessionNotReady | Self::SessionBusy | Self::FileChanged => StatusCode::CONFLICT,
             Self::ProtectedBranch
@@ -43,6 +48,8 @@ impl DbtHttpError {
 
     pub fn code(&self) -> &'static str {
         match self {
+            Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
+            Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionBusy => codes::SESSION_BUSY,
@@ -57,6 +64,8 @@ impl DbtHttpError {
 
     pub fn message(&self) -> &'static str {
         match self {
+            // The same message a refusal from the policy engine carries; only `code` is new.
+            Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionBusy => "another dbt command is running in this session",
@@ -98,6 +107,16 @@ mod tests {
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::SessionBusy, 409, "session_busy"),
+            (
+                DbtHttpError::GitSecretBindForbidden,
+                403,
+                "git_secret_bind_forbidden",
+            ),
+            (
+                DbtHttpError::GitHostChangeRequiresBind,
+                403,
+                "git_host_change_requires_bind",
+            ),
             (DbtHttpError::FileChanged, 409, "file_changed"),
             (DbtHttpError::ProtectedBranch, 422, "protected_branch"),
             (DbtHttpError::RepoHostBlocked, 422, "repo_host_blocked"),

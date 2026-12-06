@@ -399,8 +399,9 @@ async fn pat(fx: &Fixture) -> Uuid {
 }
 
 /// `dbt:manage` alone must not let a caller aim a workspace credential at a host of their choice.
+/// The Platform `secret:read` still counts as a bind right (the fallback for custom roles).
 #[tokio::test]
-async fn attaching_or_redirecting_a_credential_needs_secret_read() {
+async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
     let (fx, full, eng) = setup().await;
     let weak = fx.member("dbt_manager_only").await;
     let sid = pat(&fx).await;
@@ -410,6 +411,8 @@ async fn attaching_or_redirecting_a_credential_needs_secret_read() {
     b["git_secret_id"] = json!(sid);
     let (s, r) = create(&fx, &weak, &b).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_secret_bind_forbidden", "{r}");
+    assert_eq!(r["error"], "forbidden", "message is unchanged: {r}");
     let (_, list) = fx.send("GET", "/projects", Some(&full), false).await;
     assert!(list.as_array().unwrap().is_empty());
     // ... but the same caller can create a project without a credential.
@@ -418,7 +421,7 @@ async fn attaching_or_redirecting_a_credential_needs_secret_read() {
     let plain_id = plain["id"].as_str().unwrap();
 
     // attach a secret by PATCH: 403.
-    let (s, _) = fx
+    let (s, r) = fx
         .send_json(
             "PATCH",
             &format!("/projects/{plain_id}"),
@@ -428,6 +431,7 @@ async fn attaching_or_redirecting_a_credential_needs_secret_read() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(r["code"], "git_secret_bind_forbidden", "{r}");
 
     // A credentialed project made by someone who may read secrets...
     let mut b = body(eng, "Cred");
@@ -436,7 +440,7 @@ async fn attaching_or_redirecting_a_credential_needs_secret_read() {
     assert_eq!(s, StatusCode::CREATED, "{cred}");
     let cid = cred["id"].as_str().unwrap();
     // ... cannot be re-pointed at another host by the weak caller (the PAT would follow),
-    let (s, _) = fx
+    let (s, r) = fx
         .send_json(
             "PATCH",
             &format!("/projects/{cid}"),
@@ -446,6 +450,8 @@ async fn attaching_or_redirecting_a_credential_needs_secret_read() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
+    assert_eq!(r["error"], "forbidden", "message is unchanged: {r}");
     // but may change unrelated fields, which never move the credential,
     let (s, r) = fx
         .send_json(
@@ -535,4 +541,263 @@ async fn repo_hosts_in_internal_space_are_refused() {
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(r["git"]["ok"], false, "{r}");
     assert_eq!(r["git"]["error"], "the repository host is not allowed");
+}
+
+/// The workspace-scoped `secret:use` is enough to bind a credential and to move a credentialed
+/// repository to another host, without the Platform `secret:read`.
+#[tokio::test]
+async fn secret_use_in_the_workspace_binds_without_secret_read() {
+    let (fx, _full, eng) = setup().await;
+    let user = fx.member("dbt_secret_user").await;
+    let sid = pat(&fx).await;
+
+    let mut b = body(eng, "Use");
+    b["git_secret_id"] = json!(sid);
+    let (s, p) = create(&fx, &user, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&user),
+            true,
+            &json!({ "repo_url": "https://other.example.test:1/x.git" }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+
+    let (s, plain) = create(&fx, &user, &body(eng, "Plain")).await;
+    assert_eq!(s, StatusCode::CREATED, "{plain}");
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{}", plain["id"].as_str().unwrap()),
+            Some(&user),
+            true,
+            &json!({ "git_secret_id": sid }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
+
+/// Only a secret owned by this workspace can be bound: a Platform (global) secret and another
+/// workspace's secret are "no such secret", for a caller who holds the bind right.
+#[tokio::test]
+async fn only_a_secret_of_this_workspace_can_be_bound() {
+    let (fx, _full, eng) = setup().await;
+    let user = fx.member("dbt_secret_user").await;
+    let data = BTreeMap::from([
+        ("username".to_string(), "bot".to_string()),
+        ("password".to_string(), "S3cretPAT-1234".to_string()),
+    ]);
+    let global = fx
+        .secrets
+        .create_typed(
+            None,
+            &format!("g-{}", Uuid::new_v4().simple()),
+            None,
+            "kubernetes.io/basic-auth",
+            &data,
+        )
+        .await
+        .unwrap();
+    let other_ws = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $2)")
+        .bind(other_ws)
+        .bind(format!("o-{}", other_ws.simple()))
+        .execute(&fx.db.pool)
+        .await
+        .expect("other workspace");
+    let foreign = fx
+        .secrets
+        .create_typed(
+            Some(other_ws),
+            &format!("f-{}", Uuid::new_v4().simple()),
+            None,
+            "kubernetes.io/basic-auth",
+            &data,
+        )
+        .await
+        .unwrap();
+    for sid in [global, foreign] {
+        let mut b = body(eng, "Nope");
+        b["git_secret_id"] = json!(sid);
+        let (s, r) = create(&fx, &user, &b).await;
+        assert!(s.is_client_error() && s != StatusCode::FORBIDDEN, "{s} {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("no such secret"),
+            "{r}"
+        );
+    }
+}
+
+/// A credentialed repository changes host only with a bind right; a change that stays on the same
+/// host and port (path, `.git` suffix) is a `dbt:manage` act.
+#[tokio::test]
+async fn only_a_host_change_needs_the_bind_right() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Cred");
+    b["git_secret_id"] = json!(sid);
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    let patch = |url: &str| json!({ "repo_url": url }).to_string();
+    let go = |url: String| {
+        let fx = &fx;
+        let weak = &weak;
+        async move {
+            fx.send_json("PATCH", &format!("/projects/{cid}"), Some(weak), true, &url)
+                .await
+                .0
+        }
+    };
+    // Same host and port, other path: allowed.
+    assert_eq!(
+        go(patch("https://git.example.test:1/acme/other.git")).await,
+        StatusCode::OK
+    );
+    // Same host, other port, other host: refused. The port is part of where the PAT goes.
+    assert_eq!(
+        go(patch("https://git.example.test:2/acme/other.git")).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        go(patch("https://other.example.test:1/acme/other.git")).await,
+        StatusCode::FORBIDDEN
+    );
+    // The same host over ssh is a different transport and port: refused.
+    assert_eq!(
+        go(patch("git@git.example.test:acme/other.git")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// The transport is part of where a credential goes: the same host and port over ssh instead
+/// of https is a different place, even when the port number is the same.
+#[tokio::test]
+async fn changing_only_the_transport_needs_the_bind_right() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Transport");
+    b["git_secret_id"] = json!(sid);
+    b["repo_url"] = json!("https://git.example.test:443/acme/a.git");
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    let to = |url: &str| json!({ "repo_url": url }).to_string();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &to("ssh://git@git.example.test:443/acme/a.git"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
+    // Same transport and port, other path: still fine.
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &to("https://git.example.test/acme/b.git"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}
+
+/// A policy engine that fails on `secret:use` is an error, never a second chance: the fallback to
+/// `secret:read` is for a refusal only.
+#[tokio::test]
+async fn a_failing_policy_engine_does_not_fall_back_to_secret_read() {
+    let (fx, full, eng) = setup().await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Broken");
+    b["git_secret_id"] = json!(sid);
+    // `full` holds secret:read, so a fallback on any error would let this through.
+    let broken = fx.router_failing_on("secret:use");
+    let (s, r) = fx
+        .send_via(&broken, "POST", "/projects", &full, &b.to_string())
+        .await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{r}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.projects WHERE workspace_id = $1")
+        .bind(fx.ws.0)
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    // The healthy engine lets the same caller through via the fallback.
+    let (s, r) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+}
+
+/// The migration seeds `secret:use` for `ws_admin` and nobody else (editors and viewers keep
+/// out; custom roles get nothing automatically), and a seeded `ws_admin` can bind.
+#[tokio::test]
+async fn secret_use_is_seeded_for_ws_admin_only() {
+    let (fx, _full, eng) = setup().await;
+    let holders: Vec<String> = sqlx::query_scalar(
+        "SELECT r.name FROM role_permissions rp JOIN roles r ON r.id = rp.role_id \
+         WHERE rp.permission = 'secret:use' AND r.name NOT LIKE 'dbt\\_%' ORDER BY r.name",
+    )
+    .fetch_all(&fx.db.pool)
+    .await
+    .expect("holders");
+    assert_eq!(holders, vec!["ws_admin".to_string()]);
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Seeded");
+    b["git_secret_id"] = json!(sid);
+    let admin = fx.member("ws_admin").await;
+    let (s, r) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+}
+
+/// A stored `repo_url` that does not parse (a row that predates the validator) has no known host,
+/// so moving it is a change of host: it needs the bind right, and it is judged the same way for
+/// the caller who holds it.
+#[tokio::test]
+async fn an_unparseable_stored_remote_counts_as_a_host_change() {
+    let (fx, full, eng) = setup().await;
+    let weak = fx.member("dbt_manager_only").await;
+    let user = fx.member("dbt_secret_user").await;
+    let sid = pat(&fx).await;
+    let mut b = body(eng, "Odd");
+    b["git_secret_id"] = json!(sid);
+    let (s, cred) = create(&fx, &full, &b).await;
+    assert_eq!(s, StatusCode::CREATED, "{cred}");
+    let cid = cred["id"].as_str().unwrap();
+    sqlx::query("UPDATE dbt.projects SET repo_url = 'not a remote' WHERE id = $1")
+        .bind(Uuid::parse_str(cid).unwrap())
+        .execute(&fx.db.pool)
+        .await
+        .expect("plant an unparseable remote");
+    let url = json!({ "repo_url": "https://git.example.test:1/acme/shop.git" }).to_string();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&weak),
+            true,
+            &url,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{cid}"),
+            Some(&user),
+            true,
+            &url,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
 }
