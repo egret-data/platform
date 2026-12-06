@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::engine::{DbtEngineTokens, EngineDirectory, SERVICE_PRINCIPAL_PREFIX};
-use crate::run_store::{RunPlanRow, RunRepo};
+use crate::run_store::{Deferral, RunPlanRow, RunRepo};
 
 /// The only artifacts a run keeps.
 pub const ARTIFACT_NAMES: [&str; 4] = [
@@ -142,6 +142,16 @@ pub trait JobExecutor: Send + Sync {
     /// `None` above it). [`read_artifact_file`] does all of it for a checkout on a file system;
     /// an executor that reads through the pod API applies the same rules there.
     async fn artifact(&self, pod_ref: &str, name: &str) -> Option<Vec<u8>>;
+    /// Stage a deferral state (an environment's `manifest.json`) in the pod, read-only to dbt and
+    /// outside the checkout, and return the directory to pass as `--state`. An executor that
+    /// cannot refuses, so a job that defers fails instead of running bare.
+    async fn put_state(
+        &self,
+        _pod_ref: &str,
+        _manifest: &[u8],
+    ) -> std::result::Result<String, String> {
+        Err("this executor cannot stage a deferral state".into())
+    }
     /// Remove whatever `start` made for this run, however far it got (the start was cancelled or
     /// timed out, so no `pod_ref` was recorded). Idempotent; a run that has nothing is fine.
     async fn abandon(&self, run: &RunPlanRow);
@@ -193,6 +203,34 @@ impl Default for Limits {
             artifact_bytes: MAX_ARTIFACT_BYTES,
         }
     }
+}
+
+/// Whether `bytes` is a JSON object (checked without building the value; off the async threads).
+pub async fn is_manifest(bytes: &[u8]) -> bool {
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || {
+        bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
+            && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The commands dbt accepts `--defer` for.
+pub const DEFER_COMMANDS: [&str; 5] = ["build", "run", "test", "compile", "snapshot"];
+
+/// `command` with `--defer --state <dir>` when it is one that defers and does not already say so.
+pub fn with_defer(command: &str, dir: &str) -> String {
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or("");
+    if !DEFER_COMMANDS.contains(&first)
+        || command
+            .split_whitespace()
+            .any(|w| w == "--defer" || w == "--no-defer" || w.starts_with("--state"))
+    {
+        return command.to_string();
+    }
+    format!("{command} --defer --state {dir}")
 }
 
 /// Replace `secret` in `text`.
@@ -421,6 +459,27 @@ impl JobRunner {
                 Some("the run-as principal is not valid".into()),
             );
         }
+        // A job that defers needs the state it defers to before anything runs: no state fails
+        // the run here, in one line, so dbt never runs bare (it would rebuild everything).
+        let deferral = match self.repo.deferral_for(plan).await {
+            Ok(d) => d,
+            Err(_) => {
+                return (
+                    DbtRunStatus::Error,
+                    Some("egret could not read the deferral state".into()),
+                )
+            }
+        };
+        if matches!(deferral, Deferral::Missing) {
+            return (
+                DbtRunStatus::Error,
+                Some(
+                    "no_deferral_state: what the job defers to has no successful run with a \
+                     manifest yet; run it first"
+                        .into(),
+                ),
+            );
+        }
         let git_ref = plan
             .git_ref
             .clone()
@@ -482,7 +541,18 @@ impl JobRunner {
             json!({"job_id": plan.job_id, "git_sha": started.git_sha,
                    "run_as": plan.run_as_principal}),
         );
+        let state_dir = match &deferral {
+            Deferral::State(manifest) => match exec.put_state(&started.pod_ref, manifest).await {
+                Ok(dir) => Some(dir),
+                Err(e) => return (DbtRunStatus::Error, Some(one_line(&e))),
+            },
+            _ => None,
+        };
         for (i, command) in plan.steps.iter().enumerate() {
+            let command = &match &state_dir {
+                Some(dir) => with_defer(command, dir),
+                None => command.clone(),
+            };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return (DbtRunStatus::TimedOut, Some("the run timed out".into()));
@@ -589,9 +659,17 @@ impl JobRunner {
         // never become something another environment defers to.
         for name in ARTIFACT_NAMES {
             if let Some(bytes) = exec.artifact(&started.pod_ref, name).await {
-                if bytes.len() as u64 <= self.limits.artifact_bytes {
-                    let _ = self.repo.put_artifact(plan.id, name, &bytes).await;
+                if bytes.len() as u64 > self.limits.artifact_bytes {
+                    continue;
                 }
+                // The manifest is what other runs and sessions defer to: one that is not a JSON
+                // object (a half-written file, something dbt did not write) is not kept, so it
+                // can never become state.
+                if name == "manifest.json" && !is_manifest(&bytes).await {
+                    tracing::warn!(run = %plan.id, "dbt manifest.json is not valid JSON: not kept");
+                    continue;
+                }
+                let _ = self.repo.put_artifact(plan.id, name, &bytes).await;
             }
         }
         (DbtRunStatus::Success, None)

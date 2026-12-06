@@ -29,12 +29,19 @@ MAX_LOG_BYTES = 16 * 1024 * 1024
 LINE_OVERHEAD = 64  # ts/level/dict overhead counted against the budget
 KEEP = 50
 RESULT_COMMANDS = {"build", "run", "test", "seed", "snapshot", "compile"}
+# The commands dbt accepts `--defer` for.
+DEFER_COMMANDS = {"build", "run", "test", "compile", "snapshot"}
 LEVELS = {"debug": "debug", "info": "info", "warn": "warn", "warning": "warn", "error": "error",
           "test": "info"}
 # Passed through to the child; nothing else (the session token is already removed at startup).
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "PYTHONPATH", "PYTHONNOUSERSITE",
             "PYTHONDONTWRITEBYTECODE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NO_PROXY",
             "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "http_proxy", "https_proxy")
+
+
+def defer_state_dir(workspace):
+    """Where the staged manifest lives: beside the clone, never inside the repository."""
+    return os.path.join(workspace, "defer-state")
 
 
 def dbt_command():
@@ -219,6 +226,14 @@ class Invocations:
                 or not 1 <= deadline <= 4 * 3600 + 600:
             raise ApiError(400, "invalid_input", "deadline_s is required")
         threads = 4
+        defer_args = []
+        if body.get("defer") is True and command in DEFER_COMMANDS:
+            # egret staged the environment's manifest (PUT /defer-state); without it nothing
+            # runs: dbt would rebuild everything instead of deferring.
+            state = defer_state_dir(self.workspace)
+            if not os.path.isfile(os.path.join(state, "manifest.json")):
+                raise ApiError(409, "no_deferral_state", "the session has no deferral state staged")
+            defer_args = ["--defer", "--state", state]
         self.gate.acquire()
         try:
             with self.lock:
@@ -229,7 +244,7 @@ class Invocations:
             inv = Invocation(inv_id, command, argv, self.git_sha())
             full = dbt_command() + [
                 "--no-use-colors", "--log-format", "json",
-            ] + argv + [
+            ] + argv + defer_args + [
                 "--project-dir", project_dir, "--profiles-dir", pd.path,
                 "--profile", profile.PROFILE_NAME, "--target", profile.TARGET,
             ]

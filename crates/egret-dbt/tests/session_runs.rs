@@ -5,7 +5,9 @@
 mod common;
 use axum::http::StatusCode;
 use common::pod::*;
+use common::rig::Rig;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn a_command_is_followed_to_the_end_and_its_log_is_replayable() {
@@ -507,4 +509,162 @@ async fn runs_need_dbt_develop_and_a_ready_session() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// An environment of the rig's project with a job and one successful run that kept a manifest.
+async fn env_with_state(r: &Rig, name: &str) -> (String, String) {
+    let admin = r.fx.member("ws_admin").await;
+    let base = format!("/projects/{}", r.project);
+    let (s, e) =
+        r.fx.send_json(
+            "POST",
+            &format!("{base}/environments"),
+            Some(&admin),
+            true,
+            &json!({"name": name, "deployment_type": "production",
+                    "target_catalog": "analytics", "target_schema": name})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env = e["id"].as_str().unwrap().to_string();
+    let (s, j) =
+        r.fx.send_json(
+            "POST",
+            &format!("{base}/jobs"),
+            Some(&admin),
+            true,
+            &json!({"name": format!("{name}_job"), "environment_id": env, "steps": ["build"],
+                    "on_overlap": "queue", "timeout_s": 60})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let run: (uuid::Uuid,) = sqlx::query_as(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         started_at, finished_at) VALUES ($1,$2,$3,'success','user',now(),now()) RETURNING id",
+    )
+    .bind(r.project)
+    .bind(uuid::Uuid::parse_str(j["id"].as_str().unwrap()).unwrap())
+    .bind(uuid::Uuid::parse_str(&env).unwrap())
+    .fetch_one(&r.fx.db.pool)
+    .await
+    .unwrap();
+    let m = br#"{"nodes":{}}"#.to_vec();
+    sqlx::query(
+        "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) \
+         VALUES ($1,'manifest.json',$2,$3)",
+    )
+    .bind(run.0)
+    .bind(m.len() as i64)
+    .bind(m)
+    .execute(&r.fx.db.pool)
+    .await
+    .unwrap();
+    (env, run.0.to_string())
+}
+
+#[tokio::test]
+async fn a_session_defers_to_an_environments_state_and_its_commands_say_so() {
+    let (r, pod) = ready_rig().await;
+    let none = Uuid::new_v4();
+    // no state yet: 409, nothing staged; unknown environment: 404
+    let (s, _) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": none}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (env, run) = env_with_state(&r, "prod").await;
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": env}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["defer"]["environment"], env.as_str());
+    assert_eq!(v["defer"]["state_run_id"], run.as_str());
+    let staged = pod.calls("PUT", "/defer-state");
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].body["run_id"], run.as_str());
+
+    pod.reply(
+        "POST /invocations",
+        200,
+        json!({"status": "running", "git_sha": "abc", "lines": [], "last_seq": 0}),
+    );
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/invocations",
+            &json!({"command": "build"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(v["deferred_to"], env.as_str());
+    let started = pod.calls("POST", "/invocations");
+    assert_eq!(started.last().unwrap().body["defer"], true);
+
+    // the user can't smuggle the flag in
+    let (s, _) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/invocations",
+            &json!({"command": "build", "flags": {"defer": true}}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // null stops deferring
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": null}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["defer"].is_null(), "{v}");
+    assert_eq!(pod.calls("DELETE", "/defer-state").len(), 1);
+}
+
+#[tokio::test]
+async fn deferring_to_an_environment_without_state_is_409() {
+    let (r, pod) = ready_rig().await;
+    let admin = r.fx.member("ws_admin").await;
+    let (s, e) =
+        r.fx.send_json(
+            "POST",
+            &format!("/projects/{}/environments", r.project),
+            Some(&admin),
+            true,
+            &json!({"name": "empty", "deployment_type": "production",
+                    "target_catalog": "analytics", "target_schema": "empty"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": e["id"]}).to_string(),
+        )
+        .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("no_deferral_state"))
+    );
+    assert!(pod.calls("PUT", "/defer-state").is_empty());
 }
