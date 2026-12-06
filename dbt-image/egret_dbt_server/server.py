@@ -8,6 +8,7 @@ import base64
 import hmac
 import json
 import os
+import tempfile
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -74,11 +75,20 @@ class App:
             raise ApiError(400, "invalid_input", "manifest must be a JSON object")
         d = defer_state_dir(self.workspace)
         os.makedirs(d, mode=0o755, exist_ok=True)
-        tmp = os.path.join(d, ".manifest.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(manifest, f)
-        os.chmod(tmp, 0o444)
-        os.replace(tmp, os.path.join(d, "manifest.json"))
+        # A temp file of its own per call: two commands staging together must not share one.
+        fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=d)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(manifest, f)
+            os.chmod(tmp, 0o444)
+            os.replace(tmp, os.path.join(d, "manifest.json"))
+        except BaseException:
+            try:
+                os.chmod(tmp, 0o600)
+                os.remove(tmp)
+            except FileNotFoundError:
+                pass
+            raise
         return {"staged": True, "run_id": body.get("run_id")}
 
     def clear_defer_state(self):
