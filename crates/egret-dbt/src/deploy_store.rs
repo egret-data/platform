@@ -48,6 +48,8 @@ struct EnvRow {
     env_vars: serde_json::Value,
     run_as_principal: String,
     job_count: i64,
+    state_run_id: Option<Uuid>,
+    state_at: Option<DateTime<Utc>>,
     created_by: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -68,8 +70,13 @@ macro_rules! env_select {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
      e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
+     st.id AS state_run_id, st.at AS state_at, \
      e.created_by, e.created_at, e.updated_at \
-     FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id"
+     FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
+     LEFT JOIN LATERAL (SELECT r.id, COALESCE(r.finished_at, r.queued_at) AS at \
+       FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
+       WHERE r.environment_id = e.id AND r.status = 'success' \
+       ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1) st ON true"
     };
 }
 
@@ -107,7 +114,10 @@ impl From<EnvRow> for DbtEnvironmentDto {
                 principal: r.run_as_principal,
             },
             job_count: r.job_count,
-            state: None,
+            state: r
+                .state_run_id
+                .zip(r.state_at)
+                .map(|(run_id, at)| DbtEnvironmentState { run_id, at }),
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,

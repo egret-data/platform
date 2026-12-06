@@ -42,7 +42,7 @@ ORDER = ["exclude", "resource_type", "full_refresh", "fail_fast", "store_failure
 RESOURCE_TYPES = {"model", "test", "source", "seed", "snapshot", "analysis", "exposure", "metric"}
 MAX_THREADS = 16
 UNSUPPORTED = {
-    "defer": "defer needs a production manifest and arrives with the production phase (P3)",
+    "defer": "the session sets it: use POST /session/defer, not a command flag",
 }
 
 
@@ -72,7 +72,7 @@ def build_argv(command, select=None, flags=None):
         raise _bad("flags must be an object")
     for key in flags:
         if key in UNSUPPORTED:
-            raise _bad(f"flag {key} is not supported yet: {UNSUPPORTED[key]}")
+            raise _bad(f"flag {key} is not accepted: {UNSUPPORTED[key]}")
         if key not in FLAGS:
             raise _bad(f"unknown flag {key}")
         if command not in FLAGS[key][1]:

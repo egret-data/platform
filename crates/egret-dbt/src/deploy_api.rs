@@ -28,10 +28,6 @@ fn body_error(e: JsonRejection) -> DbtApiError {
     Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
-fn not_implemented<T>() -> DbtResult<T> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
-}
-
 /// `dbt:read` plus each given permission: every deploy permission implies `dbt:read`, and the
 /// PDP checks both so a grant of the narrow one alone is not enough.
 async fn need(st: &DbtState, ctx: &egret_core::WorkspaceContext, perms: &[&str]) -> DbtResult<()> {
@@ -700,16 +696,31 @@ async fn run_artifact(
         (status = 409, description = "No successful run yet (`no_deferral_state`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn environment_state(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtEnvironmentStateDto>> {
     need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
-    not_implemented()
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    // 404 for an environment of another project or workspace, before anything about its runs.
+    environments::get(&st, &ctx, id, env).await?;
+    let s = st
+        .jobs
+        .repo
+        .env_state(ws, id, env)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::NoDeferralState))?;
+    Ok(Json(DbtEnvironmentStateDto {
+        environment_id: env,
+        run_id: s.run_id,
+        at: s.at,
+        git_sha: s.git_sha,
+        size: s.size,
+    }))
 }
 
 #[utoipa::path(
@@ -730,18 +741,19 @@ async fn environment_state(
         (status = 409, description = "`no_deferral_state`: the environment has no successful run; or `session_not_ready`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
     ),
 )]
 async fn session_defer(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtSessionDeferRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtSessionDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
-    let Json(_req) = body.map_err(body_error)?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(
+        crate::session_defer::set(&st, &ctx, id, req.environment).await?,
+    ))
 }
 
 // ── Environments ────────────────────────────────────────────────────────────
