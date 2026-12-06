@@ -280,7 +280,7 @@ pub static PERMISSIONS: &[Permission] = &[
         "Create, edit and delete dbt projects, and bind their git repository and credential",
         Scope::Workspace
     ),
-    // dbt Studio P3 (deployment environments and jobs), seeded to `ws_admin` in migration 0257.
+    // dbt Studio P3 (deployment environments and jobs), seeded to `ws_admin` in migration 0258.
     // Every one is checked together with `dbt:read`.
     perm!(
         "dbt:environment:read",
