@@ -659,6 +659,61 @@ async fn an_init_the_pod_refuses_for_the_project_fails_the_session_with_the_code
 }
 
 #[tokio::test]
+async fn a_failed_clone_fails_the_session_with_a_redacted_reason() {
+    // (what git said, what the user is told). The raw line can carry a host, a user or a path.
+    let cases = [
+        (
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "git clone failed: authentication",
+        ),
+        (
+            "fatal: Authentication failed for 'https://bot:ghp_SECRET@github.com/o/r.git/'",
+            "git clone failed: authentication",
+        ),
+        (
+            "fatal: repository 'https://github.com/o/private.git/' not found",
+            "git clone failed: repository not found or not accessible",
+        ),
+        (
+            "fatal: unable to access 'https://git.internal.example/r.git/': Could not resolve host: git.internal.example",
+            "git clone failed: the repository host could not be reached",
+        ),
+        ("fatal: something else entirely", "git clone failed"),
+    ];
+    for (raw, told) in cases {
+        let (r, pod) = ready_rig().await;
+        pod.reply(
+            "POST /init",
+            422,
+            json!({"error": raw, "code": "git_failed"}),
+        );
+        let (s, b) = r.call(&r.dev, "GET", "/files", "").await;
+        assert_eq!(
+            (s, b["code"].as_str(), b["error"].as_str()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some("git_clone_failed"),
+                Some(told)
+            ),
+            "{raw}: {b}"
+        );
+        let (_, now) = r.get(&r.dev).await;
+        assert_eq!(now["state"], "failed", "{raw}: {now}");
+        assert_eq!(now["error"], format!("git_clone_failed: {told}"), "{now}");
+        let all = format!("{b}{now}");
+        for leak in [
+            "Username",
+            "ghp_SECRET",
+            "github.com",
+            "internal.example",
+            "private.git",
+        ] {
+            assert!(!all.contains(leak), "{leak} leaked: {all}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_pending_default_branch_leaves_the_session_ready_and_shows_the_warning() {
     let (r, pod) = ready_rig().await;
     let warning = "default_branch_pending: the default branch is now main but the working copy \

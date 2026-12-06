@@ -102,7 +102,9 @@ pub(crate) async fn resolve(
         let v = match t.send(Method::POST, "/init", &[], Some(body), false).await {
             Ok(v) => v,
             Err(ApiError::Domain(
-                e @ (DbtHttpError::SubdirectoryNotFound | DbtHttpError::DefaultBranchNotFound),
+                e @ (DbtHttpError::SubdirectoryNotFound
+                | DbtHttpError::DefaultBranchNotFound
+                | DbtHttpError::CloneFailed(_)),
             )) => {
                 // The project cannot be opened as configured: say so on the session instead
                 // of leaving a `ready` one whose every call fails.
@@ -262,6 +264,7 @@ impl Target {
             return Ok(v);
         }
         Err(map_error(
+            path,
             status,
             v.get("code").and_then(Value::as_str).unwrap_or(""),
             v.get("error")
@@ -271,10 +274,47 @@ impl Target {
     }
 }
 
+/// What the user may be told about a failed clone: one of a few fixed phrases.
+fn clone_failure_reason(git: &str) -> &'static str {
+    let m = git.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| m.contains(n));
+    if has(&[
+        "could not read username",
+        "could not read password",
+        "authentication failed",
+        "permission denied",
+        "publickey",
+        "invalid username or password",
+        "http basic: access denied",
+        "returned error: 401",
+        "returned error: 403",
+    ]) {
+        "git clone failed: authentication"
+    } else if has(&["not found", "does not exist", "returned error: 404"]) {
+        "git clone failed: repository not found or not accessible"
+    } else if has(&[
+        "could not resolve host",
+        "connection refused",
+        "connection timed out",
+        "timed out",
+        "network is unreachable",
+        "unable to access",
+    ]) {
+        "git clone failed: the repository host could not be reached"
+    } else {
+        "git clone failed"
+    }
+}
+
 /// A session-server failure as the API error the route contract documents.
-fn map_error(status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
+fn map_error(path: &str, status: u16, code: &str, msg: &str) -> ApiError<DbtHttpError> {
     let msg = msg.to_string();
     match (status, code) {
+        // The first clone failed (bad or missing credential, no such repository, unreachable
+        // host). Only a fixed reason leaves here: git's own line names the host and the user.
+        (422, "git_failed") if path == "/init" => {
+            ApiError::Domain(DbtHttpError::CloneFailed(clone_failure_reason(&msg)))
+        }
         (409, "file_changed") => ApiError::Domain(DbtHttpError::FileChanged),
         (409, "session_busy") => ApiError::Domain(DbtHttpError::SessionBusy),
         (409, "not_initialised") => not_ready(),
