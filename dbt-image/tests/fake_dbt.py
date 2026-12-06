@@ -25,6 +25,16 @@ prof = os.path.join(opt("--profiles-dir"), "profiles.yml")
 log("PROFILE " + open(prof).read())
 log("a plain text line that is not json") if False else None
 select = opt("--select") or ""
+if "noise" in select:
+    # what a real run prints: dbt's deprecated-version note (code Z050), trino's keyring INFO line,
+    # and lines that must survive (a project deprecation warning, a trino warning).
+    print(json.dumps({"info": {"msg": "This version of dbt is deprecated", "level": "info",
+                               "code": "Z050"}}), flush=True)
+    print("INFO:trino.auth:keyring module not found. OAuth2 token will not be stored in keyring.",
+          flush=True)
+    print(json.dumps({"info": {"msg": "[WARNING]: project deprecation", "level": "warn",
+                               "code": "D000"}}), flush=True)
+    print("WARNING:trino.auth:something real", flush=True)
 if "sleep" in select:
     signal.signal(signal.SIGINT, lambda *a: (log("interrupted", "warn"), sys.exit(130)))
     log("sleeping")

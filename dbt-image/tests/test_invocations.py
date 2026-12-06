@@ -151,6 +151,17 @@ class Invocations(Base):
             time.sleep(0.1)
         self.fail(f"no log line {text!r}")
 
+    def test_known_banners_are_dropped_and_real_warnings_kept(self):
+        self.start(ID1, "run", "noise")
+        d = self.wait(ID1)
+        msgs = [l["message"] for l in d["lines"]]
+        self.assertFalse([m for m in msgs if "deprecated" in m and "version" in m], msgs)
+        self.assertFalse([m for m in msgs if "keyring" in m], msgs)
+        self.assertIn("[WARNING]: project deprecation", msgs)
+        self.assertIn("WARNING:trino.auth:something real", msgs)
+        self.assertEqual([l["level"] for l in d["lines"] if "project deprecation" in l["message"]],
+                         ["warn"])
+
     def test_success_runs_with_server_owned_options_and_returns_results(self):
         s, b = self.start(ID1, "run", "+orders", {"full_refresh": True, "threads": 2})
         self.assertEqual((s, b["status"]), (200, "running"))
