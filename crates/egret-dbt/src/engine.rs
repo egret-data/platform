@@ -20,7 +20,20 @@ pub struct EngineIdentity {
 pub trait DbtEngineTokens: Send + Sync {
     /// Mint a token for `user` valid for `ttl_s` seconds.
     async fn mint(&self, user: Uuid, ttl_s: u64) -> std::result::Result<EngineIdentity, String>;
+
+    /// Mint a token for an egret-created deployment service principal (`svc_dbt_<workspace>_<env>`),
+    /// no groups, valid `ttl_s` seconds. Implementations refuse any name outside that prefix, so
+    /// this can never sign for a person or for another machine principal. Not called before the
+    /// runner lands (P3 BE#2).
+    async fn mint_service(
+        &self,
+        name: &str,
+        ttl_s: u64,
+    ) -> std::result::Result<EngineIdentity, String>;
 }
+
+/// Prefix of every run-as principal egret creates for a deployment environment.
+pub const SERVICE_PRINCIPAL_PREFIX: &str = "svc_dbt_";
 
 /// Where a project's engine is, read from `query.databases`.
 #[derive(Clone)]

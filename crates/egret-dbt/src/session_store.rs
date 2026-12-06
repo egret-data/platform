@@ -97,6 +97,7 @@ impl From<Row> for SessionRecord {
                 started_at: r.started_at,
                 last_activity_at: r.last_activity_at,
                 git: None,
+                defer: None,
             },
         }
     }

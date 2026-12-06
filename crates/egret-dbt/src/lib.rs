@@ -7,6 +7,9 @@
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
 mod argv;
+mod deploy_api;
+mod deploy_store;
+mod deploy_validate;
 mod engine;
 mod error;
 mod git;
@@ -24,7 +27,7 @@ mod sessions_api;
 mod store;
 mod validate;
 
-pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity};
+pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use invocation_store::{Finish, InvocationRepo};
 pub use launcher::{
@@ -43,3 +46,10 @@ pub use store::ProjectRepo;
 pub const DBT_READ: &str = "dbt:read";
 pub const DBT_DEVELOP: &str = "dbt:develop";
 pub const DBT_MANAGE: &str = "dbt:manage";
+pub const DBT_ENVIRONMENT_READ: &str = "dbt:environment:read";
+pub const DBT_ENVIRONMENT_MANAGE: &str = "dbt:environment:manage";
+pub const DBT_ENVIRONMENT_SET_RUN_AS: &str = "dbt:environment:set_run_as";
+pub const DBT_JOB_READ: &str = "dbt:job:read";
+pub const DBT_JOB_MANAGE: &str = "dbt:job:manage";
+pub const DBT_JOB_RUN: &str = "dbt:job:run";
+pub const DBT_RUN_READ: &str = "dbt:run:read";

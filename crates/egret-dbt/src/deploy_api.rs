@@ -1,0 +1,1357 @@
+//! Deployment environments and jobs (dbt Studio P3, BE#1): CRUD, validation, audit, and the
+//! declared-but-501 routes for runs, logs, artifacts, state and defer.
+//!
+//! Every route authorises `dbt:read` AND its own permission before it looks at the body.
+//! Environments and jobs are reached through `dbt.projects` on the caller's workspace, so an id
+//! of another workspace is a 404, never a read.
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::{Error, WorkspacePath};
+use egret_dbt_api::*;
+use egret_workspace::context::WsContext;
+use uuid::Uuid;
+
+use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::routes::DbtState;
+use crate::{
+    DBT_DEVELOP, DBT_ENVIRONMENT_MANAGE, DBT_ENVIRONMENT_READ, DBT_JOB_MANAGE, DBT_JOB_READ,
+    DBT_JOB_RUN, DBT_READ, DBT_RUN_READ,
+};
+
+fn body_error(e: JsonRejection) -> DbtApiError {
+    Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
+}
+
+fn not_implemented<T>() -> DbtResult<T> {
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+/// `dbt:read` plus each given permission: every deploy permission implies `dbt:read`, and the
+/// PDP checks both so a grant of the narrow one alone is not enough.
+async fn need(st: &DbtState, ctx: &egret_core::WorkspaceContext, perms: &[&str]) -> DbtResult<()> {
+    egret_core::authz::require(&*st.pdp, ctx, DBT_READ).await?;
+    for p in perms {
+        egret_core::authz::require(&*st.pdp, ctx, p).await?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct JobsQuery {
+    environment: Option<Uuid>,
+}
+
+pub fn deploy_router() -> Router<DbtState> {
+    const P: &str = "/ws/{workspace}/dbt/projects/{id}";
+    Router::new()
+        .route(
+            &format!("{P}/environments"),
+            get(list_environments).post(create_environment),
+        )
+        .route(
+            &format!("{P}/environments/{{env}}"),
+            get(get_environment)
+                .patch(update_environment)
+                .delete(delete_environment),
+        )
+        .route(
+            &format!("{P}/environments/{{env}}/state"),
+            get(environment_state),
+        )
+        .route(&format!("{P}/jobs"), get(list_jobs).post(create_job))
+        .route(
+            &format!("{P}/jobs/validate-schedule"),
+            post(validate_schedule),
+        )
+        .route(
+            &format!("{P}/jobs/{{job}}"),
+            get(get_job).patch(update_job).delete(delete_job),
+        )
+        .route(&format!("{P}/jobs/{{job}}/run"), post(run_job))
+        .route(&format!("{P}/jobs/{{job}}/runs"), get(list_job_runs))
+        .route(&format!("{P}/runs"), get(list_runs))
+        .route(&format!("{P}/runs/{{run}}"), get(get_run))
+        .route(&format!("{P}/runs/{{run}}/cancel"), post(cancel_run))
+        .route(
+            &format!("{P}/runs/{{run}}/steps/{{step}}/logs"),
+            get(run_step_logs),
+        )
+        .route(
+            &format!("{P}/runs/{{run}}/artifacts/{{name}}"),
+            get(run_artifact),
+        )
+        .route(&format!("{P}/session/defer"), post(session_defer))
+}
+
+// ── Handlers ────────────────────────────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments",
+    summary = "List dbt environments",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = Vec<DbtEnvironmentDto>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn list_environments(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+) -> DbtResult<Json<Vec<DbtEnvironmentDto>>> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
+    Ok(Json(environments::list(&st, &ctx, id).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments",
+    summary = "Create dbt environment",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtCreateEnvironmentRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtEnvironmentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` is given, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid field", body = ErrorBody),
+        (status = 409, description = "An environment with this name exists, or the project already has a production environment (`production_environment_exists`)", body = ErrorBody),
+        (status = 422, description = "`run_as` is not a principal egret manages for this workspace (`run_as_not_allowed`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn create_environment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtCreateEnvironmentRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtEnvironmentDto>)> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_MANAGE]).await?;
+    let Json(req) = body.map_err(body_error)?;
+    let created = environments::create(&st, &ctx, id, req).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}",
+    summary = "Get dbt environment",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtEnvironmentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_environment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtEnvironmentDto>> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
+    Ok(Json(environments::get(&st, &ctx, id, env).await?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}",
+    summary = "Update dbt environment",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtUpdateEnvironmentRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtEnvironmentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid field", body = ErrorBody),
+        (status = 409, description = "Name taken, or the project already has a production environment (`production_environment_exists`)", body = ErrorBody),
+        (status = 422, description = "`run_as` is not a principal egret manages for this workspace (`run_as_not_allowed`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn update_environment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtUpdateEnvironmentRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtEnvironmentDto>> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_MANAGE]).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(environments::update(&st, &ctx, id, env, req).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}",
+    summary = "Delete dbt environment",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "Jobs still run in or defer to the environment (`environment_has_jobs`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn delete_environment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<StatusCode> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_MANAGE]).await?;
+    environments::delete(&st, &ctx, id, env).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs",
+    summary = "List dbt jobs",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("environment" = Option<Uuid>, Query, description = "Only the jobs of this environment"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = Vec<DbtJobDto>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn list_jobs(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<JobsQuery>,
+) -> DbtResult<Json<Vec<DbtJobDto>>> {
+    need(&st, &ctx, &[DBT_JOB_READ]).await?;
+    Ok(Json(jobs::list(&st, &ctx, id, q.environment).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs",
+    summary = "Create dbt job",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtCreateJobRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtJobDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid field", body = ErrorBody),
+        (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn create_job(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtCreateJobRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtJobDto>)> {
+    need(&st, &ctx, &[DBT_JOB_MANAGE]).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(jobs::create(&st, &ctx, id, req).await?),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/validate-schedule",
+    summary = "Validate a job schedule",
+    description = "Checks a 5-field crontab in an IANA time zone and returns the next 5 start times. A schedule that would start a job more often than every 5 minutes is not valid.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtValidateScheduleRequest,
+    responses(
+        (status = 200, description = "OK (check `valid`)", body = DbtValidateScheduleResponse),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn validate_schedule(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtValidateScheduleRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtValidateScheduleResponse>> {
+    need(&st, &ctx, &[DBT_JOB_MANAGE]).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(jobs::validate_schedule(&req.cron, &req.timezone)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/{job}",
+    summary = "Get dbt job",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Uuid, Path, description = "Job id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtJobDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_job(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, job)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtJobDto>> {
+    need(&st, &ctx, &[DBT_JOB_READ]).await?;
+    Ok(Json(jobs::get(&st, &ctx, id, job).await?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/{job}",
+    summary = "Update dbt job",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Uuid, Path, description = "Job id"),
+    ),
+    request_body = DbtUpdateJobRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtJobDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid field", body = ErrorBody),
+        (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn update_job(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, job)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtUpdateJobRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtJobDto>> {
+    need(&st, &ctx, &[DBT_JOB_MANAGE]).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(jobs::update(&st, &ctx, id, job, req).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/{job}",
+    summary = "Delete dbt job",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Uuid, Path, description = "Job id"),
+    ),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "Other jobs defer to this job (`job_is_deferred_to`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn delete_job(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, job)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<StatusCode> {
+    need(&st, &ctx, &[DBT_JOB_MANAGE]).await?;
+    jobs::delete(&st, &ctx, id, job).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/runs",
+    summary = "List dbt runs of a project",
+    description = "Newest first, cursor pagination.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Option<Uuid>, Query, description = "Only runs of this job"),
+        ("environment" = Option<Uuid>, Query, description = "Only runs in this environment"),
+        ("status" = Option<Vec<DbtRunStatus>>, Query, description = "Repeat to filter by several statuses"),
+        ("since" = Option<DateTime<Utc>>, Query, description = "Queued at or after"),
+        ("until" = Option<DateTime<Utc>>, Query, description = "Queued before"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
+        ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtRunPage),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn list_runs(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id)): Path<(String, Uuid)>,
+) -> DbtResult<Json<DbtRunPage>> {
+    need(&st, &ctx, &[DBT_RUN_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/{job}/runs",
+    summary = "List runs of a job",
+    description = "Newest first, cursor pagination.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Uuid, Path, description = "Job id"),
+        ("status" = Option<Vec<DbtRunStatus>>, Query, description = "Repeat to filter by several statuses"),
+        ("since" = Option<DateTime<Utc>>, Query, description = "Queued at or after"),
+        ("until" = Option<DateTime<Utc>>, Query, description = "Queued before"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
+        ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtRunPage),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn list_job_runs(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtRunPage>> {
+    need(&st, &ctx, &[DBT_RUN_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/jobs/{job}/run",
+    summary = "Run a dbt job now",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("job" = Uuid, Path, description = "Job id"),
+    ),
+    request_body = DbtRunJobRequest,
+    responses(
+        (status = 202, description = "Queued", body = DbtRunDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:run (overriding `git_ref` or `steps` needs dbt:job:manage), or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn run_job(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    _body: Option<Json<DbtRunJobRequest>>,
+) -> DbtResult<(StatusCode, Json<DbtRunDto>)> {
+    need(&st, &ctx, &[DBT_JOB_RUN]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}",
+    summary = "Get a dbt run",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("run" = Uuid, Path, description = "Run id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtRunDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn get_run(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtRunDto>> {
+    need(&st, &ctx, &[DBT_RUN_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/cancel",
+    summary = "Cancel a dbt run",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("run" = Uuid, Path, description = "Run id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtRunDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:job:run, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The run has already finished", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn cancel_run(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtRunDto>> {
+    need(&st, &ctx, &[DBT_JOB_RUN]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/steps/{step}/logs",
+    summary = "Read the log of a run step",
+    description = "Same shape as an invocation's log: `?after=<seq>` resumes. A finished step is replayed in full and the stream closes.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("run" = Uuid, Path, description = "Run id"),
+        ("step" = u32, Path, description = "Step index"),
+        ("after" = Option<u64>, Query, description = "Resume after this `seq`"),
+    ),
+    responses(
+        (status = 200, description = "A `text/event-stream` of `DbtRunLogLine` while the step runs; with `Accept: application/json` a `DbtRunLogPage`", content_type = "text/event-stream", body = DbtRunLogLine),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn run_step_logs(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _run, _step)): Path<(String, Uuid, Uuid, u32)>,
+) -> DbtResult<Json<DbtRunLogPage>> {
+    need(&st, &ctx, &[DBT_RUN_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/artifacts/{name}",
+    summary = "Download a run artifact",
+    description = "The storage key is built by the server from workspace, project and run; a run of another workspace is 404.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("run" = Uuid, Path, description = "Run id"),
+        ("name" = String, Path, description = "`manifest.json`, `run_results.json`, `catalog.json` or `sources.json`"),
+    ),
+    responses(
+        (status = 200, description = "The artifact", content_type = "application/json", body = String),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn run_artifact(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _run, _name)): Path<(String, Uuid, Uuid, String)>,
+) -> DbtResult<Json<serde_json::Value>> {
+    need(&st, &ctx, &[DBT_RUN_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/state",
+    summary = "Get the state environments defer to",
+    description = "Metadata of the manifest of the newest successful run of the environment.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtEnvironmentStateDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:environment:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "No successful run yet (`no_deferral_state`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn environment_state(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtEnvironmentStateDto>> {
+    need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
+    not_implemented()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/session/defer",
+    summary = "Defer the session to an environment",
+    description = "`dbt:develop` is enough: the session only reads the manifest.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtSessionDeferRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtSessionDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "`no_deferral_state`: the environment has no successful run; or `session_not_ready`", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared; answers 501 `not_implemented` until the runner and state steps land", body = ErrorBody),
+    ),
+)]
+async fn session_defer(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtSessionDeferRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtSessionDto>> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
+    let Json(_req) = body.map_err(body_error)?;
+    not_implemented()
+}
+
+// ── Environments ────────────────────────────────────────────────────────────
+
+mod environments {
+    use super::*;
+    use crate::deploy_store::{DeployRepo, EnvWriteError, NewEnvironment};
+    use crate::deploy_validate as v;
+    use crate::{validate, DBT_ENVIRONMENT_SET_RUN_AS};
+
+    fn repo(st: &DbtState) -> DeployRepo {
+        DeployRepo::new(st.projects.db())
+    }
+
+    fn write_err(e: EnvWriteError) -> DbtApiError {
+        match e {
+            EnvWriteError::ProductionExists => {
+                ApiError::Domain(DbtHttpError::ProductionEnvironmentExists)
+            }
+            EnvWriteError::Other(e) => e.into(),
+        }
+    }
+
+    fn audit(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        action: &str,
+        id: Uuid,
+        detail: serde_json::Value,
+    ) {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            action,
+            "dbt_environment",
+            Some(id.to_string()),
+            detail,
+        ));
+    }
+
+    pub async fn list(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+    ) -> DbtResult<Vec<DbtEnvironmentDto>> {
+        let ws = ctx.workspace_id.0;
+        st.projects.get(ws, project).await?;
+        Ok(repo(st).list_environments(ws, project).await?)
+    }
+
+    pub async fn get(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env: Uuid,
+    ) -> DbtResult<DbtEnvironmentDto> {
+        Ok(repo(st)
+            .get_environment(ctx.workspace_id.0, project, env)
+            .await?)
+    }
+
+    /// The principal an environment runs as. Unset: the one egret derives for it (made distinct
+    /// when another project already owns that name). Set: only a principal egret manages for
+    /// THIS workspace, and only with `dbt:environment:set_run_as`.
+    async fn resolve_principal(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env_name: &str,
+        explicit: Option<&DbtRunAs>,
+    ) -> DbtResult<String> {
+        let ws = ctx.workspace_id.0;
+        let r = repo(st);
+        if let Some(a) = explicit {
+            egret_core::authz::require(&*st.pdp, ctx, DBT_ENVIRONMENT_SET_RUN_AS).await?;
+            let p = a.principal.trim();
+            if !p.starts_with(crate::SERVICE_PRINCIPAL_PREFIX)
+                || !r.workspace_principals(ws).await?.iter().any(|m| m == p)
+            {
+                return Err(ApiError::Domain(DbtHttpError::RunAsNotAllowed));
+            }
+            return Ok(p.to_string());
+        }
+        let slug = st
+            .workspaces
+            .get_by_id(ctx.workspace_id)
+            .await?
+            .map(|w| w.slug)
+            .ok_or_else(|| Error::NotFound("workspace".into()))?;
+        let derived = v::principal_for(&slug, env_name);
+        if r.principal_used_elsewhere(ws, project, &derived).await? {
+            // Two workspaces or projects must never share data rights by name.
+            let tag: String = project.simple().to_string().chars().take(8).collect();
+            return Ok(format!("{derived}_{tag}"));
+        }
+        Ok(derived)
+    }
+
+    pub async fn create(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        req: DbtCreateEnvironmentRequest,
+    ) -> DbtResult<DbtEnvironmentDto> {
+        let ws = ctx.workspace_id.0;
+        let proj = st.projects.get(ws, project).await?;
+        let name = v::environment_name(&req.name)?;
+        let git_ref = req.git_ref.as_deref().map(v::git_ref).transpose()?;
+        let target_catalog = v::identifier("target_catalog", &req.target_catalog)?;
+        let target_schema = v::identifier("target_schema", &req.target_schema)?;
+        let dbt_version = match req.dbt_version.as_deref() {
+            Some(x) => validate::dbt_version(x)?,
+            None => proj.dbt_version.clone(),
+        };
+        let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
+        let principal = resolve_principal(st, ctx, project, &name, req.run_as.as_ref()).await?;
+        let new = NewEnvironment {
+            name,
+            deployment_type: req.deployment_type,
+            git_ref,
+            target_catalog,
+            target_schema,
+            dbt_version,
+            env_vars,
+            run_as_principal: principal,
+        };
+        let created = repo(st)
+            .insert_environment(ws, project, ctx.principal.user_id.0, &new)
+            .await
+            .map_err(write_err)?;
+        audit(
+            st,
+            ctx,
+            "dbt_environment:create",
+            created.id,
+            serde_json::json!({
+                "project_id": project,
+                "name": created.name,
+                "deployment_type": created.deployment_type,
+                "target_catalog": created.target_catalog,
+                "target_schema": created.target_schema,
+                "env_var_names": created.env_vars.keys().collect::<Vec<_>>(),
+                "run_as": created.run_as.principal,
+                "run_as_explicit": req.run_as.is_some(),
+            }),
+        );
+        Ok(created)
+    }
+
+    pub async fn update(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env: Uuid,
+        req: DbtUpdateEnvironmentRequest,
+    ) -> DbtResult<DbtEnvironmentDto> {
+        let ws = ctx.workspace_id.0;
+        let r = repo(st);
+        let cur = r.get_environment(ws, project, env).await?;
+        let mut changed: Vec<&str> = Vec::new();
+        let name = match req.name.as_deref() {
+            Some(n) => {
+                changed.push("name");
+                v::environment_name(n)?
+            }
+            None => cur.name.clone(),
+        };
+        let git_ref = if req.clear_git_ref == Some(true) {
+            changed.push("git_ref");
+            None
+        } else if let Some(g) = req.git_ref.as_deref() {
+            changed.push("git_ref");
+            Some(v::git_ref(g)?)
+        } else {
+            cur.git_ref.clone()
+        };
+        let target_catalog = match req.target_catalog.as_deref() {
+            Some(x) => {
+                changed.push("target_catalog");
+                v::identifier("target_catalog", x)?
+            }
+            None => cur.target_catalog.clone(),
+        };
+        let target_schema = match req.target_schema.as_deref() {
+            Some(x) => {
+                changed.push("target_schema");
+                v::identifier("target_schema", x)?
+            }
+            None => cur.target_schema.clone(),
+        };
+        let dbt_version = match req.dbt_version.as_deref() {
+            Some(x) => {
+                changed.push("dbt_version");
+                validate::dbt_version(x)?
+            }
+            None => cur.dbt_version.clone(),
+        };
+        let env_vars = match &req.env_vars {
+            Some(m) => {
+                changed.push("env_vars");
+                v::env_vars(m)?
+            }
+            None => cur.env_vars.clone(),
+        };
+        let deployment_type = match req.deployment_type {
+            Some(t) => {
+                changed.push("deployment_type");
+                t
+            }
+            None => cur.deployment_type,
+        };
+        let mut run_as_principal = cur.run_as.principal.clone();
+        let mut run_as_changed = false;
+        if let Some(a) = &req.run_as {
+            if a.principal.trim() != cur.run_as.principal {
+                run_as_principal = resolve_principal(st, ctx, project, &name, Some(a)).await?;
+                run_as_changed = true;
+            }
+        }
+        let new = NewEnvironment {
+            name,
+            deployment_type,
+            git_ref,
+            target_catalog,
+            target_schema,
+            dbt_version,
+            env_vars,
+            run_as_principal,
+        };
+        let updated = r
+            .update_environment(ws, project, env, &new)
+            .await
+            .map_err(write_err)?;
+        audit(
+            st,
+            ctx,
+            "dbt_environment:update",
+            env,
+            serde_json::json!({"project_id": project, "changed": changed}),
+        );
+        if run_as_changed {
+            audit(
+                st,
+                ctx,
+                "dbt_environment:set_run_as",
+                env,
+                serde_json::json!({
+                    "project_id": project,
+                    "from": cur.run_as.principal,
+                    "to": updated.run_as.principal,
+                }),
+            );
+        }
+        Ok(updated)
+    }
+
+    pub async fn delete(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        env: Uuid,
+    ) -> DbtResult<()> {
+        let ws = ctx.workspace_id.0;
+        let r = repo(st);
+        let cur = r.get_environment(ws, project, env).await?;
+        if r.jobs_using_environment(env).await? > 0 {
+            return Err(ApiError::Domain(DbtHttpError::EnvironmentHasJobs));
+        }
+        r.delete_environment(ws, project, env).await.map_err(|e| {
+            // A job appeared between the check and the delete.
+            if matches!(e, Error::Conflict(_)) {
+                ApiError::Domain(DbtHttpError::EnvironmentHasJobs)
+            } else {
+                e.into()
+            }
+        })?;
+        audit(
+            st,
+            ctx,
+            "dbt_environment:delete",
+            env,
+            serde_json::json!({"project_id": project, "name": cur.name}),
+        );
+        Ok(())
+    }
+}
+
+// ── Jobs ────────────────────────────────────────────────────────────────────
+
+mod jobs {
+    use super::*;
+    use crate::deploy_store::{DeployRepo, NewJob};
+    use crate::deploy_validate as v;
+    use std::str::FromStr;
+
+    /// A schedule that starts a job more often than this is refused: a run is a pod.
+    const MIN_INTERVAL_S: i64 = 300;
+
+    fn repo(st: &DbtState) -> DeployRepo {
+        DeployRepo::new(st.projects.db())
+    }
+
+    fn audit(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        action: &str,
+        id: Uuid,
+        detail: serde_json::Value,
+    ) {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            action,
+            "dbt_job",
+            Some(id.to_string()),
+            detail,
+        ));
+    }
+
+    /// `Ok(next 5 fire times)` or why the schedule is refused.
+    fn fire_times(cron: &str, timezone: &str) -> Result<Vec<DateTime<Utc>>, String> {
+        use chrono::TimeZone;
+        let tz = chrono_tz::Tz::from_str(timezone)
+            .map_err(|_| format!("unknown time zone {timezone:?}"))?;
+        if cron.split_whitespace().count() != 5 {
+            return Err("the schedule must be a 5-field crontab".into());
+        }
+        let c = croner::Cron::from_str(cron.trim()).map_err(|e| e.to_string())?;
+        let mut at = tz.from_utc_datetime(&Utc::now().naive_utc());
+        let mut out: Vec<DateTime<Utc>> = Vec::new();
+        for _ in 0..100 {
+            let n = c
+                .find_next_occurrence(&at, false)
+                .map_err(|_| "the schedule never fires".to_string())?;
+            let n_utc = n.with_timezone(&Utc);
+            if let Some(prev) = out.last() {
+                if (n_utc - *prev).num_seconds() < MIN_INTERVAL_S {
+                    return Err("the schedule fires more often than every 5 minutes".into());
+                }
+            }
+            out.push(n_utc);
+            at = n;
+        }
+        out.truncate(5);
+        Ok(out)
+    }
+
+    pub fn validate_schedule(cron: &str, timezone: &str) -> DbtValidateScheduleResponse {
+        match fire_times(cron, timezone) {
+            Ok(t) => DbtValidateScheduleResponse {
+                valid: true,
+                error: None,
+                next_fire_times: t,
+            },
+            Err(e) => DbtValidateScheduleResponse {
+                valid: false,
+                error: Some(e),
+                next_fire_times: Vec::new(),
+            },
+        }
+    }
+
+    fn check_schedule(s: &DbtJobSchedule) -> Result<DbtJobSchedule, Error> {
+        match fire_times(&s.cron, &s.timezone) {
+            Ok(_) => Ok(DbtJobSchedule {
+                cron: s.cron.trim().to_string(),
+                timezone: s.timezone.trim().to_string(),
+            }),
+            Err(e) => Err(Error::InvalidInput(format!("schedule: {e}"))),
+        }
+    }
+
+    /// The environment and any defer target must be in THIS project.
+    async fn check_refs(
+        r: &DeployRepo,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        defer: &Option<DbtDeferTo>,
+        self_id: Option<Uuid>,
+    ) -> Result<(), Error> {
+        r.get_environment(ws, project, env)
+            .await
+            .map_err(|e| match e {
+                Error::NotFound(_) => Error::InvalidInput(
+                    "environment_id: no such environment in this project".into(),
+                ),
+                e => e,
+            })?;
+        match defer {
+            Some(DbtDeferTo::Environment { id }) => {
+                r.get_environment(ws, project, *id)
+                    .await
+                    .map_err(|e| match e {
+                        Error::NotFound(_) => Error::InvalidInput(
+                            "defer_to: no such environment in this project".into(),
+                        ),
+                        e => e,
+                    })?;
+            }
+            Some(DbtDeferTo::Job { id }) => {
+                if Some(*id) == self_id {
+                    return Err(Error::InvalidInput("a job cannot defer to itself".into()));
+                }
+                r.get_job(ws, project, *id).await.map_err(|e| match e {
+                    Error::NotFound(_) => {
+                        Error::InvalidInput("defer_to: no such job in this project".into())
+                    }
+                    e => e,
+                })?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    pub async fn list(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        environment: Option<Uuid>,
+    ) -> DbtResult<Vec<DbtJobDto>> {
+        let ws = ctx.workspace_id.0;
+        st.projects.get(ws, project).await?;
+        Ok(repo(st).list_jobs(ws, project, environment).await?)
+    }
+
+    pub async fn get(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        job: Uuid,
+    ) -> DbtResult<DbtJobDto> {
+        Ok(repo(st).get_job(ctx.workspace_id.0, project, job).await?)
+    }
+
+    pub async fn create(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        req: DbtCreateJobRequest,
+    ) -> DbtResult<DbtJobDto> {
+        let ws = ctx.workspace_id.0;
+        st.projects.get(ws, project).await?;
+        let r = repo(st);
+        let new = NewJob {
+            environment_id: req.environment_id,
+            name: v::identifier("name", &req.name)?,
+            enabled: req.enabled.unwrap_or(true),
+            steps: v::steps(&req.steps)?,
+            generate_docs: req.generate_docs.unwrap_or(false),
+            defer_to: req.defer_to,
+            timeout_s: v::job_timeout(req.timeout_s.unwrap_or(3600))?,
+            schedule: req.schedule.as_ref().map(check_schedule).transpose()?,
+            api_trigger: req.api_trigger.unwrap_or(false),
+            on_overlap: req.on_overlap.unwrap_or(DbtOverlap::Skip),
+            notifications: v::notifications(&req.notifications.unwrap_or_default())?,
+        };
+        check_refs(&r, ws, project, new.environment_id, &new.defer_to, None).await?;
+        let created = r
+            .insert_job(ws, project, ctx.principal.user_id.0, &new)
+            .await?;
+        audit(
+            st,
+            ctx,
+            "dbt_job:create",
+            created.id,
+            serde_json::json!({
+                "project_id": project,
+                "name": created.name,
+                "environment_id": created.environment_id,
+                "steps": created.steps,
+                "scheduled": created.schedule.is_some(),
+                "enabled": created.enabled,
+            }),
+        );
+        Ok(created)
+    }
+
+    pub async fn update(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        job: Uuid,
+        req: DbtUpdateJobRequest,
+    ) -> DbtResult<DbtJobDto> {
+        let ws = ctx.workspace_id.0;
+        let r = repo(st);
+        let cur = r.get_job(ws, project, job).await?;
+        let mut changed: Vec<&str> = Vec::new();
+        let mut pick = |name: &'static str, present: bool| {
+            if present {
+                changed.push(name);
+            }
+        };
+        pick("name", req.name.is_some());
+        pick("environment_id", req.environment_id.is_some());
+        pick("enabled", req.enabled.is_some());
+        pick("steps", req.steps.is_some());
+        pick("generate_docs", req.generate_docs.is_some());
+        pick(
+            "defer_to",
+            req.defer_to.is_some() || req.clear_defer_to == Some(true),
+        );
+        pick("timeout_s", req.timeout_s.is_some());
+        pick(
+            "schedule",
+            req.schedule.is_some() || req.clear_schedule == Some(true),
+        );
+        pick("api_trigger", req.api_trigger.is_some());
+        pick("on_overlap", req.on_overlap.is_some());
+        pick("notifications", req.notifications.is_some());
+        let new = NewJob {
+            environment_id: req.environment_id.unwrap_or(cur.environment_id),
+            name: match req.name.as_deref() {
+                Some(n) => v::identifier("name", n)?,
+                None => cur.name.clone(),
+            },
+            enabled: req.enabled.unwrap_or(cur.enabled),
+            steps: match &req.steps {
+                Some(s) => v::steps(s)?,
+                None => cur.steps.clone(),
+            },
+            generate_docs: req.generate_docs.unwrap_or(cur.generate_docs),
+            defer_to: if req.clear_defer_to == Some(true) {
+                None
+            } else {
+                req.defer_to.clone().or(cur.defer_to.clone())
+            },
+            timeout_s: match req.timeout_s {
+                Some(t) => v::job_timeout(t)?,
+                None => cur.timeout_s,
+            },
+            schedule: if req.clear_schedule == Some(true) {
+                None
+            } else if let Some(s) = &req.schedule {
+                Some(check_schedule(s)?)
+            } else {
+                cur.schedule.clone()
+            },
+            api_trigger: req.api_trigger.unwrap_or(cur.api_trigger),
+            on_overlap: req.on_overlap.unwrap_or(cur.on_overlap),
+            notifications: match &req.notifications {
+                Some(n) => v::notifications(n)?,
+                None => cur.notifications.clone(),
+            },
+        };
+        check_refs(
+            &r,
+            ws,
+            project,
+            new.environment_id,
+            &new.defer_to,
+            Some(job),
+        )
+        .await?;
+        let updated = r.update_job(ws, project, job, &new).await?;
+        audit(
+            st,
+            ctx,
+            "dbt_job:update",
+            job,
+            serde_json::json!({"project_id": project, "changed": changed}),
+        );
+        Ok(updated)
+    }
+
+    pub async fn delete(
+        st: &DbtState,
+        ctx: &egret_core::WorkspaceContext,
+        project: Uuid,
+        job: Uuid,
+    ) -> DbtResult<()> {
+        let ws = ctx.workspace_id.0;
+        let r = repo(st);
+        let cur = r.get_job(ws, project, job).await?;
+        if r.jobs_deferring_to(job).await? > 0 {
+            return Err(ApiError::Domain(DbtHttpError::JobIsDeferredTo));
+        }
+        r.delete_job(ws, project, job).await.map_err(|e| {
+            if matches!(e, Error::Conflict(_)) {
+                ApiError::Domain(DbtHttpError::JobIsDeferredTo)
+            } else {
+                e.into()
+            }
+        })?;
+        audit(
+            st,
+            ctx,
+            "dbt_job:delete",
+            job,
+            serde_json::json!({"project_id": project, "name": cur.name}),
+        );
+        Ok(())
+    }
+}
+
+// ── OpenAPI ─────────────────────────────────────────────────────────────────
+
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        list_environments,
+        create_environment,
+        get_environment,
+        update_environment,
+        delete_environment,
+        list_jobs,
+        create_job,
+        validate_schedule,
+        get_job,
+        update_job,
+        delete_job,
+        list_runs,
+        list_job_runs,
+        run_job,
+        get_run,
+        cancel_run,
+        run_step_logs,
+        run_artifact,
+        environment_state,
+        session_defer,
+    ),
+    components(schemas(
+        DbtDeploymentType,
+        DbtRunAs,
+        DbtEnvironmentState,
+        DbtEnvironmentDto,
+        DbtCreateEnvironmentRequest,
+        DbtUpdateEnvironmentRequest,
+        DbtDeferTo,
+        DbtJobSchedule,
+        DbtOverlap,
+        DbtNotifyKind,
+        DbtNotifyTarget,
+        DbtJobNotifications,
+        DbtRunStatus,
+        DbtJobLastRun,
+        DbtJobDto,
+        DbtCreateJobRequest,
+        DbtUpdateJobRequest,
+        DbtValidateScheduleRequest,
+        DbtValidateScheduleResponse,
+        DbtTriggerKind,
+        DbtTriggeredBy,
+        DbtRunStepDto,
+        DbtRunArtifactDto,
+        DbtRunDto,
+        DbtRunPage,
+        DbtRunJobRequest,
+        DbtRunLogLine,
+        DbtRunLogPage,
+        DbtEnvironmentStateDto,
+        DbtSessionDeferRequest,
+        DbtSessionDeferDto,
+    ))
+)]
+pub struct DeployApi;

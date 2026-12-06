@@ -37,6 +37,8 @@ rand.workspace = true
 hex.workspace = true
 sha2.workspace = true
 reqwest.workspace = true
+croner.workspace = true
+chrono-tz.workspace = true
 
 [dev-dependencies]
 libc.workspace = true

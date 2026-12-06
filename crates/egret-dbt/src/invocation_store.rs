@@ -108,6 +108,7 @@ impl From<Row> for InvocationRecord {
                 error: r
                     .error
                     .map(|e| e.lines().next().unwrap_or("").chars().take(300).collect()),
+                deferred_to: None,
             },
         }
     }

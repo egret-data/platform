@@ -49,18 +49,54 @@ impl egret_egress::Resolver for FakeResolver {
 /// Test-only roles: `dbt_manager_only` has `dbt:manage` but no bind right;
 /// `dbt_secret_manager` has `dbt:manage` and the Platform `secret:read` (the fallback);
 /// `dbt_secret_user` has `dbt:manage` and the workspace `secret:use`.
+///
+/// The P3 permissions, each with two probe roles: `dbt_only_<p>` = `dbt:read` + `<p>` and
+/// `dbt_noread_<p>` = `<p>` alone (every deploy permission implies `dbt:read`).
+pub const DEPLOY_PERMS: [&str; 7] = [
+    "dbt:environment:read",
+    "dbt:environment:manage",
+    "dbt:environment:set_run_as",
+    "dbt:job:read",
+    "dbt:job:manage",
+    "dbt:job:run",
+    "dbt:run:read",
+];
+
+pub fn only_role(perm: &str) -> String {
+    format!("dbt_only_{}", perm.replace(':', "_"))
+}
+
+pub fn noread_role(perm: &str) -> String {
+    format!("dbt_noread_{}", perm.replace(':', "_"))
+}
+
 async fn seed_roles(db: &Db) {
-    for (name, perms) in [
-        ("dbt_manager_only", &["dbt:read", "dbt:manage"][..]),
+    let mut roles: Vec<(String, Vec<&str>)> = vec![
+        ("dbt_manager_only".into(), vec!["dbt:read", "dbt:manage"]),
         (
-            "dbt_secret_manager",
-            &["dbt:read", "dbt:manage", "secret:read"][..],
+            "dbt_secret_manager".into(),
+            vec!["dbt:read", "dbt:manage", "secret:read"],
         ),
         (
-            "dbt_secret_user",
-            &["dbt:read", "dbt:manage", "secret:use"][..],
+            "dbt_secret_user".into(),
+            vec!["dbt:read", "dbt:manage", "secret:use"],
         ),
-    ] {
+    ];
+    for p in DEPLOY_PERMS {
+        roles.push((only_role(p), vec!["dbt:read", p]));
+        roles.push((noread_role(p), vec![p]));
+    }
+    // A manager who may also change run-as, to prove the right is separate from `manage`.
+    roles.push((
+        "dbt_env_manager_and_run_as".into(),
+        vec![
+            "dbt:read",
+            "dbt:environment:read",
+            "dbt:environment:manage",
+            "dbt:environment:set_run_as",
+        ],
+    ));
+    for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
              ON CONFLICT DO NOTHING",
@@ -475,6 +511,17 @@ impl egret_dbt::DbtEngineTokens for FakeTokens {
         Ok(egret_dbt::EngineIdentity {
             username: format!("u{}", user.simple()),
             token: format!("TEST-ENGINE-JWT-ttl{ttl_s}"),
+        })
+    }
+
+    async fn mint_service(
+        &self,
+        name: &str,
+        ttl_s: u64,
+    ) -> Result<egret_dbt::EngineIdentity, String> {
+        Ok(egret_dbt::EngineIdentity {
+            username: name.to_string(),
+            token: format!("TEST-SERVICE-JWT-ttl{ttl_s}"),
         })
     }
 }
