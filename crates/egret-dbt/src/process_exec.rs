@@ -72,6 +72,7 @@ impl ProcessJobExecutor {
             .current_dir(dir)
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|_| "git is not available".to_string())?;
@@ -107,9 +108,17 @@ impl JobExecutor for ProcessJobExecutor {
         match r {
             Ok(sha) => {
                 if let Value::Object(m) = &run.env_vars {
+                    // Re-checked here although the API refuses them: a value with a newline would
+                    // become a second variable in this file, and a name like PATH or LD_PRELOAD
+                    // would change what runs.
                     let env: Vec<String> = m
                         .iter()
-                        .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+                        .filter_map(|(k, v)| {
+                            let v = v.as_str().unwrap_or("");
+                            (crate::deploy_validate::env_name_allowed(k)
+                                && crate::deploy_validate::env_value_allowed(v))
+                            .then(|| format!("{k}={v}"))
+                        })
                         .collect();
                     let _ = tokio::fs::write(dir.join(".env"), env.join("\n")).await;
                 }
@@ -218,8 +227,23 @@ impl JobExecutor for ProcessJobExecutor {
         if !crate::job_runner::ARTIFACT_NAMES.contains(&name) {
             return None;
         }
-        let p = self.dir(pod_ref)?.join("work").join("target").join(name);
-        tokio::fs::read(p).await.ok()
+        let work = self.dir(pod_ref)?.join("work");
+        let name = name.to_string();
+        // Blocking file work; never follows a link, bounded in size (see the trait's contract).
+        tokio::task::spawn_blocking(move || {
+            crate::job_runner::read_artifact_file(
+                &work,
+                &name,
+                crate::job_runner::MAX_ARTIFACT_BYTES,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn abandon(&self, run: &RunPlanRow) {
+        self.stop(&pod_name(run.id)).await;
     }
 
     async fn cancel(&self, pod_ref: &str) {

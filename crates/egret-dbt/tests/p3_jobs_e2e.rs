@@ -197,12 +197,26 @@ struct FakeExec {
     stopped: Mutex<Vec<String>>,
     tokens: Mutex<Vec<String>>,
     cancel: Notify,
+    /// `start` never returns (a clone of a huge repository, a stuck registry).
+    hang_start: std::sync::atomic::AtomicBool,
+    /// `start` takes this long (ms) before it returns.
+    start_delay_ms: std::sync::atomic::AtomicU64,
+    abandoned: Mutex<Vec<Uuid>>,
 }
 
 #[async_trait::async_trait]
 impl JobExecutor for FakeExec {
     async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
         self.started.lock().unwrap().push(run.id);
+        if self.hang_start.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let delay = self
+            .start_delay_ms
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         let pod = format!("pod-{}", run.id);
         self.live.lock().unwrap().push(pod.clone());
         Ok(Started {
@@ -223,6 +237,14 @@ impl JobExecutor for FakeExec {
         self.tokens.lock().unwrap().push(token.clone());
         // The pod would echo its environment by mistake: the runner must scrub the token.
         let _ = logs.send(("info".into(), format!("running {command} as token {token}")));
+        if command.contains("spam") {
+            for i in 0..50 {
+                let _ = logs.send(("info".into(), format!("line {i} {}", "x".repeat(100))));
+            }
+        }
+        if command.contains("fail") {
+            return StepEnd::Failed("dbt exited with status 1".into());
+        }
         if command.contains("slow") {
             tokio::select! {
                 _ = self.cancel.notified() => StepEnd::Cancelled,
@@ -235,6 +257,9 @@ impl JobExecutor for FakeExec {
     async fn artifact(&self, _pod: &str, name: &str) -> Option<Vec<u8>> {
         matches!(name, "manifest.json" | "run_results.json")
             .then(|| format!(r#"{{"artifact":"{name}"}}"#).into_bytes())
+    }
+    async fn abandon(&self, run: &RunPlanRow) {
+        self.abandoned.lock().unwrap().push(run.id);
     }
     async fn cancel(&self, _pod: &str) {
         self.cancel.notify_one();
@@ -683,7 +708,11 @@ async fn case_11_backend_restart_mid_run_reaper_moves_run_to_final_state() {
         egret_dbt::EngineDirectory::new(p.c.fx.db.clone()),
         egret_audit::AuditSink::new(64).0,
     )
-    .for_workspace(p.c.fx.ws.0);
+    .for_workspace(p.c.fx.ws.0)
+    .with_lease(Duration::from_millis(400));
+    // Process 1 stopped beating when it died; the lease runs out, and only then is the run
+    // anybody's to reap (a replica that is alive keeps its runs, see R1).
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(reaper.reap().await.unwrap(), 1);
     let r = p.c.get_run(&run.to_string()).await;
     assert_eq!(r["status"], "error");
@@ -1200,5 +1229,350 @@ async fn qa_reaper_of_another_replica_leaves_a_live_run_alone() {
     assert_eq!(
         now["status"], "running",
         "another replica's reaper ended a live run: {now}"
+    );
+}
+
+// ============================ #1021 review round 2 (R1-R7) ============================
+
+fn replica(c: &E2e, lease: Duration) -> JobRunner {
+    JobRunner::new(
+        RunRepo::new(c.fx.db.clone()),
+        Some(c.exec.clone() as Arc<dyn JobExecutor>),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    )
+    .for_workspace(c.fx.ws.0)
+    .with_lease(lease)
+}
+
+async fn queue_run(c: &E2e, job: &str, steps: Option<Vec<String>>) -> Uuid {
+    match RunRepo::new(c.fx.db.clone())
+        .create(
+            c.fx.ws.0,
+            c.project,
+            job.parse().unwrap(),
+            egret_dbt::Trigger::Api,
+            None,
+            steps.as_deref(),
+        )
+        .await
+        .unwrap()
+    {
+        egret_dbt::Created::Run(id) => id,
+        _ => panic!("overlap"),
+    }
+}
+
+/// R1: a run whose driver died (no heartbeat for longer than the lease) is settled by whichever
+/// replica reaps it, and two replicas reaping at once settle it once.
+#[tokio::test]
+async fn r1_a_run_with_an_overdue_heartbeat_is_reaped_once_by_any_replica() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select slow_model"]), "skip")
+        .await;
+    let run = queue_run(&c, &job, None).await;
+    let a = replica(&c, Duration::from_secs(60));
+    a.tick().await.unwrap();
+    c.wait(&run.to_string(), "running", |r| {
+        r["steps"][0]["status"] == "running"
+    })
+    .await;
+    // Its driver dies: no beat for ten minutes.
+    sqlx::query("UPDATE dbt.job_runs SET heartbeat_at = now() - interval '10 minutes', claimed_by = 'dead' WHERE id = $1")
+        .bind(run)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (b, c2) = (
+        replica(&c, Duration::from_secs(60)),
+        replica(&c, Duration::from_secs(60)),
+    );
+    let (x, y) = tokio::join!(b.reap(), c2.reap());
+    assert_eq!(x.unwrap() + y.unwrap(), 1, "settled exactly once");
+    let r = c.get_run(&run.to_string()).await;
+    assert_eq!(r["status"], "error", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("restarted"), "{r}");
+}
+
+/// R1: a run that is driven keeps its lease: reaping again and again, with a lease much shorter
+/// than the step, never ends it.
+#[tokio::test]
+async fn r1_a_driven_run_keeps_its_lease_while_it_runs() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select slow_model"]), "skip")
+        .await;
+    let run = queue_run(&c, &job, None).await;
+    let driver = replica(&c, Duration::from_millis(300));
+    driver.tick().await.unwrap();
+    c.wait(&run.to_string(), "running", |r| {
+        r["steps"][0]["status"] == "running"
+    })
+    .await;
+    let other = replica(&c, Duration::from_millis(300));
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(other.reap().await.unwrap(), 0, "a live run was reaped");
+    }
+    assert_eq!(c.get_run(&run.to_string()).await["status"], "running");
+    driver.cancel(run).await.unwrap();
+}
+
+/// R4: the clone counts against the deadline: a start that never returns ends `timed_out` and
+/// what it made is removed.
+#[tokio::test]
+async fn r4_a_start_that_hangs_is_cut_by_the_deadline_and_abandoned() {
+    let c = setup().await;
+    c.exec
+        .hang_start
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    let r = replica(&c, Duration::from_secs(60)).with_max_timeout(Duration::from_millis(600));
+    r.tick().await.unwrap();
+    let done = c
+        .wait(&run.to_string(), "timed_out", |r| {
+            r["status"] == "timed_out"
+        })
+        .await;
+    assert_eq!(done["error"], "the run timed out");
+    c.wait(&run.to_string(), "abandoned", |_| {
+        c.exec.abandoned.lock().unwrap().contains(&run)
+    })
+    .await;
+}
+
+/// R4: a cancel interrupts a start that is still going.
+#[tokio::test]
+async fn r4_cancel_interrupts_a_start_in_progress() {
+    let c = setup().await;
+    c.exec
+        .hang_start
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    let r = replica(&c, Duration::from_secs(60));
+    r.tick().await.unwrap();
+    c.wait(&run.to_string(), "start called", |_| {
+        c.exec.started.lock().unwrap().contains(&run)
+    })
+    .await;
+    assert!(r.cancel(run).await.unwrap());
+    assert_eq!(c.get_run(&run.to_string()).await["status"], "cancelled");
+    c.wait(&run.to_string(), "abandoned", |_| {
+        c.exec.abandoned.lock().unwrap().contains(&run)
+    })
+    .await;
+}
+
+/// R4 / QA: a cancel that lands while the pod is starting, and is only seen once `start` has
+/// returned (`cancel_requested` after `start`): the run ends cancelled, no step runs, the pod goes.
+#[tokio::test]
+async fn r4_cancel_requested_right_after_start_removes_the_pod_and_runs_no_step() {
+    let c = setup().await;
+    c.exec
+        .start_delay_ms
+        .store(200, std::sync::atomic::Ordering::SeqCst);
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    let r = replica(&c, Duration::from_secs(60));
+    r.tick().await.unwrap();
+    // Poll the double directly (no HTTP round trip): the cancel must land inside `start`.
+    while !c.exec.started.lock().unwrap().contains(&run) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(r.cancel(run).await.unwrap());
+    c.wait(&run.to_string(), "pod removed", |_| {
+        c.exec.live.lock().unwrap().is_empty()
+            && (!c.exec.stopped.lock().unwrap().is_empty()
+                || c.exec.abandoned.lock().unwrap().contains(&run))
+    })
+    .await;
+    let now = c.get_run(&run.to_string()).await;
+    assert_eq!(now["status"], "cancelled", "{now}");
+    assert!(c.exec.tokens.lock().unwrap().is_empty(), "no step ran");
+}
+
+async fn step_log(c: &E2e, run: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT level, message FROM dbt.job_run_step_logs WHERE run_id=$1 AND idx=0 ORDER BY seq",
+    )
+    .bind(run)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+/// R5: a step's log is capped, with one "truncated" line; the step itself still succeeds.
+#[tokio::test]
+async fn r5_a_log_over_the_line_cap_is_truncated_once() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select spam"]), "skip")
+        .await;
+    let run = queue_run(&c, &job, None).await;
+    let r = replica(&c, Duration::from_secs(60)).with_limits(egret_dbt::Limits {
+        log_lines: 10,
+        log_bytes: 1 << 20,
+        artifact_bytes: 1 << 20,
+    });
+    r.tick().await.unwrap();
+    c.wait_status(&run.to_string(), "success").await;
+    let log = step_log(&c, run).await;
+    // 1 line the fake always sends first + 9 of the spam = 10 kept, then the notice.
+    assert_eq!(log.len(), 11, "{log:?}");
+    assert_eq!(log[10].0, "warn");
+    assert!(log[10].1.contains("log truncated"), "{log:?}");
+    assert_eq!(log.iter().filter(|l| l.1.contains("truncated")).count(), 1);
+}
+
+#[tokio::test]
+async fn r5_a_log_over_the_byte_cap_is_truncated_and_a_long_line_is_cut() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select spam"]), "skip")
+        .await;
+    let run = queue_run(&c, &job, None).await;
+    let r = replica(&c, Duration::from_secs(60)).with_limits(egret_dbt::Limits {
+        log_lines: 1000,
+        log_bytes: 500,
+        artifact_bytes: 1 << 20,
+    });
+    r.tick().await.unwrap();
+    c.wait_status(&run.to_string(), "success").await;
+    let log = step_log(&c, run).await;
+    let kept: usize = log
+        .iter()
+        .filter(|l| l.0 != "warn")
+        .map(|l| l.1.len())
+        .sum();
+    assert!(kept <= 500, "{kept} bytes kept");
+    assert!(log.last().unwrap().1.contains("log truncated"), "{log:?}");
+}
+
+/// R5: an artifact over the cap is not kept (the others are).
+#[tokio::test]
+async fn r5_an_artifact_over_the_cap_is_not_kept() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    // The fake's artifacts are about 30 bytes: a 20-byte cap drops them.
+    let r = replica(&c, Duration::from_secs(60)).with_limits(egret_dbt::Limits {
+        log_lines: 1000,
+        log_bytes: 1 << 20,
+        artifact_bytes: 20,
+    });
+    r.tick().await.unwrap();
+    let done = c.wait_status(&run.to_string(), "success").await;
+    assert_eq!(done["artifacts"], json!([]), "{done}");
+}
+
+/// R6: retention never deletes the newest successful run of a job, however many failures follow.
+#[tokio::test]
+async fn r6_retention_keeps_the_newest_success_behind_newer_failures() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "queue").await;
+    let (_, ok) = c.run(&job, &c.admin, json!({})).await;
+    let ok = ok["id"].as_str().unwrap().to_string();
+    c.wait_status(&ok, "success").await;
+    let mut failed = Vec::new();
+    for _ in 0..3 {
+        let (s, r) = c
+            .run(&job, &c.admin, json!({"steps": ["build --select fail"]}))
+            .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+        let id = r["id"].as_str().unwrap().to_string();
+        c.wait_status(&id, "error").await;
+        failed.push(id);
+    }
+    let repo = RunRepo::new(c.fx.db.clone());
+    assert_eq!(repo.retain(job.parse().unwrap(), 1).await.unwrap(), 2);
+    let (_, page) = c.call("GET", "/runs", &c.admin, json!({})).await;
+    let left: Vec<String> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        left,
+        [failed[2].clone(), ok],
+        "newest finished + newest success"
+    );
+}
+
+/// R7: `complete` is true only once the page reaches the end of the step's log, also when the
+/// step has long ended and the log is longer than a page.
+#[tokio::test]
+async fn r7_complete_means_the_log_is_read_to_the_end() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    let repo = RunRepo::new(c.fx.db.clone());
+    repo.step_start(run, 0).await.unwrap();
+    let lines: Vec<(String, String)> = (0..1500)
+        .map(|i| ("info".to_string(), format!("l{i}")))
+        .collect();
+    repo.append_logs(run, 0, &lines).await.unwrap();
+    repo.step_finish(run, 0, egret_dbt_api::DbtRunStatus::Success)
+        .await
+        .unwrap();
+    repo.finish(run, egret_dbt_api::DbtRunStatus::Success, None)
+        .await
+        .unwrap();
+    let (ws, p) = (c.fx.ws.0, c.project);
+    let first = repo.logs_after(ws, p, run, 0, 0).await.unwrap();
+    assert_eq!(first.lines.len(), 1000);
+    assert!(!first.complete, "500 lines are still to come");
+    let second = repo
+        .logs_after(ws, p, run, 0, first.last_seq)
+        .await
+        .unwrap();
+    assert_eq!(second.lines.len(), 500);
+    assert!(second.complete);
+    let past = repo
+        .logs_after(ws, p, run, 0, second.last_seq)
+        .await
+        .unwrap();
+    assert!(past.lines.is_empty() && past.complete);
+}
+
+/// R7: the start of a run is audited with the principal the run acts as.
+#[tokio::test]
+async fn r7_run_start_audit_names_the_run_as_principal() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let (_, r) = c.run(&job, &c.admin, json!({})).await;
+    c.wait_status(r["id"].as_str().unwrap(), "success").await;
+    let rows = c.fx.drain_audit().await;
+    let start = rows
+        .iter()
+        .find_map(|ev| match ev {
+            egret_audit::AuditEvent::Mutation { action, detail, .. }
+                if action == "dbt.run.start" =>
+            {
+                Some(detail.clone())
+            }
+            _ => None,
+        })
+        .expect("dbt.run.start audited");
+    assert!(
+        start["run_as"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("svc_dbt_")),
+        "{start}"
     );
 }

@@ -34,7 +34,9 @@ pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINC
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use invocation_store::{Finish, InvocationRepo};
 pub use job_runner::{
-    JobExecutor, JobRunner, LogLine, Started, StepEnd, ARTIFACT_NAMES, DEFAULT_KEEP_RUNS,
+    artifact_content_type, read_artifact_file, JobExecutor, JobRunner, Limits, LogLine, Started,
+    StepEnd, ARTIFACT_NAMES, DEFAULT_KEEP_RUNS, DEFAULT_LEASE, MAX_ARTIFACT_BYTES, MAX_LOG_BYTES,
+    MAX_LOG_LINES, MAX_LOG_LINE_BYTES,
 };
 pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,

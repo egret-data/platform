@@ -670,7 +670,13 @@ async fn run_artifact(
         .artifact(ctx.workspace_id.0, id, run, &name)
         .await?;
     Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                crate::job_runner::artifact_content_type(&name),
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
         bytes,
     )
         .into_response())

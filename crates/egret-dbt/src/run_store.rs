@@ -365,12 +365,13 @@ impl RunRepo {
 
     /// queued -> running. `false` when it is no longer queued (cancelled meanwhile) or the job
     /// already has a running run (the unique index): the run stays as it is.
-    pub async fn claim(&self, run: Uuid) -> Result<bool> {
+    pub async fn claim(&self, run: Uuid, owner: &str) -> Result<bool> {
         match sqlx::query(
-            "UPDATE dbt.job_runs SET status='running', started_at=now() \
-             WHERE id=$1 AND status='queued'",
+            "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
+             heartbeat_at=now() WHERE id=$1 AND status='queued'",
         )
         .bind(run)
+        .bind(owner)
         .execute(&self.db.pool)
         .await
         {
@@ -378,6 +379,22 @@ impl RunRepo {
             Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(false),
             Err(e) => Err(internal(e)),
         }
+    }
+
+    /// The driver's lease: `true` while this owner still holds the run (it is `running` and
+    /// `claimed_by` is still `owner`).
+    pub async fn heartbeat(&self, run: Uuid, owner: &str) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE dbt.job_runs SET heartbeat_at = now() \
+             WHERE id=$1 AND claimed_by=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(owner)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n == 1)
     }
 
     pub async fn set_pod(&self, run: Uuid, pod: Option<&str>, sha: Option<&str>) -> Result<()> {
@@ -542,7 +559,7 @@ impl RunRepo {
         };
         let rows: Vec<(i64, DateTime<Utc>, String, String)> = sqlx::query_as(
             "SELECT seq, ts, level, message FROM dbt.job_run_step_logs \
-             WHERE run_id=$1 AND idx=$2 AND seq > $3 ORDER BY seq LIMIT 1000",
+             WHERE run_id=$1 AND idx=$2 AND seq > $3 ORDER BY seq LIMIT 1001",
         )
         .bind(run)
         .bind(idx)
@@ -550,6 +567,10 @@ impl RunRepo {
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
+        // One row more than the page: if it is there, the step is not read to the end yet, even
+        // when it has ended.
+        let more = rows.len() > 1000;
+        let rows: Vec<_> = rows.into_iter().take(1000).collect();
         let last_seq = rows.last().map(|r| r.0 as u64).unwrap_or(after);
         Ok(DbtRunLogPage {
             lines: rows
@@ -562,7 +583,7 @@ impl RunRepo {
                 })
                 .collect(),
             last_seq,
-            complete: is_final(parse_status(&status)) || status == "success",
+            complete: !more && is_final(parse_status(&status)),
         })
     }
 
@@ -604,22 +625,75 @@ impl RunRepo {
         r.ok_or_else(|| Error::NotFound("dbt run artifact".into()))
     }
 
-    /// Runs `running` (or `queued` with a pod) that this process does not drive: the reaper's
-    /// worklist. Returns (id, pod_ref).
-    pub async fn unfinished(&self, ws: Option<Uuid>) -> Result<Vec<(Uuid, Option<String>)>> {
-        sqlx::query_as("SELECT r.id, r.pod_ref FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id WHERE r.status IN ('queued','running') AND (r.status='running' OR r.pod_ref IS NOT NULL) AND ($1::uuid IS NULL OR p.workspace_id = $1)")
-            .bind(ws)
-            .fetch_all(&self.db.pool)
+    /// Settle the runs nobody drives: `running` with a heartbeat older than `lease` (or none), or
+    /// `queued` with a pod left by a start that never finished. The rows are taken
+    /// `FOR UPDATE SKIP LOCKED` and ended in the same statement, so two replicas reaping at once
+    /// never settle one run twice, and a run whose driver is alive (fresh heartbeat) is never
+    /// touched. Returns (id, pod_ref) of the runs this call ended.
+    pub async fn reap_stale(
+        &self,
+        ws: Option<Uuid>,
+        lease: std::time::Duration,
+        error: &str,
+        skip: &[Uuid],
+    ) -> Result<Vec<(Uuid, Option<String>)>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            "WITH stale AS ( \
+               SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+               WHERE ((r.status = 'running' \
+                       AND COALESCE(r.heartbeat_at, r.started_at, r.queued_at) \
+                           < now() - make_interval(secs => $2)) \
+                   OR (r.status = 'queued' AND r.pod_ref IS NOT NULL \
+                       AND r.queued_at < now() - make_interval(secs => $2))) \
+                 AND ($1::uuid IS NULL OR p.workspace_id = $1) \
+                 AND r.id <> ALL($4::uuid[]) \
+               FOR UPDATE OF r SKIP LOCKED) \
+             UPDATE dbt.job_runs r SET status='error', error=$3, finished_at=now() \
+             FROM stale WHERE r.id = stale.id RETURNING r.id, r.pod_ref",
+        )
+        .bind(ws)
+        .bind(lease.as_secs_f64())
+        .bind(error)
+        .bind(skip)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
+        for (id, _) in &rows {
+            sqlx::query(
+                "UPDATE dbt.job_run_steps SET status = CASE WHEN status='running' THEN 'error' \
+                 ELSE 'cancelled' END, finished_at=now() WHERE run_id=$1 AND status IN ('queued','running')",
+            )
+            .bind(id)
+            .execute(&mut *tx)
             .await
-            .map_err(internal)
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(rows)
+    }
+
+    /// Pods of every run that is still queued or running, of any replica: what is not in this
+    /// list and not young is an orphan.
+    pub async fn owned_pods(&self) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT pod_ref FROM dbt.job_runs WHERE status IN ('queued','running') \
+             AND pod_ref IS NOT NULL",
+        )
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
     }
 
     /// Delete finished runs of `job` beyond the newest `keep` (steps, logs and artifacts go with
-    /// them). Returns how many.
+    /// them), except the newest `success`: it is what environments defer to and what the "last
+    /// good run" shows, however many failures came after it. Returns how many.
     pub async fn retain(&self, job: Uuid, keep: i64) -> Result<u64> {
         let n = sqlx::query(
             "DELETE FROM dbt.job_runs WHERE id IN (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
-             AND status NOT IN ('queued','running') ORDER BY queued_at DESC, id DESC OFFSET $2)",
+             AND status NOT IN ('queued','running') ORDER BY queued_at DESC, id DESC OFFSET $2) \
+             AND id IS DISTINCT FROM (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
+             AND status = 'success' ORDER BY queued_at DESC, id DESC LIMIT 1)",
         )
         .bind(job)
         .bind(keep)

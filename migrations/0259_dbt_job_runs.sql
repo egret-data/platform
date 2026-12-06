@@ -24,6 +24,11 @@ CREATE TABLE dbt.job_runs (
     -- The ephemeral pod (and its Secret) of the run; NULL before it starts and after cleanup.
     pod_ref         text,
     cancel_requested boolean NOT NULL DEFAULT false,
+    -- Lease (several egret replicas share this table): the replica that drives a running run
+    -- names itself in `claimed_by` and bumps `heartbeat_at` while it does. Only a run whose
+    -- heartbeat is overdue is anybody's to reap.
+    claimed_by      text,
+    heartbeat_at    timestamptz,
     FOREIGN KEY (job_id, project_id) REFERENCES dbt.jobs (id, project_id) ON DELETE CASCADE,
     FOREIGN KEY (environment_id, project_id) REFERENCES dbt.environments (id, project_id)
         ON DELETE CASCADE,

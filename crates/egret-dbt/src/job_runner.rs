@@ -27,8 +27,70 @@ pub const ARTIFACT_NAMES: [&str; 4] = [
     "sources.json",
 ];
 
-/// Finished runs kept per job; older ones are deleted with their logs and artifacts.
+/// Finished runs kept per job; older ones are deleted with their logs and artifacts. The newest
+/// successful run of a job is never deleted, whatever its age.
 pub const DEFAULT_KEEP_RUNS: i64 = 30;
+
+/// Per step: a log keeps at most this many lines and bytes, then one "truncated" line; the rest
+/// of the step's output is read and dropped (the step is never slowed or killed for it).
+pub const MAX_LOG_LINES: usize = 10_000;
+pub const MAX_LOG_BYTES: usize = 10 * 1024 * 1024;
+/// One log line is cut at this many bytes.
+pub const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
+/// One artifact is not kept above this size (`manifest.json` of a big project is a few MiB).
+pub const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
+
+/// A run that is `running` keeps its lease by a heartbeat; another replica's reaper only takes a
+/// run whose heartbeat is older than this. Three beats fit in a lease.
+pub const DEFAULT_LEASE: Duration = Duration::from_secs(60);
+/// How often the cancel flag is looked at while a pod is being started.
+const START_POLL: Duration = Duration::from_millis(250);
+
+/// Read one artifact of a checked-out project, for an executor that has the checkout on a file
+/// system (the Kubernetes executor reads it in the pod the same way). The repository is dbt's
+/// to write, so the file is untrusted: the name is one of [`ARTIFACT_NAMES`], `target/` must be a
+/// real directory under the checkout (not a link), the file is opened with `O_NOFOLLOW` and
+/// `O_NONBLOCK` (a link or a FIFO is never followed or waited for), must be a regular file and
+/// is read for at most `max` bytes (over that: `None`).
+#[cfg(unix)]
+pub fn read_artifact_file(checkout: &std::path::Path, name: &str, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !ARTIFACT_NAMES.contains(&name) {
+        return None;
+    }
+    let work = checkout.canonicalize().ok()?;
+    let target = work.join("target");
+    if !std::fs::symlink_metadata(&target).ok()?.is_dir() {
+        return None;
+    }
+    let path = target.join(name);
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    // Belt and braces: the opened file really is inside `target/`.
+    if !path.canonicalize().ok()?.starts_with(&target) {
+        return None;
+    }
+    let mut buf = Vec::new();
+    f.take(max + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 <= max).then_some(buf)
+}
+
+/// Content type of an artifact by its extension.
+pub fn artifact_content_type(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, e)| e) {
+        Some("json") => "application/json",
+        Some("txt" | "log") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
 
 /// How a step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +133,16 @@ pub trait JobExecutor: Send + Sync {
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd;
     /// One of [`ARTIFACT_NAMES`] from the pod's `target/`, if the step wrote it.
+    ///
+    /// Contract: the checkout is dbt's to write, so what is read from it is untrusted. An
+    /// implementation must never follow a link (the file, or `target/` itself), must only return
+    /// a regular file inside `target/`, and must stop reading at [`MAX_ARTIFACT_BYTES`] (return
+    /// `None` above it). [`read_artifact_file`] does all of it for a checkout on a file system;
+    /// an executor that reads through the pod API applies the same rules there.
     async fn artifact(&self, pod_ref: &str, name: &str) -> Option<Vec<u8>>;
+    /// Remove whatever `start` made for this run, however far it got (the start was cancelled or
+    /// timed out, so no `pod_ref` was recorded). Idempotent; a run that has nothing is fine.
+    async fn abandon(&self, run: &RunPlanRow);
     /// Kill the process group of the running step. Idempotent.
     async fn cancel(&self, pod_ref: &str);
     /// Delete the pod and its Secret. Idempotent.
@@ -96,6 +167,28 @@ pub struct JobRunner {
     only_workspace: Option<Uuid>,
     /// Runs this process is executing right now (the reaper leaves them alone).
     driven: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
+    /// Names this replica in `claimed_by`: a fresh one per process.
+    owner: String,
+    lease: Duration,
+    limits: Limits,
+}
+
+/// What a step's output and a run's artifacts may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub log_lines: usize,
+    pub log_bytes: usize,
+    pub artifact_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            log_lines: MAX_LOG_LINES,
+            log_bytes: MAX_LOG_BYTES,
+            artifact_bytes: MAX_ARTIFACT_BYTES,
+        }
+    }
 }
 
 /// Replace `secret` in `text`.
@@ -125,7 +218,22 @@ impl JobRunner {
             max_timeout: None,
             only_workspace: None,
             driven: Default::default(),
+            owner: format!("replica-{}", Uuid::new_v4()),
+            lease: DEFAULT_LEASE,
+            limits: Limits::default(),
         }
+    }
+
+    /// How long a `running` run may go without a heartbeat before any replica's reaper may
+    /// settle it. The driver beats three times per lease.
+    pub fn with_lease(mut self, lease: Duration) -> Self {
+        self.lease = lease.max(Duration::from_millis(30));
+        self
+    }
+
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub fn for_workspace(mut self, ws: Uuid) -> Self {
@@ -174,7 +282,7 @@ impl JobRunner {
         }
         for id in self.repo.queued(50, self.only_workspace).await? {
             self.driven.lock().expect("driven").insert(id);
-            if self.repo.claim(id).await? {
+            if self.repo.claim(id, &self.owner).await? {
                 let me = self.clone();
                 tokio::spawn(async move { me.execute(id).await });
             } else {
@@ -253,7 +361,21 @@ impl JobRunner {
             return;
         };
         self.driven.lock().expect("driven").insert(run);
+        // The lease: while this task lives, the run's heartbeat is fresh and no replica's reaper
+        // may take it. A crashed process stops beating, so its runs become reapable.
+        let beat = self.lease / 3;
+        let me = self.clone();
+        let heart = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(beat).await;
+                // Ok(false): ended (cancelled, reaped) or taken, nothing left to keep.
+                if let Ok(false) = me.repo.heartbeat(run, &me.owner).await {
+                    break;
+                }
+            }
+        });
         let (status, error) = self.drive(&exec, &plan).await;
+        heart.abort();
         self.end(&plan, status, error.as_deref()).await;
         self.cleanup(run).await;
         self.driven.lock().expect("driven").remove(&run);
@@ -285,9 +407,38 @@ impl JobRunner {
             .clone()
             .or_else(|| plan.env_git_ref.clone())
             .unwrap_or_default();
-        let started = match exec.start(plan, &git_ref).await {
-            Ok(s) => s,
-            Err(e) => return (DbtRunStatus::Error, Some(one_line(&e))),
+        // The clone is part of the run: it counts against the deadline and a cancel interrupts it.
+        let started = {
+            let start = exec.start(plan, &git_ref);
+            tokio::pin!(start);
+            let out = loop {
+                tokio::select! {
+                    r = &mut start => break Ok(r),
+                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => break Err(true),
+                    _ = tokio::time::sleep(START_POLL) => {
+                        if self.repo.cancel_requested(plan.id).await.unwrap_or(false) {
+                            break Err(false);
+                        }
+                    }
+                }
+            };
+            match out {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    exec.abandon(plan).await;
+                    return (DbtRunStatus::Error, Some(one_line(&e)));
+                }
+                Err(timed_out) => {
+                    // The start future is dropped with this scope (the clone stops); what it
+                    // made is removed below.
+                    exec.abandon(plan).await;
+                    return if timed_out {
+                        (DbtRunStatus::TimedOut, Some("the run timed out".into()))
+                    } else {
+                        (DbtRunStatus::Cancelled, None)
+                    };
+                }
+            }
         };
         if self
             .repo
@@ -309,7 +460,8 @@ impl JobRunner {
             Some(plan.workspace_id),
             "dbt.run.start",
             plan.id,
-            json!({"job_id": plan.job_id, "git_sha": started.git_sha}),
+            json!({"job_id": plan.job_id, "git_sha": started.git_sha,
+                   "run_as": plan.run_as_principal}),
         );
         for (i, command) in plan.steps.iter().enumerate() {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -357,16 +509,35 @@ impl JobRunner {
             let run = plan.id;
             let token = ident.token.clone();
             let token2 = token.clone();
+            let limits = self.limits;
             let drain = tokio::spawn(async move {
-                let mut batch: Vec<LogLine> = Vec::new();
+                let mut lines = 0usize;
+                let mut bytes = 0usize;
+                let mut truncated = false;
                 while let Some(l) = rx.recv().await {
-                    batch.push((redact(&l.0, &token), redact(&l.1, &token)));
-                    while let Ok(l) = rx.try_recv() {
-                        batch.push((redact(&l.0, &token), redact(&l.1, &token)));
+                    let mut batch: Vec<LogLine> = Vec::new();
+                    let mut next = Some(l);
+                    while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
+                        if truncated {
+                            continue; // read and dropped: the step is never held up for its log
+                        }
+                        let msg = cut(&redact(&l.1, &token), MAX_LOG_LINE_BYTES);
+                        if lines >= limits.log_lines || bytes + msg.len() > limits.log_bytes {
+                            truncated = true;
+                            batch.push((
+                                "warn".into(),
+                                format!(
+                                    "log truncated: a step keeps at most {} lines and {} bytes",
+                                    limits.log_lines, limits.log_bytes
+                                ),
+                            ));
+                            continue;
+                        }
+                        lines += 1;
+                        bytes += msg.len();
+                        batch.push((redact(&l.0, &token), msg));
                     }
-                    let _ = repo
-                        .append_logs(run, idx, &std::mem::take(&mut batch))
-                        .await;
+                    let _ = repo.append_logs(run, idx, &batch).await;
                 }
             });
             let end = exec
@@ -399,16 +570,23 @@ impl JobRunner {
         // never become something another environment defers to.
         for name in ARTIFACT_NAMES {
             if let Some(bytes) = exec.artifact(&started.pod_ref, name).await {
-                let _ = self.repo.put_artifact(plan.id, name, &bytes).await;
+                if bytes.len() as u64 <= self.limits.artifact_bytes {
+                    let _ = self.repo.put_artifact(plan.id, name, &bytes).await;
+                }
             }
         }
         (DbtRunStatus::Success, None)
     }
 
-    /// Settle runs a restart (or a lost task) left behind, and remove pods nobody drives. A
-    /// `running` run with no driver in this process becomes `error`; its pod is stopped. Returns
-    /// how many runs were settled.
+    /// Settle runs whose driver is gone, and remove pods nobody owns. A run is taken only when
+    /// it is `running` with a heartbeat older than the lease (so a run another replica is driving
+    /// is left alone, however many replicas share the database), and the rows are claimed with
+    /// `FOR UPDATE SKIP LOCKED`, so replicas reaping at once settle each run once. Returns how
+    /// many runs were settled.
     pub async fn reap(&self) -> Result<usize> {
+        let Some(exec) = self.exec.clone() else {
+            return Ok(0);
+        };
         let driven: Vec<Uuid> = self
             .driven
             .lock()
@@ -416,55 +594,132 @@ impl JobRunner {
             .iter()
             .copied()
             .collect();
-        let Some(exec) = self.exec.clone() else {
-            return Ok(0);
-        };
-        let mut n = 0;
-        let mut live: Vec<String> = Vec::new();
-        for (id, pod) in self.repo.unfinished(self.only_workspace).await? {
-            if driven.contains(&id) {
-                if let Some(p) = pod {
-                    live.push(p);
-                }
-                continue;
-            }
-            if let Some(p) = &pod {
+        let ended = self
+            .repo
+            .reap_stale(
+                self.only_workspace,
+                self.lease,
+                "egret restarted while the run was in progress",
+                &driven,
+            )
+            .await?;
+        for (id, pod) in &ended {
+            if let Some(p) = pod {
                 exec.cancel(p).await;
                 exec.stop(p).await;
             }
-            if self
-                .repo
-                .finish(
-                    id,
-                    DbtRunStatus::Error,
-                    Some("egret restarted while the run was in progress"),
-                )
-                .await?
-            {
-                n += 1;
-                self.system_audit(None, "dbt.run.reaped", id, json!({}));
-            }
-            let _ = self.repo.set_pod(id, None, None).await;
+            self.system_audit(None, "dbt.run.reaped", *id, json!({}));
+            let _ = self.repo.set_pod(*id, None, None).await;
         }
+        // A pod no queued or running run of any replica names (and old enough not to be one
+        // still being started).
+        let owned = self.repo.owned_pods().await?;
         for pod in exec.pods().await {
-            if !live.contains(&pod) {
-                let still_owned = self
-                    .repo
-                    .unfinished(None)
-                    .await?
-                    .iter()
-                    .any(|(_, p)| p.as_deref() == Some(pod.as_str()));
-                if !still_owned {
-                    exec.stop(&pod).await;
-                }
+            if !owned.contains(&pod) {
+                exec.stop(&pod).await;
             }
         }
-        Ok(n)
+        Ok(ended.len())
     }
+}
+
+/// `s` cut to at most `max` bytes on a character boundary.
+fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… (line truncated)", &s[..end])
 }
 
 /// First line only, bounded: nothing a traceback or a path would add.
 fn one_line(s: &str) -> String {
     let l = s.lines().next().unwrap_or("").trim();
     l.chars().take(300).collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn tmp() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("egret-art-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(d.join("work/target")).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_regular_file_in_target_is_read() {
+        let d = tmp();
+        std::fs::write(d.join("work/target/manifest.json"), b"{}").unwrap();
+        assert_eq!(
+            read_artifact_file(&d.join("work"), "manifest.json", 10),
+            Some(b"{}".to_vec())
+        );
+        assert_eq!(
+            read_artifact_file(&d.join("work"), "catalog.json", 10),
+            None,
+            "absent"
+        );
+        assert_eq!(
+            read_artifact_file(&d.join("work"), "other.json", 10),
+            None,
+            "not a known name"
+        );
+        assert_eq!(
+            read_artifact_file(&d.join("work"), "manifest.json", 1),
+            None,
+            "over the cap"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn links_fifos_and_directories_are_never_read() {
+        use std::os::unix::fs::symlink;
+        let d = tmp();
+        let secret = d.join("secret");
+        std::fs::write(&secret, "SECRET").unwrap();
+        let t = d.join("work/target");
+        symlink(&secret, t.join("manifest.json")).unwrap();
+        std::fs::create_dir(t.join("catalog.json")).unwrap();
+        let fifo = std::ffi::CString::new(t.join("sources.json").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        for n in ["manifest.json", "catalog.json", "sources.json"] {
+            assert_eq!(read_artifact_file(&d.join("work"), n, 100), None, "{n}");
+        }
+        // `target` itself a link to a directory outside the checkout
+        std::fs::remove_dir_all(&t).unwrap();
+        let outside = d.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("run_results.json"), "OUT").unwrap();
+        symlink(&outside, &t).unwrap();
+        assert_eq!(
+            read_artifact_file(&d.join("work"), "run_results.json", 100),
+            None
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn content_type_follows_the_extension() {
+        assert_eq!(artifact_content_type("manifest.json"), "application/json");
+        assert_eq!(artifact_content_type("x.txt"), "text/plain; charset=utf-8");
+        assert_eq!(artifact_content_type("x.bin"), "application/octet-stream");
+        assert_eq!(artifact_content_type("noext"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_on_a_char_boundary() {
+        let s = "é".repeat(100);
+        let c = cut(&s, 11);
+        assert!(
+            c.starts_with("ééééé") && c.contains("line truncated"),
+            "{c}"
+        );
+        assert_eq!(cut("short", 10), "short");
+    }
 }
