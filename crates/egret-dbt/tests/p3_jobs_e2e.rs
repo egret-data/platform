@@ -805,6 +805,13 @@ async fn case_20_run_as_principal_disabled_fails_clearly_and_token_never_leaks()
         1,
         "no token was minted for the second run"
     );
+    // The run row turns `error` before the driver has removed the pod: wait for the removal.
+    for _ in 0..100 {
+        if c.exec.live.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(
         c.exec.live.lock().unwrap().is_empty(),
         "the pod of the failed run is removed"
