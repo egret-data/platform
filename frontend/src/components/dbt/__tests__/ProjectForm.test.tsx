@@ -171,6 +171,20 @@ describe("project form git secret picker without a bind right", () => {
     expect(screen.queryByText(GIT_SECRET_LOCKED)).toBeNull();
   });
 
+  it("hides Add git secret while the picker is locked, since creating one would be refused", async () => {
+    renderSettings({ permissions: dbt }, meWith([]));
+    await screen.findByText(GIT_SECRET_LOCKED, undefined, LONG);
+    expect(screen.queryByRole("button", { name: "Add git secret" })).toBeNull();
+  });
+
+  it.each([
+    ["secret:use in this workspace", { permissions: [...dbt, "secret:use"] }, meWith([])],
+    ["the Platform secret:read", { permissions: dbt }, meWith(["secret:read"])],
+  ])("offers Add git secret with %s", async (_n, opts, me) => {
+    renderSettings(opts, me);
+    expect(await screen.findByRole("button", { name: "Add git secret" }, LONG)).toBeTruthy();
+  });
+
   it("does not lock while the user is not known yet", async () => {
     renderSettings({ permissions: dbt }, null);
     await screen.findByDisplayValue("shop", undefined, LONG);
