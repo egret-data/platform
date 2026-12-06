@@ -20,7 +20,10 @@ in that mirror. Objects reach the working copy by the dbt server itself, as its 
 credential: it clones or fetches FROM the mirror, which is mounted read-only into its container.
 They reach the mirror, for a push, as a `git bundle` the dbt server writes into the shared
 incoming directory: gitd copies the regular file into its own scratch (never following a link)
-and fetches from the copy, which reads the pack and its ref list, nothing else. Every call also
+and checks that the copy starts with a `# v2|v3 git bundle` header (a `gitdir:` file or any
+other non-bundle is refused before git sees it), then fetches from the copy, which reads the
+pack and its ref list, nothing else. A bundle is at most MAX_BUNDLE (1 GiB); the sidecar's
+scratch volume is sized to hold one. Every call also
 overrides the config that could redirect or leak the credential (hooks, proxy, helpers, TLS
 checks), takes the URL from the grant, and scopes the https header to that URL. The protected
 (default) branch is part of the grant egret registers, never a parameter of the caller.
@@ -67,6 +70,7 @@ ALL_TO_MIRROR = "+refs/heads/*:refs/heads/*"
 PUSH_REF = "refs/egret/push"
 INCOMING = ".egret-incoming"  # in the working volume: where dbt drops a bundle to push
 MAX_BUNDLE = 1024 * 1024 * 1024
+BUNDLE_HEADERS = (b"# v2 git bundle\n", b"# v3 git bundle\n")
 _BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.bundle$")
 
 
@@ -292,7 +296,13 @@ class Gitd:
                 raise ApiError(422, "git_failed", "the bundle is not a regular file or is too large")
             out = os.path.join(dest_dir, "in.bundle")
             with open(out, "wb") as o, os.fdopen(fd, "rb", closefd=False) as f:
-                left = MAX_BUNDLE
+                # A file git would treat as a repository (a `gitdir:` file) or as anything but a
+                # bundle never reaches git: the first line of the copy must be a bundle header.
+                head = f.read(len(BUNDLE_HEADERS[0]))
+                if head not in BUNDLE_HEADERS:
+                    raise ApiError(422, "git_failed", "the file is not a git bundle")
+                o.write(head)
+                left = MAX_BUNDLE - len(head)
                 while left > 0:
                     chunk = f.read(min(1 << 20, left))
                     if not chunk:
