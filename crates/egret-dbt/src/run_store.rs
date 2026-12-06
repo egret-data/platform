@@ -1,0 +1,715 @@
+//! `dbt.job_runs`, `dbt.job_run_steps`, `dbt.job_run_step_logs` and `dbt.job_run_artifacts`.
+//! **Every statement joins `dbt.projects` on `workspace_id`** (the workspace and project come
+//! from the route, never from the body): a run id of another workspace is indistinguishable
+//! from a missing one (404), for the run, its logs and its artifacts alike.
+
+use chrono::{DateTime, Utc};
+use egret_core::{Error, Result};
+use egret_dbt_api::*;
+use egret_metastore::Db;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct RunRepo {
+    db: Db,
+}
+
+fn internal(e: sqlx::Error) -> Error {
+    Error::Internal(e.into())
+}
+
+pub fn status_str(s: DbtRunStatus) -> &'static str {
+    match s {
+        DbtRunStatus::Queued => "queued",
+        DbtRunStatus::Running => "running",
+        DbtRunStatus::Success => "success",
+        DbtRunStatus::Error => "error",
+        DbtRunStatus::Cancelled => "cancelled",
+        DbtRunStatus::TimedOut => "timed_out",
+    }
+}
+
+fn parse_status(s: &str) -> DbtRunStatus {
+    match s {
+        "running" => DbtRunStatus::Running,
+        "success" => DbtRunStatus::Success,
+        "error" => DbtRunStatus::Error,
+        "cancelled" => DbtRunStatus::Cancelled,
+        "timed_out" => DbtRunStatus::TimedOut,
+        _ => DbtRunStatus::Queued,
+    }
+}
+
+pub fn is_final(s: DbtRunStatus) -> bool {
+    !matches!(s, DbtRunStatus::Queued | DbtRunStatus::Running)
+}
+
+/// Who started a run.
+#[derive(Debug, Clone, Copy)]
+pub enum Trigger {
+    User(Uuid),
+    Schedule,
+    Api,
+}
+
+impl Trigger {
+    fn parts(self) -> (&'static str, Option<Uuid>) {
+        match self {
+            Trigger::User(u) => ("user", Some(u)),
+            Trigger::Schedule => ("schedule", None),
+            Trigger::Api => ("api", None),
+        }
+    }
+}
+
+/// What `create` decided.
+pub enum Created {
+    Run(Uuid),
+    /// `on_overlap: skip` and the job already has an active run.
+    Overlap,
+}
+
+/// A queued run with what the runner needs to start it. Names, never secrets.
+#[derive(Debug, Clone, FromRow)]
+pub struct RunPlanRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub workspace_id: Uuid,
+    pub job_id: Uuid,
+    pub environment_id: Uuid,
+    pub git_ref: Option<String>,
+    pub steps: Vec<String>,
+    pub timeout_s: i32,
+    pub generate_docs: bool,
+    pub env_git_ref: Option<String>,
+    pub target_catalog: String,
+    pub target_schema: String,
+    pub dbt_version: String,
+    pub env_vars: serde_json::Value,
+    pub run_as_principal: String,
+    pub engine_database_id: Uuid,
+    pub repo_url: String,
+    pub default_branch: String,
+    pub subdirectory: String,
+}
+
+#[derive(FromRow)]
+struct RunRow {
+    id: Uuid,
+    job_id: Uuid,
+    environment_id: Uuid,
+    status: String,
+    git_sha: Option<String>,
+    triggered_kind: String,
+    triggered_user: Option<Uuid>,
+    queued_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+    error: Option<String>,
+    overlap_skipped: bool,
+}
+
+macro_rules! run_select {
+    () => {
+        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.triggered_kind, \
+         r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped \
+         FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id "
+    };
+}
+
+/// Filters of `GET /runs`.
+#[derive(Debug, Default, Clone)]
+pub struct RunFilter {
+    pub job: Option<Uuid>,
+    pub environment: Option<Uuid>,
+    pub status: Vec<DbtRunStatus>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+}
+
+fn encode_cursor(at: DateTime<Utc>, id: Uuid) -> String {
+    format!("{}.{}", at.timestamp_micros(), id)
+}
+
+fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
+    let bad = || Error::InvalidInput("invalid cursor".into());
+    let (a, b) = c.split_once('.').ok_or_else(bad)?;
+    let micros: i64 = a.parse().map_err(|_| bad())?;
+    let at = DateTime::from_timestamp_micros(micros).ok_or_else(bad)?;
+    Ok((at, b.parse().map_err(|_| bad())?))
+}
+
+impl RunRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    /// Insert a queued run unless `on_overlap` is `skip` and the job has an active one. The job
+    /// row is locked for the check, so two clicks at once give one run and one `Overlap`.
+    pub async fn create(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        job: Uuid,
+        by: Trigger,
+        git_ref: Option<&str>,
+        steps_override: Option<&[String]>,
+    ) -> Result<Created> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let row: Option<(Uuid, Vec<String>, String)> = sqlx::query_as(
+            "SELECT j.environment_id, j.steps, j.on_overlap FROM dbt.jobs j \
+             JOIN dbt.projects p ON p.id = j.project_id \
+             WHERE j.id = $1 AND j.project_id = $2 AND p.workspace_id = $3 FOR UPDATE OF j",
+        )
+        .bind(job)
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some((env, steps, on_overlap)) = row else {
+            return Err(Error::NotFound("dbt job".into()));
+        };
+        if on_overlap == "skip" {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM dbt.job_runs WHERE job_id = $1 \
+                 AND status IN ('queued','running'))",
+            )
+            .bind(job)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if active {
+                return Ok(Created::Overlap);
+            }
+        }
+        let (kind, user) = by.parts();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, git_ref, steps_override, \
+             triggered_kind, triggered_user) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+        )
+        .bind(project)
+        .bind(job)
+        .bind(env)
+        .bind(git_ref)
+        .bind(steps_override)
+        .bind(kind)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let used = steps_override.unwrap_or(&steps);
+        for (i, c) in used.iter().enumerate() {
+            sqlx::query("INSERT INTO dbt.job_run_steps (run_id, idx, command) VALUES ($1,$2,$3)")
+                .bind(id)
+                .bind(i as i32)
+                .bind(c)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Created::Run(id))
+    }
+
+    async fn dto(&self, r: RunRow) -> Result<DbtRunDto> {
+        let steps: Vec<(i32, String, String)> = sqlx::query_as(
+            "SELECT idx, command, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+        )
+        .bind(r.id)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let arts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, size FROM dbt.job_run_artifacts WHERE run_id = $1 ORDER BY name",
+        )
+        .bind(r.id)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let kind = match r.triggered_kind.as_str() {
+            "schedule" => DbtTriggerKind::Schedule,
+            "api" => DbtTriggerKind::Api,
+            _ => DbtTriggerKind::User,
+        };
+        Ok(DbtRunDto {
+            id: r.id,
+            job_id: r.job_id,
+            environment_id: r.environment_id,
+            status: parse_status(&r.status),
+            git_sha: r.git_sha,
+            triggered_by: DbtTriggeredBy {
+                kind,
+                user: r.triggered_user,
+            },
+            queued_at: r.queued_at,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            error: r.error,
+            overlap_skipped: r.overlap_skipped,
+            steps: steps
+                .into_iter()
+                .map(|(index, command, status)| DbtRunStepDto {
+                    index,
+                    command,
+                    status: parse_status(&status),
+                    invocation_id: None,
+                })
+                .collect(),
+            artifacts: arts
+                .into_iter()
+                .map(|(name, size)| DbtRunArtifactDto { name, size })
+                .collect(),
+        })
+    }
+
+    pub async fn get(&self, ws: Uuid, project: Uuid, run: Uuid) -> Result<DbtRunDto> {
+        let r: Option<RunRow> = sqlx::query_as(concat!(
+            run_select!(),
+            "WHERE r.id = $1 AND r.project_id = $2 AND p.workspace_id = $3"
+        ))
+        .bind(run)
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        match r {
+            Some(r) => self.dto(r).await,
+            None => Err(Error::NotFound("dbt run".into())),
+        }
+    }
+
+    pub async fn list(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        f: &RunFilter,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<DbtRunPage> {
+        let limit = limit.clamp(1, 100) as i64;
+        let cur = cursor.map(decode_cursor).transpose()?;
+        let statuses: Vec<String> = f
+            .status
+            .iter()
+            .map(|s| status_str(*s).to_string())
+            .collect();
+        let rows: Vec<RunRow> = sqlx::query_as(concat!(
+            run_select!(),
+            "WHERE r.project_id = $1 AND p.workspace_id = $2 \
+             AND ($3::uuid IS NULL OR r.job_id = $3) \
+             AND ($4::uuid IS NULL OR r.environment_id = $4) \
+             AND (cardinality($5::text[]) = 0 OR r.status = ANY($5)) \
+             AND ($6::timestamptz IS NULL OR r.queued_at >= $6) \
+             AND ($7::timestamptz IS NULL OR r.queued_at < $7) \
+             AND ($8::timestamptz IS NULL OR (r.queued_at, r.id) < ($8, $9)) \
+             ORDER BY r.queued_at DESC, r.id DESC LIMIT $10"
+        ))
+        .bind(project)
+        .bind(ws)
+        .bind(f.job)
+        .bind(f.environment)
+        .bind(&statuses)
+        .bind(f.since)
+        .bind(f.until)
+        .bind(cur.map(|c| c.0))
+        .bind(cur.map(|c| c.1).unwrap_or_else(Uuid::nil))
+        .bind(limit + 1)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let more = rows.len() as i64 > limit;
+        let mut items = Vec::new();
+        for r in rows.into_iter().take(limit as usize) {
+            items.push(self.dto(r).await?);
+        }
+        let next_cursor = if more {
+            items.last().map(|d| encode_cursor(d.queued_at, d.id))
+        } else {
+            None
+        };
+        Ok(DbtRunPage { items, next_cursor })
+    }
+
+    /// Queued runs, oldest first; of one workspace when `ws` is given.
+    pub async fn queued(&self, limit: i64, ws: Option<Uuid>) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar(
+            "SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE r.status = 'queued' AND ($2::uuid IS NULL OR p.workspace_id = $2) \
+             ORDER BY r.queued_at, r.id LIMIT $1",
+        )
+        .bind(limit)
+        .bind(ws)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
+        sqlx::query_as(
+            "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
+             COALESCE(r.steps_override, j.steps) AS steps, j.timeout_s, j.generate_docs, \
+             e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
+             e.env_vars, e.run_as_principal, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory \
+             FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+             JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
+             WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// queued -> running. `false` when it is no longer queued (cancelled meanwhile) or the job
+    /// already has a running run (the unique index): the run stays as it is.
+    pub async fn claim(&self, run: Uuid, owner: &str) -> Result<bool> {
+        match sqlx::query(
+            "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
+             heartbeat_at=now() WHERE id=$1 AND status='queued'",
+        )
+        .bind(run)
+        .bind(owner)
+        .execute(&self.db.pool)
+        .await
+        {
+            Ok(r) => Ok(r.rows_affected() == 1),
+            Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(false),
+            Err(e) => Err(internal(e)),
+        }
+    }
+
+    /// The driver's lease: `true` while this owner still holds the run (it is `running` and
+    /// `claimed_by` is still `owner`).
+    pub async fn heartbeat(&self, run: Uuid, owner: &str) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE dbt.job_runs SET heartbeat_at = now() \
+             WHERE id=$1 AND claimed_by=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(owner)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    pub async fn set_pod(&self, run: Uuid, pod: Option<&str>, sha: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_runs SET pod_ref = $2, git_sha = COALESCE($3, git_sha) WHERE id = $1",
+        )
+        .bind(run)
+        .bind(pod)
+        .bind(sha)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn pod_of(&self, run: Uuid) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT pod_ref FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
+            .map(Option::flatten)
+    }
+
+    /// Move to a final status unless already final. `true` when this call ended it. Steps still
+    /// `queued` or `running` follow the run (`cancelled` / `error` / `timed_out`).
+    pub async fn finish(
+        &self,
+        run: Uuid,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) -> Result<bool> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let n = sqlx::query(
+            "UPDATE dbt.job_runs SET status=$2, error=$3, finished_at=now() \
+             WHERE id=$1 AND status IN ('queued','running')",
+        )
+        .bind(run)
+        .bind(status_str(status))
+        .bind(error)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if n == 1 {
+            sqlx::query(
+                "UPDATE dbt.job_run_steps SET status = CASE WHEN status='running' THEN $2 \
+                 ELSE 'cancelled' END, finished_at=now() WHERE run_id=$1 AND status IN ('queued','running')",
+            )
+            .bind(run)
+            .bind(status_str(status))
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(n == 1)
+    }
+
+    pub async fn request_cancel(&self, run: Uuid) -> Result<()> {
+        sqlx::query("UPDATE dbt.job_runs SET cancel_requested = true WHERE id = $1")
+            .bind(run)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn cancel_requested(&self, run: Uuid) -> Result<bool> {
+        sqlx::query_scalar("SELECT cancel_requested FROM dbt.job_runs WHERE id = $1")
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)
+            .map(|v| v.unwrap_or(false))
+    }
+
+    pub async fn step_start(&self, run: Uuid, idx: i32) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status='running', started_at=now() \
+             WHERE run_id=$1 AND idx=$2 AND status='queued'",
+        )
+        .bind(run)
+        .bind(idx)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn step_finish(&self, run: Uuid, idx: i32, status: DbtRunStatus) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status=$3, finished_at=now() \
+             WHERE run_id=$1 AND idx=$2 AND status='running'",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(status_str(status))
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Append lines (already redacted) with consecutive `seq` after the step's last one.
+    pub async fn append_logs(&self, run: Uuid, idx: i32, lines: &[(String, String)]) -> Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT max(seq) FROM dbt.job_run_step_logs WHERE run_id=$1 AND idx=$2",
+        )
+        .bind(run)
+        .bind(idx)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let mut seq = last.unwrap_or(0);
+        for (level, message) in lines {
+            seq += 1;
+            sqlx::query(
+                "INSERT INTO dbt.job_run_step_logs (run_id, idx, seq, level, message) \
+                 VALUES ($1,$2,$3,$4,$5)",
+            )
+            .bind(run)
+            .bind(idx)
+            .bind(seq)
+            .bind(level)
+            .bind(message)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(())
+    }
+
+    /// Log page of one step, scoped to the workspace. `complete` once the step has ended.
+    pub async fn logs_after(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        run: Uuid,
+        idx: i32,
+        after: u64,
+    ) -> Result<DbtRunLogPage> {
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT s.status FROM dbt.job_run_steps s JOIN dbt.job_runs r ON r.id = s.run_id \
+             JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE s.run_id=$1 AND s.idx=$2 AND r.project_id=$3 AND p.workspace_id=$4",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let Some(status) = status else {
+            return Err(Error::NotFound("dbt run step".into()));
+        };
+        let rows: Vec<(i64, DateTime<Utc>, String, String)> = sqlx::query_as(
+            "SELECT seq, ts, level, message FROM dbt.job_run_step_logs \
+             WHERE run_id=$1 AND idx=$2 AND seq > $3 ORDER BY seq LIMIT 1001",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(after as i64)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        // One row more than the page: if it is there, the step is not read to the end yet, even
+        // when it has ended.
+        let more = rows.len() > 1000;
+        let rows: Vec<_> = rows.into_iter().take(1000).collect();
+        let last_seq = rows.last().map(|r| r.0 as u64).unwrap_or(after);
+        Ok(DbtRunLogPage {
+            lines: rows
+                .into_iter()
+                .map(|(seq, ts, level, message)| DbtRunLogLine {
+                    seq: seq as u64,
+                    ts,
+                    level,
+                    message,
+                })
+                .collect(),
+            last_seq,
+            complete: !more && is_final(parse_status(&status)),
+        })
+    }
+
+    pub async fn put_artifact(&self, run: Uuid, name: &str, content: &[u8]) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) VALUES ($1,$2,$3,$4) \
+             ON CONFLICT (run_id, name) DO UPDATE SET size = EXCLUDED.size, content = EXCLUDED.content",
+        )
+        .bind(run)
+        .bind(name)
+        .bind(content.len() as i64)
+        .bind(content)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// An artifact's bytes. Scoped to the workspace and project of the route.
+    pub async fn artifact(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        run: Uuid,
+        name: &str,
+    ) -> Result<Vec<u8>> {
+        let r: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT a.content FROM dbt.job_run_artifacts a JOIN dbt.job_runs r ON r.id = a.run_id \
+             JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE a.run_id=$1 AND a.name=$2 AND r.project_id=$3 AND p.workspace_id=$4",
+        )
+        .bind(run)
+        .bind(name)
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        r.ok_or_else(|| Error::NotFound("dbt run artifact".into()))
+    }
+
+    /// Settle the runs nobody drives: `running` with a heartbeat older than `lease` (or none), or
+    /// `queued` with a pod left by a start that never finished. The rows are taken
+    /// `FOR UPDATE SKIP LOCKED` and ended in the same statement, so two replicas reaping at once
+    /// never settle one run twice, and a run whose driver is alive (fresh heartbeat) is never
+    /// touched. Returns (id, pod_ref) of the runs this call ended.
+    pub async fn reap_stale(
+        &self,
+        ws: Option<Uuid>,
+        lease: std::time::Duration,
+        error: &str,
+        skip: &[Uuid],
+    ) -> Result<Vec<(Uuid, Option<String>)>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            "WITH stale AS ( \
+               SELECT r.id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
+               WHERE ((r.status = 'running' \
+                       AND COALESCE(r.heartbeat_at, r.started_at, r.queued_at) \
+                           < now() - make_interval(secs => $2)) \
+                   OR (r.status = 'queued' AND r.pod_ref IS NOT NULL \
+                       AND r.queued_at < now() - make_interval(secs => $2))) \
+                 AND ($1::uuid IS NULL OR p.workspace_id = $1) \
+                 AND r.id <> ALL($4::uuid[]) \
+               FOR UPDATE OF r SKIP LOCKED) \
+             UPDATE dbt.job_runs r SET status='error', error=$3, finished_at=now() \
+             FROM stale WHERE r.id = stale.id RETURNING r.id, r.pod_ref",
+        )
+        .bind(ws)
+        .bind(lease.as_secs_f64())
+        .bind(error)
+        .bind(skip)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
+        for (id, _) in &rows {
+            sqlx::query(
+                "UPDATE dbt.job_run_steps SET status = CASE WHEN status='running' THEN 'error' \
+                 ELSE 'cancelled' END, finished_at=now() WHERE run_id=$1 AND status IN ('queued','running')",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(rows)
+    }
+
+    /// Pods of every run that is still queued or running, of any replica: what is not in this
+    /// list and not young is an orphan.
+    pub async fn owned_pods(&self) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT pod_ref FROM dbt.job_runs WHERE status IN ('queued','running') \
+             AND pod_ref IS NOT NULL",
+        )
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Delete finished runs of `job` beyond the newest `keep` (steps, logs and artifacts go with
+    /// them), except the newest `success`: it is what environments defer to and what the "last
+    /// good run" shows, however many failures came after it. Returns how many.
+    pub async fn retain(&self, job: Uuid, keep: i64) -> Result<u64> {
+        let n = sqlx::query(
+            "DELETE FROM dbt.job_runs WHERE id IN (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
+             AND status NOT IN ('queued','running') ORDER BY queued_at DESC, id DESC OFFSET $2) \
+             AND id IS DISTINCT FROM (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
+             AND status = 'success' ORDER BY queued_at DESC, id DESC LIMIT 1)",
+        )
+        .bind(job)
+        .bind(keep)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n)
+    }
+
+    /// The newest successful run's manifest metadata is BE#4's; this only says whether a run of
+    /// the environment may publish: nothing is published by a run that did not succeed.
+    pub async fn job_ids_with_runs(&self) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs")
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+}

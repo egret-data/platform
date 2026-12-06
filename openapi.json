@@ -37123,16 +37123,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37289,16 +37279,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
             "content": {
               "application/json": {
                 "schema": {
@@ -37477,16 +37457,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37588,16 +37558,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
             "content": {
               "application/json": {
                 "schema": {
@@ -37723,16 +37683,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37844,16 +37794,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
             "content": {
               "application/json": {
                 "schema": {
@@ -37987,16 +37927,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared; answers 501 `not_implemented` until the runner and state steps land",
             "content": {
               "application/json": {
                 "schema": {

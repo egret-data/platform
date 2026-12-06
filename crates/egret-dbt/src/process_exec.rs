@@ -1,0 +1,284 @@
+//! [`JobExecutor`] that runs each job run in a directory of the host and each step as a child
+//! process of its own process group. **Dev and tests only**, like `SubprocessDbtLauncher`: it
+//! gives no isolation between runs, and the engine token is in the environment of dbt's own uid
+//! (the Kubernetes executor keeps it out of reach; see the PR notes). What it does do for real is
+//! what the runner relies on: check out the requested ref, kill the *whole process group* on
+//! timeout or cancel, remember the group on disk so a restarted egret can still kill it, and
+//! remove the directory (the pod's stand-in) however the run ends.
+
+use async_trait::async_trait;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, Notify};
+use uuid::Uuid;
+
+use crate::job_runner::{JobExecutor, LogLine, Started, StepEnd};
+use crate::run_store::RunPlanRow;
+
+const POD_PREFIX: &str = "proc-";
+/// A pod younger than this is never reported by `pods()`.
+const ORPHAN_AFTER: Duration = Duration::from_secs(60);
+
+pub struct ProcessJobExecutor {
+    root: PathBuf,
+    program: String,
+    cancels: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Notify>>>,
+}
+
+fn pod_name(run: Uuid) -> String {
+    format!("{POD_PREFIX}{run}")
+}
+
+impl ProcessJobExecutor {
+    /// `program` is what runs a step: `dbt` in production-like use; tests point it at a script.
+    pub fn new(root: PathBuf, program: impl Into<String>) -> Self {
+        Self {
+            root,
+            program: program.into(),
+            cancels: Default::default(),
+        }
+    }
+
+    fn dir(&self, pod: &str) -> Option<PathBuf> {
+        // The name comes from our own database column; still, never let it leave `root`.
+        (pod.starts_with(POD_PREFIX) && !pod.contains(['/', '\\']) && !pod.contains(".."))
+            .then(|| self.root.join(pod))
+    }
+
+    fn notify(&self, pod: &str) -> std::sync::Arc<Notify> {
+        self.cancels
+            .lock()
+            .expect("cancels")
+            .entry(pod.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn kill_recorded(&self, pod: &str) {
+        if let Some(dir) = self.dir(pod) {
+            if let Ok(s) = std::fs::read_to_string(dir.join(".pgid")) {
+                crate::git::kill_group(s.trim().parse().ok());
+            }
+        }
+    }
+
+    async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|_| "git is not available".to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err("the repository could not be checked out".into())
+        }
+    }
+}
+
+#[async_trait]
+impl JobExecutor for ProcessJobExecutor {
+    async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
+        let pod = pod_name(run.id);
+        let dir = self.dir(&pod).ok_or("bad run")?;
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        let work = dir.join("work");
+        let work_s = work.to_string_lossy().to_string();
+        let r = async {
+            Self::git(&dir, &["clone", "--quiet", "--", &run.repo_url, &work_s]).await?;
+            let r = if git_ref.is_empty() {
+                run.default_branch.as_str()
+            } else {
+                git_ref
+            };
+            Self::git(&work, &["checkout", "--quiet", r, "--"]).await?;
+            Self::git(&work, &["rev-parse", "HEAD"]).await
+        }
+        .await;
+        match r {
+            Ok(sha) => {
+                if let Value::Object(m) = &run.env_vars {
+                    // Re-checked here although the API refuses them: a value with a newline would
+                    // become a second variable in this file, and a name like PATH or LD_PRELOAD
+                    // would change what runs.
+                    let env: Vec<String> = m
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            let v = v.as_str().unwrap_or("");
+                            (crate::deploy_validate::env_name_allowed(k)
+                                && crate::deploy_validate::env_value_allowed(v))
+                            .then(|| format!("{k}={v}"))
+                        })
+                        .collect();
+                    let _ = tokio::fs::write(dir.join(".env"), env.join("\n")).await;
+                }
+                Ok(Started {
+                    pod_ref: pod,
+                    git_sha: sha,
+                })
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn run_step(
+        &self,
+        pod_ref: &str,
+        _index: usize,
+        command: &str,
+        engine: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        let Some(dir) = self.dir(pod_ref) else {
+            return StepEnd::Failed("unknown run".into());
+        };
+        let project_dir = dir.join("work");
+        let mut cmd = Command::new(&self.program);
+        cmd.args(command.split_whitespace())
+            .current_dir(&project_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
+            for l in env.lines() {
+                if let Some((k, v)) = l.split_once('=') {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        if let Some(t) = engine.get("token").and_then(Value::as_str) {
+            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => return StepEnd::Failed("dbt could not be started".into()),
+        };
+        let pid = child.id();
+        if let Some(p) = pid {
+            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
+        }
+        let pump = |r: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
+                    level: &'static str| {
+            let tx = logs.clone();
+            tokio::spawn(async move {
+                if let Some(r) = r {
+                    let mut lines = BufReader::new(r).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        let _ = tx.send((level.to_string(), l));
+                    }
+                }
+            })
+        };
+        let out = pump(
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "info",
+        );
+        let err = pump(
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "error",
+        );
+        let cancelled = self.notify(pod_ref);
+        let end = tokio::select! {
+            r = child.wait() => match r {
+                Ok(s) if s.success() => StepEnd::Success,
+                Ok(s) => StepEnd::Failed(format!("dbt exited with status {}", s.code().unwrap_or(-1))),
+                Err(_) => StepEnd::Failed("dbt could not be waited for".into()),
+            },
+            _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
+            _ = cancelled.notified() => StepEnd::Cancelled,
+        };
+        if matches!(end, StepEnd::TimedOut | StepEnd::Cancelled) {
+            // The whole group, not just dbt: a `sleep 300 &` it started dies with it.
+            crate::git::kill_group(pid);
+            let _ = child.kill().await;
+        }
+        // A grandchild that kept the pipe open would hold the pumps; the group is dead by now.
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = out.await;
+            let _ = err.await;
+        })
+        .await;
+        end
+    }
+
+    async fn artifact(&self, pod_ref: &str, name: &str) -> Option<Vec<u8>> {
+        if !crate::job_runner::ARTIFACT_NAMES.contains(&name) {
+            return None;
+        }
+        let work = self.dir(pod_ref)?.join("work");
+        let name = name.to_string();
+        // Blocking file work; never follows a link, bounded in size (see the trait's contract).
+        tokio::task::spawn_blocking(move || {
+            crate::job_runner::read_artifact_file(
+                &work,
+                &name,
+                crate::job_runner::MAX_ARTIFACT_BYTES,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn abandon(&self, run: &RunPlanRow) {
+        self.stop(&pod_name(run.id)).await;
+    }
+
+    async fn cancel(&self, pod_ref: &str) {
+        self.notify(pod_ref).notify_one();
+        self.kill_recorded(pod_ref);
+    }
+
+    async fn stop(&self, pod_ref: &str) {
+        self.kill_recorded(pod_ref);
+        self.cancels.lock().expect("cancels").remove(pod_ref);
+        if let Some(dir) = self.dir(pod_ref) {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+    }
+
+    async fn pods(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(mut rd) = tokio::fs::read_dir(&self.root).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                // Only pods at least a minute old: one that is still being started has no
+                // `pod_ref` in the database yet and must not be taken for an orphan.
+                let old = e
+                    .metadata()
+                    .await
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|a| a >= ORPHAN_AFTER);
+                if let Some(n) = e.file_name().to_str() {
+                    if n.starts_with(POD_PREFIX) && old {
+                        out.push(n.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+}

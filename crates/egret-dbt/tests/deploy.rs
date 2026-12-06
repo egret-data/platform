@@ -185,6 +185,66 @@ async fn at_most_one_production_per_project_and_names_are_unique() {
     assert_eq!(s, StatusCode::CONFLICT, "duplicate name");
 }
 
+/// R3 (QA #1021): the environment's variables are an allowlist, refused at the API (not only
+/// when a run starts): nothing that changes PATH, the loader, python, git, a proxy or TLS, and no
+/// value that would become a second variable.
+#[tokio::test]
+async fn env_vars_outside_the_allowlist_are_refused_at_the_api() {
+    let c = setup().await;
+    let cases: Vec<(&str, &str)> = vec![
+        ("PATH", "/tmp/evil"),
+        ("LD_PRELOAD", "/tmp/x.so"),
+        ("PYTHONPATH", "/tmp"),
+        ("GIT_SSH_COMMAND", "sh -c x"),
+        ("HTTPS_PROXY", "http://x"),
+        ("http_proxy", "http://x"),
+        ("SSL_CERT_FILE", "/tmp/ca"),
+        ("REQUESTS_CA_BUNDLE", "/tmp/ca"),
+        ("DBT_PROFILES_DIR", "/tmp"),
+        ("DBT_TARGET_PATH", "/tmp"),
+        ("DBT_PROJECT_DIR", "/tmp"),
+        ("HOME", "/tmp"),
+        ("lowercase", "x"),
+        ("DBT_OK", "a\nPATH=/tmp/evil"),
+        ("DBT_OK", "a\rb"),
+        ("DBT_OK", "a\u{0}b"),
+    ];
+    for (k, v) in &cases {
+        let (s, b) = c
+            .call(
+                "POST",
+                "/environments",
+                &c.admin,
+                json!({"name": "stg", "deployment_type": "staging", "target_catalog": "a",
+                       "target_schema": "b", "env_vars": {*k: *v}}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "create {k}={v:?}: {b}");
+    }
+    let (s, e) = c
+        .call(
+            "POST",
+            "/environments",
+            &c.admin,
+            json!({"name": "ok", "deployment_type": "staging", "target_catalog": "a",
+                   "target_schema": "b", "env_vars": {"DBT_ENV_REGION": "eu", "MY_FLAG": "1"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let id = e["id"].as_str().unwrap();
+    for (k, v) in &cases {
+        let (s, b) = c
+            .call(
+                "PATCH",
+                &format!("/environments/{id}"),
+                &c.admin,
+                json!({"env_vars": {*k: *v}}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "update {k}={v:?}: {b}");
+    }
+}
+
 #[tokio::test]
 async fn secret_looking_env_var_names_and_bad_identifiers_are_refused() {
     let c = setup().await;
@@ -812,10 +872,10 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
 }
 
 #[tokio::test]
-async fn session_defer_needs_dbt_develop_and_the_run_routes_are_declared_501() {
+async fn session_defer_needs_dbt_develop_and_the_state_route_is_declared_501() {
     let c = setup().await;
     let (_, e) = c.env("prod", "production").await;
-    let (_, j) = c.job(&id(&e), "nightly", json!({})).await;
+    let (_, _j) = c.job(&id(&e), "nightly", json!({})).await;
     let editor = c.fx.member("ws_editor").await; // dbt:read + dbt:develop
     let viewer = c.fx.member("ws_viewer").await;
     let body = json!({"environment": id(&e)});
@@ -828,11 +888,7 @@ async fn session_defer_needs_dbt_develop_and_the_run_routes_are_declared_501() {
     );
     let (s, _) = c.call("POST", "/session/defer", &viewer, body).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    for (m, rest) in [
-        ("POST", format!("/jobs/{}/run", id(&j))),
-        ("GET", "/runs".to_string()),
-        ("GET", format!("/environments/{}/state", id(&e))),
-    ] {
+    for (m, rest) in [("GET", format!("/environments/{}/state", id(&e)))] {
         let (s, b) = c.call(m, &rest, &c.admin, json!({})).await;
         assert_eq!(
             (s, b["code"].as_str()),
