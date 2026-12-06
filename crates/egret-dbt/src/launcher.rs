@@ -26,12 +26,17 @@ pub struct LaunchSpec {
     pub volume_key: String,
     /// Per-session secret the server requires on every request.
     pub bearer: String,
+    /// Secret of the git sidecar (#1002): held by egret and the sidecar container only, never
+    /// by the session server container.
+    pub git_bearer: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct Launched {
     /// Base URL egret reaches the session server on.
     pub endpoint: String,
+    /// Base URL egret reaches the git sidecar on (registers credential grants there).
+    pub git_endpoint: String,
     pub pod_ref: String,
     pub volume_ref: String,
 }
@@ -41,6 +46,8 @@ pub struct Launched {
 pub struct Adopted {
     pub endpoint: String,
     pub bearer: String,
+    pub git_endpoint: String,
+    pub git_bearer: String,
 }
 
 #[async_trait]
@@ -105,6 +112,9 @@ pub struct SubprocessDbtLauncher {
     data_dir: PathBuf,
     start_timeout: Duration,
     children: Mutex<HashMap<String, Child>>,
+    /// The git sidecar of each session (same command, `EGRET_DBT_ROLE=gitd`). Dev only: it runs
+    /// as the same uid as the session server, so it does not isolate the credential.
+    git_children: Mutex<HashMap<String, Child>>,
 }
 
 impl SubprocessDbtLauncher {
@@ -114,11 +124,21 @@ impl SubprocessDbtLauncher {
             data_dir,
             start_timeout,
             children: Mutex::new(HashMap::new()),
+            git_children: Mutex::new(HashMap::new()),
         }
     }
 }
 
 impl SubprocessDbtLauncher {
+    async fn stop_git(&self, key: &str) {
+        let child = self.git_children.lock().unwrap().remove(key);
+        if let Some(mut c) = child {
+            crate::git::kill_group(c.id());
+            let _ = c.kill().await;
+            let _ = c.wait().await;
+        }
+    }
+
     fn is_our_group_leader(&self, pid: u32) -> bool {
         let ps = |field: &str| {
             std::process::Command::new("ps")
@@ -168,6 +188,41 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
         // between "reserve" and "bind".
         let port_file = self.data_dir.join(format!("{}.port", spec.volume_key));
         let _ = std::fs::remove_file(&port_file);
+        // The git sidecar first: the server needs its socket. Same command, other role.
+        let git_port_file = self.data_dir.join(format!("{}.gitport", spec.volume_key));
+        let _ = std::fs::remove_file(&git_port_file);
+        let sock =
+            std::env::temp_dir().join(format!("egret-gitd-{}.sock", spec.session_id.simple()));
+        // The sidecar's mirrors, which the server reads (a path in dev, a read-only mount in a pod).
+        let mirror =
+            std::env::temp_dir().join(format!("egret-gitd-{}.mirror", spec.session_id.simple()));
+        let mut gcmd = Command::new(program);
+        gcmd.args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &dir)
+            .env("EGRET_DBT_ROLE", "gitd")
+            .env("EGRET_GIT_TOKEN", &spec.git_bearer)
+            .env("EGRET_GITD_PORT", "0")
+            .env("EGRET_GITD_HOST", "127.0.0.1")
+            .env("EGRET_GITD_PORT_FILE", &git_port_file)
+            .env("EGRET_GITD_SOCKET", &sock)
+            .env("EGRET_GITD_MIRROR", &mirror)
+            .env("EGRET_DBT_WORKSPACE", &dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        gcmd.process_group(0);
+        let gchild = gcmd
+            .spawn()
+            .map_err(|e| format!("cannot start git sidecar: {e}"))?;
+        let key = spec.session_id.to_string();
+        self.git_children
+            .lock()
+            .unwrap()
+            .insert(key.clone(), gchild);
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
@@ -178,16 +233,21 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .env("EGRET_DBT_HOST", "127.0.0.1")
             .env("EGRET_DBT_TOKEN", &spec.bearer)
             .env("EGRET_DBT_WORKSPACE", &dir)
+            .env("EGRET_GITD_SOCKET", &sock)
+            .env("EGRET_GITD_MIRROR", &mirror)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start session server: {e}"))?;
-        let key = spec.session_id.to_string();
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.stop_git(&key).await;
+                return Err(format!("cannot start session server: {e}"));
+            }
+        };
         let pod_ref = format!("{key}|{}", child.id().unwrap_or(0));
         self.children.lock().unwrap().insert(key.clone(), child);
 
@@ -196,13 +256,17 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             let port = std::fs::read_to_string(&port_file)
                 .ok()
                 .and_then(|t| t.trim().parse::<u16>().ok());
-            if let Some(port) = port {
+            let git_port = std::fs::read_to_string(&git_port_file)
+                .ok()
+                .and_then(|t| t.trim().parse::<u16>().ok());
+            if let (Some(port), Some(git_port)) = (port, git_port) {
                 if tokio::net::TcpStream::connect(("127.0.0.1", port))
                     .await
                     .is_ok()
                 {
                     return Ok(Launched {
                         endpoint: format!("http://127.0.0.1:{port}"),
+                        git_endpoint: format!("http://127.0.0.1:{git_port}"),
                         pod_ref,
                         volume_ref: dir.display().to_string(),
                     });
@@ -229,6 +293,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
 
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
         let (key, pid) = pod_ref.split_once('|').unwrap_or((pod_ref, ""));
+        self.stop_git(key).await;
         let child = self.children.lock().unwrap().remove(key);
         if let Some(mut c) = child {
             crate::git::kill_group(c.id());
@@ -368,7 +433,13 @@ mod tests {
         // Binds port 0, reports it in EGRET_DBT_PORT_FILE, writes the token it was given into its working dir, and
         // forks a sleeper so the group kill has something to prove.
         let script = "import os,socket,subprocess,time\n\
-            open(os.environ['EGRET_DBT_WORKSPACE']+'/seen','w').write(os.environ['EGRET_DBT_TOKEN'])\n\
+            w=os.environ['EGRET_DBT_WORKSPACE']\n\
+            if os.environ.get('EGRET_DBT_ROLE')=='gitd':\n\
+            \x20open(w+'/git-seen','w').write(os.environ['EGRET_GIT_TOKEN']+'|'+os.environ.get('EGRET_DBT_TOKEN','none'))\n\
+            \x20s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            \x20open(os.environ['EGRET_GITD_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            \x20time.sleep(300)\n\
+            open(w+'/seen','w').write(os.environ['EGRET_DBT_TOKEN']+'|'+os.environ.get('EGRET_GIT_TOKEN','none')+'|'+os.environ['EGRET_GITD_SOCKET'])\n\
             p=subprocess.Popen(['sleep','300'])\n\
             open(os.environ['EGRET_DBT_WORKSPACE']+'/child','w').write(str(p.pid))\n\
             s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
@@ -383,11 +454,20 @@ mod tests {
             session_id: Uuid::new_v4(),
             volume_key: "ws-proj-user".into(),
             bearer: "tok-123".into(),
+            git_bearer: "git-456".into(),
         };
         let got = l.launch(&spec).await.expect("launch");
         let wd = dir.join("ws-proj-user");
-        assert_eq!(std::fs::read_to_string(wd.join("seen")).unwrap(), "tok-123");
+        // Each process gets only its own secret.
+        let seen = std::fs::read_to_string(wd.join("seen")).unwrap();
+        assert!(seen.starts_with("tok-123|none|"), "{seen}");
+        assert_eq!(
+            std::fs::read_to_string(wd.join("git-seen")).unwrap(),
+            "git-456|none"
+        );
         assert!(got.endpoint.starts_with("http://127.0.0.1:"));
+        assert!(got.git_endpoint.starts_with("http://127.0.0.1:"));
+        assert_ne!(got.endpoint, got.git_endpoint);
         let child: i32 = std::fs::read_to_string(wd.join("child"))
             .unwrap()
             .parse()
@@ -418,6 +498,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             volume_key: "k".into(),
             bearer: "t".into(),
+            git_bearer: "g".into(),
         };
         let err = l.launch(&spec).await.unwrap_err();
         assert!(err.contains("did not listen"), "{err}");
@@ -443,7 +524,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("egret-dbt-l-{}", Uuid::new_v4().simple()));
         let script = "import os,socket,time\n\
             s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
-            open(os.environ['EGRET_DBT_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            open(os.environ.get('EGRET_DBT_PORT_FILE') or os.environ['EGRET_GITD_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
             time.sleep(300)";
         let cmd = vec!["python3".to_string(), "-c".into(), script.into()];
         let first = SubprocessDbtLauncher::new(cmd.clone(), dir.clone(), Duration::from_secs(20));
@@ -451,6 +532,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             volume_key: "k".into(),
             bearer: "t".into(),
+            git_bearer: "g".into(),
         };
         let got = first.launch(&spec).await.expect("launch");
         let pid: i32 = got.pod_ref.split('|').nth(1).unwrap().parse().unwrap();

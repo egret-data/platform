@@ -22,6 +22,10 @@ use crate::session_store::{is_live, SessionRecord, SessionRepo};
 pub struct Runtime {
     pub endpoint: String,
     pub bearer: String,
+    /// The git sidecar: where egret registers credential grants, and the token for it. The
+    /// session server container never holds this token.
+    pub git_endpoint: String,
+    pub git_bearer: String,
     /// The pod these belong to. A row that now names another pod (the session was started
     /// again) makes a cached runtime stale.
     pub pod_ref: String,
@@ -240,6 +244,8 @@ impl SessionManager {
                 let rt = Runtime {
                     endpoint: a.endpoint,
                     bearer: a.bearer,
+                    git_endpoint: a.git_endpoint,
+                    git_bearer: a.git_bearer,
                     pod_ref: pod_ref.unwrap_or_default().to_string(),
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
@@ -383,10 +389,12 @@ impl SessionManager {
     ) {
         let id = rec.dto.id;
         let bearer = random_token();
+        let git_bearer = random_token();
         let spec = LaunchSpec {
             session_id: id,
             volume_key,
             bearer: bearer.clone(),
+            git_bearer: git_bearer.clone(),
         };
         let launched = match self.launcher.launch(&spec).await {
             Ok(l) => l,
@@ -408,6 +416,8 @@ impl SessionManager {
             Runtime {
                 endpoint: launched.endpoint.clone(),
                 bearer: bearer.clone(),
+                git_endpoint: launched.git_endpoint.clone(),
+                git_bearer: git_bearer.clone(),
                 pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
                 warning: Arc::new(std::sync::Mutex::new(None)),
@@ -768,6 +778,8 @@ impl SessionManager {
                                 Runtime {
                                     endpoint: a.endpoint,
                                     bearer: a.bearer,
+                                    git_endpoint: a.git_endpoint,
+                                    git_bearer: a.git_bearer,
                                     pod_ref: p.clone(),
                                     // Not known to be cloned: the first call re-runs /init,
                                     // which is a no-op on an existing working copy.

@@ -25,6 +25,8 @@ pub struct FakeLauncher {
     pub endpoint: Mutex<Option<String>>,
     /// The bearer of the latest launch.
     pub bearer: Mutex<Option<String>>,
+    /// The git sidecar's bearer of the latest launch.
+    pub git_bearer: Mutex<Option<String>>,
     /// While true, `adopt` fails (the pod is gone or not ready after a restart).
     pub adopt_fails: bool,
     /// How many times `adopt` was called.
@@ -51,6 +53,12 @@ impl DbtSessionLauncher for FakeLauncher {
             return Err("image pull failed".into());
         }
         assert_eq!(spec.bearer.len(), 64, "a 32-byte random bearer");
+        assert_eq!(spec.git_bearer.len(), 64, "a 32-byte random git bearer");
+        assert_ne!(
+            spec.bearer, spec.git_bearer,
+            "the sidecar has its own secret"
+        );
+        *self.git_bearer.lock().unwrap() = Some(spec.git_bearer.clone());
         *self.bearer.lock().unwrap() = Some(spec.bearer.clone());
         let endpoint = self
             .endpoint
@@ -59,6 +67,8 @@ impl DbtSessionLauncher for FakeLauncher {
             .clone()
             .unwrap_or_else(|| "http://127.0.0.1:9".into());
         Ok(Launched {
+            // the fake pod answers the sidecar's routes too
+            git_endpoint: endpoint.clone(),
             endpoint,
             pod_ref: format!("pod-{}", spec.session_id),
             volume_ref: format!("vol-{}", spec.volume_key),
@@ -111,9 +121,12 @@ impl DbtSessionLauncher for FakeLauncher {
             return Err(format!("{pod_ref}: not found"));
         }
         let endpoint = self.endpoint.lock().unwrap().clone();
+        let endpoint = endpoint.unwrap_or_else(|| "http://adopted.invalid:8080".into());
         Ok(Adopted {
-            endpoint: endpoint.unwrap_or_else(|| "http://adopted.invalid:8080".into()),
+            git_endpoint: endpoint.clone(),
+            endpoint,
             bearer: "adopted-bearer".into(),
+            git_bearer: "adopted-git-bearer".into(),
         })
     }
 }

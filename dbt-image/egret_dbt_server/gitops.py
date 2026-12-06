@@ -1,26 +1,29 @@
 """git for one working copy.
 
-The credential arrives per request (egret decrypts the workspace secret) and lives only in
-the child's environment (https: `http.extraHeader` through GIT_CONFIG_*) or, for an ssh key,
-a 0600 file in a private temp dir that is removed when the command ends. Never argv, never
-the repository config, never the response.
+Local operations (status, diff, commit, checkout, merge, ...) run here, as the session uid, with
+no credential. Everything that talks to the origin (clone, fetch, push) is delegated to the git
+sidecar (gitd.py, its own uid) through `gitd_client`: the repository credential never reaches
+this process or its children (#1002). A request carries only an opaque grant handle (`Remote`).
 """
-import base64
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
 import tempfile
+import uuid
 
+from . import gitd_client
 from .errors import ApiError
 from .fsops import clean_rel
 
+# The sidecar's mirrors, mounted read-only here: the working copy is cloned and fetched FROM them
+# by this process, as this uid, with no credential (#1009). The sidecar never runs git here.
+MIRROR_ROOT = os.environ.get("EGRET_GITD_MIRROR", "/run/egret-mirror")
+INCOMING = ".egret-incoming"  # next to the working copy: where a bundle to push is left
+_MIRROR_RE = re.compile(r"^[0-9a-f]{16}/mirror\.git$")
 MAX_DIFF_BYTES = 5 * 1024 * 1024
 TIMEOUT_LOCAL = 60
-TIMEOUT_REMOTE = 180
-KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_hosts")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 
@@ -45,31 +48,12 @@ def clean_line(path):
     return "".join(c if c.isprintable() else "?" for c in path)
 
 
-def _redact(text, secrets):
-    for s in secrets:
-        if s and len(s) >= 4:
-            text = text.replace(s, "***")
-    return text
-
-
 class Remote:
-    """How to reach the origin: credential plus the address egret's egress guard approved."""
+    """The origin, as the sidecar knows it: an opaque grant egret registered (no credential)."""
 
     def __init__(self, spec):
         spec = spec or {}
-        self.cred = spec.get("credential")
-        self.pin = spec.get("pin")
-
-    def secrets(self):
-        c = self.cred or {}
-        out = [c.get("password"), c.get("key")]
-        if c.get("kind") == "basic":
-            out.append(
-                base64.b64encode(
-                    f"{c.get('username', '')}:{c.get('password', '')}".encode()
-                ).decode()
-            )
-        return [s for s in out if s]
+        self.grant = spec.get("grant")
 
 
 class Git:
@@ -81,75 +65,40 @@ class Git:
 
     # -- process plumbing -------------------------------------------------------------
 
-    def _env(self, remote, tmpdir):
+    def _env(self, tmpdir):
+        conf = [
+            ("http.followRedirects", "false"),
+            # git and the sidecar (another uid, same group) share the working copy
+            ("safe.directory", "*"),
+            ("core.sharedRepository", "group"),
+        ]
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": tmpdir,
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
-            "GIT_ALLOW_PROTOCOL": os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh"),
+            # no network from here: remotes go through the sidecar
+            "GIT_ALLOW_PROTOCOL": "none",
             "GIT_LITERAL_PATHSPECS": "1",
             "GIT_OPTIONAL_LOCKS": "0",
             "LC_ALL": "C",
+            "GIT_CONFIG_COUNT": str(len(conf)),
         }
-        conf = [("http.followRedirects", "false")]
-        if remote is not None:
-            pin = remote.pin
-            ssh_pin = ""
-            if pin:
-                if pin.get("ssh"):
-                    ssh_pin = " -o " + shlex.quote(f"HostName={pin['ip']}") + " -o " + shlex.quote(
-                        f"HostKeyAlias={pin['host']}"
-                    )
-                elif not _is_ip(pin["host"]):
-                    conf.append(
-                        (
-                            "http.curloptResolve",
-                            f"{pin['host']}:{pin['port']}:{pin['ip']}",
-                        )
-                    )
-            cred = remote.cred
-            ssh_base = (
-                "ssh -o BatchMode=yes -o ProxyCommand=none -o ProxyJump=none "
-                f"-o StrictHostKeyChecking=yes -o {shlex.quote('UserKnownHostsFile=' + KNOWN_HOSTS)}"
-                f"{ssh_pin}"
-            )
-            if cred and cred.get("kind") == "basic":
-                tok = base64.b64encode(
-                    f"{cred['username']}:{cred['password']}".encode()
-                ).decode()
-                conf.append(("http.extraHeader", f"Authorization: Basic {tok}"))
-            elif cred and cred.get("kind") == "ssh":
-                keyfile = os.path.join(tmpdir, "id")
-                body = cred["key"]
-                if not body.endswith("\n"):
-                    body += "\n"
-                fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write(body)
-                env["GIT_SSH_COMMAND"] = f"{ssh_base} -i {shlex.quote(keyfile)} -o IdentitiesOnly=yes"
-            elif ssh_pin:
-                env["GIT_SSH_COMMAND"] = ssh_base
-        env["GIT_CONFIG_COUNT"] = str(len(conf))
         for i, (k, v) in enumerate(conf):
             env[f"GIT_CONFIG_KEY_{i}"] = k
             env[f"GIT_CONFIG_VALUE_{i}"] = v
         return env
 
-    def run(self, args, remote=None, cwd=None, ok_codes=(0,), check=True, input_=None):
-        """Run git; the whole process group is killed on timeout. Returns stdout text."""
+    def run(self, args, cwd=None, ok_codes=(0,), check=True, input_=None, file_transport=False):
+        """Run a local git; the whole process group is killed on timeout. Returns stdout text."""
         tmpdir = tempfile.mkdtemp(prefix="egret-git-")
         os.chmod(tmpdir, 0o700)
         try:
-            if remote is not None and remote.cred and remote.cred.get("kind") == "ssh":
-                if not os.path.isfile(KNOWN_HOSTS):
-                    raise ApiError(
-                        422,
-                        "ssh_host_unverified",
-                        "no known_hosts is configured for ssh remotes; ask the operator",
-                    )
-            env = self._env(remote, tmpdir)
+            env = self._env(tmpdir)
+            if file_transport:
+                # a path, never a network: the sidecar's mirror
+                env["GIT_ALLOW_PROTOCOL"] = "file"
             ident = []
             if self.author.get("name"):
                 ident = [
@@ -169,9 +118,7 @@ class Git:
                 start_new_session=True,
             )
             try:
-                out, err = p.communicate(
-                    input_, timeout=TIMEOUT_REMOTE if remote is not None else TIMEOUT_LOCAL
-                )
+                out, err = p.communicate(input_, timeout=TIMEOUT_LOCAL)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
@@ -180,10 +127,8 @@ class Git:
                 p.communicate()
                 raise ApiError(504, "git_timeout", "git timed out")
             if check and p.returncode not in ok_codes:
-                secrets = remote.secrets() if remote is not None else []
-                msg = _redact(err.decode("utf-8", "replace"), secrets).strip()
+                msg = err.decode("utf-8", "replace").strip()
                 lines = [ln for ln in msg.splitlines() if ln.strip()]
-                # git prints progress ("Cloning into ...") before the reason: show the reason
                 line = next((ln for ln in lines if ln.startswith(("fatal:", "error:"))),
                             lines[0] if lines else "git failed")
                 raise ApiError(422, "git_failed", line[:300])
@@ -194,23 +139,43 @@ class Git:
     # -- clone ------------------------------------------------------------------------
 
     @staticmethod
-    def clone(url, branch, dest, remote):
+    def _mirror_path(resp):
+        rel = resp.get("mirror") if isinstance(resp, dict) else None
+        if not isinstance(rel, str) or not _MIRROR_RE.fullmatch(rel):
+            raise ApiError(502, "git_failed", "the git sidecar returned no mirror")
+        return os.path.join(MIRROR_ROOT, rel)
+
+    def _from_mirror(self, resp, branch=None, prune=False):
+        """Fetch from the sidecar's mirror into this working copy: this uid, no credential."""
+        mirror = self._mirror_path(resp)
+        spec = (f"+refs/heads/{branch}:refs/remotes/origin/{branch}" if branch
+                else "+refs/heads/*:refs/remotes/origin/*")
+        self.run(["fetch", "--no-tags", "--no-recurse-submodules", *(["--prune"] if prune else []),
+                  "--", mirror, spec], file_transport=True)
+
+    @staticmethod
+    def clone(branch, dest, remote):
+        """The sidecar brings the branches into its mirror (it holds the credential); this
+        process clones from the mirror and points `origin` at the url egret registered."""
         if os.path.isdir(os.path.join(dest, ".git")):
             return False
         check_branch(branch)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        g = Git(dest, dest, branch)
         try:
-            g.run(
-                ["clone", "--branch", branch, "--", url, dest],
-                remote=remote,
-                cwd=os.path.dirname(dest),
-            )
+            resp = gitd_client.call(remote.grant, "clone", {"branch": branch})
         except ApiError as e:
             if e.code == "git_failed" and "not found in upstream" in e.message:
                 raise ApiError(422, "default_branch_not_found",
                                "the project's default branch is not on the remote")
             raise
+        url = resp.get("url")
+        if not isinstance(url, str) or not url or url.startswith("-"):
+            raise ApiError(502, "git_failed", "the git sidecar returned no url")
+        parent = os.path.dirname(os.path.abspath(dest))
+        os.makedirs(parent, exist_ok=True)
+        g = Git(dest, parent, branch)
+        g.run(["clone", "--branch", branch, "--no-hardlinks", "--no-recurse-submodules", "--",
+               Git._mirror_path(resp), dest], cwd=parent, file_transport=True)
+        g.run(["remote", "set-url", "origin", url], cwd=dest)
         return True
 
     def switch_default(self, branch, remote):
@@ -228,8 +193,8 @@ class Git:
         if cur == branch:
             return None
         try:
-            self.run(["fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
-                     remote=remote)
+            resp = gitd_client.call(remote.grant, "fetch", {"branch": branch})
+            self._from_mirror(resp, branch)
         except ApiError as e:
             if e.code == "git_failed" and "couldn't find remote ref" in e.message:
                 raise ApiError(422, "default_branch_not_found",
@@ -419,8 +384,16 @@ class Git:
         return [p for p in (clean_rel(p) for p in paths) if p] if paths else None
 
     def pull(self, rebase, remote):
-        mode = "--rebase" if rebase else "--no-rebase"
-        out = self.run(["pull", "--no-edit", mode], remote=remote)
+        # The sidecar fetches; the merge or rebase runs here, with no credential and no network.
+        self._from_mirror(gitd_client.call(remote.grant, "fetch"))
+        up = self.run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+                      ok_codes=(0, 128), check=False).strip()
+        if not up:
+            raise ApiError(422, "git_failed", "there is no tracking information for the current branch")
+        if rebase:
+            out = self.run(["rebase", "--", up])
+        else:
+            out = self.run(["merge", "--no-edit", "--", up])
         return {"status": self.status(), "sha": None, "message": out.strip()[:2000] or None}
 
     def commit(self, message, paths):
@@ -443,10 +416,25 @@ class Git:
     def push(self, set_upstream, remote):
         cur = self._refuse_protected()
         _, upstream, _, _, _ = self.status_map()
+        # The objects leave as a bundle in the incoming directory; the sidecar copies that
+        # regular file into its own scratch and reads it there. It never opens this repository.
+        inc = os.path.join(os.path.dirname(os.path.abspath(self.repo)), INCOMING)
+        os.makedirs(inc, mode=0o750, exist_ok=True)
+        name = f"{uuid.uuid4().hex}.bundle"
+        path = os.path.join(inc, name)
+        try:
+            self.run(["bundle", "create", "--quiet", path, f"refs/heads/{cur}"])
+            os.chmod(path, 0o640)
+            gitd_client.call(remote.grant, "push", {"branch": cur, "bundle": name})
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        # The sidecar pushed to the registered url, so the tracking ref is updated here.
+        self.run(["update-ref", f"refs/remotes/origin/{cur}", "HEAD"])
         if upstream is None and set_upstream is not False:
-            self.run(["push", "--set-upstream", "origin", cur], remote=remote)
-        else:
-            self.run(["push"], remote=remote)
+            self.run(["branch", "--set-upstream-to", f"origin/{cur}"])
         return {"status": self.status(), "sha": None, "message": None}
 
     def checkout(self, branch):
@@ -472,7 +460,7 @@ class Git:
         return {"status": self.status(), "sha": None, "message": None}
 
     def prune(self, remote):
-        self.run(["fetch", "--prune"], remote=remote)
+        self._from_mirror(gitd_client.call(remote.grant, "fetch", {"prune": True}), prune=True)
         cur = self.run(["symbolic-ref", "--short", "-q", "HEAD"], ok_codes=(0, 1)).strip()
         raw = self.run(["for-each-ref", "--format=%(refname:short)%09%(upstream:track)", "refs/heads"])
         gone = [

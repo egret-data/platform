@@ -44,6 +44,15 @@ use sha2::{Digest, Sha256};
 
 /// The image's `EGRET_DBT_PORT`.
 pub const DBT_PORT: i32 = 8080;
+/// The git sidecar's port (`EGRET_GITD_PORT`, #1002).
+pub const GITD_PORT: i32 = 8081;
+/// The sidecar's uid: not the dbt uid (1000), so dbt cannot read its environment or files. The
+/// group is the shared 1000, so the working copy stays group-writable for both.
+pub const GITD_UID: i64 = 2000;
+const GITD_RUN_DIR: &str = "/run/egret-gitd";
+/// The sidecar's bare mirrors: read-write for gitd, read-only for dbt, which clones and fetches
+/// from here itself (#1009). The sidecar never runs git on the dbt-writable workspace.
+const GITD_MIRROR_DIR: &str = "/run/egret-mirror";
 pub const APP_LABEL: &str = "egret-dbt";
 const LABEL_VOLUME: &str = "egret.io/volume";
 const ANN_VOLUME_KEY: &str = "egret.io/volume-key";
@@ -128,10 +137,12 @@ pub fn build_secret(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Secret {
             ..Default::default()
         },
         type_: Some("Opaque".to_string()),
-        string_data: Some(BTreeMap::from([(
-            "EGRET_DBT_TOKEN".to_string(),
-            spec.bearer.clone(),
-        )])),
+        // Two keys, each referenced by one container only: dbt's container never gets the
+        // sidecar's token (the one that registers git credentials).
+        string_data: Some(BTreeMap::from([
+            ("EGRET_DBT_TOKEN".to_string(), spec.bearer.clone()),
+            ("EGRET_GIT_TOKEN".to_string(), spec.git_bearer.clone()),
+        ])),
         ..Default::default()
     }
 }
@@ -235,11 +246,25 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         },
         empty_dir("home", "256Mi"),
         empty_dir("tmp", "1Gi"),
+        // The sidecar's own scratch (its temporary ssh key files): dbt's container never mounts it.
+        empty_dir("gitd-tmp", "64Mi"),
+        // The unix socket the session server reaches the sidecar on.
+        empty_dir("gitd-run", "1Mi"),
+        // The mirrors the sidecar fetches into; dbt gets it read-only.
+        empty_dir("gitd-mirror", "2Gi"),
     ];
-    let mut mounts = vec![
+    let mounts = vec![
         mount("workspace", WORKSPACE_DIR, false),
         mount("home", "/home/egret", false),
         mount("tmp", "/tmp", false),
+        mount("gitd-run", GITD_RUN_DIR, false),
+        mount("gitd-mirror", GITD_MIRROR_DIR, true),
+    ];
+    let mut git_mounts = vec![
+        mount("workspace", WORKSPACE_DIR, false),
+        mount("gitd-tmp", "/tmp", false),
+        mount("gitd-run", GITD_RUN_DIR, false),
+        mount("gitd-mirror", GITD_MIRROR_DIR, false),
     ];
     if let Some(cm) = &cfg.known_hosts_configmap {
         volumes.push(Volume {
@@ -256,7 +281,8 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             }),
             ..Default::default()
         });
-        mounts.push(mount("known-hosts", KNOWN_HOSTS_DIR, true));
+        // ssh host keys are checked by the git sidecar, the only process that runs ssh.
+        git_mounts.push(mount("known-hosts", KNOWN_HOSTS_DIR, true));
     }
     let container = Container {
         name: "dbt".to_string(),
@@ -272,6 +298,8 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             plain("EGRET_DBT_PORT", &DBT_PORT.to_string()),
             plain("EGRET_DBT_HOST", "0.0.0.0"),
             plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+            plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
+            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
             from_secret(&name, "EGRET_DBT_TOKEN"),
         ]),
         resources: Some(ResourceRequirements {
@@ -308,6 +336,67 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
         volume_mounts: Some(mounts),
         ..Default::default()
     };
+    // Git runs here (#1002): same image, its own uid, the only holder of the repository credential.
+    let git = Container {
+        name: "gitd".to_string(),
+        image: Some(cfg.image.clone()),
+        image_pull_policy: Some(cfg.image_pull_policy.clone()),
+        // Keeps the image's tini ENTRYPOINT; replaces its CMD.
+        args: Some(
+            ["python", "-m", "egret_dbt_server.gitd"]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        ports: Some(vec![ContainerPort {
+            container_port: GITD_PORT,
+            protocol: Some("TCP".to_string()),
+            ..Default::default()
+        }]),
+        env: Some(vec![
+            plain("EGRET_GITD_PORT", &GITD_PORT.to_string()),
+            plain("EGRET_GITD_HOST", "0.0.0.0"),
+            plain("EGRET_GITD_SOCKET", &format!("{GITD_RUN_DIR}/gitd.sock")),
+            plain("EGRET_DBT_WORKSPACE", WORKSPACE_DIR),
+            plain("EGRET_GITD_MIRROR", GITD_MIRROR_DIR),
+            from_secret(&name, "EGRET_GIT_TOKEN"),
+        ]),
+        resources: Some(ResourceRequirements {
+            requests: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity("50m".to_string())),
+                ("memory".to_string(), Quantity("64Mi".to_string())),
+            ])),
+            limits: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity("500m".to_string())),
+                ("memory".to_string(), Quantity("256Mi".to_string())),
+            ])),
+            claims: None,
+        }),
+        readiness_probe: Some(Probe {
+            http_get: Some(HTTPGetAction {
+                path: Some("/healthz".to_string()),
+                port: IntOrString::Int(GITD_PORT),
+                ..Default::default()
+            }),
+            initial_delay_seconds: Some(1),
+            period_seconds: Some(2),
+            failure_threshold: Some(3),
+            ..Default::default()
+        }),
+        security_context: Some(SecurityContext {
+            run_as_user: Some(GITD_UID),
+            run_as_group: Some(1000),
+            run_as_non_root: Some(true),
+            allow_privilege_escalation: Some(false),
+            read_only_root_filesystem: Some(true),
+            capabilities: Some(Capabilities {
+                add: None,
+                drop: Some(vec!["ALL".to_string()]),
+            }),
+            ..Default::default()
+        }),
+        volume_mounts: Some(git_mounts),
+        ..Default::default()
+    };
     Pod {
         metadata: ObjectMeta {
             name: Some(name),
@@ -340,7 +429,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
                 }),
                 ..Default::default()
             }),
-            containers: vec![container],
+            containers: vec![container, git],
             volumes: Some(volumes),
             ..Default::default()
         }),
@@ -387,10 +476,18 @@ fn pod_state(p: &Pod) -> PodState {
                 return PodState::Failed(format!("the dbt pod cannot start ({reason})"));
             }
         }
-        if cs.ready {
-            if let Some(ip) = &status.pod_ip {
-                return PodState::Ready(ip.clone());
-            }
+    }
+    // Ready needs both containers: the session server and its git sidecar.
+    let ready = |name: &str| {
+        status
+            .container_statuses
+            .iter()
+            .flatten()
+            .any(|cs| cs.name == name && cs.ready)
+    };
+    if ready("dbt") && ready("gitd") {
+        if let Some(ip) = &status.pod_ip {
+            return PodState::Ready(ip.clone());
         }
     }
     if status.phase.as_deref() == Some("Failed") {
@@ -529,23 +626,26 @@ fn adopt_from(pod: &Pod, secret: Option<&Secret>) -> Result<Adopted, String> {
         PodState::Spawning => return Err("the dbt pod is not ready".into()),
         PodState::Failed(why) => return Err(why),
     };
-    let bearer = secret
-        .and_then(|s| {
-            s.data
-                .as_ref()
-                .and_then(|d| d.get("EGRET_DBT_TOKEN"))
-                .map(|b| String::from_utf8_lossy(&b.0).into_owned())
-                .or_else(|| {
-                    s.string_data
-                        .as_ref()
-                        .and_then(|d| d.get("EGRET_DBT_TOKEN").cloned())
-                })
-        })
-        .filter(|t| !t.is_empty())
-        .ok_or("the session Secret is missing or has no token")?;
+    let key = |k: &str| {
+        secret
+            .and_then(|s| {
+                s.data
+                    .as_ref()
+                    .and_then(|d| d.get(k))
+                    .map(|b| String::from_utf8_lossy(&b.0).into_owned())
+                    .or_else(|| s.string_data.as_ref().and_then(|d| d.get(k).cloned()))
+            })
+            .filter(|t| !t.is_empty())
+    };
+    let bearer = key("EGRET_DBT_TOKEN").ok_or("the session Secret is missing or has no token")?;
+    // A pod from before the sidecar has no git token: it cannot serve git, so it is not adopted
+    // (the caller stops it and the session starts again with a sidecar).
+    let git_bearer = key("EGRET_GIT_TOKEN").ok_or("the session Secret has no git sidecar token")?;
     Ok(Adopted {
         endpoint: format!("http://{ip}:{DBT_PORT}"),
         bearer,
+        git_endpoint: format!("http://{ip}:{GITD_PORT}"),
+        git_bearer,
     })
 }
 
@@ -719,7 +819,7 @@ impl KubernetesDbtLauncher {
 #[async_trait]
 impl DbtSessionLauncher for KubernetesDbtLauncher {
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
-        if spec.volume_key.is_empty() || spec.bearer.is_empty() {
+        if spec.volume_key.is_empty() || spec.bearer.is_empty() || spec.git_bearer.is_empty() {
             return Err("invalid launch spec".into());
         }
         let name = pod_name(spec);
@@ -735,6 +835,7 @@ impl DbtSessionLauncher for KubernetesDbtLauncher {
                     PodState::Ready(ip) => {
                         return Ok(Launched {
                             endpoint: format!("http://{ip}:{DBT_PORT}"),
+                            git_endpoint: format!("http://{ip}:{GITD_PORT}"),
                             pod_ref: name,
                             volume_ref: pvc_name(&spec.volume_key),
                         });
@@ -851,6 +952,7 @@ mod tests {
                 Uuid::new_v4().simple()
             ),
             bearer: "s3cret-bearer-value".into(),
+            git_bearer: "g1t-bearer-value".into(),
         }
     }
 
@@ -929,12 +1031,85 @@ mod tests {
         assert_eq!(sc["runAsUser"], 1000);
         assert_eq!(sc["fsGroup"], 1000);
         assert_eq!(sc["seccompProfile"]["type"], "RuntimeDefault");
-        let c = &ps["containers"][0];
-        let csc = &c["securityContext"];
-        assert_eq!(csc["readOnlyRootFilesystem"], true);
-        assert_eq!(csc["allowPrivilegeEscalation"], false);
-        assert_eq!(csc["capabilities"]["drop"][0], "ALL");
-        assert!(ps.get("hostNetwork").is_none() && csc.get("privileged").is_none());
+        for i in 0..2 {
+            let c = &ps["containers"][i];
+            let csc = &c["securityContext"];
+            assert_eq!(csc["readOnlyRootFilesystem"], true, "{i}");
+            assert_eq!(csc["allowPrivilegeEscalation"], false, "{i}");
+            assert_eq!(csc["capabilities"]["drop"][0], "ALL", "{i}");
+            assert!(csc["capabilities"].get("add").is_none(), "{i}");
+            assert!(csc.get("privileged").is_none(), "{i}");
+        }
+        assert!(ps.get("hostNetwork").is_none());
+        assert!(
+            ps.get("shareProcessNamespace").is_none(),
+            "separate PID namespaces"
+        );
+    }
+
+    #[test]
+    fn git_runs_in_a_sidecar_with_its_own_uid_and_the_credential_token_stays_there() {
+        let (s, c) = (spec(), cfg());
+        let pod = json(&build_pod(&s, &c));
+        let cts = pod["spec"]["containers"].as_array().unwrap();
+        let (dbt, git) = (&cts[0], &cts[1]);
+        assert_eq!(
+            (dbt["name"].as_str(), git["name"].as_str()),
+            (Some("dbt"), Some("gitd"))
+        );
+        // another uid than dbt's (pod-level 1000), same group so the working copy is shared
+        assert_eq!(git["securityContext"]["runAsUser"], 2000);
+        assert_eq!(git["securityContext"]["runAsGroup"], 1000);
+        assert_eq!(git["securityContext"]["runAsNonRoot"], true);
+        assert!(
+            dbt["securityContext"].get("runAsUser").is_none(),
+            "dbt keeps the pod's 1000"
+        );
+        assert_eq!(
+            git["args"],
+            serde_json::json!(["python", "-m", "egret_dbt_server.gitd"])
+        );
+        let names = |c: &serde_json::Value| -> Vec<String> {
+            c["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // each container references only its own secret key
+        assert!(names(git).contains(&"EGRET_GIT_TOKEN".to_string()));
+        assert!(!names(git).contains(&"EGRET_DBT_TOKEN".to_string()));
+        assert!(names(dbt).contains(&"EGRET_DBT_TOKEN".to_string()));
+        assert!(!names(dbt).contains(&"EGRET_GIT_TOKEN".to_string()));
+        // the sidecar's scratch (ssh key files) is not mounted into dbt's container
+        let mounted = |c: &serde_json::Value, v: &str| {
+            c["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == v)
+        };
+        assert!(mounted(git, "gitd-tmp") && !mounted(dbt, "gitd-tmp"));
+        assert!(mounted(git, "gitd-run") && mounted(dbt, "gitd-run"));
+        // The mirror: gitd writes it, dbt only reads it, so dbt cannot plant config in it.
+        assert!(mounted(git, "gitd-mirror") && mounted(dbt, "gitd-mirror"));
+        let ro = |c: &serde_json::Value| {
+            c["volumeMounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == "gitd-mirror")
+                .unwrap()["readOnly"]
+                == true
+        };
+        assert!(ro(dbt) && !ro(git));
+        assert!(mounted(git, "workspace") && mounted(dbt, "workspace"));
+        // the git token is in the Secret next to the dbt one, never in the pod spec
+        let secret = build_secret(&s, &c).string_data.unwrap();
+        assert_eq!(secret["EGRET_GIT_TOKEN"], s.git_bearer);
+        assert!(!pod.to_string().contains(&s.git_bearer));
+        assert_eq!(git["readinessProbe"]["httpGet"]["port"], 8081);
     }
 
     #[test]
@@ -967,6 +1142,8 @@ mod tests {
                 "EGRET_DBT_PORT",
                 "EGRET_DBT_HOST",
                 "EGRET_DBT_WORKSPACE",
+                "EGRET_GITD_SOCKET",
+                "EGRET_GITD_MIRROR",
                 "EGRET_DBT_TOKEN"
             ]
         );
@@ -1006,7 +1183,16 @@ mod tests {
             .iter()
             .map(|m| m["mountPath"].as_str().unwrap())
             .collect();
-        assert_eq!(paths, ["/workspace", "/home/egret", "/tmp"]);
+        assert_eq!(
+            paths,
+            [
+                "/workspace",
+                "/home/egret",
+                "/tmp",
+                "/run/egret-gitd",
+                "/run/egret-mirror"
+            ]
+        );
         // Scratch dirs are bounded.
         for n in ["home", "tmp"] {
             let v = vols.iter().find(|v| v["name"] == n).unwrap();
@@ -1194,7 +1380,8 @@ mod tests {
         assert_eq!(v["configMap"]["name"], "egret-dbt-known-hosts");
         assert_eq!(v["configMap"]["items"][0]["key"], "known_hosts");
         assert_eq!(v["configMap"]["optional"], false);
-        let m = pod["spec"]["containers"][0]["volumeMounts"]
+        // Only the git sidecar runs ssh, so only it gets the host keys.
+        let m = pod["spec"]["containers"][1]["volumeMounts"]
             .as_array()
             .unwrap()
             .iter()
@@ -1202,6 +1389,9 @@ mod tests {
             .unwrap();
         assert_eq!(m["mountPath"], "/etc/egret-dbt");
         assert_eq!(m["readOnly"], true);
+        assert!(!pod["spec"]["containers"][0]["volumeMounts"]
+            .to_string()
+            .contains("known-hosts"));
     }
 
     #[test]
@@ -1243,7 +1433,7 @@ mod tests {
         );
         let ready = status(serde_json::json!({
             "phase": "Running", "podIP": "10.0.0.7",
-            "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }]
+            "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }, { "name": "gitd", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }]
         }));
         assert_eq!(pod_state(&ready), PodState::Ready("10.0.0.7".into()));
         let not_ready = status(serde_json::json!({
@@ -1276,7 +1466,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "metadata": { "name": name, "labels": egret_labels() },
             "status": { "phase": "Running", "podIP": ip,
-              "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }] }
+              "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }, { "name": "gitd", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }] }
         })).unwrap()
     }
 
@@ -1284,7 +1474,8 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "metadata": { "name": name, "creationTimestamp": created, "labels": egret_labels() },
             "data": token.map(|t| serde_json::json!({
-                "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t)
+                "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t),
+                "EGRET_GIT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("git-{t}"))
             })).unwrap_or(serde_json::json!({}))
         })).unwrap()
     }
@@ -1300,6 +1491,8 @@ mod tests {
         .unwrap();
         assert_eq!(a.endpoint, "http://10.0.0.7:8080");
         assert_eq!(a.bearer, "tok");
+        assert_eq!(a.git_endpoint, "http://10.0.0.7:8081");
+        assert_eq!(a.git_bearer, "git-tok");
     }
 
     #[test]
@@ -1319,6 +1512,22 @@ mod tests {
             sec.metadata.labels = serde_json::from_value(bad.clone()).unwrap();
             assert!(adopt_from(&good_pod, Some(&sec)).is_err(), "secret {bad}");
         }
+    }
+
+    #[test]
+    fn a_pod_is_ready_only_when_the_sidecar_is_too_and_one_without_a_git_token_is_not_adopted() {
+        let only_dbt: Pod = status(serde_json::json!({
+            "phase": "Running", "podIP": "10.0.0.7",
+            "containerStatuses": [{ "name": "dbt", "ready": true, "image": "i", "imageID": "", "restartCount": 0, "state": { "running": {} } }]
+        }));
+        assert_eq!(pod_state(&only_dbt), PodState::Spawning);
+        // a pod made before the sidecar existed: its Secret has no git token
+        let old: Secret = serde_json::from_value(serde_json::json!({
+            "metadata": { "name": NAME, "labels": egret_labels() },
+            "data": { "EGRET_DBT_TOKEN": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "tok") }
+        })).unwrap();
+        let err = adopt_from(&pod_ready(NAME, "10.0.0.7"), Some(&old)).unwrap_err();
+        assert!(err.contains("git sidecar"), "{err}");
     }
 
     #[test]

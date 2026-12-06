@@ -91,6 +91,8 @@ async fn pod_handler(State(p): State<Pod>, req: Request<Body>) -> Response {
         .cloned()
         .unwrap_or_else(|| match key.as_str() {
             "POST /init" => (200, json!({"cloned": true, "dbt_version": "1.10.23"})),
+            // the git sidecar registering a credential grant
+            "POST /grants" => (200, json!({"grant": "grant-1"})),
             _ => (200, json!({})),
         });
     if let Some(lines) = body.get_mut("lines").and_then(Value::as_array_mut) {

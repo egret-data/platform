@@ -101,7 +101,7 @@ class App:
             raise ApiError(400, "invalid_input", "invalid repo_url")
         with self.git_lock:
             remote = Remote(body.get("remote"))
-            cloned = Git.clone(url, branch, self.repo_dir, remote)
+            cloned = Git.clone(branch, self.repo_dir, remote)
             warning = self._follow_default_branch(branch, remote, cloned)
             pdir = self.project_dir(body.get("subdirectory", ""))
             if not os.path.isdir(pdir):
