@@ -12,7 +12,7 @@ import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/f
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-studio-shots";
 
-async function mockApi(page: Page, server: FakeDbtServer) {
+async function mockApi(page: Page, server: FakeDbtServer, platformPermissions: string[] = []) {
   // Only the API: Vite serves modules under /src/api/ too, which a "**/api/**" glob would swallow.
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();
@@ -21,7 +21,7 @@ async function mockApi(page: Page, server: FakeDbtServer) {
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/api/auth/me") {
-      return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
+      return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: platformPermissions });
     }
     if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
     if (path === "/api/me/workspaces") {
@@ -109,6 +109,50 @@ test.describe("dbt Studio on the mock API", () => {
         // The runtime dbt-core version comes from the session, not from the project's configured one.
         await expect(page.getByTestId("dbt-status-version")).toHaveText("dbt 1.9.4");
         await page.screenshot({ path: `${SHOTS}/studio-${theme}-${vp.name}.png` });
+      });
+    }
+  }
+
+
+  // #955: the git secret picker without a bind right, and the 403 when a credentialed repository changes host.
+  const P955 = process.env.P955_SHOTS ?? SHOTS;
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`project form: git secret picker locked without secret:use, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(P955, { recursive: true });
+        const server = new FakeDbtServer({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] });
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+        await expect(page.getByRole("combobox", { name: "Git secret" })).toBeDisabled({ timeout: 20_000 });
+        await expect(page.getByText(/Attaching a git secret needs secret:use/)).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await page.getByLabel("Git secret").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: `${P955}/git-secret-locked-${theme}-${vp.name}.png` });
+      });
+
+      test(`project form: 403 when the host of a credentialed repository changes, ${theme} at ${vp.name}`, async ({ page }) => {
+        mkdirSync(P955, { recursive: true });
+        // The page lets the user try (secret:read on the platform); the server then refuses the host change.
+        const server = new FakeDbtServer({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], bindRight: false, attachedSecret: "sec1" });
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server, ["secret:read"]);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+        const repo = page.getByLabel("Repository URL");
+        await expect(repo).toBeVisible({ timeout: 20_000 });
+        await expect(page.getByRole("combobox", { name: "Git secret" })).toBeEnabled();
+        await repo.fill("https://git.other.example/acme/shop.git");
+        await page.getByRole("button", { name: "Save" }).click();
+        await expect(page.getByRole("alert").filter({ hasText: "different host" })).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: `${P955}/git-host-change-forbidden-${theme}-${vp.name}.png` });
       });
     }
   }
@@ -422,7 +466,7 @@ test.describe("dbt Studio on the mock API", () => {
   });
 
   test("project settings: git secret picker and the 403 explanation", async ({ page }) => {
-    const server = new FakeDbtServer();
+    const server = new FakeDbtServer({ permissions: ["dbt:read", "dbt:manage", "dbt:develop", "secret:use"] });
     await page.setViewportSize({ width: 1440, height: 900 });
     await mockApi(page, server);
     await page.addInitScript(() => localStorage.setItem("egret-theme", "light"));
@@ -433,7 +477,7 @@ test.describe("dbt Studio on the mock API", () => {
     await page.getByRole("option", { name: /github-pat/ }).click();
     server.failNext.set("PATCH ", { status: 403, body: { error: "forbidden" } });
     await page.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByRole("alert").filter({ hasText: "secret:read" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "secret:use" })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/git-secret-403-light.png` });
   });
 

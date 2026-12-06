@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { useAuth } from "@/auth/useAuth";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { ListPageShell } from "@/components/explore/ListPageShell";
@@ -24,13 +25,23 @@ import type { DbtTestConnectionResponse } from "@/api/generated/model";
 import { useDatabases } from "@/api/databases";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
-import { dbtErrorKind, dbtErrorMessage, GIT_SECRET_FORBIDDEN } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, GIT_HOST_CHANGE_FORBIDDEN, GIT_SECRET_FORBIDDEN, GIT_SECRET_LOCKED } from "@/components/dbt/dbtErrors";
 
 const NO_SECRET = "__none__";
 
 /** Shown in the delete box: from #979 a project delete removes every user's working copy. */
 export const DELETE_WARNING =
   "Deleting this project also deletes every user's working copy, including uncommitted changes and commits that were not pushed. This cannot be undone.";
+
+/** Host and port of a repository URL, `null` when it does not parse (scp-style `git@host:path` included). */
+function hostOf(url: string): string | null {
+  const t = url.trim();
+  try {
+    return new URL(t).host.toLowerCase();
+  } catch {
+    return /^[^@\s]+@([^:\s]+):/.exec(t)?.[1]?.toLowerCase() ?? null;
+  }
+}
 
 /** Create (`/dbt/new`) and edit (`/dbt/:id/settings`) — `dbt:manage` only. */
 export default function ProjectForm() {
@@ -39,6 +50,11 @@ export default function ProjectForm() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const can = useWorkspacePermission();
+  const { me } = useAuth();
+  // The bind right: secret:use here, or the Platform secret:read (platform_admin holds both).
+  // Unknown while `me` has not loaded, so the picker is only locked on the server's own word.
+  const bindLocked =
+    !!me && !can("secret:use") && !me.platform_roles.includes("platform_admin") && !me.permissions.includes("secret:read");
 
   const existing = useDbtGetProject(ws, projectId ?? "", { query: { enabled: editing } });
   const project = existing.data?.status === 200 ? existing.data.data : undefined;
@@ -123,8 +139,16 @@ export default function ProjectForm() {
         navigate(r.status === 201 ? `../${r.data.id}` : "..", { relative: "path" });
       }
     } catch (err) {
-      // Attaching a secret needs secret:read, which dbt:manage (or ws_admin) does not imply.
-      if (dbtErrorKind(err) === "forbidden" && secretId !== NO_SECRET) setError(GIT_SECRET_FORBIDDEN);
+      // Attaching a secret, or moving a credentialed repository to another host, needs secret:use
+      // (or the Platform secret:read), which dbt:manage (or ws_admin) does not imply.
+      // The backend names the refusal in `code`; only a 403 without one falls back to comparing hosts.
+      const kind = dbtErrorKind(err);
+      if (kind === "git_host_change_requires_bind") setError(GIT_HOST_CHANGE_FORBIDDEN);
+      else if (kind === "git_secret_bind_forbidden") setError(GIT_SECRET_FORBIDDEN);
+      else if (kind === "forbidden" && secretId !== NO_SECRET) {
+        const hostChanged = editing && !!project?.git_secret_id && secretId === project.git_secret_id && hostOf(repoUrl) !== hostOf(project.repo_url);
+        setError(hostChanged ? GIT_HOST_CHANGE_FORBIDDEN : GIT_SECRET_FORBIDDEN);
+      }
       else setError(dbtErrorMessage(err, "Could not save the project."));
     }
   }
@@ -194,7 +218,7 @@ export default function ProjectForm() {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="dbt-secret">Git secret</Label>
-          <Select value={secretId} onValueChange={setSecretId}>
+          <Select value={secretId} onValueChange={setSecretId} disabled={bindLocked}>
             <SelectTrigger id="dbt-secret" className="w-full">
               <SelectValue placeholder="None (public repository)" />
             </SelectTrigger>
@@ -207,7 +231,9 @@ export default function ProjectForm() {
               ))}
             </SelectContent>
           </Select>
-          {secretsForbidden ? (
+          {bindLocked ? (
+            <p role="alert" className="text-xs text-destructive">{GIT_SECRET_LOCKED}</p>
+          ) : secretsForbidden ? (
             <p role="alert" className="text-xs text-destructive">
               You need the dbt:develop permission to list git secrets. You can still save the project without one.
             </p>
@@ -216,7 +242,7 @@ export default function ProjectForm() {
           ) : secretList.length === 0 && !secrets.isLoading ? (
             <p className="text-xs text-muted-foreground">No git secrets in this workspace. Add one under Secrets for a private repository.</p>
           ) : (
-            <p className="text-xs text-muted-foreground">Attaching a secret also requires secret:read.</p>
+            <p className="text-xs text-muted-foreground">Attaching a secret also requires secret:use in this workspace (or the Platform secret:read).</p>
           )}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
