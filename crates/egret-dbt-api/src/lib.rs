@@ -4,6 +4,7 @@
 //! frontend client are built from. The handlers live in `egret-dbt`.
 
 pub mod deploy;
+pub mod ports;
 pub mod types;
 
 pub use deploy::*;

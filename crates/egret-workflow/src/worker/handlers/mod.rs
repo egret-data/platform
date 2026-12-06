@@ -41,6 +41,7 @@
 
 pub mod assert;
 pub mod container;
+pub mod dbt_run_job;
 pub mod fail;
 pub mod http;
 pub mod kestra;

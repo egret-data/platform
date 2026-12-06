@@ -34,6 +34,43 @@
     {"name": "uri", "type": "string", "description": "The internal-storage URI of the Ion file, with `fetch: STORE`."}
    ]
   },
+  "io.egret.dbt.RunJob": {
+    "title": "Run one dbt job and wait for it to finish.",
+    "markdownDescription": "egret's own task, used by the hidden flow of a scheduled dbt job. `job` is the id of a dbt job in this workspace. The task starts a run of that job as a schedule-triggered run and succeeds when the run succeeds; it fails when the run ends in any other state. If the job already has an active run and its `on_overlap` is `skip`, no run starts and the task succeeds with `overlap_skipped: true`. Cancelling the execution cancels the run.\n\nYou do not write this task yourself: egret keeps one flow per scheduled job (namespace `egret.dbt`) and refuses changes to it.",
+    "properties": {
+      "job": {
+        "type": "string",
+        "minLength": 1,
+        "title": "The dbt job, by id.",
+        "markdownDescription": "The job's id (a UUID)."
+      }
+    },
+    "required": [
+      "job"
+    ],
+    "x-egret-outputs": [
+      {
+        "name": "run_id",
+        "type": "string",
+        "description": "The id of the run, when one started or was recorded as skipped."
+      },
+      {
+        "name": "status",
+        "type": "string",
+        "description": "The run's final status, when one ran."
+      },
+      {
+        "name": "overlap_skipped",
+        "type": "boolean",
+        "description": "True when no run started because the job already had an active one."
+      },
+      {
+        "name": "skipped",
+        "type": "string",
+        "description": "Why nothing started (the job is gone or disabled)."
+      }
+    ]
+  },
   "egret.dataapi.call": {
    "title": "Call a Data API endpoint of this workspace.",
    "markdownDescription": "egret's own task. `endpoint` is the id of a Data API endpoint of this workspace; publish refuses an id this workspace does not hold.\n\n**No egret deployment runs this type yet**: publish and every start refuse a flow that uses it (`task_type_not_served`), and the flow schema does not offer it.",
