@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useSchedule,
   useScheduleMutations,
@@ -12,20 +12,17 @@ import { useDataApiListEndpoints } from "@/api/generated/data-api/data-api";
 import { DataapiMetric } from "@/api/generated/model";
 import {
   DEFAULT_SCHEDULE,
-  WEEKDAYS,
   fromCron,
   localTimezone,
-  timezones,
   toCron,
   type StructuredSchedule,
 } from "@/lib/cronSchedule";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { humanizeCrontab } from "@/lib/humanizeCron";
+import { SchedulePicker, SchedulePreview, TimezoneSelect, scheduleRowProps } from "@/components/schedule/SchedulePicker";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -131,86 +128,8 @@ const DATAAPI_METRIC_SUMMARY: Record<string, string> = {
   [DataapiMetric.error_code_count]: "Number of calls with the error code below.",
 };
 
-/**
- * The Timezone picker, memoised: it lists every IANA zone (about 400 items),
- * and a `ui/select` renders its items on every render even while closed, so
- * without `memo` each keystroke anywhere in the editor re-rendered all of them.
- */
-const TimezoneSelect = memo(function TimezoneSelect({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: string;
-  onChange: (zone: string) => void;
-}) {
-  const zones = timezones();
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} className="w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {/* A stored zone the browser does not list (an older egret, or a
-            newer IANA name) must stay selectable, or opening the editor
-            would silently move the schedule to another timezone. */}
-        {!zones.includes(value) && <SelectItem value={value}>{value}</SelectItem>}
-        {zones.map((z) => (
-          <SelectItem key={z} value={z}>{z}</SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-});
-
-/**
- * "Runs every day at 09:00 (`0 9 * * *`) in UTC." — the editor's preview of a
- * schedule, through the same formatter as the list and the page header
- * (KI-038), with the expression beside the words so the two can be compared.
- * An expression the formatter does not describe is shown once, as itself.
- */
-function SchedulePreview({ crontab, timezone }: { crontab: string; timezone: string }) {
-  const words = humanizeCrontab(crontab);
-  const described = words !== crontab.trim();
-  return (
-    <>
-      Runs{" "}
-      {described ? (
-        <>
-          {words.charAt(0).toLowerCase() + words.slice(1)} (<code>{crontab}</code>)
-        </>
-      ) : (
-        <code>{crontab}</code>
-      )}{" "}
-      in {timezone}.
-    </>
-  );
-}
-
-/**
- * The fixed item lists of the editor's pickers, built once. A `ui/select`
- * renders its items on every render even while closed; elements that are the
- * same object from one render to the next are skipped, so a keystroke in a
- * text field does not re-render every hour and minute.
- */
+/** Built once: a `ui/select` renders its items on every render even while closed. */
 const OPERATOR_ITEMS = OPERATORS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>);
-const EVERY_MINUTES_ITEMS = [1, 2, 5, 10, 15, 20, 30].map((n) => (
-  <SelectItem key={n} value={String(n)}>{n} minutes</SelectItem>
-));
-const EVERY_HOURS_ITEMS = [1, 2, 3, 4, 6, 8, 12].map((n) => (
-  <SelectItem key={n} value={String(n)}>{n === 1 ? "hour" : `${n} hours`}</SelectItem>
-));
-const WEEKDAY_ITEMS = WEEKDAYS.map((d, i) => <SelectItem key={d} value={String(i)}>{d}</SelectItem>);
-const DAY_ITEMS = Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-  <SelectItem key={d} value={String(d)}>{d}</SelectItem>
-));
-const HOUR_ITEMS = Array.from({ length: 24 }, (_, h) => h).map((h) => (
-  <SelectItem key={h} value={String(h)}>{String(h).padStart(2, "0")}</SelectItem>
-));
-const MINUTE_ITEMS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m) => (
-  <SelectItem key={m} value={String(m)}>{String(m).padStart(2, "0")}</SelectItem>
-));
 
 /**
  * The create/edit form for one schedule.
@@ -638,6 +557,16 @@ export function ScheduleEditor({
   }, [current, ready, onDirtyChange]);
 
   if (!ready) return null;
+
+  const pickerProps = {
+    sched,
+    onSched: setSched,
+    crontab,
+    onCrontab: setCrontab,
+    rawCron,
+    onRawCron: setRawCron,
+    timezone,
+  };
 
   return (
     /* ONE column, and NO width of its own — the PAGE sets the measure, so the
@@ -1123,183 +1052,12 @@ export function ScheduleEditor({
               gives it room, and gains nothing since none of its sub-controls
               have help text of their own. */}
           {rawCron ? (
-            <ConfigTableRow
-              label="Cron expression"
-              htmlFor="sched-cron"
-              details="Five fields, as in crontab: minute hour day-of-month month day-of-week."
-            >
-              <div className="space-y-1.5">
-                <Input
-                  id="sched-cron"
-                  value={crontab}
-                  onChange={(e) => setCrontab(e.target.value)}
-                  placeholder="0 9 * * *"
-                />
-                {humanizeCrontab(crontab) !== crontab.trim() && (
-                  <p className="text-xs text-muted-foreground">
-                    <SchedulePreview crontab={crontab} timezone={timezone} />
-                  </p>
-                )}
-                <div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => {
-                      const parsed = fromCron(crontab);
-                      if (parsed) setSched(parsed);
-                      setRawCron(false);
-                    }}
-                  >
-                    Use the simple picker
-                  </Button>
-                  {fromCron(crontab) === null && (
-                    <span className="ml-1 text-xs text-muted-foreground">
-                      (this expression can&apos;t be shown in the picker — switching will
-                      change it)
-                    </span>
-                  )}
-                </div>
-              </div>
+            <ConfigTableRow {...scheduleRowProps(true)}>
+              <SchedulePicker {...pickerProps} />
             </ConfigTableRow>
           ) : (
-            <ConfigTableRow
-              label="Repeat"
-              htmlFor="sched-period"
-              details="How often this runs, and the day or time of day it runs on."
-            >
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="flex flex-col gap-1.5">
-                  <Select
-                    value={sched.period}
-                    onValueChange={(v) =>
-                      setSched({
-                        ...sched,
-                        period: v as StructuredSchedule["period"],
-                      })
-                    }
-                  >
-                    <SelectTrigger id="sched-period">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="minutes">Every N minutes</SelectItem>
-                      <SelectItem value="hourly">Hourly</SelectItem>
-                      <SelectItem value="daily">Daily</SelectItem>
-                      <SelectItem value="weekly">Weekly</SelectItem>
-                      <SelectItem value="monthly">Monthly</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Two mutually exclusive fields share htmlFor="sched-every" —
-                    `period` can never be both "minutes" and "hourly" at once,
-                    so only one of these two ever mounts. Both keep the id and
-                    both keep their own branch unchanged from the file. */}
-                {sched.period === "minutes" && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sched-every">Every</Label>
-                    <Select
-                      value={String(sched.every)}
-                      onValueChange={(v) => setSched({ ...sched, every: Number(v) })}
-                    >
-                      <SelectTrigger id="sched-every">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-{EVERY_MINUTES_ITEMS}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {sched.period === "hourly" && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sched-every">Every</Label>
-                    <Select
-                      value={String(sched.every)}
-                      onValueChange={(v) => setSched({ ...sched, every: Number(v) })}
-                    >
-                      <SelectTrigger id="sched-every">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-{EVERY_HOURS_ITEMS}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {sched.period === "weekly" && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sched-weekday">On</Label>
-                    <Select
-                      value={String(sched.weekday)}
-                      onValueChange={(v) => setSched({ ...sched, weekday: Number(v) })}
-                    >
-                      <SelectTrigger id="sched-weekday">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-{WEEKDAY_ITEMS}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {sched.period === "monthly" && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sched-day">On day</Label>
-                    <Select
-                      value={String(sched.day)}
-                      onValueChange={(v) => setSched({ ...sched, day: Number(v) })}
-                    >
-                      <SelectTrigger id="sched-day">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-{DAY_ITEMS}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {sched.period !== "minutes" && (
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sched-time">At</Label>
-                    <div className="flex items-center gap-1">
-                      {sched.period !== "hourly" && (
-                        <>
-                          <Select
-                            value={String(sched.hour)}
-                            onValueChange={(v) => setSched({ ...sched, hour: Number(v) })}
-                          >
-                            <SelectTrigger id="sched-time" aria-label="Hour">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-{HOUR_ITEMS}
-                            </SelectContent>
-                          </Select>
-                          <span className="text-sm text-muted-foreground">:</span>
-                        </>
-                      )}
-                      <Select
-                        value={String(sched.minute)}
-                        onValueChange={(v) => setSched({ ...sched, minute: Number(v) })}
-                      >
-                        <SelectTrigger aria-label="Minute">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-{MINUTE_ITEMS}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                )}
-              </div>
+            <ConfigTableRow {...scheduleRowProps(false)}>
+              <SchedulePicker {...pickerProps} />
             </ConfigTableRow>
           )}
 
