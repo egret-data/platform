@@ -118,6 +118,9 @@ export class FakeDbtServer {
   failNext = new Map<string, Reply>();
   /** Set once `DELETE /projects/{id}` was accepted. */
   projectDeleted = false;
+  /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
+  environments: Record<string, any>[] = [];
+  jobs: Record<string, any>[] = [];
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -262,6 +265,154 @@ export class FakeDbtServer {
     };
   }
 
+  /** The P3 routes: environments, jobs, validate-schedule. `null` when `rel` is none of them. */
+  private deploy(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
+    const need = (perm: string): Reply | null =>
+      this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
+    const now = "2026-12-06T08:00:00Z";
+    const em = /^\/environments(?:\/([^/]+))?$/.exec(rel);
+    if (em) {
+      const id = em[1];
+      if (method === "GET") {
+        const d = need("dbt:environment:read");
+        if (d) return d;
+        if (!id) return { status: 200, body: this.environments.map((e) => ({ ...e, job_count: this.jobs.filter((j) => j.environment_id === e.id).length })) };
+        const e = this.environments.find((x) => x.id === id);
+        return e ? { status: 200, body: e } : err(404, "not_found", "environment not found");
+      }
+      const d = need("dbt:environment:manage");
+      if (d) return d;
+      if (b.run_as !== undefined && b.run_as !== null) {
+        const r = need("dbt:environment:set_run_as");
+        if (r) return r;
+      }
+      for (const k of Object.keys(b.env_vars ?? {})) {
+        if (/_(TOKEN|SECRET|PASSWORD)$/i.test(k) || /^EGRET_/i.test(k)) return err(400, "invalid_input", `environment variable ${k} looks like a secret`);
+      }
+      if (method === "POST" && !id) {
+        if (b.deployment_type === "production" && this.environments.some((e) => e.deployment_type === "production")) {
+          return err(409, "production_environment_exists", "the project already has a production environment");
+        }
+        const env = {
+          id: `env${this.nextId++}`,
+          project_id: PROJECT,
+          name: b.name,
+          kind: "deployment",
+          deployment_type: b.deployment_type,
+          git_ref: b.git_ref ?? null,
+          target_catalog: b.target_catalog,
+          target_schema: b.target_schema,
+          dbt_version: b.dbt_version ?? "1.9.4",
+          env_vars: b.env_vars ?? {},
+          run_as: b.run_as ?? { principal: `svc_dbt_acme_${b.name}` },
+          job_count: 0,
+          state: null,
+          created_by: this.userId,
+          created_at: now,
+          updated_at: now,
+        };
+        this.environments.push(env);
+        return { status: 201, body: env };
+      }
+      const i = this.environments.findIndex((x) => x.id === id);
+      if (i < 0) return err(404, "not_found", "environment not found");
+      if (method === "PATCH") {
+        const cur = this.environments[i];
+        const next: Record<string, any> = { ...cur };
+        for (const k of ["name", "deployment_type", "target_catalog", "target_schema", "dbt_version", "env_vars", "run_as", "git_ref"]) {
+          if (b[k] !== undefined && b[k] !== null) next[k] = b[k];
+        }
+        if (b.clear_git_ref) next.git_ref = null;
+        if (next.deployment_type === "production" && this.environments.some((e, j) => j !== i && e.deployment_type === "production")) {
+          return err(409, "production_environment_exists", "the project already has a production environment");
+        }
+        this.environments[i] = next;
+        return { status: 200, body: next };
+      }
+      if (method === "DELETE") {
+        if (this.jobs.some((j) => j.environment_id === id || (j.defer_to?.kind === "environment" && j.defer_to.id === id))) {
+          return err(409, "environment_has_jobs", "jobs still run in or defer to the environment");
+        }
+        this.environments.splice(i, 1);
+        return { status: 204 };
+      }
+    }
+    if (rel === "/jobs/validate-schedule" && method === "POST") {
+      const d = need("dbt:job:read");
+      if (d) return d;
+      const every5 = /^\*\/([1-4]) |^\* /.test(String(b.cron));
+      if (every5) {
+        return { status: 200, body: { valid: false, error: "A schedule that starts a job more often than every 5 minutes is not valid.", next_fire_times: [] } };
+      }
+      return {
+        status: 200,
+        body: { valid: true, error: null, next_fire_times: [1, 2, 3, 4, 5].map((n) => `2026-12-${String(6 + n).padStart(2, "0")}T06:00:00Z`) },
+      };
+    }
+    const jm = /^\/jobs(?:\/([^/]+))?$/.exec(rel);
+    if (jm) {
+      const id = jm[1];
+      if (method === "GET") {
+        const d = need("dbt:job:read");
+        if (d) return d;
+        if (!id) {
+          const only = query.get("environment");
+          return { status: 200, body: this.jobs.filter((j) => !only || j.environment_id === only) };
+        }
+        const j = this.jobs.find((x) => x.id === id);
+        return j ? { status: 200, body: j } : err(404, "not_found", "job not found");
+      }
+      const d = need("dbt:job:manage");
+      if (d) return d;
+      if (method === "POST" && !id) {
+        if (!this.environments.some((e) => e.id === b.environment_id)) return err(404, "not_found", "environment not found");
+        const job = {
+          id: `job${this.nextId++}`,
+          project_id: PROJECT,
+          environment_id: b.environment_id,
+          name: b.name,
+          enabled: b.enabled ?? true,
+          steps: b.steps,
+          generate_docs: b.generate_docs ?? false,
+          defer_to: b.defer_to ?? null,
+          timeout_s: b.timeout_s ?? 3600,
+          schedule: b.schedule ?? null,
+          api_trigger: b.api_trigger ?? false,
+          on_overlap: b.on_overlap ?? "skip",
+          notifications: b.notifications ?? {},
+          last_run: null,
+          next_run_at: null,
+          created_by: this.userId,
+          created_at: now,
+          updated_at: now,
+        };
+        this.jobs.push(job);
+        return { status: 201, body: job };
+      }
+      const i = this.jobs.findIndex((x) => x.id === id);
+      if (i < 0) return err(404, "not_found", "job not found");
+      if (method === "PATCH") {
+        const next: Record<string, any> = { ...this.jobs[i] };
+        for (const k of ["name", "environment_id", "enabled", "steps", "generate_docs", "defer_to", "timeout_s", "schedule", "api_trigger", "on_overlap", "notifications"]) {
+          if (b[k] !== undefined && b[k] !== null) next[k] = b[k];
+        }
+        if (b.clear_defer_to) next.defer_to = null;
+        if (b.clear_schedule) next.schedule = null;
+        this.jobs[i] = next;
+        return { status: 200, body: next };
+      }
+      if (method === "DELETE") {
+        if (this.jobs.some((j) => j.defer_to?.kind === "job" && j.defer_to.id === id)) {
+          return err(409, "job_is_deferred_to", "another job defers to this job");
+        }
+        this.jobs.splice(i, 1);
+        return { status: 204 };
+      }
+    }
+    if (/^\/jobs\/[^/]+\/runs$/.test(rel) && method === "GET") return { status: 200, body: { items: [], next_cursor: null } };
+    return null;
+  }
+
   handle(method: string, url: string, body?: unknown): Reply {
     const [path, qs] = url.split("?");
     const query = new URLSearchParams(qs ?? "");
@@ -289,9 +440,8 @@ export class FakeDbtServer {
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
-    // P3 deploy sections: empty until the openapi is fixed and the real DTOs land.
-    if ((rel === "/environments" || rel === "/jobs") && method === "GET") return { status: 200, body: [] };
-    if (/^\/jobs\/[^/]+\/runs$/.test(rel) && method === "GET") return { status: 200, body: [] };
+    const deploy = this.deploy(method, rel, query, b);
+    if (deploy) return deploy;
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
     if (rel === "" && method === "PATCH") {

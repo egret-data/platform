@@ -1,16 +1,13 @@
 import type { ProjectTabId } from "@/routes/dbt/projectTabs";
+import { EnvironmentsTab } from "@/routes/dbt/deploy/EnvironmentsTab";
+import { JobsTab } from "@/routes/dbt/deploy/JobsTab";
 
 /**
- * Empty bodies of the deploy sections. 5a (Environments), 5b (Jobs) and 6
- * (Runs) replace each one once the P3 openapi is fixed; this frame depends on
- * no DTO.
+ * The deploy sections of the project page. Environments and Jobs are real;
+ * Runs is still an empty frame until the runner lands (P3 PR 6).
  */
-const COPY: Record<Exclude<ProjectTabId, "overview">, string> = {
-  environments: "No environments yet.",
-  jobs: "No jobs yet.",
-  runs: "No runs yet.",
-};
-
-export function DeployTabPanel({ id }: { id: Exclude<ProjectTabId, "overview"> }) {
-  return <p className="text-sm text-muted-foreground">{COPY[id]}</p>;
+export function DeployTabPanel({ id, ws, projectId }: { id: Exclude<ProjectTabId, "overview">; ws: string; projectId: string }) {
+  if (id === "environments") return <EnvironmentsTab ws={ws} projectId={projectId} />;
+  if (id === "jobs") return <JobsTab ws={ws} projectId={projectId} />;
+  return <p className="mt-4 text-sm text-muted-foreground">No runs yet.</p>;
 }

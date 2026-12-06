@@ -1,0 +1,182 @@
+import { useMemo, useState } from "react";
+import { CalendarClock, Pencil, Plus, Trash2 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
+import { ScrollX } from "@/components/ui/scroll-cue";
+import { ListStates } from "@/components/explore/ListStates";
+import { EmptyState } from "@/components/explore/EmptyState";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import {
+  getDbtListJobsQueryKey,
+  useDbtDeleteJob,
+  useDbtListEnvironments,
+  useDbtListJobs,
+  useDbtUpdateJob,
+} from "@/api/generated/dbt/dbt";
+import type { DbtJobDto } from "@/api/generated/model";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { humanizeCrontab } from "@/lib/humanizeCron";
+import { JobFormDialog } from "@/routes/dbt/deploy/JobFormDialog";
+
+/** Jobs of a project: `dbt:job:read` lists, `dbt:job:manage` creates, edits, deletes and switches them. */
+export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
+  const can = useWorkspacePermission();
+  const canManage = can("dbt:job:manage");
+  const qc = useQueryClient();
+  const { data: envelope, isLoading, isError, error } = useDbtListJobs(ws, projectId, undefined, { query: { retry: false } });
+  const jobs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
+  const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
+  const environments = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
+  const envName = (id: string) => environments.find((e) => e.id === id)?.name ?? "—";
+  const [editing, setEditing] = useState<DbtJobDto | "new" | null>(null);
+  const [deleting, setDeleting] = useState<DbtJobDto | null>(null);
+  const remove = useDbtDeleteJob();
+  const update = useDbtUpdateJob();
+
+  async function onToggle(job: DbtJobDto, enabled: boolean) {
+    try {
+      await update.mutateAsync({ workspace: ws, id: projectId, job: job.id, data: { enabled } });
+      await qc.invalidateQueries({ queryKey: getDbtListJobsQueryKey(ws, projectId) });
+    } catch (err) {
+      toast.error(dbtErrorMessage(err, `Could not ${enabled ? "enable" : "disable"} the job.`));
+    }
+  }
+
+  async function onDelete(job: DbtJobDto) {
+    try {
+      await remove.mutateAsync({ workspace: ws, id: projectId, job: job.id });
+      await qc.invalidateQueries({ queryKey: getDbtListJobsQueryKey(ws, projectId) });
+      toast.success("Job deleted");
+    } catch (err) {
+      toast.error(dbtErrorMessage(err, "Could not delete the job."));
+    } finally {
+      setDeleting(null);
+    }
+  }
+
+  const noEnvironment = !envQuery.isLoading && environments.length === 0;
+  const newButton = canManage ? (
+    <Button size="sm" onClick={() => setEditing("new")} disabled={noEnvironment}>
+      <Plus className="mr-1 h-4 w-4" /> Job
+    </Button>
+  ) : null;
+
+  return (
+    <section className="mt-4 space-y-3" aria-label="Jobs">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">
+          {noEnvironment && canManage ? "Create an environment first: a job runs in one." : "dbt commands that run in an environment, on a schedule or on demand."}
+        </p>
+        {jobs.length > 0 ? newButton : null}
+      </div>
+      <ListStates
+        isLoading={isLoading}
+        isError={isError}
+        error={dbtErrorKind(error) === "not_implemented" ? new Error("Jobs are not available on this server yet.") : error}
+        errorText="Could not load jobs."
+        hasData={jobs.length > 0}
+        skeletonCols={6}
+        empty={
+          <EmptyState
+            icon={CalendarClock}
+            title="No jobs yet"
+            description={canManage ? "Create a job to run dbt on a schedule." : "Ask a workspace admin with dbt:job:manage to create one."}
+            action={newButton}
+          />
+        }
+      >
+        <ScrollX>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Environment</TableHead>
+                <TableHead>Schedule</TableHead>
+                <TableHead>Last run</TableHead>
+                <TableHead>Next run</TableHead>
+                <TableHead>Enabled</TableHead>
+                {canManage ? <TableHead className="w-24" /> : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {jobs.map((j) => (
+                <TableRow key={j.id}>
+                  <TableCell className="font-medium">{j.name}</TableCell>
+                  <TableCell>{envName(j.environment_id)}</TableCell>
+                  <TableCell className="text-sm">
+                    {j.schedule ? (
+                      <span title={`${j.schedule.cron} (${j.schedule.timezone})`}>
+                        {humanizeCrontab(j.schedule.cron)} <span className="text-muted-foreground">({j.schedule.timezone})</span>
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">Manual{j.api_trigger ? " or API" : ""}</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {j.last_run ? (
+                      <span className="inline-flex items-center gap-2">
+                        <Badge variant={j.last_run.status === "success" ? "secondary" : "outline"}>{j.last_run.status}</Badge>
+                        {j.last_run.finished_at ? <RelativeTime iso={j.last_run.finished_at} /> : null}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">Never run</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    {j.next_run_at ? <RelativeTime iso={j.next_run_at} /> : <span className="text-muted-foreground">—</span>}
+                  </TableCell>
+                  <TableCell>
+                    <Switch
+                      aria-label={`${j.enabled ? "Disable" : "Enable"} ${j.name}`}
+                      checked={j.enabled}
+                      disabled={!canManage || update.isPending}
+                      onCheckedChange={(v) => onToggle(j, v)}
+                    />
+                  </TableCell>
+                  {canManage ? (
+                    <TableCell>
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon" aria-label={`Edit ${j.name}`} onClick={() => setEditing(j)}>
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" aria-label={`Delete ${j.name}`} onClick={() => setDeleting(j)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </ScrollX>
+      </ListStates>
+      {editing ? (
+        <JobFormDialog
+          ws={ws}
+          projectId={projectId}
+          job={editing === "new" ? null : editing}
+          environments={environments}
+          otherJobs={jobs}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+      {deleting ? (
+        <ConfirmDeleteDialog
+          open
+          onOpenChange={(o) => (!o ? setDeleting(null) : undefined)}
+          title={`Delete ${deleting.name}?`}
+          description="The job, its schedule and its run history are removed. This cannot be undone."
+          confirmText={deleting.name}
+          onConfirm={() => onDelete(deleting)}
+        />
+      ) : null}
+    </section>
+  );
+}

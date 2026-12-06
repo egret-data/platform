@@ -1,0 +1,151 @@
+import { useMemo, useState } from "react";
+import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
+import { ScrollX } from "@/components/ui/scroll-cue";
+import { ListStates } from "@/components/explore/ListStates";
+import { EmptyState } from "@/components/explore/EmptyState";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import {
+  getDbtListEnvironmentsQueryKey,
+  useDbtDeleteEnvironment,
+  useDbtListEnvironments,
+} from "@/api/generated/dbt/dbt";
+import type { DbtEnvironmentDto } from "@/api/generated/model";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
+
+/** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
+export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: string }) {
+  const can = useWorkspacePermission();
+  const canManage = can("dbt:environment:manage");
+  const canSetRunAs = can("dbt:environment:set_run_as");
+  const qc = useQueryClient();
+  const { data: envelope, isLoading, isError, error } = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
+  const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
+  const [editing, setEditing] = useState<DbtEnvironmentDto | "new" | null>(null);
+  const [deleting, setDeleting] = useState<DbtEnvironmentDto | null>(null);
+  const remove = useDbtDeleteEnvironment();
+
+  async function onDelete(env: DbtEnvironmentDto) {
+    try {
+      await remove.mutateAsync({ workspace: ws, id: projectId, env: env.id });
+      await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
+      toast.success("Environment deleted");
+    } catch (err) {
+      toast.error(dbtErrorMessage(err, "Could not delete the environment."));
+    } finally {
+      setDeleting(null);
+    }
+  }
+
+  const newButton = canManage ? (
+    <Button size="sm" onClick={() => setEditing("new")}>
+      <Plus className="mr-1 h-4 w-4" /> Environment
+    </Button>
+  ) : null;
+
+  return (
+    <section className="mt-4 space-y-3" aria-label="Environments">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">Where deployed jobs build your models.</p>
+        {envs.length > 0 ? newButton : null}
+      </div>
+      <ListStates
+        isLoading={isLoading}
+        isError={isError}
+        error={dbtErrorKind(error) === "not_implemented" ? new Error("Environments are not available on this server yet.") : error}
+        errorText="Could not load environments."
+        hasData={envs.length > 0}
+        skeletonCols={6}
+        empty={
+          <EmptyState
+            icon={Layers}
+            title="No environments yet"
+            description={
+              canManage
+                ? "Create a staging or production environment to run jobs against."
+                : "Ask a workspace admin with dbt:environment:manage to create one."
+            }
+            action={newButton}
+          />
+        }
+      >
+        <ScrollX>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Git ref</TableHead>
+                <TableHead>Target</TableHead>
+                <TableHead>Jobs</TableHead>
+                <TableHead>State</TableHead>
+                {canManage ? <TableHead className="w-24" /> : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {envs.map((e) => (
+                <TableRow key={e.id}>
+                  <TableCell className="font-medium">{e.name}</TableCell>
+                  <TableCell>
+                    <Badge variant={e.deployment_type === "production" ? "default" : "secondary"}>{e.deployment_type}</Badge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{e.git_ref ?? "default branch"}</TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {e.target_catalog}.{e.target_schema}
+                  </TableCell>
+                  <TableCell>{e.job_count}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">
+                    {e.state ? <RelativeTime iso={e.state.at} /> : "No successful run yet"}
+                  </TableCell>
+                  {canManage ? (
+                    <TableCell>
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon" aria-label={`Edit ${e.name}`} onClick={() => setEditing(e)}>
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon" aria-label={`Delete ${e.name}`} onClick={() => setDeleting(e)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </ScrollX>
+      </ListStates>
+      {editing ? (
+        <EnvironmentFormDialog
+          ws={ws}
+          projectId={projectId}
+          env={editing === "new" ? null : editing}
+          canSetRunAs={canSetRunAs}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+      {deleting ? (
+        <ConfirmDeleteDialog
+          open
+          onOpenChange={(o) => (!o ? setDeleting(null) : undefined)}
+          title={`Delete ${deleting.name}?`}
+          description={
+            deleting.job_count > 0
+              ? `${deleting.job_count} job(s) still run in this environment, so it cannot be deleted until they are deleted or moved.`
+              : "The environment and its saved state are removed. This cannot be undone."
+          }
+          confirmText={deleting.name}
+          confirmDisabledReason={deleting.job_count > 0 ? "Delete or move its jobs first." : undefined}
+          onConfirm={() => onDelete(deleting)}
+        />
+      ) : null}
+    </section>
+  );
+}

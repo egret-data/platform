@@ -3,9 +3,8 @@
  * the deploy sections show only to a user who holds the matching permission, so
  * a workspace without the P3 permissions seeded keeps the single-page layout.
  *
- * Permissions follow the P3 spec §5: `dbt:environment:manage` for Environments,
- * `dbt:job:read` for Jobs and Runs. A job form needs the environment list, so
- * `dbt:job:read` also opens Environments (read only).
+ * Permissions follow the endpoints (P3 spec §5): each tab shows for the read
+ * permission of the route it calls, so no tab opens onto a 403.
  */
 export type ProjectTabId = "overview" | "environments" | "jobs" | "runs";
 
@@ -18,9 +17,9 @@ export interface ProjectTab {
 
 export const PROJECT_TABS: readonly ProjectTab[] = [
   { id: "overview", label: "Overview", anyOf: [] },
-  { id: "environments", label: "Environments", anyOf: ["dbt:environment:manage", "dbt:job:read"] },
+  { id: "environments", label: "Environments", anyOf: ["dbt:environment:read"] },
   { id: "jobs", label: "Jobs", anyOf: ["dbt:job:read"] },
-  { id: "runs", label: "Runs", anyOf: ["dbt:job:read"] },
+  { id: "runs", label: "Runs", anyOf: ["dbt:run:read"] },
 ];
 
 export function visibleProjectTabs(can: (perm: string | undefined) => boolean): ProjectTab[] {

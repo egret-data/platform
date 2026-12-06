@@ -120,7 +120,7 @@ export default function ProjectPage() {
             .filter((t) => t.id !== "overview")
             .map((t) => (
               <TabsContent key={t.id} value={t.id}>
-                <DeployTabPanel id={t.id as Exclude<typeof t.id, "overview">} />
+                <DeployTabPanel id={t.id as Exclude<typeof t.id, "overview">} ws={ws} projectId={projectId} />
               </TabsContent>
             ))}
         </Tabs>
