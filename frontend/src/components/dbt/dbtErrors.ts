@@ -22,6 +22,7 @@ export type DbtErrorKind =
   | "production_environment_exists"
   | "job_is_deferred_to"
   | "run_as_not_allowed"
+  | "no_deferral_state"
   | "forbidden"
   | "not_found"
   | "other";
@@ -46,6 +47,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "production_environment_exists":
     case "job_is_deferred_to":
     case "run_as_not_allowed":
+    case "no_deferral_state":
       return error.code;
   }
   if (error.status === 403) return "forbidden";
@@ -88,6 +90,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "Another job defers to this job. Remove that deferral first.";
     case "run_as_not_allowed":
       return "That run-as principal is not one egret manages for this environment. Keep the default.";
+    case "no_deferral_state":
+      return "There is no successful production run yet, so there is no state to defer to. Run a production job first.";
     default:
       return (error instanceof Error && error.message) || fallback;
   }
