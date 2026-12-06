@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self._stop_gitd)
         self.old_sock = gitd_client.SOCKET
         gitd_client.SOCKET = self.sock
-        self.grant = self.gitd.register({"url": self.origin})["grant"]
+        self.grant = self.gitd.register({"url": self.origin, "default_branch": "main"})["grant"]
         self.srv = serve("127.0.0.1", 0, self.ws, TOKEN)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()

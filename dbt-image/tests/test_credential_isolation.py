@@ -167,7 +167,8 @@ class GitCredentialIsolation(unittest.TestCase):
         """What egret does: register with the sidecar over TCP, with the token only it holds."""
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/grants",
-            data=json.dumps({"url": url, "credential": credential, "pin": pin}).encode(),
+            data=json.dumps({"url": url, "credential": credential, "pin": pin,
+                             "default_branch": "main"}).encode(),
             method="POST",
             headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
         )
@@ -235,6 +236,39 @@ class GitCredentialIsolation(unittest.TestCase):
         # EGRET_GIT_TOKEN (what mints grants) is popped from the environment and only the
         # sidecar's uid could read it anyway.
         self.assertEqual(self._search(DBT_UID, TOKEN, "never-in-a-file"), [])
+
+    def test_a_same_uid_process_cannot_read_the_dbt_servers_environ_or_memory(self):
+        # The dbt server holds the grant handle (and, before it pops it, the bearer). Another
+        # process of uid 1000 (a dbt macro, a user shell) must not reach either through /proc.
+        victim_code = (
+            "import os,sys,time;"
+            "from egret_dbt_server.gitd import harden_process;"
+            "secret='HANDLE-' + 'in-memory-canary';"
+            "harden_process();"
+            "print(os.getpid(),flush=True);time.sleep(30)"
+        )
+        victim = subprocess.Popen(
+            [sys.executable, "-c", victim_code], user=DBT_UID, group=GID, extra_groups=[],
+            env={"PATH": os.environ["PATH"], "PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1",
+                 "EGRET_DBT_TOKEN": "environ-canary-" + "x" * 20},
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(victim.kill)
+        pid = int(victim.stdout.readline())
+        probe = (
+            "import sys\n"
+            "for f in ('environ','mem','maps'):\n"
+            "    try:\n"
+            f"        open('/proc/{pid}/'+f,'rb').read(16)\n"
+            "        print('READ '+f)\n"
+            "    except OSError:\n"
+            "        pass\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-I", "-c", probe], user=DBT_UID, group=GID, extra_groups=[],
+            capture_output=True, text=True, timeout=30, env={"PATH": os.environ["PATH"]},
+        )
+        self.assertEqual(out.stdout.strip(), "", f"same-uid process read the server: {out.stdout}")
 
 
 if __name__ == "__main__":

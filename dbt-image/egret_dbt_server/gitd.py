@@ -12,11 +12,20 @@ environment, nor the temporary ssh key file. Two listeners:
   handle is the capability: it lives in the server's memory, is short-lived, and the operations
   are fixed (clone, fetch, push, ls-remote) against the URL egret registered, never argv.
 
-git runs here over a repository whose `.git/config` and hooks dbt can write, so every call
-overrides the config that could redirect or leak the credential (hooks, proxy, helpers, TLS
-checks), takes the URL from the grant and scopes the https header to that URL.
+A git that holds a credential never reads a config dbt can write. The working copy's `.git/config`
+(url-scoped `http.<url>.proxy`, `sslVerify`, `credential.*`, `insteadOf`, `remote.*`) beats any
+global `-c` override, so the network step runs in a bare mirror that only gitd owns (under gitd's
+own temp dir, never on the shared volume), with `GIT_DIR` pinned to it. Objects move between the
+mirror and the working copy by a second, credential-free git over the `file` transport. Every call
+also overrides the config that could redirect or leak the credential (hooks, proxy, helpers, TLS
+checks), takes the URL from the grant, and scopes the https header to that URL. The protected
+(default) branch is part of the grant egret registers, never a parameter of the caller.
+
+In the dev launcher gitd runs as the same uid as the dbt server, so there this is defence in
+depth, not a boundary; the boundary is the pod profile (separate uid, own container).
 """
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -40,10 +49,30 @@ from .errors import ApiError
 TIMEOUT_REMOTE = 180
 GRANT_TTL = 600
 MAX_GRANTS = 64
+GRANT_REUSE_MIN = 60  # seconds of life a grant must have left to be handed out again
 MAX_BODY = 1024 * 1024
 KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_hosts")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 ALL_HEADS = "+refs/heads/*:refs/remotes/origin/*"
+ALL_TO_MIRROR = "+refs/heads/*:refs/heads/*"
+PUSH_REF = "refs/egret/push"
+
+
+def harden_process():
+    """Refuse `/proc/<pid>/{environ,mem}` and ptrace to other processes of the same uid (Linux).
+
+    Popping a variable from `os.environ` does not clear the bytes the kernel keeps for
+    `/proc/<pid>/environ`, and a grant handle lives in this process's memory."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        PR_SET_DUMPABLE = 4
+        if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            return False
+        return True
+    except (OSError, AttributeError):
+        return False
 
 
 def check_branch(name):
@@ -77,10 +106,12 @@ def _redact(text, secrets_):
 
 
 class Grant:
-    def __init__(self, url, credential, pin):
+    def __init__(self, url, credential, pin, default_branch, key):
         self.url = url
         self.cred = credential
         self.pin = pin
+        self.default_branch = default_branch
+        self.key = key
         self.expires = time.monotonic() + GRANT_TTL
 
     def secrets(self):
@@ -103,6 +134,10 @@ class Gitd:
         self.protocols = protocols or os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh")
         self.grants = {}
         self.lock = threading.Lock()
+        # gitd's own scratch: never on the shared working volume, so dbt cannot replace it.
+        self.state = tempfile.mkdtemp(prefix="egret-gitd-")
+        os.chmod(self.state, 0o700)
+        self.git_lock = threading.Lock()
 
     # -- grants -----------------------------------------------------------------------
 
@@ -119,14 +154,27 @@ class Gitd:
             isinstance(pin, dict) and all(k in pin for k in ("ip", "host", "port"))
         ):
             raise ApiError(400, "invalid_input", "invalid pin")
+        # The protected branch is fixed here, by egret, not by whoever later holds the handle.
+        default = body.get("default_branch")
+        if default is None:
+            raise ApiError(400, "invalid_input", "default_branch is required")
+        default = check_branch(default)
+        key = hashlib.sha256(
+            json.dumps([url, cred, pin, default], sort_keys=True).encode()
+        ).hexdigest()
         now = time.monotonic()
         with self.lock:
             for h in [h for h, g in self.grants.items() if g.expires <= now]:
                 del self.grants[h]
+            # The same session registers the same grant for every command: hand back the live
+            # one instead of filling the table (it is never extended, so it still expires).
+            for h, g in self.grants.items():
+                if g.key == key and g.expires - now > GRANT_REUSE_MIN:
+                    return {"grant": h}
             if len(self.grants) >= MAX_GRANTS:
                 raise ApiError(429, "too_many_grants", "too many open grants")
             handle = secrets.token_urlsafe(32)
-            self.grants[handle] = Grant(url, cred, pin)
+            self.grants[handle] = Grant(url, cred, pin, default, key)
         return {"grant": handle}
 
     def grant_of(self, handle):
@@ -155,46 +203,83 @@ class Gitd:
             raise ApiError(400, "invalid_input", "unknown operation")
         return fn(g, p)
 
+    def _mirror(self, g):
+        """The bare repository the credentialed git runs in: gitd's own, one per URL."""
+        d = os.path.join(self.state, hashlib.sha256(g.url.encode()).hexdigest()[:16])
+        bare = os.path.join(d, "mirror.git")
+        if not os.path.isdir(bare):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            self._local(["init", "--bare", "-q", bare], cwd=d, git_dir=bare)
+        return d, bare
+
+    def _remote(self, g, args):
+        """A git with the credential, over the mirror only. Returns stdout."""
+        d, bare = self._mirror(g)
+        return self._git(g, args, cwd=d, git_dir=bare)
+
     def _clone(self, g, p):
         branch = check_branch(p.get("branch"))
         if os.path.isdir(os.path.join(self.repo_dir, ".git")):
             return {"cloned": False}
         os.makedirs(self.workspace, exist_ok=True)
-        self._git(
-            g,
-            ["clone", "--branch", branch, "-c", "core.sharedRepository=group", "--", g.url,
-             self.repo_dir],
-            cwd=self.workspace,
-        )
+        with self.git_lock:
+            _, bare = self._mirror(g)
+            self._remote(g, ["fetch", "--prune", "--", g.url, ALL_TO_MIRROR])
+            if self._local(
+                ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=bare, git_dir=bare,
+                check=False,
+            ).strip() == "":
+                raise ApiError(422, "git_failed", f"fatal: Remote branch {branch} not found in upstream origin")
+            # No credential from here: a local clone of the mirror, then point it at the real url.
+            self._local(
+                ["clone", "--branch", branch, "-c", "core.sharedRepository=group", "--", bare,
+                 self.repo_dir],
+                cwd=self.workspace,
+            )
+            self._local(["remote", "set-url", "origin", g.url], cwd=self.repo_dir)
         return {"cloned": True}
 
     def _fetch(self, g, p):
         """`branch`: one branch; none: every branch (optionally `prune`)."""
-        args = ["fetch"]
-        if p.get("prune"):
-            args.append("--prune")
+        prune = bool(p.get("prune"))
         if p.get("branch") is not None:
             b = check_branch(p["branch"])
-            spec = f"+refs/heads/{b}:refs/remotes/origin/{b}"
+            into_mirror = f"+refs/heads/{b}:refs/heads/{b}"
+            into_repo = f"+refs/heads/{b}:refs/remotes/origin/{b}"
         else:
-            spec = ALL_HEADS
-        self._git(g, [*args, "--", g.url, spec], cwd=self.repo_dir)
+            into_mirror = ALL_TO_MIRROR
+            into_repo = ALL_HEADS
+        with self.git_lock:
+            _, bare = self._mirror(g)
+            self._remote(
+                g, ["fetch", *(["--prune"] if prune and p.get("branch") is None else []), "--",
+                    g.url, into_mirror],
+            )
+            self._local(
+                ["fetch", *(["--prune"] if prune else []), "--", bare, into_repo],
+                cwd=self.repo_dir,
+            )
         return {}
 
     def _push(self, g, p):
         branch = check_branch(p.get("branch"))
-        default = p.get("default_branch")
-        if default is not None and branch == default:
+        if branch == g.default_branch:
             raise ApiError(
                 422, "protected_branch", "the current branch is protected; create a branch first"
             )
-        self._git(
-            g, ["push", "--", g.url, f"refs/heads/{branch}:refs/heads/{branch}"], cwd=self.repo_dir
-        )
+        with self.git_lock:
+            _, bare = self._mirror(g)
+            # Objects come over the credential-free local transport, then the credentialed
+            # push runs in the mirror.
+            self._local(
+                ["fetch", "--no-tags", "--", self.repo_dir, f"+refs/heads/{branch}:{PUSH_REF}"],
+                cwd=bare, git_dir=bare,
+            )
+            self._remote(g, ["push", "--", g.url, f"{PUSH_REF}:refs/heads/{branch}"])
         return {}
 
     def _ls_remote(self, g, p):
-        out = self._git(g, ["ls-remote", "--", g.url], cwd=self.workspace)
+        out = self._remote(g, ["ls-remote", "--", g.url])
         return {"refs": out.count("\n")}
 
     # -- git --------------------------------------------------------------------------
@@ -267,7 +352,14 @@ class Gitd:
             env[f"GIT_CONFIG_VALUE_{i}"] = v
         return env
 
-    def _git(self, g, args, cwd):
+    def _local(self, args, cwd, git_dir=None, check=True):
+        """A git with NO credential (init, local clone/fetch between gitd's mirror and the working
+        copy). Only the `file` transport is allowed. In the working copy `GIT_DIR` is unset so git
+        finds `.git`; the repository's config is read here, but nothing secret is in reach."""
+        g = Grant("-", None, None, "-", "")
+        return self._git(g, args, cwd=cwd, git_dir=git_dir, local=True, check=check, work=True)
+
+    def _git(self, g, args, cwd, git_dir, local=False, check=True, work=False):
         if g.cred and g.cred.get("kind") == "ssh" and not os.path.isfile(KNOWN_HOSTS):
             raise ApiError(
                 422,
@@ -278,6 +370,13 @@ class Gitd:
         os.chmod(tmpdir, 0o700)
         try:
             env = self._env(g, tmpdir)
+            # Never discover a repository: the one git works in is gitd's own.
+            if git_dir:
+                env["GIT_DIR"] = git_dir
+            elif not work:
+                env["GIT_DIR"] = os.path.join(tmpdir, "none.git")
+            if local:
+                env["GIT_ALLOW_PROTOCOL"] = "file"
             # `-c` after `clone`'s subcommand is a clone option; global ones go before it.
             argv = ["git", *args]
             p = subprocess.Popen(
@@ -298,6 +397,8 @@ class Gitd:
                     pass
                 p.communicate()
                 raise ApiError(504, "git_timeout", "git timed out")
+            if p.returncode != 0 and not check:
+                return ""
             if p.returncode != 0:
                 msg = _redact(err.decode("utf-8", "replace"), g.secrets()).strip()
                 lines = [ln for ln in msg.splitlines() if ln.strip()]
@@ -404,6 +505,7 @@ def main():
         print("EGRET_GIT_TOKEN is missing or too short", file=sys.stderr)
         return 2
     os.environ.pop("EGRET_GIT_TOKEN", None)
+    harden_process()
     # Group-writable files: the dbt uid (same group) works in what gitd clones and fetches.
     os.umask(0o002)
     tcp, unix, _ = serve(

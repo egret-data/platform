@@ -1,6 +1,7 @@
 """The git sidecar (#1002): who may call it, what it runs, and what it never says."""
 import json
 import os
+import sys
 import shlex
 import subprocess
 import tempfile
@@ -57,7 +58,7 @@ class Base(unittest.TestCase):
             return e.code, json.loads(e.read() or b"{}")
 
     def grant(self, **kw):
-        s, b = self.tcp_call("/grants", {"url": self.origin, **kw})
+        s, b = self.tcp_call("/grants", {"url": self.origin, "default_branch": "main", **kw})
         self.assertEqual(s, 200, b)
         return b["grant"]
 
@@ -66,7 +67,7 @@ class WhoMayCall(Base):
     def test_registering_a_grant_needs_the_egret_token(self):
         self.assertEqual(self.tcp_call("/grants", {"url": self.origin}, token=None)[0], 401)
         self.assertEqual(self.tcp_call("/grants", {"url": self.origin}, token="x" * 32)[0], 401)
-        self.assertEqual(self.tcp_call("/grants", {"url": self.origin})[0], 200)
+        self.assertEqual(self.tcp_call("/grants", {"url": self.origin, "default_branch": "main"})[0], 200)
 
     def test_the_session_server_cannot_register_a_grant(self):
         # the unix socket only runs operations: a caller that can reach it cannot mint a credential
@@ -118,7 +119,7 @@ class WhoMayCall(Base):
         g = self.grant()
         gitd_client.call(g, "clone", {"branch": "main"}, path=self.sock)
         with self.assertRaises(ApiError) as cm:
-            gitd_client.call(g, "push", {"branch": "main", "default_branch": "main"}, path=self.sock)
+            gitd_client.call(g, "push", {"branch": "main"}, path=self.sock)
         self.assertEqual(cm.exception.code, "protected_branch")
 
 
@@ -160,7 +161,7 @@ class Hardening(Base):
     def test_ssh_pin_values_are_shell_quoted(self):
         for bad in ["a;touch /tmp/pwn", "$(id)", "`id`", "a${IFS}b", "a b", "a'b"]:
             grant = gitd.Grant("ssh://git@h/r.git", {"kind": "ssh", "key": "k"},
-                               {"ssh": True, "ip": "10.0.0.1", "host": bad, "port": 22})
+                               {"ssh": True, "ip": "10.0.0.1", "host": bad, "port": 22}, "main", "k")
             d = tempfile.mkdtemp()
             toks = shlex.split(self.app._env(grant, d)["GIT_SSH_COMMAND"])
             self.assertIn(f"HostKeyAlias={bad}", toks, bad)
@@ -168,18 +169,17 @@ class Hardening(Base):
 
     def test_the_https_header_is_scoped_to_the_registered_url(self):
         grant = gitd.Grant("https://git.example/r.git",
-                           {"kind": "basic", "username": "u", "password": PW}, None)
+                           {"kind": "basic", "username": "u", "password": PW}, None, "main", "k")
         env = self.app._env(grant, tempfile.mkdtemp())
         keys = {env[f"GIT_CONFIG_KEY_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
         self.assertIn("http.https://git.example/r.git.extraHeader", keys)
         self.assertNotIn("http.extraHeader", keys)
 
 
-class KnownGaps(Base):
-    """Bypasses found in review of #1009 (QA). expectedFailure: they run, they do not block.
-    Remove the decorator when the matching fix lands."""
+class RepoConfigIsNotTrusted(Base):
+    """Bypasses found in review of #1009 (QA, #1012) plus two more: the working copy's config and
+    the caller's parameters never steer a git that holds a credential."""
 
-    @unittest.expectedFailure
     def test_url_scoped_repo_config_cannot_send_the_credential_to_a_proxy(self):
         # dbt can write .git/config. `http.<url>.proxy` is more specific than the global `-c`
         # overrides, so git honours it and sends the Authorization header through it
@@ -198,7 +198,7 @@ class KnownGaps(Base):
         with open(os.path.join(repo, ".git", "config"), "a") as f:
             f.write(f'[http "https://git.example.test:8443/"]\n\tproxy = http://127.0.0.1:{port}\n'
                     "\tsslVerify = false\n")
-        s, b = self.tcp_call("/grants", {"url": url, "credential": {
+        s, b = self.tcp_call("/grants", {"url": url, "default_branch": "main", "credential": {
             "kind": "basic", "username": "u", "password": PW}})
         self.assertEqual(s, 200, b)
         try:
@@ -212,7 +212,6 @@ class KnownGaps(Base):
             reached = False
         self.assertFalse(reached, "git used a proxy named in the repository config")
 
-    @unittest.expectedFailure
     def test_the_default_branch_is_protected_even_when_the_caller_omits_it(self):
         # The guard is the `default_branch` param, which the (dbt uid) caller supplies. A caller
         # holding the handle can omit it. The grant egret registers should carry the branch.
@@ -225,6 +224,49 @@ class KnownGaps(Base):
         with self.assertRaises(ApiError) as cm:
             gitd_client.call(g, "push", {"branch": "main"}, path=self.sock)
         self.assertEqual(cm.exception.code, "protected_branch")
+
+    def test_a_url_scoped_credential_helper_in_repo_config_is_not_run(self):
+        repo = os.path.join(self.ws, "repo")
+        sh("git", "init", "-q", "-b", "main", repo)
+        mark = os.path.join(self.ws, "helper-ran")
+        with open(os.path.join(repo, ".git", "config"), "a") as f:
+            f.write(f'[credential "{self.origin}"]\n\thelper = !touch {mark}; echo\n'
+                    f'[url "{self.origin}"]\n\tpushInsteadOf = {self.origin}\n')
+        g = self.grant()
+        try:
+            gitd_client.call(g, "fetch", path=self.sock)
+        except ApiError:
+            pass
+        self.assertFalse(os.path.exists(mark), "a repo-config credential helper ran")
+
+    def test_the_ext_transport_is_refused_even_when_the_caller_names_it(self):
+        mark = os.path.join(self.ws, "ext-ran")
+        s, b = self.tcp_call("/grants", {"url": f"ext::sh -c 'touch {mark}'", "default_branch": "main"})
+        if s == 200:
+            with self.assertRaises(ApiError):
+                gitd_client.call(b["grant"], "ls_remote", path=self.sock)
+        self.assertFalse(os.path.exists(mark), "ext:: transport executed")
+
+    def test_the_same_session_reuses_its_live_grant(self):
+        first = self.grant()
+        for _ in range(100):
+            self.assertEqual(self.grant(), first)
+
+    def test_a_different_default_branch_is_a_different_grant(self):
+        self.assertNotEqual(self.grant(), self.grant(default_branch="trunk"))
+
+
+class ProcessHardening(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_DUMPABLE is Linux only")
+    def test_the_process_is_not_dumpable(self):
+        import subprocess
+
+        code = ("from egret_dbt_server.gitd import harden_process;"
+                "assert harden_process();"
+                "print(open('/proc/self/status').read())")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                             cwd=os.path.dirname(os.path.dirname(__file__)), check=True).stdout
+        self.assertIn("\nDumpable:\t0", out)
 
 
 if __name__ == "__main__":

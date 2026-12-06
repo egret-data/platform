@@ -380,7 +380,7 @@ class Git:
     def push(self, set_upstream, remote):
         cur = self._refuse_protected()
         _, upstream, _, _, _ = self.status_map()
-        gitd_client.call(remote.grant, "push", {"branch": cur, "default_branch": self.default_branch})
+        gitd_client.call(remote.grant, "push", {"branch": cur})
         # The sidecar pushed to the registered url, so the tracking ref is updated here.
         self.run(["update-ref", f"refs/remotes/origin/{cur}", "HEAD"])
         if upstream is None and set_upstream is not False:

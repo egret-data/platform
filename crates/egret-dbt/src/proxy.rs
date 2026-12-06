@@ -151,6 +151,8 @@ async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
     let grant = json!({
         "url": t.project.repo_url,
         "credential": credential,
+        // The branch gitd itself refuses to push: fixed here, not by the caller of an op.
+        "default_branch": t.project.default_branch,
         "pin": {"ip": pin.ip.to_string(), "host": pin.host.host, "port": pin.host.port, "ssh": pin.host.ssh},
     });
     let resp = t

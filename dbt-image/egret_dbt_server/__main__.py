@@ -16,6 +16,11 @@ def main():
         return 2
     port = int(os.environ.get("EGRET_DBT_PORT", "8080"))
     ws = os.environ.get("EGRET_DBT_WORKSPACE", "/workspace")
+    # Same-uid processes (dbt, user macros) must not read this server's environ or memory: the
+    # bearer and the git grant handle are in them.
+    from .gitd import harden_process
+
+    harden_process()
     # The token must not leak to children (git, dbt, user macros that read the environment).
     os.environ.pop("EGRET_DBT_TOKEN", None)
     # The working copy is shared with the git sidecar (another uid, same group).
