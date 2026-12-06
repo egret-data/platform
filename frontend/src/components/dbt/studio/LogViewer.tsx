@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { Scissors } from "lucide-react";
+import type { DbtLogLineDto } from "@/api/generated/model";
 import { useInvocationLogs } from "./useInvocationLogs";
 
 /**
@@ -22,6 +24,29 @@ export function LogViewer({
   filter?: string;
 }) {
   const { lines, error } = useInvocationLogs(ws, projectId, invocationId, running);
+  return <LogLines lines={lines} error={error} running={running} filter={filter} />;
+}
+
+/**
+ * The backend caps a step's log and ends it with one ordinary warn line that
+ * starts with this prefix (crates/egret-dbt job_runner.rs). The API has no
+ * dedicated field for it, so the prefix plus the warn level is the marker.
+ */
+export const TRUNCATED_PREFIX = "log truncated:";
+export const isTruncatedLine = (l: DbtLogLineDto) => l.level === "warn" && l.message.startsWith(TRUNCATED_PREFIX);
+
+/** The scrolling log box, for any source of lines (an invocation, a job-run step). */
+export function LogLines({
+  lines,
+  error,
+  running,
+  filter = "",
+}: {
+  lines: DbtLogLineDto[];
+  error: string | null;
+  running: boolean;
+  filter?: string;
+}) {
   const q = filter.trim().toLowerCase();
   const shown = q ? lines.filter((l) => l.message.toLowerCase().includes(q)) : lines;
 
@@ -47,12 +72,19 @@ export function LogViewer({
       {shown.length === 0 ? (
         <p className="text-muted-foreground">{running ? "Waiting for output…" : lines.length ? "No log line matches the filter." : "No output."}</p>
       ) : (
-        shown.map((l) => (
-          <div key={l.seq} className={l.level === "error" ? "text-destructive" : l.level === "warn" ? "text-highlight-foreground" : ""}>
-            <span className="select-none text-muted-foreground">{l.ts.slice(11, 19)} </span>
-            {l.message}
-          </div>
-        ))
+        shown.map((l) =>
+          isTruncatedLine(l) ? (
+            <div key={l.seq} data-truncated="true" className="my-1 flex items-center gap-1.5 border-t border-dashed border-border pt-1 italic text-highlight-foreground">
+              <Scissors className="size-3 shrink-0" aria-hidden />
+              <span>{l.message}</span>
+            </div>
+          ) : (
+            <div key={l.seq} className={l.level === "error" ? "text-destructive" : l.level === "warn" ? "text-highlight-foreground" : ""}>
+              <span className="select-none text-muted-foreground">{l.ts.slice(11, 19)} </span>
+              {l.message}
+            </div>
+          ),
+        )
       )}
       {error ? <p className="mt-1 text-destructive">Log stream: {error}</p> : null}
     </div>

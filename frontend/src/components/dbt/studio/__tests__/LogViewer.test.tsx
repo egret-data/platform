@@ -55,6 +55,18 @@ describe("LogViewer", () => {
     expect(screen.getByText("Log stream: connection lost")).toBeTruthy();
   });
 
+  it("sets the backend's truncation line apart: italic with an icon, only for a warn line with that prefix", () => {
+    const msg = "log truncated: a step keeps at most 10000 lines and 10485760 bytes";
+    logs([line(1, "ordinary"), line(2, msg, "warn"), line(3, "log truncated: but info level", "info"), line(4, "warn without the prefix", "warn")]);
+    render(<LogViewer ws="w" projectId="p" invocationId="i" running={false} />);
+    const marked = screen.getByRole("log").querySelectorAll("[data-truncated]");
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toBe(msg);
+    expect(marked[0].className).toContain("italic");
+    expect(marked[0].querySelector("svg")).not.toBeNull();
+    expect(screen.getByText("warn without the prefix").closest("div")?.className).not.toContain("italic");
+  });
+
   it("keeps the tail in view only while the reader has not scrolled up", async () => {
     logs([line(1, "a")]);
     const { rerender } = render(<LogViewer ws="w" projectId="p" invocationId="i" running />);

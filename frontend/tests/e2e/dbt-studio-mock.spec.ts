@@ -619,4 +619,41 @@ test.describe("dbt Studio on the mock API", () => {
       });
     }
   }
+
+  // P3 6a: Runs tab and run page. Screenshots for the docs (mock data, not a real backend).
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`runs tab and run page, ${theme} at ${vp.name}`, async ({ page }) => {
+        const server = new FakeDbtServer({
+          permissions: ["dbt:read", "dbt:environment:read", "dbt:job:read", "dbt:job:run", "dbt:run:read"],
+        });
+        const stamp = "2026-12-01T00:00:00Z";
+        server.environments.push(
+          { id: "env1", project_id: PROJECT, name: "prod", kind: "deployment", deployment_type: "production", git_ref: null, target_catalog: "analytics", target_schema: "marts", dbt_version: "1.9.4", env_vars: {}, run_as: { principal: "svc_dbt_acme_prod" }, job_count: 1, state: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+        );
+        server.jobs.push(
+          { id: "job1", project_id: PROJECT, environment_id: "env1", name: "nightly", enabled: true, steps: ["build", "test"], generate_docs: true, defer_to: null, timeout_s: 3600, schedule: { cron: "0 6 * * *", timezone: "UTC" }, api_trigger: false, on_overlap: "skip", notifications: {}, last_run: null, next_run_at: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+        );
+        const base = { job_id: "job1", environment_id: "env1", git_sha: "0123456789abcdef0123456789abcdef01234567", queued_at: "2026-12-06T07:00:00Z", error: null, overlap_skipped: false, artifacts: [] };
+        server.runs.push(
+          { ...base, id: "run00003", status: "running", triggered_by: { kind: "user", user: "alice@example.com" }, started_at: "2026-12-06T09:00:05Z", finished_at: null, steps: [{ index: 0, command: "dbt build", status: "running", invocation_id: null }, { index: 1, command: "dbt test", status: "pending", invocation_id: null }] },
+          { ...base, id: "run00002", status: "error", triggered_by: { kind: "schedule", user: null }, started_at: "2026-12-06T07:00:05Z", finished_at: "2026-12-06T07:03:10Z", steps: [{ index: 0, command: "dbt build", status: "error", invocation_id: null }, { index: 1, command: "dbt test", status: "cancelled", invocation_id: null }], artifacts: [{ name: "run_results.json", size: 2048 }] },
+          { ...base, id: "run00001", status: "success", triggered_by: { kind: "schedule", user: null }, started_at: "2026-12-05T07:00:05Z", finished_at: "2026-12-05T07:02:00Z", steps: [{ index: 0, command: "dbt build", status: "success", invocation_id: null }], artifacts: [{ name: "manifest.json", size: 481280 }] },
+        );
+        server.runLogs.set("run00002/0", ["Running with dbt=1.9.4", "1 of 3 OK created model marts.orders", "2 of 3 FAIL not_null_orders_id", "Done. PASS=1 WARN=0 ERROR=1"]);
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=runs`);
+        await expect(page.getByRole("row")).toHaveCount(4);
+        await page.screenshot({ path: `${PVC}/p3-runs-${theme}-${vp.name}.png` });
+        await page.getByRole("link", { name: "Open run run00002" }).click();
+        await expect(page.getByText("FAIL not_null_orders_id")).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-run-${theme}-${vp.name}.png` });
+      });
+    }
+  }
 });

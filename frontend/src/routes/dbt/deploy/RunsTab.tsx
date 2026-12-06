@@ -1,0 +1,184 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { History } from "lucide-react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ScrollX } from "@/components/ui/scroll-cue";
+import { ListStates } from "@/components/explore/ListStates";
+import { EmptyState } from "@/components/explore/EmptyState";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import { dbtListRuns, useDbtListEnvironments, useDbtListJobs } from "@/api/generated/dbt/dbt";
+import type { DbtListRunsParams, DbtRunDto, DbtRunStatus } from "@/api/generated/model";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import {
+  RUN_STATUSES,
+  RUN_STATUS_LABEL,
+  RUN_STATUS_TONE,
+  isActiveRun,
+  runDuration,
+  TRIGGER_LABEL,
+  shortSha,
+} from "@/routes/dbt/deploy/runStatus";
+
+const ALL = "all";
+const PAGE = 25;
+/** While a run in the list is queued or running, the list refreshes at this pace. */
+export const RUNS_POLL_MS = 2000;
+
+/** Prefix of every runs list query of a project: invalidate it after a run starts or is cancelled. */
+export const runsListKey = (ws: string, projectId: string) => ["dbt", ws, "runs", projectId] as const;
+
+/**
+ * Runs of a project, newest first (`dbt:run:read`). Filters are job, environment and status; the
+ * server pages by cursor, so "Load more" asks for the next page. The job and environment filters
+ * come from the jobs and environments lists, which need their own read permissions: without them
+ * the filter is left out and the run shows a short id instead of a name.
+ */
+export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
+  const can = useWorkspacePermission();
+  const [job, setJob] = useState(ALL);
+  const [environment, setEnvironment] = useState(ALL);
+  const [status, setStatus] = useState<string>(ALL);
+
+  const jobsQuery = useDbtListJobs(ws, projectId, undefined, { query: { retry: false, enabled: can("dbt:job:read") } });
+  const jobs = useMemo(() => (jobsQuery.data?.status === 200 ? jobsQuery.data.data : []), [jobsQuery.data]);
+  const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
+  const environments = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
+  const jobName = (id: string) => jobs.find((j) => j.id === id)?.name ?? `Job ${id.slice(0, 8)}`;
+  const envName = (id: string) => environments.find((e) => e.id === id)?.name ?? "—";
+
+  const params: DbtListRunsParams = {
+    limit: PAGE,
+    ...(job !== ALL ? { job } : {}),
+    ...(environment !== ALL ? { environment } : {}),
+    ...(status !== ALL ? { status: [status as DbtRunStatus] } : {}),
+  };
+  const query = useInfiniteQuery({
+    queryKey: [...runsListKey(ws, projectId), params],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      const res = await dbtListRuns(ws, projectId, { ...params, ...(pageParam ? { cursor: pageParam } : {}) });
+      if (res.status !== 200) throw new Error("Could not load runs.");
+      return res.data;
+    },
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some((r) => isActiveRun(r.status))) ? RUNS_POLL_MS : false),
+  });
+  const runs: DbtRunDto[] = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const filtered = job !== ALL || environment !== ALL || status !== ALL;
+
+  const picker = (label: string, id: string, value: string, set: (v: string) => void, all: string, options: [string, string][]) => (
+    <div className="space-y-1">
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <Select value={value} onValueChange={(v) => v && set(v)}>
+        <SelectTrigger id={id} className="w-44">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>{all}</SelectItem>
+          {options.map(([v, text]) => (
+            <SelectItem key={v} value={v}>
+              {text}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  return (
+    <section className="mt-4 space-y-3" aria-label="Runs">
+      <div className="flex flex-wrap items-end gap-3">
+        {can("dbt:job:read") ? picker("Job", "runs-job", job, setJob, "All jobs", jobs.map((j) => [j.id, j.name])) : null}
+        {can("dbt:environment:read")
+          ? picker("Environment", "runs-env", environment, setEnvironment, "All environments", environments.map((e) => [e.id, e.name]))
+          : null}
+        {picker("Status", "runs-status", status, setStatus, "All statuses", RUN_STATUSES.map((s) => [s, RUN_STATUS_LABEL[s]]))}
+        {filtered ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setJob(ALL);
+              setEnvironment(ALL);
+              setStatus(ALL);
+            }}
+          >
+            Clear filters
+          </Button>
+        ) : null}
+      </div>
+      <ListStates
+        isLoading={query.isLoading}
+        isError={query.isError}
+        error={dbtErrorKind(query.error) === "not_implemented" ? new Error("Runs are not available on this server yet.") : query.error}
+        errorText="Could not load runs."
+        hasData={runs.length > 0}
+        skeletonCols={7}
+        empty={
+          <EmptyState
+            icon={History}
+            title={filtered ? "No run matches these filters" : "No runs yet"}
+            description={filtered ? "Clear a filter to see more." : "A run appears here when a job starts, on its schedule or from Run now on the Jobs tab."}
+          />
+        }
+      >
+        <ScrollX>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Run</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Job</TableHead>
+                <TableHead>Environment</TableHead>
+                <TableHead>Trigger</TableHead>
+                <TableHead>Queued</TableHead>
+                <TableHead>Duration</TableHead>
+                <TableHead>Commit</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {runs.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell>
+                    <Link to={`runs/${r.id}`} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open run ${r.id.slice(0, 8)}`}>
+                      {r.id.slice(0, 8)}
+                    </Link>
+                  </TableCell>
+                  <TableCell>
+                    <span className="inline-flex items-center gap-2">
+                      <StatusBadge tone={RUN_STATUS_TONE[r.status]}>{RUN_STATUS_LABEL[r.status]}</StatusBadge>
+                      {r.overlap_skipped ? <Badge variant="outline">Skipped: overlap</Badge> : null}
+                    </span>
+                  </TableCell>
+                  <TableCell className="font-medium">{jobName(r.job_id)}</TableCell>
+                  <TableCell>{envName(r.environment_id)}</TableCell>
+                  <TableCell className="text-sm">{TRIGGER_LABEL[r.triggered_by.kind]}</TableCell>
+                  <TableCell className="text-sm">
+                    <RelativeTime iso={r.queued_at} />
+                  </TableCell>
+                  <TableCell className="text-sm">{runDuration(r.started_at, r.finished_at) || "—"}</TableCell>
+                  <TableCell className="font-mono text-xs">{shortSha(r.git_sha) || "—"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </ScrollX>
+        {query.hasNextPage ? (
+          <Button variant="outline" size="sm" onClick={() => void query.fetchNextPage()} disabled={query.isFetchingNextPage}>
+            {query.isFetchingNextPage ? "Loading…" : "Load more"}
+          </Button>
+        ) : null}
+      </ListStates>
+    </section>
+  );
+}

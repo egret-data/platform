@@ -121,6 +121,10 @@ export class FakeDbtServer {
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
   jobs: Record<string, any>[] = [];
+  /** P3 job runs, newest first. A test seeds them, or "Run now" adds one (`queued`). */
+  runs: Record<string, any>[] = [];
+  /** Log lines of a run step, by `"<run>/<step>"`; a step with none answers with a short default log. */
+  runLogs = new Map<string, string[]>();
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -414,6 +418,83 @@ export class FakeDbtServer {
       }
     }
     if (/^\/jobs\/[^/]+\/runs$/.test(rel) && method === "GET") return { status: 200, body: { items: [], next_cursor: null } };
+
+    const run = /^\/jobs\/([^/]+)\/run$/.exec(rel);
+    if (run && method === "POST") {
+      const d = need("dbt:job:run");
+      if (d) return d;
+      const job = this.jobs.find((x) => x.id === run[1]);
+      if (!job) return err(404, "not_found", "job not found");
+      if (job.on_overlap === "skip" && this.runs.some((r) => r.job_id === job.id && (r.status === "queued" || r.status === "running"))) {
+        return err(409, "job_overlap_skipped", "the job already has an active run");
+      }
+      const created = {
+        id: `run${this.nextId++}`,
+        job_id: job.id,
+        environment_id: job.environment_id,
+        status: "queued",
+        git_sha: null,
+        triggered_by: { kind: "user", user: this.userId },
+        queued_at: now,
+        started_at: null,
+        finished_at: null,
+        error: null,
+        overlap_skipped: false,
+        steps: (job.steps as string[]).map((command, index) => ({ index, command, status: "queued", invocation_id: null })),
+        artifacts: [],
+      };
+      this.runs.unshift(created);
+      return { status: 202, body: created };
+    }
+    if (rel === "/runs" && method === "GET") {
+      const d = need("dbt:run:read");
+      if (d) return d;
+      const statuses = query.getAll("status");
+      const rows = this.runs.filter(
+        (r) =>
+          (!query.get("job") || r.job_id === query.get("job")) &&
+          (!query.get("environment") || r.environment_id === query.get("environment")) &&
+          (!statuses.length || statuses.includes(r.status)),
+      );
+      const limit = Number(query.get("limit") ?? 25);
+      const from = Number(query.get("cursor") ?? 0);
+      const items = rows.slice(from, from + limit);
+      return { status: 200, body: { items, next_cursor: from + limit < rows.length ? String(from + limit) : null } };
+    }
+    const rm = /^\/runs\/([^/]+)(?:\/(cancel)|\/steps\/(\d+)\/logs|\/artifacts\/([^/]+))?$/.exec(rel);
+    if (rm) {
+      const d = need(rm[2] ? "dbt:job:run" : "dbt:run:read");
+      if (d) return d;
+      const r = this.runs.find((x) => x.id === rm[1]);
+      if (!r) return err(404, "not_found", "run not found");
+      if (rm[2]) {
+        if (method !== "POST") return null;
+        if (!["queued", "running"].includes(r.status)) return err(409, "conflict", "the run has already finished");
+        r.status = "cancelled";
+        r.finished_at = now;
+        for (const st of r.steps) if (st.status === "queued" || st.status === "running") st.status = "cancelled";
+        return { status: 200, body: r };
+      }
+      if (rm[3] !== undefined) {
+        const key = `${r.id}/${rm[3]}`;
+        const lines = this.runLogs.get(key) ?? ["Running with dbt=1.9", "Found 3 models", "Done. PASS=3 WARN=0 ERROR=0"];
+        const after = Number(query.get("after") ?? 0);
+        return {
+          status: 200,
+          text: lines
+            .map((message, i) => ({ seq: i + 1, ts: "2026-12-06T08:00:0" + i + "Z", level: "info", message }))
+            .filter((l) => l.seq > after)
+            .map((l) => `data: ${JSON.stringify(l)}\n\n`)
+            .join(""),
+        };
+      }
+      if (rm[4] !== undefined) {
+        return r.artifacts.some((a: { name: string }) => a.name === rm[4])
+          ? { status: 200, text: JSON.stringify({ artifact: rm[4] }) }
+          : err(404, "not_found", "artifact not found");
+      }
+      return { status: 200, body: r };
+    }
     return null;
   }
 

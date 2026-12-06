@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { CalendarClock, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -16,18 +17,22 @@ import {
   useDbtDeleteJob,
   useDbtListEnvironments,
   useDbtListJobs,
+  useDbtRunJob,
   useDbtUpdateJob,
 } from "@/api/generated/dbt/dbt";
 import type { DbtJobDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { humanizeCrontab } from "@/lib/humanizeCron";
+import { runsListKey } from "@/routes/dbt/deploy/RunsTab";
 import { JobFormDialog } from "@/routes/dbt/deploy/JobFormDialog";
 
 /** Jobs of a project: `dbt:job:read` lists, `dbt:job:manage` creates, edits, deletes and switches them. */
 export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const can = useWorkspacePermission();
   const canManage = can("dbt:job:manage");
+  const canRun = can("dbt:job:run");
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const { data: envelope, isLoading, isError, error } = useDbtListJobs(ws, projectId, undefined, { query: { retry: false } });
   const jobs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
@@ -38,6 +43,25 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const [deleting, setDeleting] = useState<DbtJobDto | null>(null);
   const remove = useDbtDeleteJob();
   const update = useDbtUpdateJob();
+  const runNow = useDbtRunJob();
+  const [starting, setStarting] = useState<string | null>(null);
+
+  /** "Run now" queues a run with the job's own steps and ref; the overrides need `dbt:job:manage` and are not offered here. */
+  async function onRunNow(job: DbtJobDto) {
+    setStarting(job.id);
+    try {
+      const res = await runNow.mutateAsync({ workspace: ws, id: projectId, job: job.id, data: {} });
+      await qc.invalidateQueries({ queryKey: runsListKey(ws, projectId) });
+      await qc.invalidateQueries({ queryKey: getDbtListJobsQueryKey(ws, projectId) });
+      // Reading a run needs dbt:run:read: without it, say it was queued and stay here.
+      if (can("dbt:run:read") && res.status === 202) navigate(`runs/${res.data.id}`);
+      else toast.success(`${job.name} queued`);
+    } catch (err) {
+      toast.error(dbtErrorMessage(err, "Could not start the job."));
+    } finally {
+      setStarting(null);
+    }
+  }
 
   async function onToggle(job: DbtJobDto, enabled: boolean) {
     try {
@@ -101,7 +125,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Last run</TableHead>
                 <TableHead>Next run</TableHead>
                 <TableHead>Enabled</TableHead>
-                {canManage ? <TableHead className="w-24" /> : null}
+                {canManage || canRun ? <TableHead className="w-32" /> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -139,15 +163,24 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                       onCheckedChange={(v) => onToggle(j, v)}
                     />
                   </TableCell>
-                  {canManage ? (
+                  {canManage || canRun ? (
                     <TableCell>
                       <div className="flex justify-end gap-1">
-                        <Button variant="ghost" size="icon" aria-label={`Edit ${j.name}`} onClick={() => setEditing(j)}>
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Delete ${j.name}`} onClick={() => setDeleting(j)}>
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {canRun ? (
+                          <Button variant="ghost" size="icon" aria-label={`Run ${j.name} now`} title="Run now" disabled={starting === j.id} onClick={() => void onRunNow(j)}>
+                            <Play className="h-4 w-4" />
+                          </Button>
+                        ) : null}
+                        {canManage ? (
+                          <Button variant="ghost" size="icon" aria-label={`Edit ${j.name}`} onClick={() => setEditing(j)}>
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                        ) : null}
+                        {canManage ? (
+                          <Button variant="ghost" size="icon" aria-label={`Delete ${j.name}`} onClick={() => setDeleting(j)}>
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        ) : null}
                       </div>
                     </TableCell>
                   ) : null}

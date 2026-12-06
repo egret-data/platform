@@ -99,7 +99,7 @@ describe("project page tabs", () => {
 
   it("opens the tab named by ?tab= on load", async () => {
     renderAt("?tab=runs", ["dbt:read", "dbt:run:read"]);
-    expect(await screen.findByText("No runs yet.", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText("No runs yet", undefined, LONG)).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Runs" }).getAttribute("data-state")).toBe("active");
   });
 
