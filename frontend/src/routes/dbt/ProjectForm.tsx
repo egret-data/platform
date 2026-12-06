@@ -25,6 +25,7 @@ import type { DbtTestConnectionResponse } from "@/api/generated/model";
 import { useDatabases } from "@/api/databases";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
+import { GitSecretActions } from "@/routes/dbt/GitSecretActions";
 import { dbtErrorKind, dbtErrorMessage, GIT_HOST_CHANGE_FORBIDDEN, GIT_SECRET_FORBIDDEN, GIT_SECRET_LOCKED } from "@/components/dbt/dbtErrors";
 
 const NO_SECRET = "__none__";
@@ -218,7 +219,9 @@ export default function ProjectForm() {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="dbt-secret">Git secret</Label>
-          <Select value={secretId} onValueChange={setSecretId} disabled={bindLocked}>
+          {/* Radix reports "" when the value it was given has no item yet (a secret just created, before the list
+              re-renders); "None" is the NO_SECRET sentinel, so "" is never a choice the user made. */}
+          <Select value={secretId} onValueChange={(v) => v && setSecretId(v)} disabled={bindLocked}>
             <SelectTrigger id="dbt-secret" className="w-full">
               <SelectValue placeholder="None (public repository)" />
             </SelectTrigger>
@@ -240,10 +243,18 @@ export default function ProjectForm() {
           ) : secrets.isError ? (
             <p role="alert" className="text-xs text-destructive">The git secrets could not be loaded. Reload the page to try again.</p>
           ) : secretList.length === 0 && !secrets.isLoading ? (
-            <p className="text-xs text-muted-foreground">No git secrets in this workspace. Add one under Secrets for a private repository.</p>
+            <p className="text-xs text-muted-foreground">No git secrets in this workspace. Add one for a private repository.</p>
           ) : (
             <p className="text-xs text-muted-foreground">Attaching a secret also requires secret:use in this workspace (or the Platform secret:read).</p>
           )}
+          <GitSecretActions
+            ws={ws}
+            canManage={can("dbt:manage")}
+            selected={secretId === NO_SECRET ? null : secretId}
+            selectedName={secretList.find((x) => x.id === secretId)?.name ?? null}
+            onCreated={setSecretId}
+            onDeleted={() => setSecretId(NO_SECRET)}
+          />
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">

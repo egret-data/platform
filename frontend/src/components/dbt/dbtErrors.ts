@@ -16,6 +16,8 @@ export type DbtErrorKind =
   | "subdirectory_not_found"
   | "default_branch_not_found"
   | "not_implemented"
+  | "secret_name_taken"
+  | "secret_in_use"
   | "git_secret_bind_forbidden"
   | "git_host_change_requires_bind"
   | "environment_has_jobs"
@@ -40,6 +42,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "subdirectory_not_found":
     case "default_branch_not_found":
     case "not_implemented":
+    case "secret_name_taken":
+    case "secret_in_use":
     case "git_secret_bind_forbidden":
     case "git_host_change_requires_bind":
     case "environment_has_jobs":
@@ -78,6 +82,12 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return SESSION_FAILURES.subdirectory_not_found.what;
     case "default_branch_not_found":
       return SESSION_FAILURES.default_branch_not_found.what;
+    case "secret_name_taken":
+      return "A secret with this name already exists in this workspace. Choose another name.";
+    case "secret_in_use":
+      return "A project still uses this git secret. Detach it from the project, or choose another secret there, then delete it.";
+    case "git_secret_bind_forbidden":
+      return "You can manage dbt projects, but not use workspace secrets (secret:use), so a git secret cannot be created or deleted. Ask a workspace admin to grant it.";
     case "feature_disabled":
       return "dbt Studio is switched off for this workspace.";
     case "environment_has_jobs":

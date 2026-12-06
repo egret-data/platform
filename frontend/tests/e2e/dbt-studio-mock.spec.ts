@@ -589,4 +589,33 @@ test.describe("dbt Studio on the mock API", () => {
       });
     }
   }
+  // #1007: create and delete a git credential from the project form. Screenshots for the docs.
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`add and delete a git secret, ${theme} at ${vp.name}`, async ({ page }) => {
+        const server = new FakeDbtServer();
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
+        await page.getByRole("button", { name: "Add git secret" }).click();
+        const dlg = page.getByRole("dialog");
+        await dlg.getByLabel("Name", { exact: true }).fill("gitlab-pat");
+        await dlg.getByLabel("Username").fill("ci-bot");
+        await dlg.getByLabel("Personal access token").fill("glpat-not-a-real-token");
+        await page.screenshot({ path: `${SHOTS}/git-secret-add-${theme}-${vp.name}.png` });
+        await dlg.getByRole("button", { name: "Create" }).click();
+        await expect(page.getByRole("combobox", { name: "Git secret" })).toContainText("gitlab-pat");
+        await expect(page.getByText("glpat-not-a-real-token")).toHaveCount(0);
+        await page.screenshot({ path: `${SHOTS}/git-secret-added-${theme}-${vp.name}.png` });
+        await page.getByRole("button", { name: "Delete gitlab-pat" }).click();
+        await page.getByRole("alertdialog").getByRole("textbox").fill("gitlab-pat");
+        await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+        await expect(page.getByRole("combobox", { name: "Git secret" })).toContainText("None");
+      });
+    }
+  }
 });

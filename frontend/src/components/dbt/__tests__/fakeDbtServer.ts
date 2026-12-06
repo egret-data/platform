@@ -138,6 +138,10 @@ export class FakeDbtServer {
     { id: "sec1", name: "github-pat", kind: "token" },
     { id: "sec2", name: "deploy-key", kind: "deploy_key" },
   ];
+  /** Git secrets a project still uses: deleting one answers 409 secret_in_use. */
+  inUseSecrets = new Set<string>();
+  /** The caller has dbt:manage but not the bind right: create and delete answer 403 git_secret_bind_forbidden. */
+  bindForbidden = false;
   manifestIndex: typeof MANIFEST_INDEX = MANIFEST_INDEX;
   private nextId = 1;
   runtimeDbtVersion: string | null;
@@ -436,6 +440,28 @@ export class FakeDbtServer {
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {
       if (!this.permissions.includes("dbt:develop")) return err(403, "forbidden", "You need the dbt:develop permission.");
       return { status: 200, body: this.gitSecrets };
+    }
+    if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "POST") {
+      if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
+      if (this.bindForbidden) return err(403, "git_secret_bind_forbidden", "You cannot use workspace secrets.");
+      const kind = b.kind;
+      if (kind !== "token" && kind !== "deploy_key") return err(400, "bad_request", "kind must be token or deploy_key.");
+      if (!String(b.name ?? "").trim() || !String(b.value ?? "")) return err(400, "bad_request", "name and value are required.");
+      if (kind === "token" && !String(b.username ?? "").trim()) return err(400, "bad_request", "username is required for a token.");
+      if (this.gitSecrets.some((x) => x.name === b.name)) return err(409, "secret_name_taken", "A secret with this name exists.");
+      const created = { id: `sec${this.gitSecrets.length + 10}`, name: String(b.name), kind: kind as string };
+      this.gitSecrets.push(created);
+      return { status: 201, body: created };
+    }
+    const delSecret = method === "DELETE" ? path.match(new RegExp(`^/api/ws/${WS}/dbt/git-secrets/([^/]+)$`)) : null;
+    if (delSecret) {
+      if (!this.permissions.includes("dbt:manage")) return err(403, "forbidden", "You need the dbt:manage permission.");
+      if (this.bindForbidden) return err(403, "git_secret_bind_forbidden", "You cannot use workspace secrets.");
+      const id = delSecret[1];
+      if (!this.gitSecrets.some((x) => x.id === id)) return err(404, "not_found", "No such git credential.");
+      if (this.inUseSecrets.has(id)) return err(409, "secret_in_use", "Still attached to a project.");
+      this.gitSecrets = this.gitSecrets.filter((x) => x.id !== id);
+      return { status: 204 };
     }
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
