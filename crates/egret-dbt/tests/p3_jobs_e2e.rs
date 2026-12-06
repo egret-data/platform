@@ -2017,6 +2017,7 @@ async fn runnable_job_is_none_for_a_disabled_job() {
         repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_none(),
         "a switched-off job is not started by its schedule"
     );
+}
 
 // ============================ BE#4: defer and state ============================
 
