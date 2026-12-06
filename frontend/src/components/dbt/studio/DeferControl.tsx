@@ -17,8 +17,8 @@ const NONE = "__none__";
  * "Defer to: none / <production environment>" for the Studio's commands (P3 spec 4): the session
  * reads the production manifest and adds `--defer --state`. `dbt:develop` is enough to switch it;
  * finding the production environment needs `dbt:environment:read`, so without it the control only
- * says what the session already defers to. The server answers 501 until it supports this, which is
- * "not available yet", not an error.
+ * says that the session defers. The server used to answer 501 before it supported this; that stays a
+ * quiet "not available yet" (no red toast) in case a server without the feature is deployed.
  */
 export function DeferControl({ ws, projectId, session }: { ws: string; projectId: string; session: DbtSessionDto }) {
   const can = useWorkspacePermission();
@@ -33,8 +33,10 @@ export function DeferControl({ ws, projectId, session }: { ws: string; projectId
   const [unavailable, setUnavailable] = useState(false);
 
   const current = session.defer ?? null;
-  const value = current ? (production && (current.environment === production.id || current.environment === production.name) ? production.id : current.environment) : NONE;
-  const label = `Defer to: ${current ? (production && value === production.id ? production.name : current.environment) : "none"}`;
+  // `defer.environment` is an environment id. Without the environment list (no `dbt:environment:read`)
+  // there is no name to show, so the label only says it is on.
+  const value = current ? current.environment : NONE;
+  const label = `Defer to: ${current ? (production && current.environment === production.id ? production.name : "on") : "none"}`;
 
   if (!canList && !current) return null;
 

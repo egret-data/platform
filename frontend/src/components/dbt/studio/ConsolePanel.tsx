@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useDbtManifestLineage } from "@/api/generated/dbt/dbt";
+import { useDbtListEnvironments, useDbtManifestLineage } from "@/api/generated/dbt/dbt";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import type { DbtInvocationDto, DbtInvocationStatus, DbtLineageNodeDto } from "@/api/generated/model";
 import { toProblems } from "../lintMarkers";
 import { modelNameFromPath } from "../modelRef";
@@ -345,6 +346,11 @@ function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: s
     return () => clearInterval(t);
   }, [running]);
 
+  // `deferred_to` is an environment id; the name needs the environment list (`dbt:environment:read`).
+  const canListEnvs = useWorkspacePermission()("dbt:environment:read");
+  const envs = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: canListEnvs && !!inv.deferred_to } });
+  const deferName = inv.deferred_to && envs.data?.status === 200 ? envs.data.data.find((e) => e.id === inv.deferred_to)?.name : undefined;
+
   const q = filter.trim().toLowerCase();
   const results = (runs.selectedDetail?.id === inv.id ? runs.selectedDetail.results : []).filter(
     (r) => !q || r.name.toLowerCase().includes(q) || r.status.toLowerCase().includes(q),
@@ -356,6 +362,9 @@ function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: s
         <StatusBadge tone={STATUS_TONE_OF[inv.status]}>{inv.status}</StatusBadge>
         <span className="font-mono">{commandText(inv)}</span>
         <span className="text-muted-foreground">{durationText(inv.started_at, inv.finished_at, now)}</span>
+        {inv.deferred_to ? (
+          <span className="text-muted-foreground" data-testid="dbt-invocation-deferred">deferred to {deferName ?? "another environment"}</span>
+        ) : null}
         {inv.summary ? (
           <span className="text-muted-foreground">
             {inv.summary.success} ok · {inv.summary.error} error · {inv.summary.skipped} skipped

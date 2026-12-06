@@ -90,6 +90,7 @@ interface Inv {
   started_at: string;
   finished_at: string | null;
   polls: number;
+  deferred_to?: string | null;
 }
 
 export class FakeDbtServer {
@@ -272,6 +273,7 @@ export class FakeDbtServer {
       started_at: i.started_at,
       finished_at: i.finished_at,
       error: !active && i.status === "error" ? "stopped: the engine token expired" : null,
+      deferred_to: i.deferred_to ?? null,
       summary: active ? null : { success: 3, error: 0, skipped: 0, warn: 0, pass: 0, fail: 0 },
     };
   }
@@ -755,6 +757,7 @@ export class FakeDbtServer {
         started_at: "2026-12-04T08:06:00Z",
         finished_at: null,
         polls: 0,
+        deferred_to: this.deferred?.environment ?? null,
       };
       this.invocations.unshift(inv);
       return { status: 202, body: this.invDto(inv) };

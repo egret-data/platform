@@ -102,10 +102,30 @@ describe("Studio: Defer to", () => {
 
   it("still says what the session defers to when the user cannot list environments", async () => {
     renderStudio(DEV, () => {
-      server.deferred = { environment: "prod", state_run_id: "run00001abcdef", state_at: stamp };
+      server.deferred = { environment: "env1", state_run_id: "run00001abcdef", state_at: stamp };
     });
     const b = await button();
-    expect(b.textContent).toContain("Defer to: prod");
+    expect(b.textContent).toContain("Defer to: on");
+  });
+
+  it("names the environment by its id, never by a name that happens to equal it", async () => {
+    renderStudio([...DEV, "dbt:environment:read"], () => {
+      server.environments.push(env());
+      server.deferred = { environment: "env1", state_run_id: "run00001abcdef", state_at: stamp };
+    });
+    const b = await button();
+    await waitFor(() => expect(now().textContent).toContain("Defer to: prod"), LONG);
+    expect(b.textContent).not.toContain("env1");
+  });
+
+  it("does not take an environment's name for its id", async () => {
+    renderStudio([...DEV, "dbt:environment:read"], () => {
+      server.environments.push(env());
+      server.deferred = { environment: "prod", state_run_id: "run00001abcdef", state_at: stamp };
+    });
+    await button();
+    await waitFor(() => expect(now().title).toMatch(/run00001/), LONG);
+    expect(now().textContent).toContain("Defer to: on");
   });
 
   it("a 501 is 'not available yet', not an error toast", async () => {
@@ -132,4 +152,27 @@ describe("Studio: Defer to", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/no successful production run/)), LONG);
     expect(b.textContent).toContain("Defer to: none");
   });
+
+  it("shows which environment a command deferred to, by name", async () => {
+    renderStudio([...DEV, "dbt:environment:read"], () => {
+      server.environments.push(env());
+      server.deferred = { environment: "env1", state_run_id: "run00001abcdef", state_at: stamp };
+    });
+    const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+    bar.focus();
+    await userEvent.type(bar, "dbt build", { skipClick: true });
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    const tag = await screen.findByTestId("dbt-invocation-deferred", undefined, { timeout: 9000 });
+    await waitFor(() => expect(tag.textContent).toBe("deferred to prod"), LONG);
+  }, 20000);
+
+  it("shows no deferral tag for a command that did not defer", async () => {
+    renderStudio([...DEV, "dbt:environment:read"], () => server.environments.push(env()));
+    const bar = await screen.findByLabelText("dbt command", undefined, LONG);
+    bar.focus();
+    await userEvent.type(bar, "dbt build", { skipClick: true });
+    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByRole("log", { name: "Command log" }, { timeout: 9000 });
+    expect(screen.queryByTestId("dbt-invocation-deferred")).toBeNull();
+  }, 20000);
 });
