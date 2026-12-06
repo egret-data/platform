@@ -86,7 +86,6 @@ export default function SecretDetail() {
     onError: (e) => {
       if (e.status !== 409) return;
       if (!isInUseConflict(e, secret?.system_managed)) {
-        setDeleteOpen(false);
         toast.error(e.message);
         return;
       }

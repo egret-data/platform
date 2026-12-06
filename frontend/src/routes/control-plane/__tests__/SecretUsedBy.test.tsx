@@ -171,7 +171,10 @@ describe("deleting a secret that is in use", () => {
 });
 
 describe("follow-ups", () => {
-  const sys409 = () => new ApiError(409, "secret is managed by egret");
+  // Backend wording (crates/egret-controlplane/src/secrets.rs), with and without the body's code.
+  const sysMsg = "conflict: «prod-s3» is managed by egret: it is rotated and deleted with the engine or catalog that created it, not here";
+  const sys409 = () => new ApiError(409, sysMsg, "secret_system_managed");
+  const sys409NoCode = () => new ApiError(409, sysMsg);
 
   test("detail: a 409 that is not 'in use' does not open the Nothing-uses-this dialog", async () => {
     ok([]);
@@ -185,6 +188,21 @@ describe("follow-ups", () => {
     expect(screen.queryByText("Nothing uses this secret.")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: /Can’t delete/ })).not.toBeInTheDocument();
   });
+
+  for (const [label, make] of [["with code", sys409], ["without code (fallback)", sys409NoCode]] as const) {
+    test(`detail: ${label}: the toast shows and the confirm box closes`, async () => {
+      ok([]);
+      vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+      vi.mocked(api.deleteSecret).mockRejectedValue(make());
+      detail("overview");
+      await userEvent.click(await screen.findByRole("button", { name: /^Delete/ }));
+      await userEvent.type(await screen.findByRole("textbox"), "delete");
+      await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(sysMsg));
+      await vi.waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  }
 
   test("list: a 409 that is not 'in use' does not open the blocked dialog", async () => {
     ok([]);
@@ -292,3 +310,60 @@ describe("delete refused for a secret egret manages", () => {
   }
 });
 
+
+describe("a 409 body that carries a code", () => {
+  // The code decides; the message wording and the system_managed flag are only the fallback.
+  const reworded = "this secret cannot be removed while other objects point at it";
+  const inUse = () => new ApiError(409, reworded, "secret_in_use");
+  const managed = () => new ApiError(409, "this one is in use by egret itself", "secret_system_managed");
+  async function confirmDelete(button: string | RegExp) {
+    await userEvent.click(await screen.findByRole("button", { name: button }));
+    await userEvent.type(await screen.findByRole("textbox"), "delete");
+    await userEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+  }
+  const detailPage = () =>
+    wrap(
+      <Routes>
+        <Route path="/control-plane/secrets/:id" element={<SecretDetail />} />
+      </Routes>,
+      "/control-plane/secrets/sec-1?tab=overview",
+    );
+
+  test("detail: secret_in_use opens the list even though the message does not say 'in use'", async () => {
+    ok(CONSUMERS);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(inUse());
+    detailPage();
+    await confirmDelete(/Delete/);
+    expect(await screen.findByRole("dialog", { name: /Can’t delete «prod-s3»/ })).toBeInTheDocument();
+  });
+
+  test("list: secret_in_use opens the list even though the message does not say 'in use'", async () => {
+    ok(CONSUMERS);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(inUse());
+    wrap(<ControlPlaneSecrets />);
+    await confirmDelete(`Delete ${SECRET.name}`);
+    expect(await screen.findByRole("dialog", { name: /Can’t delete/ })).toBeInTheDocument();
+  });
+
+  test("detail: secret_system_managed is a toast even when the message says 'in use' and the flag is not set", async () => {
+    ok([]);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(managed());
+    detailPage();
+    await confirmDelete(/Delete/);
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("this one is in use by egret itself"));
+    expect(screen.queryByRole("dialog", { name: /Can’t delete/ })).not.toBeInTheDocument();
+  });
+
+  test("list: secret_system_managed is a toast even when the message says 'in use' and the flag is not set", async () => {
+    ok([]);
+    vi.mocked(api.listSecrets).mockResolvedValue([{ ...SECRET, used_by: 0 }]);
+    vi.mocked(api.deleteSecret).mockRejectedValue(managed());
+    wrap(<ControlPlaneSecrets />);
+    await confirmDelete(`Delete ${SECRET.name}`);
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("this one is in use by egret itself"));
+    expect(screen.queryByRole("dialog", { name: /Can’t delete/ })).not.toBeInTheDocument();
+  });
+});

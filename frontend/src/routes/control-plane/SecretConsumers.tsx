@@ -37,11 +37,14 @@ export function groupConsumers(list: SecretConsumer[]): { kind: ConsumerKind; it
 }
 
 /**
- * A 409 on delete means "something still references it" only when the body says so and
- * the secret is not one egret manages (those are refused for another reason).
+ * Whether a refused delete means "something still references it" (open the list) rather than
+ * "egret manages it" (toast). The body's machine-readable `code` decides; a body without one
+ * (an older server) falls back to the message, and never for a secret flagged system-managed.
  */
 export function isInUseConflict(e: ApiError, systemManaged: boolean | undefined): boolean {
-  return e.status === 409 && !systemManaged && /in use/i.test(e.message);
+  if (e.code === "secret_in_use") return true;
+  if (e.code === "secret_system_managed") return false;
+  return !systemManaged && /in use/i.test(e.message);
 }
 
 /** The permission that opens the page of a kind; kinds without one link for anybody who got here. */
