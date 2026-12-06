@@ -83,6 +83,10 @@ const EXTRA_FILES: &[&str] = &[
     "../egret-dbt/src/routes.rs",
     // `secret:use` (#955) is gated in `require_bind` via the `SECRET_USE` const.
     "../egret-dbt/src/projects.rs",
+    // `dbt:environment:*`, `dbt:job:*` and `dbt:run:read` (dbt Studio P3) are gated by the
+    // handlers' `need(&st, &ctx, &[PERM])` helper (see `GATE_CALLS`), and `set_run_as` by an
+    // `authz::require` inside the environment update.
+    "../egret-dbt/src/deploy_api.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a
@@ -109,6 +113,9 @@ const GATE_CALLS: &[&str] = &[
     // PDP-backed policy enforcement point (B1b-1): `secret:*` gates migrated
     // from `require_permission` to `egret_core::authz::require(state.pdp, ..)`.
     "authz::require(",
+    // dbt Studio P3 handlers: `need(&st, &ctx, &[DBT_JOB_RUN])` checks `dbt:read` plus the named
+    // keys through `authz::require`.
+    "need(&st, &ctx,",
     // Object-scope PEP (B2-1a): per-object BI handlers gate on
     // `egret_core::authz::require_object(state.pdp, ctx, PERM, obj)` — e.g.
     // `dataset:manage` on the dataset `{id}` handlers moved off `authz::require`.
@@ -208,12 +215,12 @@ fn resource_action_literals_in_line(line: &str) -> Vec<String> {
         .collect()
 }
 
+/// `resource:action`, or `resource:sub_resource:action` (the dbt Studio P3 keys, such as
+/// `dbt:environment:read`).
 fn is_resource_action_shaped(s: &str) -> bool {
-    let Some((res, action)) = s.split_once(':') else {
-        return false;
-    };
     let ident_ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c == '_');
-    ident_ok(res) && ident_ok(action) && !action.contains(':')
+    let parts: Vec<&str> = s.split(':').collect();
+    matches!(parts.len(), 2 | 3) && parts.iter().all(|p| ident_ok(p))
 }
 
 /// Parse a `const IDENT: &str = "resource:action";` definition, returning

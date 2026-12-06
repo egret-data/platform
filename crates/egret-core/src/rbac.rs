@@ -280,6 +280,50 @@ pub static PERMISSIONS: &[Permission] = &[
         "Create, edit and delete dbt projects, and bind their git repository and credential",
         Scope::Workspace
     ),
+    // dbt Studio P3 (deployment environments and jobs), seeded to `ws_admin` in migration 0258.
+    // Every one is checked together with `dbt:read`.
+    perm!(
+        "dbt:environment:read",
+        "dbt Studio",
+        "View deployment environments of a dbt project",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:environment:manage",
+        "dbt Studio",
+        "Create, edit and delete deployment environments",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:environment:set_run_as",
+        "dbt Studio",
+        "Choose the engine principal a deployment environment runs as (it decides which data its jobs can reach)",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:job:read",
+        "dbt Studio",
+        "View dbt jobs and their schedules",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:job:manage",
+        "dbt Studio",
+        "Create, edit and delete dbt jobs; override the git ref or steps of a run",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:job:run",
+        "dbt Studio",
+        "Run a dbt job by hand and cancel its runs (no overrides)",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:run:read",
+        "dbt Studio",
+        "View dbt job runs: steps, logs and artifacts",
+        Scope::Workspace
+    ),
     perm!(
         "policy:read",
         "Policies",

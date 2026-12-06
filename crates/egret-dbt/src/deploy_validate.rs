@@ -1,0 +1,335 @@
+//! Input rules for environments and jobs. Like `validate`, everything that later reaches a
+//! process argv, an environment, a SQL identifier or a principal name is checked here, once.
+
+use egret_core::Error;
+use egret_dbt_api::{DbtJobNotifications, DbtNotifyKind};
+use std::collections::BTreeMap;
+
+fn bad(msg: impl Into<String>) -> Error {
+    Error::InvalidInput(msg.into())
+}
+
+pub const MAX_ENV_VARS: usize = 50;
+pub const MAX_ENV_VALUE: usize = 1024;
+pub const MAX_STEPS: usize = 20;
+pub const MAX_NOTIFY_TARGETS: usize = 10;
+
+/// Environment name: it becomes part of the run-as principal `svc_dbt_<ws>_<env>`.
+pub fn environment_name(raw: &str) -> Result<String, Error> {
+    let n = raw.trim();
+    let ok = !n.is_empty()
+        && n.len() <= 32
+        && n.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && n.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if ok {
+        Ok(n.to_string())
+    } else {
+        Err(bad(
+            "environment name must be lowercase letters, digits and _, start with a letter, up to 32 characters",
+        ))
+    }
+}
+
+/// A SQL-safe identifier (catalog or schema): spliced into grants and `profiles.yml`.
+pub fn identifier(field: &str, raw: &str) -> Result<String, Error> {
+    let c = raw.trim();
+    let mut chars = c.chars();
+    let ok = c.len() <= 63
+        && chars
+            .next()
+            .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if ok {
+        Ok(c.to_string())
+    } else {
+        Err(bad(format!(
+            "{field} must be an identifier: letters, digits and underscores"
+        )))
+    }
+}
+
+/// Branch, tag or full/short SHA the jobs check out; reaches `git checkout`, so it cannot
+/// start with `-` or climb with `..`.
+pub fn git_ref(raw: &str) -> Result<String, Error> {
+    let b = raw.trim();
+    let ok = !b.is_empty()
+        && b.len() <= 128
+        && !b.starts_with(['-', '/', '.'])
+        && !b.ends_with(['/', '.'])
+        && !b.contains("..")
+        && !b.contains("//")
+        && !b.ends_with(".lock")
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
+    if ok {
+        Ok(b.to_string())
+    } else {
+        Err(bad("git_ref is not a valid branch, tag or commit"))
+    }
+}
+
+/// Whether an environment variable name looks like a secret: `*_TOKEN`, `*_SECRET`,
+/// `*_PASSWORD` (any case), or is reserved for egret (`EGRET_` prefix, `DBT_ENV_SECRET_`
+/// prefix which dbt itself treats as secret).
+pub fn is_secret_like_env_name(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    up.ends_with("_TOKEN")
+        || up.ends_with("_SECRET")
+        || up.ends_with("_PASSWORD")
+        || up == "TOKEN"
+        || up == "SECRET"
+        || up == "PASSWORD"
+        || up.starts_with("EGRET_")
+        || up.starts_with("DBT_ENV_SECRET_")
+}
+
+pub fn env_vars(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Error> {
+    if raw.len() > MAX_ENV_VARS {
+        return Err(bad(format!("at most {MAX_ENV_VARS} environment variables")));
+    }
+    for (k, v) in raw {
+        let mut chars = k.chars();
+        let ok = k.len() <= 64
+            && chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok {
+            return Err(bad(
+                "environment variable names are letters, digits and _, not starting with a digit",
+            ));
+        }
+        if is_secret_like_env_name(k) {
+            // The value is never echoed.
+            return Err(bad(format!(
+                "environment variable {k} looks like a secret (*_TOKEN, *_SECRET, *_PASSWORD, EGRET_*): secrets are not environment variables"
+            )));
+        }
+        if v.len() > MAX_ENV_VALUE || v.contains('\0') {
+            return Err(bad(format!(
+                "environment variable {k}: value too long or contains NUL"
+            )));
+        }
+    }
+    Ok(raw.clone())
+}
+
+const STEP_COMMANDS: [&str; 7] = [
+    "build",
+    "run",
+    "test",
+    "seed",
+    "snapshot",
+    "compile",
+    "source freshness",
+];
+
+fn selector_ok(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 500
+        && !v.starts_with('-')
+        && v.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '+' | '@' | '*' | '/' | ',')
+        })
+}
+
+/// One step: `<command> [--select X] [--exclude Y] [--full-refresh] [--fail-fast]
+/// [--store-failures] [--threads N]`. The same allowlist spirit as `argv`: no free-form flags,
+/// so a job cannot reach `--profiles-dir`, `--target-path`, `--vars` or a macro `run-operation`.
+/// Returned normalised (single spaces).
+pub fn step(raw: &str) -> Result<String, Error> {
+    let toks: Vec<&str> = raw.split_whitespace().collect();
+    let (cmd, rest) = match toks.as_slice() {
+        ["source", "freshness", rest @ ..] => ("source freshness", rest),
+        [c, rest @ ..] if STEP_COMMANDS.contains(c) && *c != "source freshness" => (*c, rest),
+        _ => {
+            return Err(bad(format!(
+                "a step must start with one of: {}",
+                STEP_COMMANDS.join(", ")
+            )))
+        }
+    };
+    let selectable = matches!(
+        cmd,
+        "build" | "run" | "test" | "seed" | "snapshot" | "compile"
+    );
+    let mut out = vec![cmd.to_string()];
+    let mut i = 0;
+    while i < rest.len() {
+        let t = rest[i];
+        match t {
+            "--select" | "-s" | "--exclude" => {
+                if !selectable && cmd != "source freshness" {
+                    return Err(bad(format!("{cmd} does not take {t}")));
+                }
+                let v = rest.get(i + 1).copied().unwrap_or("");
+                if !selector_ok(v) {
+                    return Err(bad(format!(
+                        "invalid value for {t}: letters, digits and _ . : + @ * / , only"
+                    )));
+                }
+                out.push(if t == "-s" {
+                    "--select".into()
+                } else {
+                    t.into()
+                });
+                out.push(v.into());
+                i += 2;
+            }
+            "--full-refresh" | "--fail-fast" | "--store-failures" => {
+                if !selectable {
+                    return Err(bad(format!("{cmd} does not take {t}")));
+                }
+                out.push(t.into());
+                i += 1;
+            }
+            "--threads" => {
+                let n: i64 = rest
+                    .get(i + 1)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (1..=16).contains(n))
+                    .ok_or_else(|| bad("--threads must be an integer from 1 to 16"))?;
+                out.push("--threads".into());
+                out.push(n.to_string());
+                i += 2;
+            }
+            _ => {
+                return Err(bad(format!(
+                    "flag or argument {t:?} is not allowed in a job step"
+                )))
+            }
+        }
+    }
+    Ok(out.join(" "))
+}
+
+pub fn steps(raw: &[String]) -> Result<Vec<String>, Error> {
+    if raw.is_empty() || raw.len() > MAX_STEPS {
+        return Err(bad(format!("a job has 1 to {MAX_STEPS} steps")));
+    }
+    raw.iter().map(|s| step(s)).collect()
+}
+
+pub fn job_timeout(secs: i32) -> Result<i32, Error> {
+    if (60..=86400).contains(&secs) {
+        Ok(secs)
+    } else {
+        Err(bad("timeout_s must be between 60 and 86400"))
+    }
+}
+
+fn email_ok(e: &str) -> bool {
+    let Some((l, d)) = e.split_once('@') else {
+        return false;
+    };
+    !l.is_empty()
+        && e.len() <= 254
+        && d.contains('.')
+        && !d.starts_with(['.', '-'])
+        && !d.ends_with(['.', '-'])
+        && e.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '+'))
+}
+
+pub fn notifications(raw: &DbtJobNotifications) -> Result<DbtJobNotifications, Error> {
+    for list in [&raw.on_success, &raw.on_failure] {
+        if list.len() > MAX_NOTIFY_TARGETS {
+            return Err(bad(format!(
+                "at most {MAX_NOTIFY_TARGETS} notification targets per event"
+            )));
+        }
+        for t in list {
+            match t.kind {
+                DbtNotifyKind::Email if !email_ok(t.target.trim()) => {
+                    return Err(bad("notification email is not a valid address"));
+                }
+                DbtNotifyKind::Webhook => {
+                    // Delivery goes through the egress policy at send time; here only the shape.
+                    let u = t.target.trim();
+                    if !u.starts_with("https://")
+                        || u.len() > 2000
+                        || u.contains(char::is_whitespace)
+                    {
+                        return Err(bad("notification webhook must be an https:// URL"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(raw.clone())
+}
+
+/// Characters of a workspace slug or environment name in a principal name.
+fn principal_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `svc_dbt_<workspace>_<environment>`: the engine principal egret creates per environment.
+pub fn principal_for(workspace_slug: &str, env_name: &str) -> String {
+    format!(
+        "svc_dbt_{}_{}",
+        principal_part(workspace_slug),
+        principal_part(env_name)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_like_names_are_refused_in_every_case() {
+        for n in [
+            "API_TOKEN",
+            "api_token",
+            "Db_Secret",
+            "MY_PASSWORD",
+            "TOKEN",
+            "EGRET_DBT_TOKEN",
+            "DBT_ENV_SECRET_X",
+        ] {
+            assert!(is_secret_like_env_name(n), "{n}");
+        }
+        for n in ["TARGET_ENV", "REGION", "TOKENIZER", "SECRETARY"] {
+            assert!(!is_secret_like_env_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn steps_are_allowlisted() {
+        assert_eq!(
+            step("  build   -s tag:daily --threads 4").unwrap(),
+            "build --select tag:daily --threads 4"
+        );
+        assert_eq!(step("source freshness").unwrap(), "source freshness");
+        for bad in [
+            "run-operation drop_all",
+            "build --profiles-dir /tmp",
+            "build --vars {a:1}",
+            "build --select -x",
+            "build --select a;b",
+            "build --threads 99",
+            "seed --target prod",
+            "docs generate",
+            "",
+            "source freshness --full-refresh",
+        ] {
+            assert!(step(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn principal_name_is_derived_from_workspace_and_environment() {
+        assert_eq!(principal_for("Acme-Co", "prod"), "svc_dbt_acme_co_prod");
+    }
+}

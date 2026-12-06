@@ -107,6 +107,11 @@ fn internal(e: sqlx::Error) -> Error {
 }
 
 impl ProjectRepo {
+    /// The pool, for the sibling repositories (environments and jobs) that share this seam.
+    pub fn db(&self) -> Db {
+        self.db.clone()
+    }
+
     pub fn new(db: Db) -> Self {
         Self { db }
     }

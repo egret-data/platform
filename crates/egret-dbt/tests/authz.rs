@@ -129,12 +129,29 @@ async fn every_documented_operation_is_mounted() {
             .unwrap_or_else(|| panic!("{path} is not under /dbt"));
         let rest = rest
             .replace("{id}", &Uuid::new_v4().to_string())
-            .replace("{invocation_id}", &Uuid::new_v4().to_string());
+            .replace("{invocation_id}", &Uuid::new_v4().to_string())
+            .replace("{env}", &Uuid::new_v4().to_string())
+            .replace("{job}", &Uuid::new_v4().to_string())
+            .replace("{run}", &Uuid::new_v4().to_string())
+            .replace("{step}", "0")
+            .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
             let (status, body) = fx
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
-            if path.contains("/session") {
+            // P3 run, log, artifact, state and defer routes are declared and answer 501 after
+            // their permission check until the runner (BE#2) and state (BE#4) land.
+            let declared_501 = path.contains("/runs")
+                || path.ends_with("/run")
+                || path.ends_with("/state")
+                || path.ends_with("/session/defer");
+            if declared_501 {
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_IMPLEMENTED,
+                    "{method} {path}: {body}"
+                );
+            } else if path.contains("/session") {
                 // launcher = none: 501; a route with a typed body is refused 400 for the empty
                 // body the probe sends (parsed after authz); the database-backed invocation
                 // reads answer 404 for the random project id. Never 405/403 for an admin.
@@ -157,5 +174,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 36, "the contract declares 36 operations");
+    assert_eq!(checked, 56, "the contract declares 56 operations");
 }

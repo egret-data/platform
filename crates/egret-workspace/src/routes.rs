@@ -116,6 +116,13 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:read",
     "dbt:develop",
     "dbt:manage",
+    "dbt:environment:read",
+    "dbt:environment:manage",
+    "dbt:environment:set_run_as",
+    "dbt:job:read",
+    "dbt:job:manage",
+    "dbt:job:run",
+    "dbt:run:read",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

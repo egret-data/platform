@@ -131,6 +131,10 @@ pub struct DbtSessionDto {
     pub last_activity_at: DateTime<Utc>,
     /// Absent until `ready`.
     pub git: Option<DbtGitSummaryDto>,
+    /// What the session defers to (`POST .../session/defer`); `null` when it does not (and
+    /// until the state step lands).
+    #[serde(default)]
+    pub defer: Option<crate::DbtSessionDeferDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -435,6 +439,9 @@ pub struct DbtInvocationDto {
     /// `stopped: the engine token expired`). `null` while running and on success or cancel.
     #[serde(default)]
     pub error: Option<String>,
+    /// The environment this command deferred to; `null` when it did not defer.
+    #[serde(default)]
+    pub deferred_to: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

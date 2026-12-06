@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtGitSummaryDto } from './dbtGitSummaryDto';
+import type { DbtSessionDeferDto } from './dbtSessionDeferDto';
 import type { DbtSessionState } from './dbtSessionState';
 
 /**
@@ -47,4 +48,5 @@ export interface DbtSessionDto {
   started_at: string;
   last_activity_at: string;
   git?: null | DbtGitSummaryDto;
+  defer?: null | DbtSessionDeferDto;
 }

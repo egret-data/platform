@@ -30,6 +30,18 @@ pub enum DbtHttpError {
     SubdirectoryNotFound,
     /// 422: the project's default branch does not exist on the remote.
     DefaultBranchNotFound,
+    /// 409: the environment still has jobs that run in it or defer to it.
+    EnvironmentHasJobs,
+    /// 409: the project already has a production environment.
+    ProductionEnvironmentExists,
+    /// 409: other jobs defer to this job.
+    JobIsDeferredTo,
+    /// 409: the job already has an active run and `on_overlap` is `skip`.
+    JobOverlapSkipped,
+    /// 409: the environment has no successful run to defer to.
+    NoDeferralState,
+    /// 422: the run-as principal is not one egret manages for this workspace.
+    RunAsNotAllowed,
 }
 
 impl DbtHttpError {
@@ -37,12 +49,20 @@ impl DbtHttpError {
         match self {
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => StatusCode::FORBIDDEN,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::SessionNotReady | Self::SessionBusy | Self::FileChanged => StatusCode::CONFLICT,
+            Self::SessionNotReady
+            | Self::SessionBusy
+            | Self::FileChanged
+            | Self::EnvironmentHasJobs
+            | Self::ProductionEnvironmentExists
+            | Self::JobIsDeferredTo
+            | Self::JobOverlapSkipped
+            | Self::NoDeferralState => StatusCode::CONFLICT,
             Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
             | Self::SubdirectoryNotFound
-            | Self::DefaultBranchNotFound => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::DefaultBranchNotFound
+            | Self::RunAsNotAllowed => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 
@@ -59,6 +79,12 @@ impl DbtHttpError {
             Self::RepoHostBlocked => codes::REPO_HOST_BLOCKED,
             Self::SubdirectoryNotFound => codes::SUBDIRECTORY_NOT_FOUND,
             Self::DefaultBranchNotFound => codes::DEFAULT_BRANCH_NOT_FOUND,
+            Self::EnvironmentHasJobs => codes::ENVIRONMENT_HAS_JOBS,
+            Self::ProductionEnvironmentExists => codes::PRODUCTION_ENVIRONMENT_EXISTS,
+            Self::JobIsDeferredTo => codes::JOB_IS_DEFERRED_TO,
+            Self::JobOverlapSkipped => codes::JOB_OVERLAP_SKIPPED,
+            Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
+            Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
         }
     }
 
@@ -74,6 +100,16 @@ impl DbtHttpError {
             Self::RepoHostBlocked => "the repository host is not allowed",
             Self::SubdirectoryNotFound => "the project subdirectory is not in the repository",
             Self::DefaultBranchNotFound => "the project's default branch is not on the remote",
+            Self::EnvironmentHasJobs => {
+                "the environment still has jobs; delete them or move them first"
+            }
+            Self::ProductionEnvironmentExists => "the project already has a production environment",
+            Self::JobIsDeferredTo => "other jobs defer to this job; change them first",
+            Self::JobOverlapSkipped => "the job already has an active run",
+            Self::NoDeferralState => "the environment has no successful run to defer to",
+            Self::RunAsNotAllowed => {
+                "run_as must be a principal egret manages for this workspace"
+            }
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -135,6 +171,20 @@ mod tests {
                 422,
                 "personal_schema_unsupported",
             ),
+            (
+                DbtHttpError::EnvironmentHasJobs,
+                409,
+                "environment_has_jobs",
+            ),
+            (
+                DbtHttpError::ProductionEnvironmentExists,
+                409,
+                "production_environment_exists",
+            ),
+            (DbtHttpError::JobIsDeferredTo, 409, "job_is_deferred_to"),
+            (DbtHttpError::JobOverlapSkipped, 409, "job_overlap_skipped"),
+            (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
+            (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
         ];
         for (e, status, code) in all {
             assert_eq!(e.status().as_u16(), status);

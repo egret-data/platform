@@ -3,8 +3,10 @@
 //! Contract only (P1a step 1): these types are what `openapi.json` and the generated
 //! frontend client are built from. The handlers live in `egret-dbt`.
 
+pub mod deploy;
 pub mod types;
 
+pub use deploy::*;
 pub use types::*;
 
 /// Machine-readable `ErrorBody.code` values this API returns, beside the HTTP status.
@@ -31,4 +33,16 @@ pub mod codes {
     pub const GIT_HOST_CHANGE_REQUIRES_BIND: &str = "git_host_change_requires_bind";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
+    /// 409: deleting an environment that jobs still run in or defer to.
+    pub const ENVIRONMENT_HAS_JOBS: &str = "environment_has_jobs";
+    /// 409: the project already has a production environment.
+    pub const PRODUCTION_ENVIRONMENT_EXISTS: &str = "production_environment_exists";
+    /// 409: deleting a job that other jobs defer to.
+    pub const JOB_IS_DEFERRED_TO: &str = "job_is_deferred_to";
+    /// 409: a run was not started because the job already has an active run.
+    pub const JOB_OVERLAP_SKIPPED: &str = "job_overlap_skipped";
+    /// 409: the environment has no successful run to defer to.
+    pub const NO_DEFERRAL_STATE: &str = "no_deferral_state";
+    /// 422: the run-as principal is not one egret manages for this workspace.
+    pub const RUN_AS_NOT_ALLOWED: &str = "run_as_not_allowed";
 }

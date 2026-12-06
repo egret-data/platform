@@ -1,0 +1,359 @@
+//! dbt Studio P3: deployment environments, jobs, runs, state and defer.
+//!
+//! Environments and jobs (CRUD, `validate-schedule`) are implemented. The run, log, artifact,
+//! state and defer routes are declared with their final bodies so the frontend can build against
+//! them; they answer 501 `not_implemented` until the runner and state steps land. `null` in
+//! `last_run`, `next_run_at`, `state` and `defer` means "not available yet" until then.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+// ── Environments ────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtDeploymentType {
+    Staging,
+    /// At most one per project.
+    Production,
+}
+
+/// The engine principal an environment's jobs run as. Egret creates one per environment,
+/// `svc_dbt_<workspace>_<environment>`, with no groups: an admin grants it data rights in
+/// Ranger/OPA under that name. Jobs never run as the person who created them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunAs {
+    pub principal: String,
+}
+
+/// The newest state of an environment (a successful production-style run's manifest).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtEnvironmentState {
+    pub run_id: Uuid,
+    pub at: DateTime<Utc>,
+}
+
+/// A deployment environment of a project. The development environment is the IDE session and is
+/// not listed here.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtEnvironmentDto {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    /// Always `deployment` today.
+    pub kind: String,
+    pub deployment_type: DbtDeploymentType,
+    /// Branch, tag or SHA the jobs check out; `null` means the project's default branch.
+    pub git_ref: Option<String>,
+    pub target_catalog: String,
+    pub target_schema: String,
+    pub dbt_version: String,
+    /// Non-secret variables, name to value. Secrets do not belong here (see `env_vars` rules).
+    pub env_vars: BTreeMap<String, String>,
+    pub run_as: DbtRunAs,
+    pub job_count: i64,
+    /// `null` until a run has produced state (not available yet).
+    pub state: Option<DbtEnvironmentState>,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreateEnvironmentRequest {
+    /// Lowercase letters, digits and `_`, starting with a letter, up to 32 characters.
+    pub name: String,
+    pub deployment_type: DbtDeploymentType,
+    /// Defaults to the project's default branch.
+    pub git_ref: Option<String>,
+    pub target_catalog: String,
+    pub target_schema: String,
+    /// Defaults to the project's dbt version.
+    pub dbt_version: Option<String>,
+    /// Names matching `*_TOKEN`, `*_SECRET`, `*_PASSWORD` (any case) or starting with `EGRET_`
+    /// are refused (400): secrets are not environment variables.
+    pub env_vars: Option<BTreeMap<String, String>>,
+    /// Default: the principal egret creates for this environment. Setting it needs
+    /// `dbt:environment:set_run_as`.
+    pub run_as: Option<DbtRunAs>,
+}
+
+/// Every field is optional; absent fields are left unchanged. `env_vars` replaces the whole map.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtUpdateEnvironmentRequest {
+    pub name: Option<String>,
+    pub deployment_type: Option<DbtDeploymentType>,
+    /// Replace the ref; to go back to the default branch send `clear_git_ref: true`.
+    pub git_ref: Option<String>,
+    pub clear_git_ref: Option<bool>,
+    pub target_catalog: Option<String>,
+    pub target_schema: Option<String>,
+    pub dbt_version: Option<String>,
+    pub env_vars: Option<BTreeMap<String, String>>,
+    /// Needs `dbt:environment:set_run_as`, and must name a principal egret manages for this
+    /// workspace (one of its environments' own principals).
+    pub run_as: Option<DbtRunAs>,
+}
+
+// ── Jobs ────────────────────────────────────────────────────────────────────
+
+/// What a job defers to: the newest state of an environment, or of another job's environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DbtDeferTo {
+    Environment { id: Uuid },
+    Job { id: Uuid },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtJobSchedule {
+    /// Standard 5-field crontab, e.g. `0 6 * * *`.
+    pub cron: String,
+    /// IANA zone the crontab is evaluated in, e.g. `Asia/Ho_Chi_Minh`.
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtOverlap {
+    /// A new run is not started while one is active (`job_overlap_skipped`).
+    Skip,
+    /// A new run waits for the active one.
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtNotifyKind {
+    Email,
+    Webhook,
+}
+
+/// One notification target: an email address, or an `https` webhook URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtNotifyTarget {
+    pub kind: DbtNotifyKind,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtJobNotifications {
+    #[serde(default)]
+    pub on_success: Vec<DbtNotifyTarget>,
+    #[serde(default)]
+    pub on_failure: Vec<DbtNotifyTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunStatus {
+    Queued,
+    Running,
+    Success,
+    Error,
+    Cancelled,
+    TimedOut,
+}
+
+/// The newest run of a job (`null` until the runner lands).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtJobLastRun {
+    pub id: Uuid,
+    pub status: DbtRunStatus,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtJobDto {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub environment_id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+    /// `dbt` commands without the leading `dbt`, run in order, e.g. `build --select tag:daily`.
+    pub steps: Vec<String>,
+    pub generate_docs: bool,
+    pub defer_to: Option<DbtDeferTo>,
+    pub timeout_s: i32,
+    pub schedule: Option<DbtJobSchedule>,
+    /// Whether the run-by-API trigger is on.
+    pub api_trigger: bool,
+    pub on_overlap: DbtOverlap,
+    pub notifications: DbtJobNotifications,
+    pub last_run: Option<DbtJobLastRun>,
+    /// Next scheduled start in UTC; `null` for a job without a schedule, or a disabled one
+    /// (and until the scheduler lands).
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreateJobRequest {
+    pub name: String,
+    pub environment_id: Uuid,
+    pub enabled: Option<bool>,
+    /// 1 to 20 commands. Only `build`, `run`, `test`, `seed`, `snapshot`, `source freshness`
+    /// and `compile`.
+    pub steps: Vec<String>,
+    pub generate_docs: Option<bool>,
+    pub defer_to: Option<DbtDeferTo>,
+    /// Seconds, 60 to 86400. Default 3600.
+    pub timeout_s: Option<i32>,
+    pub schedule: Option<DbtJobSchedule>,
+    pub api_trigger: Option<bool>,
+    /// Default `skip`.
+    pub on_overlap: Option<DbtOverlap>,
+    pub notifications: Option<DbtJobNotifications>,
+}
+
+/// Every field is optional; absent fields are left unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtUpdateJobRequest {
+    pub name: Option<String>,
+    pub environment_id: Option<Uuid>,
+    pub enabled: Option<bool>,
+    pub steps: Option<Vec<String>>,
+    pub generate_docs: Option<bool>,
+    pub defer_to: Option<DbtDeferTo>,
+    pub clear_defer_to: Option<bool>,
+    pub timeout_s: Option<i32>,
+    pub schedule: Option<DbtJobSchedule>,
+    pub clear_schedule: Option<bool>,
+    pub api_trigger: Option<bool>,
+    pub on_overlap: Option<DbtOverlap>,
+    pub notifications: Option<DbtJobNotifications>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtValidateScheduleRequest {
+    pub cron: String,
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtValidateScheduleResponse {
+    pub valid: bool,
+    /// Why it is not valid, for the field's error text.
+    pub error: Option<String>,
+    /// The next 5 start times in UTC; empty when not valid.
+    pub next_fire_times: Vec<DateTime<Utc>>,
+}
+
+// ── Runs (declared; 501 until the runner lands) ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtTriggerKind {
+    User,
+    Schedule,
+    Api,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtTriggeredBy {
+    pub kind: DbtTriggerKind,
+    /// Set when `kind` is `user`.
+    pub user: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunStepDto {
+    pub index: i32,
+    /// The command as written in the job, e.g. `build --select tag:daily`.
+    pub command: String,
+    pub status: DbtRunStatus,
+    /// The step is an invocation: its log is read the way an invocation's is.
+    pub invocation_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunArtifactDto {
+    /// `manifest.json`, `run_results.json`, `catalog.json` or `sources.json`.
+    pub name: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunDto {
+    pub id: Uuid,
+    pub job_id: Uuid,
+    pub environment_id: Uuid,
+    pub status: DbtRunStatus,
+    /// Commit the run checked out.
+    pub git_sha: Option<String>,
+    pub triggered_by: DbtTriggeredBy,
+    pub queued_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    /// Why the run ended in `error`, one line without paths or tracebacks.
+    pub error: Option<String>,
+    /// The run was not started because the job already had an active one (`on_overlap: skip`).
+    pub overlap_skipped: bool,
+    pub steps: Vec<DbtRunStepDto>,
+    pub artifacts: Vec<DbtRunArtifactDto>,
+}
+
+/// One page of runs, newest first. Pass `next_cursor` as `cursor` for the next page.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunPage {
+    pub items: Vec<DbtRunDto>,
+    pub next_cursor: Option<String>,
+}
+
+/// Body of `POST .../jobs/{job}/run`. Both overrides need `dbt:job:manage`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunJobRequest {
+    pub git_ref: Option<String>,
+    pub steps: Option<Vec<String>>,
+}
+
+/// One line of a step log (`text/event-stream` with `?after=<seq>`, or a JSON page for a
+/// finished run).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunLogLine {
+    pub seq: u64,
+    pub ts: DateTime<Utc>,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunLogPage {
+    pub lines: Vec<DbtRunLogLine>,
+    /// Last `seq` returned; pass it as `after`.
+    pub last_seq: u64,
+    /// The step has finished: no more lines will come.
+    pub complete: bool,
+}
+
+/// `GET .../environments/{env}/state`: metadata of the manifest jobs defer to.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtEnvironmentStateDto {
+    pub environment_id: Uuid,
+    pub run_id: Uuid,
+    pub at: DateTime<Utc>,
+    pub git_sha: Option<String>,
+    pub size: i64,
+}
+
+// ── Session defer (declared; 501 until the state step lands) ────────────────
+
+/// Body of `POST .../session/defer`: defer the session's commands to an environment's state, or
+/// `null` to stop deferring.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSessionDeferRequest {
+    pub environment: Option<Uuid>,
+}
+
+/// What a session is deferring to, shown on [`crate::DbtSessionDto`].
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSessionDeferDto {
+    pub environment: Uuid,
+    pub state_run_id: Uuid,
+    pub state_at: DateTime<Utc>,
+}

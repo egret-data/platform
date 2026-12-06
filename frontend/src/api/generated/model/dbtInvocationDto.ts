@@ -27,4 +27,9 @@ export interface DbtInvocationDto {
      * @nullable
      */
   error?: string | null;
+  /**
+     * The environment this command deferred to; `null` when it did not defer.
+     * @nullable
+     */
+  deferred_to?: string | null;
 }

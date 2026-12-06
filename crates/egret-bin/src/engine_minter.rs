@@ -128,6 +128,38 @@ impl egret_dbt::DbtEngineTokens for MachineIdpEngineMinter {
             token: t.access_token,
         })
     }
+
+    async fn mint_service(
+        &self,
+        name: &str,
+        ttl_s: u64,
+    ) -> Result<egret_dbt::EngineIdentity, String> {
+        let token = self.mint_service_ttl(name, ttl_s as i64).await?;
+        Ok(egret_dbt::EngineIdentity {
+            username: name.to_string(),
+            token,
+        })
+    }
+}
+
+impl MachineIdpEngineMinter {
+    /// Sign an engine JWT for a dbt deployment service principal: no groups, same issuer and
+    /// audience as a user's token. Only `svc_dbt_*` names are signed.
+    async fn mint_service_ttl(&self, name: &str, ttl_secs: i64) -> Result<String, String> {
+        use egret_machine_idp::SigningKeyStore as _;
+        if !name.starts_with(egret_dbt::SERVICE_PRINCIPAL_PREFIX) || name.len() > 128 {
+            return Err("not a dbt service principal name".into());
+        }
+        let km = self.keys.active().await.map_err(|e| e.to_string())?;
+        let claims = engine_claims(
+            name,
+            &[],
+            &self.issuer,
+            chrono::Utc::now().timestamp(),
+            ttl_secs,
+        );
+        egret_machine_idp::sign_claims(&km, &claims).map_err(|e| e.to_string())
+    }
 }
 
 /// View governance B1 (spec R5): the engine JWT for `egret-lineage`, the
