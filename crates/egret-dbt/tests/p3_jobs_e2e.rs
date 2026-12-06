@@ -1103,3 +1103,102 @@ async fn retention_keeps_the_newest_finished_runs_of_a_job() {
         "the newest two stay"
     );
 }
+
+/// QA #1021 (round 1): a run's artifact is read from the checked-out repository. A symlink the
+/// repository itself contains (`target/catalog.json`, a file dbt does not rewrite on `build`)
+/// must not make the runner publish a file from outside the repository.
+#[tokio::test]
+async fn qa_artifact_symlink_out_of_the_checkout_is_not_published() {
+    let (p, exec) = proc_setup(None).await;
+    let secret = p.root.join("outside-secret.txt");
+    std::fs::write(&secret, "CANARY-outside-the-checkout\n").unwrap();
+    let repo = p.root.join("repo");
+    std::fs::create_dir_all(repo.join("target")).unwrap();
+    std::os::unix::fs::symlink(&secret, repo.join("target/catalog.json")).unwrap();
+    sh(&repo, &["git", "add", "-A", "-f", "."]);
+    sh(&repo, &["git", "commit", "-q", "-m", "symlink"]);
+    let runner = JobRunner::new(
+        RunRepo::new(p.c.fx.db.clone()),
+        Some(exec.clone()),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(p.c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    )
+    .for_workspace(p.c.fx.ws.0);
+    let env = p.c.env("stg").await;
+    let job = p.c.job(&env, "t", json!(["build"]), "skip").await;
+    let run = match RunRepo::new(p.c.fx.db.clone())
+        .create(
+            p.c.fx.ws.0,
+            p.c.project,
+            job.parse().unwrap(),
+            egret_dbt::Trigger::Api,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        egret_dbt::Created::Run(id) => id.to_string(),
+        _ => panic!("overlap"),
+    };
+    runner.tick().await.unwrap();
+    p.c.wait_status(&run, "success").await;
+    let (s, body) =
+        p.c.call(
+            "GET",
+            &format!("/runs/{run}/artifacts/catalog.json"),
+            &p.c.admin,
+            json!({}),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&p.root);
+    // the API may hand non-JSON bytes back as null: read what the run stored
+    let stored: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT content FROM dbt.job_run_artifacts WHERE run_id = $1 AND name = 'catalog.json'",
+    )
+    .bind(run.parse::<Uuid>().unwrap())
+    .fetch_optional(&p.c.fx.db.pool)
+    .await
+    .unwrap();
+    let stored = stored
+        .map(|b| String::from_utf8_lossy(&b).to_string())
+        .unwrap_or_default();
+    assert!(
+        !stored.contains("CANARY-outside-the-checkout"),
+        "the stored artifact is a file from outside the checkout (GET status {s}, {body}): {stored:?}"
+    );
+}
+
+/// QA #1021 (round 1): two egret replicas share one database (`backend.replicas > 1`). The reaper
+/// of the second must not settle a run the first is driving.
+#[tokio::test]
+async fn qa_reaper_of_another_replica_leaves_a_live_run_alone() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "live", json!(["build --select slow_model"]), "skip")
+        .await;
+    let (s, r) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let run = r["id"].as_str().unwrap().to_string();
+    c.wait(&run, "step 0 running", |r| {
+        r["steps"][0]["status"] == "running"
+    })
+    .await;
+    // replica B: same database and pod API, its own memory (an empty `driven` set)
+    let other = JobRunner::new(
+        RunRepo::new(c.fx.db.clone()),
+        Some(c.exec.clone() as Arc<dyn JobExecutor>),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    )
+    .for_workspace(c.fx.ws.0);
+    other.reap().await.unwrap();
+    let now = c.get_run(&run).await;
+    assert_eq!(
+        now["status"], "running",
+        "another replica's reaper ended a live run: {now}"
+    );
+}
