@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Ban, RotateCcw } from "lucide-react";
 import MonacoEditor from "@/components/monaco/MonacoEditor";
 import { ResultsGrid } from "@/components/sqllab/ResultsGrid";
@@ -12,7 +12,7 @@ import type { DbtInvocationDto, DbtInvocationStatus, DbtLineageNodeDto } from "@
 import { toProblems } from "../lintMarkers";
 import { modelNameFromPath } from "../modelRef";
 import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
-import { useInvocationLogs } from "./useInvocationLogs";
+import { LogViewer } from "./LogViewer";
 import type { LintState } from "./useStudioLint";
 
 /** The graph is its own chunk: xyflow and dagre load when the Lineage tab opens. */
@@ -337,7 +337,6 @@ const commandText = (i: DbtInvocationDto) => (i.argv.length ? i.argv.join(" ") :
 
 function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: string; runs: StudioRuns; inv: DbtInvocationDto }) {
   const running = inv.status === "running" || inv.status === "queued";
-  const { lines, error } = useInvocationLogs(ws, projectId, inv.id, running);
   const [filter, setFilter] = useState("");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -347,18 +346,9 @@ function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: s
   }, [running]);
 
   const q = filter.trim().toLowerCase();
-  const shown = q ? lines.filter((l) => l.message.toLowerCase().includes(q)) : lines;
   const results = (runs.selectedDetail?.id === inv.id ? runs.selectedDetail.results : []).filter(
     (r) => !q || r.name.toLowerCase().includes(q) || r.status.toLowerCase().includes(q),
   );
-
-  // Follow the tail while a run is going, unless the reader scrolled up.
-  const box = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  useEffect(() => {
-    const el = box.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [shown.length]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -410,28 +400,7 @@ function InvocationView({ ws, projectId, runs, inv }: { ws: string; projectId: s
           ))}
         </ul>
       ) : null}
-      <div
-        ref={box}
-        role="log"
-        aria-label="Command log"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        }}
-        className="min-h-0 flex-1 overflow-auto bg-muted/30 p-2 font-mono text-xs"
-      >
-        {shown.length === 0 ? (
-          <p className="text-muted-foreground">{running ? "Waiting for output…" : lines.length ? "No log line matches the filter." : "No output."}</p>
-        ) : (
-          shown.map((l) => (
-            <div key={l.seq} className={l.level === "error" ? "text-destructive" : l.level === "warn" ? "text-highlight-foreground" : ""}>
-              <span className="select-none text-muted-foreground">{l.ts.slice(11, 19)} </span>
-              {l.message}
-            </div>
-          ))
-        )}
-        {error ? <p className="mt-1 text-destructive">Log stream: {error}</p> : null}
-      </div>
+      <LogViewer ws={ws} projectId={projectId} invocationId={inv.id} running={running} filter={filter} />
     </div>
   );
 }
