@@ -26,12 +26,22 @@ const SECRET_READ: &str = "secret:read";
 
 /// The bind right: `secret:use` here, else the Platform `secret:read`. Only a refusal falls
 /// through to the fallback; a failing policy engine is an error, not a second chance.
-async fn require_bind(st: &DbtState, ctx: &WorkspaceContext) -> Result<(), egret_core::Error> {
-    match egret_core::authz::require(&*st.pdp, ctx, SECRET_USE).await {
+/// A refusal comes back as `refused` (a 403 with its own `code`), so a client need not compare
+/// URLs to tell why.
+async fn require_bind(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    refused: DbtHttpError,
+) -> DbtResult<()> {
+    let r = match egret_core::authz::require(&*st.pdp, ctx, SECRET_USE).await {
         Err(egret_core::Error::Forbidden) => {
             egret_core::authz::require(&*st.pdp, ctx, SECRET_READ).await
         }
         other => other,
+    };
+    match r {
+        Err(egret_core::Error::Forbidden) => Err(ApiError::Domain(refused)),
+        other => Ok(other?),
     }
 }
 
@@ -155,7 +165,7 @@ pub async fn create(
     };
     check_repo_host(st, &p.repo_url).await?;
     if let Some(sid) = p.git_secret_id {
-        require_bind(st, ctx).await?;
+        require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
         check_secret(st, ws, sid).await?;
     }
     check_engine(st, ws, p.engine_database_id).await?;
@@ -231,7 +241,7 @@ pub async fn update(
     }
     if let Some(sid) = req.git_secret_id {
         if Some(sid) != cur.git_secret_id {
-            require_bind(st, ctx).await?;
+            require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
         }
         check_secret(st, ws, sid).await?;
         next.git_secret_id = Some(sid);
@@ -251,7 +261,7 @@ pub async fn update(
         // another transport); a move inside the same remote, such as another path, is not a
         // re-bind. Judged on the final state, so it covers a PATCH that also sets the secret.
         if next.git_secret_id.is_some() && !same_remote(&cur.repo_url, &next.repo_url) {
-            require_bind(st, ctx).await?;
+            require_bind(st, ctx, DbtHttpError::GitHostChangeRequiresBind).await?;
         }
     }
     // Moving to another engine or dev catalog leaves the developers' personal-schema grants on the

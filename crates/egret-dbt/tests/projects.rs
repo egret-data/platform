@@ -411,6 +411,8 @@ async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
     b["git_secret_id"] = json!(sid);
     let (s, r) = create(&fx, &weak, &b).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_secret_bind_forbidden", "{r}");
+    assert_eq!(r["error"], "forbidden", "message is unchanged: {r}");
     let (_, list) = fx.send("GET", "/projects", Some(&full), false).await;
     assert!(list.as_array().unwrap().is_empty());
     // ... but the same caller can create a project without a credential.
@@ -419,7 +421,7 @@ async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
     let plain_id = plain["id"].as_str().unwrap();
 
     // attach a secret by PATCH: 403.
-    let (s, _) = fx
+    let (s, r) = fx
         .send_json(
             "PATCH",
             &format!("/projects/{plain_id}"),
@@ -429,6 +431,7 @@ async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(r["code"], "git_secret_bind_forbidden", "{r}");
 
     // A credentialed project made by someone who may read secrets...
     let mut b = body(eng, "Cred");
@@ -437,7 +440,7 @@ async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
     assert_eq!(s, StatusCode::CREATED, "{cred}");
     let cid = cred["id"].as_str().unwrap();
     // ... cannot be re-pointed at another host by the weak caller (the PAT would follow),
-    let (s, _) = fx
+    let (s, r) = fx
         .send_json(
             "PATCH",
             &format!("/projects/{cid}"),
@@ -447,6 +450,8 @@ async fn attaching_or_redirecting_a_credential_needs_a_bind_right() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
+    assert_eq!(r["error"], "forbidden", "message is unchanged: {r}");
     // but may change unrelated fields, which never move the credential,
     let (s, r) = fx
         .send_json(
@@ -694,6 +699,7 @@ async fn changing_only_the_transport_needs_the_bind_right() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
     // Same transport and port, other path: still fine.
     let (s, r) = fx
         .send_json(
@@ -783,6 +789,7 @@ async fn an_unparseable_stored_remote_counts_as_a_host_change() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    assert_eq!(r["code"], "git_host_change_requires_bind", "{r}");
     let (s, r) = fx
         .send_json(
             "PATCH",
