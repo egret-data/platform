@@ -5,6 +5,11 @@ from .server import serve
 
 
 def main():
+    if os.environ.get("EGRET_DBT_ROLE") == "gitd":
+        # Dev launcher: the second process of the pod profile is the git sidecar.
+        from . import gitd
+
+        return gitd.main()
     token = os.environ.get("EGRET_DBT_TOKEN", "")
     if len(token) < 16:
         print("EGRET_DBT_TOKEN is missing or too short", file=sys.stderr)

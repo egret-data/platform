@@ -87,6 +87,7 @@ async fn pod_handler(State(p): State<Pod>, req: Request<Body>) -> Response {
         .cloned()
         .unwrap_or_else(|| match key.as_str() {
             "POST /init" => (200, json!({"cloned": true, "dbt_version": "1.10.23"})),
+            "POST /grants" => (200, json!({"grant": "grant-1"})),
             _ => (200, json!({})),
         });
     if status == 204 {
@@ -185,16 +186,31 @@ async fn the_working_copy_is_cloned_once_and_calls_carry_the_bearer_and_context(
         "https://git.example.test:1/acme/shop.git"
     );
     assert_eq!(init.body["branch"], "main");
-    // The egress guard's pin travels with the clone; a public repo has no credential.
-    assert_eq!(init.body["remote"]["pin"]["ip"], "127.0.0.1");
-    assert_eq!(init.body["remote"]["pin"]["host"], "git.example.test");
-    assert_eq!(init.body["remote"]["credential"], Value::Null);
+    // The session server gets only an opaque grant; the egress guard's pin and the (absent, for
+    // a public repo) credential went to the git sidecar, with the sidecar's own bearer.
+    assert_eq!(init.body["remote"], json!({"grant": "grant-1"}));
+    let grants = pod.calls("/grants");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        grants[0].body["url"],
+        "https://git.example.test:1/acme/shop.git"
+    );
+    assert_eq!(grants[0].body["pin"]["ip"], "127.0.0.1");
+    assert_eq!(grants[0].body["pin"]["host"], "git.example.test");
+    assert_eq!(grants[0].body["credential"], Value::Null);
+    let git_bearer = r.launcher.git_bearer.lock().unwrap().clone().unwrap();
+    assert_eq!(grants[0].auth, format!("Bearer {git_bearer}"));
 
     let bearer = r.launcher.bearer.lock().unwrap().clone().unwrap();
     let list = pod.calls("/fs/list");
     assert_eq!(list.len(), 2);
     for c in pod.seen.lock().unwrap().iter() {
-        assert_eq!(c.auth, format!("Bearer {bearer}"), "{}", c.path);
+        let want = if c.path == "/grants" {
+            &git_bearer
+        } else {
+            &bearer
+        };
+        assert_eq!(c.auth, format!("Bearer {want}"), "{}", c.path);
     }
     assert_eq!(list[0].query, "path=models&recursive=true");
     assert_eq!(list[0].ctx["default_branch"], "main");
@@ -522,11 +538,28 @@ async fn the_git_credential_reaches_the_pod_for_remote_calls_only_and_never_the_
         .await;
     assert_eq!(s, StatusCode::OK);
 
+    // The session server (the container that runs dbt) never sees the credential: it gets a
+    // grant. The sidecar does, over its own bearer.
     let pull = &pod.calls("/git/pull")[0];
     assert_eq!(pull.body["rebase"], true);
-    assert_eq!(pull.body["remote"]["credential"]["kind"], "basic");
-    assert_eq!(pull.body["remote"]["credential"]["password"], PAT);
-    assert_eq!(pull.body["remote"]["pin"]["ip"], "127.0.0.1");
+    assert_eq!(pull.body["remote"], json!({"grant": "grant-1"}));
+    for c in pod
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.path != "/grants")
+    {
+        assert!(
+            !c.body.to_string().contains(PAT),
+            "the credential reached {}",
+            c.path
+        );
+    }
+    let grant = pod.calls("/grants").pop().unwrap();
+    assert_eq!(grant.body["credential"]["kind"], "basic");
+    assert_eq!(grant.body["credential"]["password"], PAT);
+    assert_eq!(grant.body["pin"]["ip"], "127.0.0.1");
     // A local-only action carries no credential.
     let commit = &pod.calls("/git/commit")[0];
     assert!(commit.body.get("remote").is_none(), "{}", commit.body);

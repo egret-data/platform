@@ -123,7 +123,10 @@ pub(crate) async fn resolve(
     Ok(t)
 }
 
-/// The credential and the address the egress guard approved, both for the session server's git.
+/// Registers the credential and the address the egress guard approved with the pod's git sidecar
+/// and returns the opaque grant the session server passes back to it (#1002). The credential goes
+/// egret -> sidecar directly, with the sidecar's own token; the session server container, which
+/// runs dbt, never receives it.
 async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
     let pin = match git::vet_remote(&t.project.repo_url, &st.egress_policy, &*st.resolver).await {
         Ok(p) => p,
@@ -145,10 +148,44 @@ async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
             Err(e) => return Err(Error::InvalidInput(e).into()),
         },
     };
-    Ok(json!({
+    let grant = json!({
+        "url": t.project.repo_url,
         "credential": credential,
         "pin": {"ip": pin.ip.to_string(), "host": pin.host.host, "port": pin.host.port, "ssh": pin.host.ssh},
-    }))
+    });
+    let resp = t
+        .client
+        .post(format!("{}/grants", t.rt.git_endpoint))
+        .bearer_auth(&t.rt.git_bearer)
+        .json(&grant)
+        .send()
+        .await;
+    let v: Value = match resp {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+        Ok(r) => {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "git sidecar refused the grant: {}",
+                r.status()
+            ))
+            .into());
+        }
+        Err(e) if e.is_connect() => {
+            let _ = t.mgr.mark_unreachable(t.session.id).await;
+            return Err(not_ready());
+        }
+        Err(e) => {
+            return Err(Error::Internal(anyhow::anyhow!(
+                "git sidecar unreachable: {}",
+                e.without_url()
+            ))
+            .into());
+        }
+    };
+    let handle = v
+        .get("grant")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("git sidecar sent no grant")))?;
+    Ok(json!({ "grant": handle }))
 }
 
 impl Target {

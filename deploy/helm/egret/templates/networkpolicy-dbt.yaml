@@ -6,7 +6,7 @@ needs DNS, the engine's TLS port (a JWT-mode Trino serves bearer tokens on 8443 
 HTTP and refuses them), and public git/hub endpoints (443, 22). It must NOT reach egret's Postgres,
 the Kubernetes API, the cloud metadata service, or any pod or service address.
 
-Ingress: only egret's pods, on the session server's port 8080 (egret drives the pod; the pod calls
+Ingress: only egret's pods, on the session server's port 8080 and the git sidecar's port 8081 (egret drives the pod; the pod calls
 nothing in egret). The kubelet's readiness probe is not subject to a NetworkPolicy.
 
 Egress: (1) DNS in kube-system; (2) the engine namespace on TCP 8443; (3) 0.0.0.0/0 on 443, 22 (+
@@ -47,6 +47,8 @@ spec:
             matchLabels: { app: egret }
       ports:
         - { protocol: TCP, port: 8080 }
+        # the git sidecar (own uid, holds the git credential): egret registers a grant here
+        - { protocol: TCP, port: 8081 }
   egress:
     # 1. DNS
     - to:

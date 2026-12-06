@@ -25,7 +25,7 @@ chk.(s["policyTypes"].sort == %w[Egress Ingress], "types")
 chk.(s["ingress"].size == 1, "one ingress rule")
 ing = s["ingress"][0]
 chk.(ing["from"][0]["podSelector"]["matchLabels"] == { "app" => "egret" }, "ingress from egret")
-chk.(ing["ports"].map { |p| p["port"] } == [8080], "ingress port")
+chk.(ing["ports"].map { |p| p["port"] } == [8080, 8081], "ingress port")
 chk.(s["egress"].size == 3, "three egress rules (no engineCidrs by default)")
 dns, eng, pub = s["egress"]
 chk.(eng["ports"].map { |p| p["port"] } == [8443], "engine port")
