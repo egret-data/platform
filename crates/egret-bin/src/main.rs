@@ -4099,11 +4099,28 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
-        ),
+        )
+        .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace),
+        // P3 BE#3: the hidden workflow flow of a scheduled job.
+        flows: Some(std::sync::Arc::new(
+            egret_workflow::managed::HiddenJobFlows::new(db.clone()),
+        )),
     });
 
     if let Some(d) = &dbt {
         d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
+        // `io.egret.dbt.RunJob` (the task of that flow) starts runs through this port. The
+        // workflow worker was built before dbt, so it is installed now.
+        egret_workflow::worker::handlers::dbt_run_job::install(std::sync::Arc::new(
+            egret_dbt::ScheduledJobs::new(d.jobs.clone()),
+        ));
+        if let Some(flows) = &d.flows {
+            egret_dbt::spawn_reconciler(
+                d.jobs.clone(),
+                flows.clone(),
+                std::time::Duration::from_secs(300),
+            );
+        }
     }
 
     let app_state = AppState {

@@ -30,6 +30,8 @@ pub const ARTIFACT_NAMES: [&str; 4] = [
 /// Finished runs kept per job; older ones are deleted with their logs and artifacts. The newest
 /// successful run of a job is never deleted, whatever its age.
 pub const DEFAULT_KEEP_RUNS: i64 = 30;
+/// Runs one workspace may have running at once (the rest wait `queued`).
+pub const DEFAULT_MAX_CONCURRENT: i64 = 4;
 
 /// Per step: a log keeps at most this many lines and bytes, then one "truncated" line; the rest
 /// of the step's output is read and dropped (the step is never slowed or killed for it).
@@ -171,6 +173,8 @@ pub struct JobRunner {
     owner: String,
     lease: Duration,
     limits: Limits,
+    /// Runs one workspace may have running at once; the rest wait `queued`.
+    max_concurrent: i64,
 }
 
 /// What a step's output and a run's artifacts may take.
@@ -221,7 +225,14 @@ impl JobRunner {
             owner: format!("replica-{}", Uuid::new_v4()),
             lease: DEFAULT_LEASE,
             limits: Limits::default(),
+            max_concurrent: DEFAULT_MAX_CONCURRENT,
         }
+    }
+
+    /// How many runs one workspace may have running at once (default 4, at least 1).
+    pub fn with_max_concurrent(mut self, n: usize) -> Self {
+        self.max_concurrent = (n as i64).max(1);
+        self
     }
 
     /// How long a `running` run may go without a heartbeat before any replica's reaper may
@@ -280,9 +291,17 @@ impl JobRunner {
         if self.exec.is_none() {
             return Ok(());
         }
-        for id in self.repo.queued(50, self.only_workspace).await? {
+        for id in self
+            .repo
+            .queued(50, self.only_workspace, self.max_concurrent)
+            .await?
+        {
             self.driven.lock().expect("driven").insert(id);
-            if self.repo.claim(id, &self.owner).await? {
+            if self
+                .repo
+                .claim(id, &self.owner, self.max_concurrent)
+                .await?
+            {
                 let me = self.clone();
                 tokio::spawn(async move { me.execute(id).await });
             } else {
