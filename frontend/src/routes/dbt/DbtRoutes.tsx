@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
+import RunPage from "@/routes/dbt/RunPage";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 
@@ -21,6 +22,7 @@ export default function DbtRoutes() {
       <Route index element={<ProjectsList />} />
       <Route path="new" element={<ProjectForm />} />
       <Route path=":projectId" element={<ProjectPage />} />
+      <Route path=":projectId/runs/:runId" element={<RunPage />} />
       <Route path=":projectId/settings" element={<ProjectForm />} />
       <Route
         path=":projectId/studio"
