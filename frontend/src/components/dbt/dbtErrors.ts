@@ -16,6 +16,8 @@ export type DbtErrorKind =
   | "subdirectory_not_found"
   | "default_branch_not_found"
   | "not_implemented"
+  | "git_secret_bind_forbidden"
+  | "git_host_change_requires_bind"
   | "forbidden"
   | "not_found"
   | "other";
@@ -34,6 +36,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "subdirectory_not_found":
     case "default_branch_not_found":
     case "not_implemented":
+    case "git_secret_bind_forbidden":
+    case "git_host_change_requires_bind":
       return error.code;
   }
   if (error.status === 403) return "forbidden";

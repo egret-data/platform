@@ -106,6 +106,35 @@ describe("project form git secret", () => {
     expect(alert.textContent).not.toBe(GIT_HOST_CHANGE_FORBIDDEN);
   });
 
+  describe("bind-right 403 picked by its code", () => {
+    const dbt = ["dbt:read", "dbt:manage", "dbt:develop"];
+    const retype = async (to: string) => {
+      await screen.findByDisplayValue("shop", undefined, LONG);
+      const url = screen.getByLabelText(/repository/i);
+      await userEvent.clear(url);
+      await userEvent.type(url, to);
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      return (await screen.findByRole("alert", undefined, LONG)).textContent;
+    };
+
+    it("git_host_change_requires_bind gives the host message although the host in the URL is the same (https to ssh)", async () => {
+      renderSettings({ permissions: dbt, bindRight: false, attachedSecret: "sec1" });
+      expect(await retype("ssh://git@git.example.com/acme/shop.git")).toBe(GIT_HOST_CHANGE_FORBIDDEN);
+      expect(server.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+    });
+
+    it("git_secret_bind_forbidden gives the general message even when the host changed", async () => {
+      renderSettings({ permissions: dbt, attachedSecret: "sec1" });
+      server.failNext.set("PATCH ", { status: 403, body: { error: "forbidden", code: "git_secret_bind_forbidden" } });
+      expect(await retype("https://git.other.example/acme/shop.git")).toBe(GIT_SECRET_FORBIDDEN);
+    });
+
+    it("without a code it still compares the hosts", async () => {
+      renderSettings({ permissions: dbt, bindRight: false, bindCode: false, attachedSecret: "sec1" });
+      expect(await retype("https://git.other.example/acme/shop.git")).toBe(GIT_HOST_CHANGE_FORBIDDEN);
+    });
+  });
+
   it("does not block a same-host change of a credentialed repository without a bind right", async () => {
     renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"], bindRight: false, attachedSecret: "sec1" });
     await screen.findByDisplayValue("shop", undefined, LONG);

@@ -141,7 +141,11 @@ export default function ProjectForm() {
     } catch (err) {
       // Attaching a secret, or moving a credentialed repository to another host, needs secret:use
       // (or the Platform secret:read), which dbt:manage (or ws_admin) does not imply.
-      if (dbtErrorKind(err) === "forbidden" && secretId !== NO_SECRET) {
+      // The backend names the refusal in `code`; only a 403 without one falls back to comparing hosts.
+      const kind = dbtErrorKind(err);
+      if (kind === "git_host_change_requires_bind") setError(GIT_HOST_CHANGE_FORBIDDEN);
+      else if (kind === "git_secret_bind_forbidden") setError(GIT_SECRET_FORBIDDEN);
+      else if (kind === "forbidden" && secretId !== NO_SECRET) {
         const hostChanged = editing && !!project?.git_secret_id && secretId === project.git_secret_id && hostOf(repoUrl) !== hostOf(project.repo_url);
         setError(hostChanged ? GIT_HOST_CHANGE_FORBIDDEN : GIT_SECRET_FORBIDDEN);
       }
