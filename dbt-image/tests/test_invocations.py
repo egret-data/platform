@@ -186,6 +186,34 @@ class Invocations(Base):
         self.assertEqual(msgs["PLAIN_TOKEN_SEEN"], "PLAIN_TOKEN_SEEN False")
         self.assertNotIn(ENGINE["token"], json.dumps(d))
 
+    def test_defer_needs_a_staged_state_and_then_adds_defer_and_state_to_argv(self):
+        def argv_of(d):
+            msgs = {l["message"].split(" ", 1)[0]: l["message"] for l in d["lines"]}
+            return json.loads(msgs["ARGV"][5:])
+
+        body = {"id": ID1, "command": "build", "engine": ENGINE, "deadline_s": 60, "defer": True}
+        s, b = self.call("POST", "/invocations", body)
+        self.assertEqual((s, b["code"]), (409, "no_deferral_state"))
+        self.assertEqual(self.call("GET", f"/invocations/{ID1}")[0], 404)
+
+        s, b = self.call("PUT", "/defer-state", {"manifest": {"nodes": {}}, "run_id": ID2})
+        self.assertEqual((s, b["staged"]), (200, True))
+        s, b = self.call("PUT", "/defer-state", {"manifest": "nope"})
+        self.assertEqual(s, 400)
+
+        self.call("POST", "/invocations", body)
+        argv = argv_of(self.wait(ID1))
+        i = argv.index("--defer")
+        self.assertEqual(argv[i + 1], "--state")
+        self.assertTrue(argv[i + 2].endswith("defer-state"), argv)
+        # seed is not a deferrable command
+        self.call("POST", "/invocations", dict(body, id=ID2, command="seed"))
+        self.assertNotIn("--defer", argv_of(self.wait(ID2)))
+
+        self.assertIn(self.call("DELETE", "/defer-state")[0], (200, 204))
+        s, b = self.call("POST", "/invocations", dict(body, id="33333333-3333-3333-3333-333333333333"))
+        self.assertEqual((s, b["code"]), (409, "no_deferral_state"))
+
     def test_injection_attempts_never_start_a_process(self):
         for body in [{"command": "run", "select": "a --profiles-dir /etc"},
                      {"command": "run", "flags": {"profiles_dir": "/etc"}},

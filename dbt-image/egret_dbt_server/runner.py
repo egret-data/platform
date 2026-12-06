@@ -246,7 +246,7 @@ def _hint(msg):
     low = msg.lower()
     if "does not exist" in low or "not found" in low or "cannot be resolved" in low:
         return (msg + "\nHint: upstream models must be built in your personal schema "
-                "(run `dbt build` on them first); `--defer` arrives with the production phase.")
+                "(run `dbt build` on them first); or defer the session to an environment.")
     return msg
 
 

@@ -32,12 +32,13 @@ struct Row {
     summary: Option<Value>,
     results: Option<Value>,
     error: Option<String>,
+    deferred_to: Option<Uuid>,
 }
 
 macro_rules! cols {
     () => {
         "i.id, i.session_id, i.argv, i.git_sha, i.status, i.started_at, i.finished_at, \
-         i.summary, i.results, i.error"
+         i.summary, i.results, i.error, i.deferred_to"
     };
 }
 
@@ -108,7 +109,7 @@ impl From<Row> for InvocationRecord {
                 error: r
                     .error
                     .map(|e| e.lines().next().unwrap_or("").chars().take(300).collect()),
-                deferred_to: None,
+                deferred_to: r.deferred_to,
             },
         }
     }
@@ -146,16 +147,18 @@ impl InvocationRepo {
         session: Uuid,
         command: &str,
         argv: &[String],
+        deferred_to: Option<Uuid>,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO dbt.invocations (id, session_id, kind, command, argv, owner) \
-             VALUES ($1, $2, 'command', $3, $4, $5)",
+            "INSERT INTO dbt.invocations (id, session_id, kind, command, argv, owner, deferred_to) \
+             VALUES ($1, $2, 'command', $3, $4, $5, $6)",
         )
         .bind(id)
         .bind(session)
         .bind(command)
         .bind(argv)
         .bind(self.owner)
+        .bind(deferred_to)
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;
@@ -368,6 +371,7 @@ mod dto_tests {
             summary: None,
             results: None,
             error: error.map(String::from),
+            deferred_to: None,
         }
     }
 
