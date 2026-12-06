@@ -48,7 +48,8 @@ impl egret_egress::Resolver for FakeResolver {
 
 /// Test-only roles: `dbt_manager_only` has `dbt:manage` but no bind right;
 /// `dbt_secret_manager` has `dbt:manage` and the Platform `secret:read` (the fallback);
-/// `dbt_secret_user` has `dbt:manage` and the workspace `secret:use`.
+/// `dbt_secret_user` has `dbt:manage` and the workspace `secret:use`;
+/// `dbt_bind_only` has the bind right (`secret:use`) but not `dbt:manage`.
 ///
 /// The P3 permissions, each with two probe roles: `dbt_only_<p>` = `dbt:read` + `<p>` and
 /// `dbt_noread_<p>` = `<p>` alone (every deploy permission implies `dbt:read`).
@@ -81,6 +82,7 @@ async fn seed_roles(db: &Db) {
             "dbt_secret_user".into(),
             vec!["dbt:read", "dbt:manage", "secret:use"],
         ),
+        ("dbt_bind_only".into(), vec!["dbt:read", "secret:use"]),
     ];
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));

@@ -28,6 +28,10 @@ pub mod codes {
     /// 403: attaching a git credential needs the bind right (`secret:use` in the workspace, or
     /// the Platform `secret:read`) and the caller has neither.
     pub const GIT_SECRET_BIND_FORBIDDEN: &str = "git_secret_bind_forbidden";
+    /// 409: the git credential is still attached to a project, so it cannot be deleted.
+    pub const SECRET_IN_USE: &str = "secret_in_use";
+    /// 409: a secret with this name already exists in the workspace.
+    pub const SECRET_NAME_TAKEN: &str = "secret_name_taken";
     /// 403: the move would send the attached credential to another host, port or transport, which
     /// needs the bind right again, and the caller has neither `secret:use` nor `secret:read`.
     pub const GIT_HOST_CHANGE_REQUIRES_BIND: &str = "git_host_change_requires_bind";

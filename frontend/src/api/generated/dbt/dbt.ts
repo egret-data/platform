@@ -28,6 +28,7 @@ import type {
   DbtCompileRequest,
   DbtCompileResponse,
   DbtCreateEnvironmentRequest,
+  DbtCreateGitSecretRequest,
   DbtCreateJobRequest,
   DbtCreateProjectRequest,
   DbtDeleteFileParams,
@@ -242,7 +243,230 @@ export function useDbtListGitSecrets<TData = Awaited<ReturnType<typeof dbtListGi
 
 
 
-export type dbtListProjectsResponse200 = {
+export type dbtCreateGitSecretResponse201 = {
+  data: DbtGitSecretDto
+  status: 201
+}
+
+export type dbtCreateGitSecretResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtCreateGitSecretResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateGitSecretResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateGitSecretResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateGitSecretResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateGitSecretResponseSuccess = (dbtCreateGitSecretResponse201) & {
+  headers: Headers;
+};
+export type dbtCreateGitSecretResponseError = (dbtCreateGitSecretResponse400 | dbtCreateGitSecretResponse401 | dbtCreateGitSecretResponse403 | dbtCreateGitSecretResponse409 | dbtCreateGitSecretResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCreateGitSecretResponse = (dbtCreateGitSecretResponseSuccess | dbtCreateGitSecretResponseError)
+
+export const getDbtCreateGitSecretUrl = (workspace: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/git-secrets`
+}
+
+/**
+ * Seals a token (username + personal access token) or an ssh deploy key as a workspace secret a project can then use. The value is write-only: no response, list or audit line carries it. Needs dbt:manage and the bind right (secret:use in this workspace, or the Platform secret:read).
+ * @summary Create a git credential
+ */
+export const dbtCreateGitSecret = async (workspace: string,
+    dbtCreateGitSecretRequest: DbtCreateGitSecretRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateGitSecretResponse> => {
+
+  return customInstance<dbtCreateGitSecretResponse>(getDbtCreateGitSecretUrl(workspace),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCreateGitSecretRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtCreateGitSecretMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateGitSecret>>, TError,{workspace: string;data: DbtCreateGitSecretRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateGitSecret>>, TError,{workspace: string;data: DbtCreateGitSecretRequest}, TContext> => {
+
+const mutationKey = ['dbtCreateGitSecret'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateGitSecret>>, {workspace: string;data: DbtCreateGitSecretRequest}> = (props) => {
+          const {workspace,data} = props ?? {};
+
+          return  dbtCreateGitSecret(workspace,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateGitSecretMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateGitSecret>>>
+    export type DbtCreateGitSecretMutationBody = DbtCreateGitSecretRequest
+    export type DbtCreateGitSecretMutationError = ErrorBody
+
+    /**
+ * @summary Create a git credential
+ */
+export const useDbtCreateGitSecret = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateGitSecret>>, TError,{workspace: string;data: DbtCreateGitSecretRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateGitSecret>>,
+        TError,
+        {workspace: string;data: DbtCreateGitSecretRequest},
+        TContext
+      > => {
+      return useMutation(getDbtCreateGitSecretMutationOptions(options), queryClient);
+    }
+    export type dbtDeleteGitSecretResponse204 = {
+  data: void
+  status: 204
+}
+
+export type dbtDeleteGitSecretResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDeleteGitSecretResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDeleteGitSecretResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDeleteGitSecretResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtDeleteGitSecretResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDeleteGitSecretResponseSuccess = (dbtDeleteGitSecretResponse204) & {
+  headers: Headers;
+};
+export type dbtDeleteGitSecretResponseError = (dbtDeleteGitSecretResponse401 | dbtDeleteGitSecretResponse403 | dbtDeleteGitSecretResponse404 | dbtDeleteGitSecretResponse409 | dbtDeleteGitSecretResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDeleteGitSecretResponse = (dbtDeleteGitSecretResponseSuccess | dbtDeleteGitSecretResponseError)
+
+export const getDbtDeleteGitSecretUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/git-secrets/${encodeURIComponent(id)}`
+}
+
+/**
+ * Only a git credential of this workspace; anything else is 404. Blocked while a project uses it.
+ * @summary Delete a git credential
+ */
+export const dbtDeleteGitSecret = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDeleteGitSecretResponse> => {
+
+  return customInstance<dbtDeleteGitSecretResponse>(getDbtDeleteGitSecretUrl(workspace,id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDeleteGitSecretMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitSecret>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitSecret>>, TError,{workspace: string;id: string}, TContext> => {
+
+const mutationKey = ['dbtDeleteGitSecret'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDeleteGitSecret>>, {workspace: string;id: string}> = (props) => {
+          const {workspace,id} = props ?? {};
+
+          return  dbtDeleteGitSecret(workspace,id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDeleteGitSecretMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDeleteGitSecret>>>
+
+    export type DbtDeleteGitSecretMutationError = ErrorBody
+
+    /**
+ * @summary Delete a git credential
+ */
+export const useDbtDeleteGitSecret = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitSecret>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDeleteGitSecret>>,
+        TError,
+        {workspace: string;id: string},
+        TContext
+      > => {
+      return useMutation(getDbtDeleteGitSecretMutationOptions(options), queryClient);
+    }
+    export type dbtListProjectsResponse200 = {
   data: DbtProjectDto[]
   status: 200
 }

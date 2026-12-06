@@ -41,6 +41,29 @@ pub struct DbtGitSecretDto {
     pub kind: String,
 }
 
+/// Create a git credential. The value is write-only: it is sealed and never returned.
+#[derive(Clone, Deserialize, ToSchema)]
+pub struct DbtCreateGitSecretRequest {
+    /// Unique among the workspace's secrets.
+    pub name: String,
+    /// `token` (username + personal access token) or `deploy_key` (ssh private key).
+    pub kind: String,
+    /// Required for `token`; ignored for `deploy_key`.
+    pub username: Option<String>,
+    /// The token, or the private key.
+    pub value: String,
+}
+
+impl std::fmt::Debug for DbtCreateGitSecretRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbtCreateGitSecretRequest")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCreateProjectRequest {
     pub name: String,

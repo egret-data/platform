@@ -108,7 +108,14 @@ fn project_router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/projects",
             get(list_projects).post(create_project),
         )
-        .route("/ws/{workspace}/dbt/git-secrets", get(list_git_secrets))
+        .route(
+            "/ws/{workspace}/dbt/git-secrets",
+            get(list_git_secrets).post(create_git_secret),
+        )
+        .route(
+            "/ws/{workspace}/dbt/git-secrets/{id}",
+            axum::routing::delete(delete_git_secret),
+        )
         .route(
             "/ws/{workspace}/dbt/projects/{id}",
             get(get_project)
@@ -286,6 +293,67 @@ async fn list_git_secrets(
             })
             .collect(),
     ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/git-secrets",
+    summary = "Create a git credential",
+    description = "Seals a token (username + personal access token) or an ssh deploy key as a workspace secret a project can then use. The value is write-only: no response, list or audit line carries it. Needs dbt:manage and the bind right (secret:use in this workspace, or the Platform secret:read).",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    request_body = DbtCreateGitSecretRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtGitSecretDto),
+        (status = 400, description = "Invalid field (unknown kind, missing username or value, bad name)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace; `code: git_secret_bind_forbidden` when only the bind right is missing", body = ErrorBody),
+        (status = 409, description = "A secret with this name exists (`code: secret_name_taken`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn create_git_secret(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    body: Result<Json<DbtCreateGitSecretRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtGitSecretDto>)> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    let Json(req) = body.map_err(body_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(projects::create_git_secret(&st, &ctx, req).await?),
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/git-secrets/{id}",
+    summary = "Delete a git credential",
+    description = "Only a git credential of this workspace; anything else is 404. Blocked while a project uses it.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Secret id"),
+    ),
+    responses(
+        (status = 204, description = "Done"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace; `code: git_secret_bind_forbidden` when only the bind right is missing", body = ErrorBody),
+        (status = 404, description = "No such git credential in this workspace", body = ErrorBody),
+        (status = 409, description = "Still attached to a project (`code: secret_in_use`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn delete_git_secret(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+) -> DbtResult<StatusCode> {
+    egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
+    projects::delete_git_secret(&st, &ctx, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -1468,6 +1536,8 @@ async fn format(
     paths(
         list_projects,
         list_git_secrets,
+        create_git_secret,
+        delete_git_secret,
         create_project,
         get_project,
         update_project,
@@ -1506,6 +1576,7 @@ async fn format(
     components(schemas(
         DbtProjectDto,
         DbtGitSecretDto,
+        DbtCreateGitSecretRequest,
         DbtCreateProjectRequest,
         DbtUpdateProjectRequest,
         DbtProbeResult,

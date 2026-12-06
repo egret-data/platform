@@ -481,3 +481,107 @@ pub async fn test_connection(
 
 #[allow(dead_code)]
 fn _assert_error_types(_: DbtApiError) {}
+
+const MAX_SECRET_NAME: usize = 128;
+
+/// A workspace git credential: sealed on the way in, never read back. Needs the bind right on
+/// top of `dbt:manage` (the route checks that), so one who may not aim a credential at a host
+/// cannot mint one either. Errors never carry the value.
+pub async fn create_git_secret(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    req: DbtCreateGitSecretRequest,
+) -> DbtResult<DbtGitSecretDto> {
+    require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_SECRET_NAME {
+        return Err(Error::InvalidInput(format!("name: 1 to {MAX_SECRET_NAME} characters")).into());
+    }
+    if req.value.trim().is_empty() {
+        return Err(Error::InvalidInput("value must not be empty".into()).into());
+    }
+    let (r#type, kind, data) = match req.kind.as_str() {
+        "token" => {
+            let user = req.username.as_deref().map(str::trim).unwrap_or_default();
+            if user.is_empty() {
+                return Err(Error::InvalidInput("username is required for a token".into()).into());
+            }
+            (
+                BASIC_AUTH,
+                "token",
+                std::collections::BTreeMap::from([
+                    ("username".to_string(), user.to_string()),
+                    ("password".to_string(), req.value.clone()),
+                ]),
+            )
+        }
+        "deploy_key" => (
+            SSH_AUTH,
+            "deploy_key",
+            std::collections::BTreeMap::from([("ssh-privatekey".to_string(), req.value.clone())]),
+        ),
+        _ => {
+            return Err(Error::InvalidInput("kind must be token or deploy_key".into()).into());
+        }
+    };
+    let id = match st
+        .secrets
+        .create_typed(Some(ctx.workspace_id.0), name, None, r#type, &data)
+        .await
+    {
+        Ok(id) => id,
+        Err(SecretsError::AlreadyExists(_)) => {
+            return Err(ApiError::Domain(DbtHttpError::SecretNameTaken))
+        }
+        Err(e) => return Err(Error::Internal(e.into()).into()),
+    };
+    audit_secret(st, ctx, "dbt_git_secret:create", id, name, kind);
+    Ok(DbtGitSecretDto {
+        id,
+        name: name.to_string(),
+        kind: kind.to_string(),
+    })
+}
+
+/// Delete a git credential of this workspace. Another workspace's, a system-managed or a
+/// non-git secret answers 404, as if it did not exist; one still attached to a project is 409.
+pub async fn delete_git_secret(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResult<()> {
+    require_bind(st, ctx, DbtHttpError::GitSecretBindForbidden).await?;
+    let ws = ctx.workspace_id.0;
+    let meta = match st.secrets.get_meta(Some(ws), id).await {
+        Ok(m) if !m.system_managed && (m.r#type == BASIC_AUTH || m.r#type == SSH_AUTH) => m,
+        Ok(_) | Err(SecretsError::NotFound) => return Err(Error::NotFound("secret".into()).into()),
+        Err(e) => return Err(Error::Internal(e.into()).into()),
+    };
+    match st.secrets.delete(Some(ws), id).await {
+        Ok(()) => {}
+        Err(SecretsError::InUse(_)) => return Err(ApiError::Domain(DbtHttpError::SecretInUse)),
+        Err(SecretsError::NotFound) => return Err(Error::NotFound("secret".into()).into()),
+        Err(e) => return Err(Error::Internal(e.into()).into()),
+    }
+    let kind = if meta.r#type == BASIC_AUTH {
+        "token"
+    } else {
+        "deploy_key"
+    };
+    audit_secret(st, ctx, "dbt_git_secret:delete", id, &meta.name, kind);
+    Ok(())
+}
+
+fn audit_secret(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    action: &str,
+    id: Uuid,
+    name: &str,
+    kind: &str,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_git_secret",
+        Some(id.to_string()),
+        serde_json::json!({ "name": name, "kind": kind }),
+    ));
+}
