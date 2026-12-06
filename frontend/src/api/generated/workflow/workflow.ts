@@ -8964,6 +8964,11 @@ export type workflowDeleteFlowResponse404 = {
   status: 404
 }
 
+export type workflowDeleteFlowResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type workflowDeleteFlowResponse500 = {
   data: ErrorBody
   status: 500
@@ -8972,7 +8977,7 @@ export type workflowDeleteFlowResponse500 = {
 export type workflowDeleteFlowResponseSuccess = (workflowDeleteFlowResponse200) & {
   headers: Headers;
 };
-export type workflowDeleteFlowResponseError = (workflowDeleteFlowResponse401 | workflowDeleteFlowResponse403 | workflowDeleteFlowResponse404 | workflowDeleteFlowResponse500) & {
+export type workflowDeleteFlowResponseError = (workflowDeleteFlowResponse401 | workflowDeleteFlowResponse403 | workflowDeleteFlowResponse404 | workflowDeleteFlowResponse409 | workflowDeleteFlowResponse500) & {
   headers: Headers;
 };
 
@@ -9615,6 +9620,11 @@ export type workflowPublishFlowResponse404 = {
   status: 404
 }
 
+export type workflowPublishFlowResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type workflowPublishFlowResponse500 = {
   data: ErrorBody
   status: 500
@@ -9623,7 +9633,7 @@ export type workflowPublishFlowResponse500 = {
 export type workflowPublishFlowResponseSuccess = (workflowPublishFlowResponse200) & {
   headers: Headers;
 };
-export type workflowPublishFlowResponseError = (workflowPublishFlowResponse400 | workflowPublishFlowResponse401 | workflowPublishFlowResponse403 | workflowPublishFlowResponse404 | workflowPublishFlowResponse500) & {
+export type workflowPublishFlowResponseError = (workflowPublishFlowResponse400 | workflowPublishFlowResponse401 | workflowPublishFlowResponse403 | workflowPublishFlowResponse404 | workflowPublishFlowResponse409 | workflowPublishFlowResponse500) & {
   headers: Headers;
 };
 

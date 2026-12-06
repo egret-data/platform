@@ -55583,7 +55583,7 @@
             }
           },
           "409": {
-            "description": "Another flow already claims this namespace and id in the workspace, or `if_updated_at` was sent and the draft was changed since (`code` is `draft_changed`; the other conflict carries no code); nothing was written",
+            "description": "Another flow already claims this namespace and id in the workspace, or `if_updated_at` was sent and the draft was changed since (`code` is `draft_changed`; the other conflict carries no code); nothing was written; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written",
             "content": {
               "application/json": {
                 "schema": {
@@ -55682,6 +55682,16 @@
           },
           "404": {
             "description": "No such flow in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written",
             "content": {
               "application/json": {
                 "schema": {
@@ -56239,7 +56249,7 @@
             }
           },
           "409": {
-            "description": "The flow is not in the trash; move it there first",
+            "description": "The flow is not in the trash; move it there first; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written",
             "content": {
               "application/json": {
                 "schema": {
@@ -56368,6 +56378,16 @@
               }
             }
           },
+          "409": {
+            "description": "The flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -56469,7 +56489,7 @@
             }
           },
           "409": {
-            "description": "The flow is not in the trash",
+            "description": "The flow is not in the trash; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written",
             "content": {
               "application/json": {
                 "schema": {
@@ -72659,7 +72679,7 @@
               "string",
               "null"
             ],
-            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it). Omitted otherwise, so no existing response changes shape.",
+            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
           }
         }
@@ -74218,6 +74238,13 @@
                 "description": "The flow's declared `concurrency` (limit + behavior); null when the\nflow declares none."
               }
             ]
+          },
+          "managed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which part of egret owns this flow (`\"dbt\"`: the schedule of a dbt job), or null for a\nflow a person wrote. An owned flow is hidden from the flow list, search and export, can\nbe read here, and refuses every change through this API with `409 flow_system_managed`."
           }
         }
       },
