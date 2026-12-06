@@ -528,6 +528,25 @@ impl FlowRepo {
         Self::get_on(&self.db.pool, ws, id).await
     }
 
+    /// Refuse (`409 flow_system_managed`) when any of `ids` is a flow of `ws` that egret owns.
+    /// Ids that are not in `ws` are ignored: the caller's own lookup answers 404 for them, so
+    /// this never tells whether a foreign id exists.
+    pub async fn refuse_any_managed(&self, ws: Uuid, ids: &[Uuid]) -> Result<()> {
+        let hit: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workflow.flows \
+              WHERE workspace_id = $1 AND id = ANY($2) AND managed_by IS NOT NULL)",
+        )
+        .bind(ws)
+        .bind(ids)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        if hit {
+            return Err(Error::Conflict(FLOW_SYSTEM_MANAGED.into()));
+        }
+        Ok(())
+    }
+
     /// [`Self::get`] on a given executor: a transaction reads the draft in
     /// its own snapshot, with the state it reads next.
     pub async fn get_on<'e, E: sqlx::PgExecutor<'e>>(

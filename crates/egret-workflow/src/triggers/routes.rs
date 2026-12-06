@@ -1015,7 +1015,7 @@ async fn switch_one(
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace, the flow is in the trash, or its source declares no trigger with this id (`code: not_found`)", body = egret_core::http::ErrorBody),
         (status = 413, description = "The body is over 2 MiB (`code: body_too_large`)", body = egret_core::http::ErrorBody),
-        (status = 409, description = "`code: trigger_disabled_in_source` (switching on a trigger whose flow or trigger YAML says `disabled: true`; switching it off is accepted), `trigger_not_supported` (a trigger type egret does not run), or `recover_missed_unknown` (re-enabling a switched-off `Schedule` with `recover_missed: true` and its `recoverMissedSchedules` is not ALL, NONE or LAST)", body = egret_core::http::ErrorBody),
+        (status = 409, description = "`code: trigger_disabled_in_source` (switching on a trigger whose flow or trigger YAML says `disabled: true`; switching it off is accepted), `trigger_not_supported` (a trigger type egret does not run), or `recover_missed_unknown` (re-enabling a switched-off `Schedule` with `recover_missed: true` and its `recoverMissedSchedules` is not ALL, NONE or LAST); `flow_system_managed` (the flow is managed by egret, as the flow of a dbt job schedule is; nothing is written)", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -1026,6 +1026,9 @@ pub(crate) async fn set_trigger_disabled(
     body: Result<Json<SetTriggerDisabledRequest>, JsonRejection>,
 ) -> Result<Json<TriggerEntryDto>, TriggerRouteError> {
     crate::routes::require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    st.repo
+        .refuse_any_managed(ctx.workspace_id.0, &[id])
+        .await?;
     let Json(body) =
         body.map_err(|r| body_refusal(r, "{\"disabled\": bool, \"recover_missed\"?: bool}"))?;
     let e = switch_one(
@@ -1080,6 +1083,9 @@ pub(crate) async fn set_triggers_disabled(
             ),
         });
     }
+    // Before the first write: a managed flow in the list refuses the whole request.
+    let ids: Vec<Uuid> = body.triggers.iter().map(|r| r.flow_id).collect();
+    st.repo.refuse_any_managed(ctx.workspace_id.0, &ids).await?;
     let mut results = Vec::with_capacity(body.triggers.len());
     for r in body.triggers {
         let outcome = switch_one(

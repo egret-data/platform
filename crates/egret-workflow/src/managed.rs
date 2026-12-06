@@ -20,6 +20,14 @@ use crate::repo::{flow_cols, FlowRow};
 
 /// The namespace of every hidden dbt flow.
 pub const NAMESPACE: &str = "egret.dbt";
+/// Whether `namespace` is egret's (`egret.dbt` or below): no person creates, renames or imports
+/// a flow into it.
+pub fn is_reserved_namespace(namespace: &str) -> bool {
+    namespace == NAMESPACE
+        || namespace
+            .strip_prefix(NAMESPACE)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
 /// What `workflow.flows.managed_by` holds for them.
 pub const MANAGED_BY: &str = "dbt";
 
@@ -45,6 +53,37 @@ pub fn source(spec: &JobFlowSpec) -> String {
         tz = q(&spec.timezone),
         disabled = !spec.enabled,
     )
+}
+
+/// Whether the stored trigger of the flow is as the job asks: no manual switch, the copy of
+/// `disabled` agrees with `enabled`, and an enabled schedule has a next date.
+async fn trigger_in_step(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    flow: Uuid,
+    enabled: bool,
+) -> Result<bool> {
+    let switched: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workflow.disabled_triggers WHERE flow_id = $1)",
+    )
+    .bind(flow)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if switched {
+        return Ok(false);
+    }
+    let t: Option<(bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT disabled, next_evaluation_date FROM workflow.triggers \
+          WHERE flow_id = $1 AND trigger_id = 'schedule'",
+    )
+    .bind(flow)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(match t {
+        None => false,
+        Some((disabled, next)) => disabled == !enabled && (!enabled || next.is_some()),
+    })
 }
 
 fn db_err(e: sqlx::Error) -> Error {
@@ -92,10 +131,23 @@ impl JobFlowPort for HiddenJobFlows {
                     "flow {NAMESPACE}/{fid} exists and is not managed by dbt"
                 )));
             }
-            Some(row) if row.source == src && row.deleted_at.is_none() && row.live_version_id.is_some() => {
+            Some(row)
+                if row.source == src
+                    && row.deleted_at.is_none()
+                    && row.live_version_id.is_some()
+                    && trigger_in_step(&mut tx, row.id, spec.enabled).await? =>
+            {
                 return Ok(());
             }
-            Some(row) => sqlx::query_as(concat!(
+            Some(row) => {
+                // Someone switched the trigger by hand (or a bug did): the switch is not part
+                // of the source, so put it back before `scheduler::sync` derives the copy.
+                sqlx::query("DELETE FROM workflow.disabled_triggers WHERE flow_id = $1")
+                    .bind(row.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                sqlx::query_as(concat!(
                 "UPDATE workflow.flows SET source = $2, plan = $3, deleted_at = NULL, updated_at = now() \
                  WHERE id = $1 RETURNING ",
                 flow_cols!()
@@ -105,7 +157,8 @@ impl JobFlowPort for HiddenJobFlows {
             .bind(&plan)
             .fetch_one(&mut *tx)
             .await
-            .map_err(db_err)?,
+            .map_err(db_err)?
+            }
             None => sqlx::query_as(concat!(
                 "INSERT INTO workflow.flows \
                    (workspace_id, namespace, flow_id, source, plan, created_by, managed_by) \

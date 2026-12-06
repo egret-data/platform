@@ -345,6 +345,8 @@ async fn change_many(
             ),
         });
     }
+    let ids: Vec<Uuid> = triggers.iter().map(|r| r.flow_id).collect();
+    st.repo.refuse_any_managed(ctx.workspace_id.0, &ids).await?;
     let mut results = Vec::with_capacity(triggers.len());
     for r in triggers {
         let outcome = change_one(st, ctx, ws_slug, r.flow_id, &r.trigger_id, op).await?;
@@ -404,6 +406,9 @@ pub(crate) async fn create_trigger_backfill(
     crate::routes::require_flow(&st, &ctx, id, WF_MANAGE)
         .await
         .map_err(flow_gate_err)?;
+    st.repo
+        .refuse_any_managed(ctx.workspace_id.0, &[id])
+        .await?;
     let Json(body) = body.map_err(|r| {
         body_refusal_saying(
             r,
@@ -446,6 +451,9 @@ pub(crate) async fn set_trigger_backfill_paused(
     crate::routes::require_flow(&st, &ctx, id, WF_MANAGE)
         .await
         .map_err(flow_gate_err)?;
+    st.repo
+        .refuse_any_managed(ctx.workspace_id.0, &[id])
+        .await?;
     let Json(body) =
         body.map_err(|r| body_refusal_saying(r, "{\"paused\": bool}", "nothing was changed"))?;
     let e = change_one(&st, &ctx, &ws_slug, id, &trigger_id, Op::Pause(body.paused)).await??;
@@ -480,6 +488,9 @@ pub(crate) async fn delete_trigger_backfill(
     crate::routes::require_flow(&st, &ctx, id, WF_MANAGE)
         .await
         .map_err(flow_gate_err)?;
+    st.repo
+        .refuse_any_managed(ctx.workspace_id.0, &[id])
+        .await?;
     let e = change_one(&st, &ctx, &ws_slug, id, &trigger_id, Op::Delete).await??;
     Ok(Json(e))
 }

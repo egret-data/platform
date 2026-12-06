@@ -596,6 +596,14 @@ fn parse_draft(source: &str) -> EgretResult<(String, String, serde_json::Value)>
             _ => e.message,
         })
     })?;
+    // `egret.dbt` (and below it) is egret's own: a person who took a hidden flow's name would
+    // make the job's schedule fail to sync.
+    if crate::managed::is_reserved_namespace(&flow.namespace) {
+        return Err(Error::InvalidInput(format!(
+            "namespace `{}` is reserved for egret's own flows; use another namespace",
+            flow.namespace
+        )));
+    }
     let plan = serde_json::to_value(&flow)
         .map_err(|e| Error::Internal(anyhow::anyhow!("serializing parsed flow: {e}")))?;
     Ok((flow.namespace.clone(), flow.id.clone(), plan))
@@ -1329,7 +1337,7 @@ async fn export_flows_by_query(
         (status = 200, description = "A zip of the named flows' DRAFT sources, one entry per flow named `{namespace}.{flow_id}.yaml` (Kestra's by-ids layout). `Content-Type: application/zip`, `Content-Disposition: attachment; filename=\"flows.zip\"`", content_type = "application/zip", body = ZipBytes),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:read permission (on the workspace, or on one of the flows), or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
-        (status = 404, description = "An id names no flow in this workspace; nothing is exported", body = egret_core::http::ErrorBody),
+        (status = 404, description = "An id names no flow in this workspace; nothing is exported (a flow managed by egret, as the flow of a dbt job schedule is, answers the same)", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -1347,6 +1355,10 @@ async fn export_flows_by_ids(
         }
         let (obj, row) = flow_ref(&st, &ctx, id, WF_READ).await?;
         require_object(&*st.pdp, &ctx, WF_READ, obj).await?;
+        // The hidden flow of a dbt job is listed nowhere and exported nowhere.
+        if row.managed_by.is_some() {
+            return Err(Error::NotFound("flow".into()));
+        }
         entries.push((
             format!("{}.{}.yaml", row.namespace, row.flow_id),
             row.source,
@@ -1895,6 +1907,12 @@ async fn replace_check(
     if row.deleted_at.is_some() {
         return Err(invalid_id(id, "in the trash"));
     }
+    if row.managed_by.is_some() {
+        return Err(invalid_id(
+            id,
+            "managed by egret: change it from its dbt job",
+        ));
+    }
     let Some(after) = rewrite(&row.source) else {
         return Err(invalid_id(id, "no match"));
     };
@@ -1931,6 +1949,9 @@ async fn replace_apply(
 ) -> EgretResult<()> {
     let ws = ctx.workspace_id.0;
     let row = st.repo.get(ws, id).await?;
+    if row.managed_by.is_some() {
+        return Err(Error::Conflict(crate::repo::FLOW_SYSTEM_MANAGED.into()));
+    }
     let source = rewrite(&row.source)
         .ok_or_else(|| Error::InvalidInput("the source no longer has the match".into()))?;
     let (namespace, flow_id, plan) = parse_draft(&source)?;
@@ -2233,6 +2254,9 @@ async fn prepare_import_doc(
                 .map_err(|_| "could not be checked".to_string())?;
             if require_object(&*st.pdp, ctx, WF_MANAGE, obj).await.is_err() {
                 return Err("not yours to manage".into());
+            }
+            if row.managed_by.is_some() {
+                return Err(crate::repo::FLOW_SYSTEM_MANAGED.into());
             }
             if row.deleted_at.is_some() {
                 return Err("an existing flow with this identity is in the trash".into());
@@ -6149,6 +6173,12 @@ async fn startable_flow(
     flow_id: Uuid,
 ) -> EgretResult<crate::repo::FlowRow> {
     let flow = live_flow(st, ws, flow_id).await?;
+    // The hidden flow of a dbt job starts from its schedule, or through the dbt run API
+    // (`dbt:job:run`): a manual start, replay or restart here would skip the job's own
+    // overlap, concurrency and permission rules.
+    if flow.managed_by.is_some() {
+        return Err(Error::Conflict(crate::repo::FLOW_SYSTEM_MANAGED.into()));
+    }
     // **Both doors a flow can be switched off by.** The `state` column is
     // honoured here, though nothing writes it yet; `disabled: true` is the
     // YAML's. The runtime switch is per trigger, not per flow
@@ -6403,7 +6433,7 @@ async fn read_json_body(
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace. **workflow:read is not enough** — starting an execution is a write.", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace, or it is in the trash. **A flow belonging to another workspace answers exactly this**, indistinguishably from one that never existed.", body = egret_core::http::ErrorBody),
-        (status = 409, description = "The flow is disabled — by its `state` column or by its own YAML's `disabled: true`", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The flow is disabled — by its `state` column or by its own YAML's `disabled: true`; or the flow is managed by egret (the flow of a dbt job schedule): `code: flow_system_managed`, start the job from the dbt API instead", body = egret_core::http::ErrorBody),
         (status = 413, description = "An uploaded file is over `workflow.storage.max_file_bytes` (the message names the input and the cap), a text part is over 1 MiB, or the JSON body is over 2 MiB. Nothing is created.", body = egret_core::http::ErrorBody),
         (status = 415, description = "A `Content-Type` that is neither `application/json` nor `multipart/form-data`. A request with no `Content-Type` is read as JSON (an empty body is `{}`).", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),

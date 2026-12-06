@@ -53,11 +53,17 @@ pub async fn remove_job(flows: &Option<Arc<dyn JobFlowPort>>, ws: Uuid, job: Uui
 
 /// Bring every hidden flow in line with the jobs: create the missing, update the changed, and
 /// remove those whose job is gone or no longer scheduled. Returns how many it touched.
+///
+/// One replica at a time (an advisory lock; a replica that does not get it does nothing this
+/// pass), and one job's failure is logged and skipped: it never stops the others.
 pub async fn reconcile(runner: &JobRunner, flows: &dyn JobFlowPort) -> Result<usize> {
+    let Some(_lock) = runner.repo.try_reconcile_lock().await? else {
+        return Ok(0);
+    };
     let jobs = runner.repo.scheduled_jobs().await?;
     let mut touched = 0;
     for (workspace, job, cron, timezone, enabled, by) in &jobs {
-        flows
+        let out = flows
             .sync(&JobFlowSpec {
                 workspace: *workspace,
                 job: *job,
@@ -66,14 +72,23 @@ pub async fn reconcile(runner: &JobRunner, flows: &dyn JobFlowPort) -> Result<us
                 enabled: *enabled,
                 by: *by,
             })
-            .await?;
-        touched += 1;
+            .await;
+        match out {
+            Ok(()) => touched += 1,
+            Err(e) => {
+                tracing::warn!(%job, error = %e, "dbt job schedules: the hidden flow of this job could not be synced; going on with the others");
+            }
+        }
     }
     let wanted: std::collections::HashSet<(Uuid, Uuid)> = jobs.iter().map(|j| (j.0, j.1)).collect();
     for (ws, job) in flows.existing().await? {
         if !wanted.contains(&(ws, job)) {
-            flows.remove(ws, job).await?;
-            touched += 1;
+            match flows.remove(ws, job).await {
+                Ok(()) => touched += 1,
+                Err(e) => {
+                    tracing::warn!(%job, error = %e, "dbt job schedules: a stale hidden flow could not be removed; going on");
+                }
+            }
         }
     }
     Ok(touched)

@@ -1913,3 +1913,109 @@ async fn case_21_job_survives_creator_leaving_workspace() {
     assert_eq!(done["triggered_by"]["kind"], "schedule", "{done}");
     assert!(done["triggered_by"]["user"].is_null(), "{done}");
 }
+
+// ============================ #1029 review: reconcile and runnable_job ============================
+
+/// A port whose `sync` fails for one job: the reconciler must go on with the others.
+struct FlakyFlows {
+    inner: FakeFlows,
+    bad: Uuid,
+}
+
+#[async_trait::async_trait]
+impl JobFlowPort for FlakyFlows {
+    async fn sync(&self, spec: &JobFlowSpec) -> egret_core::Result<()> {
+        if spec.job == self.bad {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!("boom")));
+        }
+        self.inner.sync(spec).await
+    }
+    async fn remove(&self, ws: Uuid, job: Uuid) -> egret_core::Result<()> {
+        self.inner.remove(ws, job).await
+    }
+    async fn existing(&self) -> egret_core::Result<Vec<(Uuid, Uuid)>> {
+        self.inner.existing().await
+    }
+}
+
+#[tokio::test]
+async fn reconcile_goes_on_after_one_job_fails() {
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let a = scheduled_job(&c, &env, "ra", "*/10 * * * *", "UTC").await;
+    let b = scheduled_job(&c, &env, "rb", "*/10 * * * *", "UTC").await;
+    let (a, b): (Uuid, Uuid) = (
+        a["id"].as_str().unwrap().parse().unwrap(),
+        b["id"].as_str().unwrap().parse().unwrap(),
+    );
+    // both lost their flow (missed writes)
+    flows.remove(c.fx.ws.0, a).await.unwrap();
+    flows.remove(c.fx.ws.0, b).await.unwrap();
+    // whichever comes first in the job list is the one that fails
+    for bad in [a, b] {
+        let good = if bad == a { b } else { a };
+        let flaky = FlakyFlows {
+            inner: FakeFlows::default(),
+            bad,
+        };
+        let runner = replica(&c, Duration::from_secs(60));
+        let n = egret_dbt::reconcile(&runner, &flaky).await.unwrap();
+        let keys: Vec<_> = flaky
+            .inner
+            .flows
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.0 == c.fx.ws.0)
+            .cloned()
+            .collect();
+        assert!(keys.contains(&(c.fx.ws.0, good)), "{keys:?}");
+        assert!(!keys.contains(&(c.fx.ws.0, bad)), "{keys:?}");
+        assert!(n >= 1, "the healthy job is counted");
+    }
+}
+
+#[tokio::test]
+async fn only_one_replica_reconciles_per_pass() {
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let j = scheduled_job(&c, &env, "rl", "*/10 * * * *", "UTC").await;
+    let j: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    flows.remove(c.fx.ws.0, j).await.unwrap();
+    let other = RunRepo::new(c.fx.db.clone());
+    let held = other.try_reconcile_lock().await.unwrap();
+    assert!(held.is_some());
+    let runner = replica(&c, Duration::from_secs(60));
+    assert_eq!(egret_dbt::reconcile(&runner, &*flows).await.unwrap(), 0);
+    assert!(
+        flow_of(&flows, &c, &j.to_string()).is_none(),
+        "a replica that does not hold the lock touches nothing"
+    );
+    drop(held);
+    egret_dbt::reconcile(&runner, &*flows).await.unwrap();
+    assert!(flow_of(&flows, &c, &j.to_string()).is_some());
+}
+
+#[tokio::test]
+async fn runnable_job_is_none_for_a_disabled_job() {
+    let (c, _flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let j = scheduled_job(&c, &env, "re", "*/10 * * * *", "UTC").await;
+    let id = j["id"].as_str().unwrap();
+    let repo = RunRepo::new(c.fx.db.clone());
+    let jid: Uuid = id.parse().unwrap();
+    assert!(repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_some());
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{id}"),
+            &c.admin,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    assert!(
+        repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_none(),
+        "a switched-off job is not started by its schedule"
+    );
+}

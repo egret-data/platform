@@ -407,6 +407,21 @@ impl RunRepo {
     }
 
     /// Every job with a schedule: (workspace, job, cron, timezone, enabled, created_by).
+    /// Take the reconcile lock for one pass: `None` when another replica holds it. The lock is
+    /// transaction-scoped, so dropping the returned transaction (or a crash) releases it.
+    pub async fn try_reconcile_lock(
+        &self,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let got: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('dbt-job-flows-reconcile', 0))",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        Ok(got.then_some(tx))
+    }
+
     pub async fn scheduled_jobs(
         &self,
     ) -> Result<Vec<(Uuid, Uuid, String, String, bool, Option<Uuid>)>> {
