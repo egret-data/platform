@@ -1,4 +1,4 @@
-# egret-dbt: the dbt Studio session image. Python 3.12, dbt-core 1.10.x + dbt-trino 1.10.x,
+# egret-dbt: the dbt Studio session image (the same image runs the git sidecar). Python 3.12, dbt-core 1.10.x + dbt-trino 1.10.x,
 # sqlfluff (jinja templater), sqlfmt, git, ssh. Non-root; the pod makes the root FS read-only
 # and mounts /workspace (PVC), /tmp and /home/egret/.dbt as writable volumes.
 FROM python:3.12-slim
@@ -15,7 +15,10 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.
 COPY egret_dbt_server /opt/egret-dbt/egret_dbt_server
 COPY packages /opt/egret-dbt/packages
 RUN useradd --uid 1000 --create-home --home-dir /home/egret egret \
+ && useradd --uid 2000 --gid 1000 --no-create-home --home-dir /nonexistent gitd \
  && mkdir -p /workspace /home/egret/.dbt /etc/egret-dbt && chown -R 1000:1000 /home/egret /workspace
+# The git sidecar (`python -m egret_dbt_server.gitd`, #1002) runs this same image as uid 2000
+# (gid 1000: the working copy is group-shared); only it ever holds the repository credential.
 # ssh remotes are verified against /etc/egret-dbt/known_hosts, which the operator mounts
 # (EGRET_DBT_KNOWN_HOSTS overrides the path). Without it ssh remotes are refused.
 ENV HOME=/home/egret \

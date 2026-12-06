@@ -14,6 +14,7 @@ os.environ["EGRET_DBT_OVERRIDES"] = os.path.join(
     os.path.dirname(__file__), "..", "packages", "egret_overrides"
 )
 
+from egret_dbt_server import gitd, gitd_client  # noqa: E402
 from egret_dbt_server.server import serve  # noqa: E402
 
 TOKEN = "t" * 32
@@ -51,11 +52,27 @@ class Base(unittest.TestCase):
         sh("git", "clone", "-q", "--bare", seed, self.origin)
         self.ws = os.path.join(self.tmp, "ws")
         os.makedirs(self.ws)
+        # the git sidecar, in this process: egret's role (registering a grant) is played here
+        self.sock = os.path.join(tempfile.mkdtemp(prefix="gd"), "g.sock")
+        self.gtcp, self.gunix, self.gitd = gitd.serve(
+            self.ws, "g" * 32, 0, self.sock, "127.0.0.1", protocols="file:https:ssh")
+        for sv in (self.gtcp, self.gunix):
+            threading.Thread(target=sv.serve_forever, daemon=True).start()
+        self.addCleanup(self._stop_gitd)
+        self.old_sock = gitd_client.SOCKET
+        gitd_client.SOCKET = self.sock
+        self.grant = self.gitd.register({"url": self.origin})["grant"]
         self.srv = serve("127.0.0.1", 0, self.ws, TOKEN)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.ctx = {"default_branch": "main", "subdirectory": self.sub,
                     "author": {"name": "Ann", "email": "ann@x.io"}}
+
+    def _stop_gitd(self):
+        gitd_client.SOCKET = self.old_sock
+        for sv in (self.gtcp, self.gunix):
+            sv.shutdown()
+            sv.server_close()
 
     def tearDown(self):
         self.srv.shutdown()
@@ -67,6 +84,8 @@ class Base(unittest.TestCase):
             h["Authorization"] = f"Bearer {token}"
         if ctx:
             h["X-Egret-Ctx"] = base64.b64encode(json.dumps(self.ctx).encode()).decode()
+        if method == "POST" and path in ("/init", "/git/pull", "/git/push", "/git/prune"):
+            body = {"remote": {"grant": self.grant}, **(body or {})}
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
@@ -235,40 +254,12 @@ class GitOps(Base):
             s, _ = self.call("POST", "/git/checkout", {"branch": bad})
             self.assertEqual(s, 400, bad)
 
-    def test_git_errors_never_echo_the_credential(self):
-        s, b = self.call("POST", "/git/pull", {
-            "remote": {"credential": {"kind": "basic", "username": "u", "password": PW}}})
-        # the local origin ignores the header; force a failure on a bad remote url instead
-        sh("git", "-C", os.path.join(self.ws, "repo"), "remote", "set-url", "origin", "/nonexistent")
-        s, b = self.call("POST", "/git/pull", {
-            "remote": {"credential": {"kind": "basic", "username": "u", "password": PW}}})
-        self.assertEqual((s, b["code"]), (422, "git_failed"))
-        self.assertNotIn(PW[:7], json.dumps(b))
-
-    def test_ssh_remotes_need_a_known_hosts_file(self):
-        s, b = self.call("POST", "/git/pull", {"remote": {"credential": {"kind": "ssh", "key": "k"}}})
-        self.assertEqual((s, b["code"]), (422, "ssh_host_unverified"))
-
 
 class Hardening(Base):
     def setUp(self):
         super().setUp()
         self.init()
         self.repo = os.path.join(self.ws, "repo")
-
-    def test_ssh_pin_values_are_shell_quoted(self):
-        import shlex
-        from egret_dbt_server.gitops import Git, Remote
-
-        g = Git(self.repo, self.repo, "main")
-        for bad in ["a;touch /tmp/pwn", "$(id)", "`id`", "a${IFS}b", "a b", "a'b"]:
-            r = Remote({"pin": {"ssh": True, "ip": "10.0.0.1", "host": bad, "port": 22},
-                        "credential": {"kind": "ssh", "key": "k"}})
-            d = tempfile.mkdtemp()
-            env = g._env(r, d)
-            toks = shlex.split(env["GIT_SSH_COMMAND"])
-            self.assertIn(f"HostKeyAlias={bad}", toks, bad)
-            self.assertNotIn("touch", [t for t in toks if not t.startswith("HostKeyAlias")])
 
     def test_dotgit_is_refused_in_any_case_and_through_symlinks(self):
         for p in [".GIT/config", ".Git/HEAD", "models/.gIt/x"]:
