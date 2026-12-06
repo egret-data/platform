@@ -812,10 +812,10 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
 }
 
 #[tokio::test]
-async fn session_defer_needs_dbt_develop_and_the_run_routes_are_declared_501() {
+async fn session_defer_needs_dbt_develop_and_the_state_route_is_declared_501() {
     let c = setup().await;
     let (_, e) = c.env("prod", "production").await;
-    let (_, j) = c.job(&id(&e), "nightly", json!({})).await;
+    let (_, _j) = c.job(&id(&e), "nightly", json!({})).await;
     let editor = c.fx.member("ws_editor").await; // dbt:read + dbt:develop
     let viewer = c.fx.member("ws_viewer").await;
     let body = json!({"environment": id(&e)});
@@ -828,11 +828,7 @@ async fn session_defer_needs_dbt_develop_and_the_run_routes_are_declared_501() {
     );
     let (s, _) = c.call("POST", "/session/defer", &viewer, body).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    for (m, rest) in [
-        ("POST", format!("/jobs/{}/run", id(&j))),
-        ("GET", "/runs".to_string()),
-        ("GET", format!("/environments/{}/state", id(&e))),
-    ] {
+    for (m, rest) in [("GET", format!("/environments/{}/state", id(&e)))] {
         let (s, b) = c.call(m, &rest, &c.admin, json!({})).await;
         assert_eq!(
             (s, b["code"].as_str()),

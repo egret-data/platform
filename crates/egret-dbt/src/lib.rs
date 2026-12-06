@@ -14,12 +14,15 @@ mod engine;
 mod error;
 mod git;
 mod invocation_store;
+mod job_runner;
 mod launcher;
+mod process_exec;
 mod projects;
 mod provisioner;
 mod proxy;
 mod replica;
 mod routes;
+mod run_store;
 mod runs;
 mod session_store;
 mod sessions;
@@ -30,13 +33,18 @@ mod validate;
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use invocation_store::{Finish, InvocationRepo};
+pub use job_runner::{
+    JobExecutor, JobRunner, LogLine, Started, StepEnd, ARTIFACT_NAMES, DEFAULT_KEEP_RUNS,
+};
 pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,
     ProvisionRequest, SubprocessDbtLauncher, VolumeCleanup,
 };
+pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;
 pub use replica::{Replica, BEAT_EVERY};
 pub use routes::{dbt_router, openapi, DbtState};
+pub use run_store::{Created, RunPlanRow, RunRepo, Trigger};
 pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};

@@ -4065,6 +4065,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             None
         }
     };
+    let dbt_tokens: std::sync::Arc<dyn egret_dbt::DbtEngineTokens> =
+        std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
+            egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+            egret_auth::users::UserRepo::new(db.clone()),
+            egret_auth::groups::GroupRepo::new(db.clone()),
+            identity.issuer().to_string(),
+            config.dbt.engine_token_ttl_s as i64,
+        ));
     let dbt = Some(egret_dbt::DbtState {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
@@ -4081,16 +4089,22 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id()),
             engines: egret_dbt::EngineDirectory::new(db.clone()),
-            tokens: std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
-                egret_machine_idp::PgSigningKeyStore::new(db.clone()),
-                egret_auth::users::UserRepo::new(db.clone()),
-                egret_auth::groups::GroupRepo::new(db.clone()),
-                identity.issuer().to_string(),
-                config.dbt.engine_token_ttl_s as i64,
-            )),
+            tokens: dbt_tokens.clone(),
             token_ttl_s: config.dbt.engine_token_ttl_s,
         },
+        // No pod executor is wired yet: job runs answer 501 until the Kubernetes runner lands.
+        jobs: egret_dbt::JobRunner::new(
+            egret_dbt::RunRepo::new(db.clone()),
+            None,
+            dbt_tokens,
+            egret_dbt::EngineDirectory::new(db.clone()),
+            audit_sink.clone(),
+        ),
     });
+
+    if let Some(d) = &dbt {
+        d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
+    }
 
     let app_state = AppState {
         db: Some(db),
