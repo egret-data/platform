@@ -112,12 +112,17 @@ fn trashed_conflict(namespace: &str, flow_id: &str) -> Error {
 macro_rules! flow_cols {
     () => {
         "id, workspace_id, folder_id, namespace, flow_id, source, plan, state, \
-         live_version_id, created_by, created_at, updated_at, deleted_at"
+         live_version_id, created_by, created_at, updated_at, deleted_at, managed_by"
     };
 }
 // `scheduler::fire` re-reads a whole `FlowRow` to re-run `sync`; sharing the
 // projection keeps that read from drifting from every other one.
 pub(crate) use flow_cols;
+
+/// The message of the 409 a change to a flow egret owns (`managed_by`) is refused with.
+/// `egret_core`'s response conversion turns its prefix into `code: flow_system_managed`.
+pub const FLOW_SYSTEM_MANAGED: &str = "flow_system_managed: this flow belongs to egret (it is the \
+    schedule of a dbt job) and is changed from there, not through the workflow API";
 
 /// The creator's display name, for a row `r` read in a CTE: the profile
 /// name, else the email -- the same expression `DashboardRepo::attribution_names`
@@ -557,7 +562,8 @@ impl FlowRepo {
                    AND ($2::uuid IS NULL OR folder_id = $2) \
                    AND ($3::text IS NULL OR namespace = $3) \
                    AND ($4::text IS NULL OR state = $4) \
-                   AND $5 = (deleted_at IS NOT NULL)"
+                   AND $5 = (deleted_at IS NOT NULL) \
+                   AND managed_by IS NULL"
             ),
             " ORDER BY r.created_at DESC"
         ))

@@ -108,6 +108,11 @@ impl IntoResponse for Error {
         };
         let code = match &self {
             Error::FeatureDisabled(_) => Some("feature_disabled".to_string()),
+            // A workflow flow egret owns (`workflow.flows.managed_by`); the message leads with
+            // the code so the repository can refuse with a plain `Conflict`.
+            Error::Conflict(m) if m.starts_with("flow_system_managed") => {
+                Some("flow_system_managed".to_string())
+            }
             _ => None,
         };
         // Built from `ErrorBody` rather than an ad-hoc `json!` so the declared
