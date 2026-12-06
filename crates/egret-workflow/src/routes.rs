@@ -396,6 +396,10 @@ pub struct FlowDto {
     /// The flow's declared `concurrency` (limit + behavior); null when the
     /// flow declares none.
     pub concurrency: Option<crate::models::Concurrency>,
+    /// Which part of egret owns this flow (`"dbt"`: the schedule of a dbt job), or null for a
+    /// flow a person wrote. An owned flow is hidden from the flow list, search and export, can
+    /// be read here, and refuses every change through this API with `409 flow_system_managed`.
+    pub managed_by: Option<String>,
 }
 
 /// A flow draft as `GET /flows` lists it — no `source`/`plan`/`validation`:
@@ -575,6 +579,7 @@ fn draft_dto(row: FlowRow, can_manage: bool, worker_enabled: bool) -> EgretResul
         can_manage,
         worker_enabled,
         concurrency: parsed.concurrency,
+        managed_by: row.managed_by,
     })
 }
 
@@ -795,7 +800,7 @@ async fn get_flow(
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
-        (status = 409, description = "Another flow already claims this namespace and id in the workspace, or `if_updated_at` was sent and the draft was changed since (`code` is `draft_changed`; the other conflict carries no code); nothing was written", body = egret_core::http::ErrorBody),
+        (status = 409, description = "Another flow already claims this namespace and id in the workspace, or `if_updated_at` was sent and the draft was changed since (`code` is `draft_changed`; the other conflict carries no code); nothing was written; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -834,6 +839,7 @@ async fn update_flow(
     Json(body): Json<UpdateFlowRequest>,
 ) -> std::result::Result<Json<FlowDto>, WriteError> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let (namespace, flow_id, plan) = parse_draft(&body.source)?;
     require_secret_use(&st, &ctx, &body.source).await?;
     // Same containment as `create_flow`, and for the identical reason: a PUT
@@ -897,6 +903,7 @@ async fn update_flow(
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -906,6 +913,7 @@ async fn delete_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<Ack>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     st.repo.soft_delete(ctx.workspace_id.0, id).await?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
@@ -939,7 +947,7 @@ async fn delete_flow(
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
-        (status = 409, description = "The flow is not in the trash", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The flow is not in the trash; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -949,6 +957,7 @@ async fn restore_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<FlowDto>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let restored = st.repo.restore(ctx.workspace_id.0, id).await?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
@@ -983,7 +992,7 @@ async fn restore_flow(
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
-        (status = 409, description = "The flow is not in the trash; move it there first", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The flow is not in the trash; move it there first; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -993,6 +1002,7 @@ async fn purge_flow(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> EgretResult<Json<Ack>> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let gone = st.repo.purge(ctx.workspace_id.0, id).await?;
     // The names go in the detail: the row is gone, and the trail is the only
     // record left of which flow this id was.
@@ -2455,6 +2465,9 @@ async fn flow_bulk_check(
     if row.deleted_at.is_some() {
         return Err(invalid_id(id, "in the trash"));
     }
+    if row.managed_by.is_some() {
+        return Err(invalid_id(id, "managed by egret"));
+    }
     match op {
         FlowBulkOp::Delete => Ok(()),
         FlowBulkOp::Enable | FlowBulkOp::Disable => {
@@ -2796,6 +2809,7 @@ fn if_none_match(headers: &axum::http::HeaderMap, etag: &str) -> bool {
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace, or a task references an object that does not exist or belongs to another workspace", body = egret_core::http::ErrorBody),
+        (status = 409, description = "The flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
 )]
@@ -2806,6 +2820,7 @@ async fn publish_flow(
     body: Option<Json<PublishFlowRequest>>,
 ) -> std::result::Result<Json<FlowVersionDto>, WriteError> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     // I3: the draft `publish_gated` is about to freeze. Read here as well as
     // there: a draft stored before this gate existed (or by a writer that is
     // not these routes) must not be published by someone without the
@@ -2909,6 +2924,7 @@ async fn delete_flow_revisions(
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> EgretResult<StatusCode> {
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
+    refuse_managed(&st, &ctx, id).await?;
     let mut versions = Vec::new();
     for (k, v) in crate::webhook_routes::parse_query(raw.as_deref()) {
         if k == "revisions" {
@@ -3679,6 +3695,21 @@ pub(crate) async fn require_flow(
 }
 
 /// Per-object `can_manage` for a flow response (compare `apps::caps`).
+/// Refuse a change to a flow egret owns (`409 flow_system_managed`). Called by every route that
+/// writes a flow by id, after the permission check, so a caller learns nothing about a flow they
+/// may not manage.
+async fn refuse_managed(
+    st: &WorkflowState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+) -> EgretResult<()> {
+    let row = st.repo.get(ctx.workspace_id.0, id).await?;
+    if row.managed_by.is_some() {
+        return Err(Error::Conflict(crate::repo::FLOW_SYSTEM_MANAGED.into()));
+    }
+    Ok(())
+}
+
 pub(crate) async fn flow_caller_may_manage(
     st: &WorkflowState,
     ctx: &egret_core::WorkspaceContext,

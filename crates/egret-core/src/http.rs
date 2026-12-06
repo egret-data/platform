@@ -40,7 +40,7 @@ pub struct ErrorBody {
     /// Machine-readable discriminant, present only where clients must branch on
     /// the reason: `"feature_disabled"`; on a secret conflict (409),
     /// `"secret_in_use"` (still referenced) or `"secret_system_managed"` (egret
-    /// owns it). Omitted otherwise, so no existing response changes shape.
+    /// owns it); on a workflow flow conflict (409), `"flow_system_managed"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "feature_disabled")]
     pub code: Option<String>,
@@ -108,6 +108,11 @@ impl IntoResponse for Error {
         };
         let code = match &self {
             Error::FeatureDisabled(_) => Some("feature_disabled".to_string()),
+            // A workflow flow egret owns (`workflow.flows.managed_by`); the message leads with
+            // the code so the repository can refuse with a plain `Conflict`.
+            Error::Conflict(m) if m.starts_with("flow_system_managed") => {
+                Some("flow_system_managed".to_string())
+            }
             _ => None,
         };
         // Built from `ErrorBody` rather than an ad-hoc `json!` so the declared
