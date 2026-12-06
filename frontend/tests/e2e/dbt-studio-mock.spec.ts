@@ -130,6 +130,7 @@ test.describe("dbt Studio on the mock API", () => {
         await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
         await expect(page.getByRole("combobox", { name: "Git secret" })).toBeDisabled({ timeout: 20_000 });
         await expect(page.getByText(/Attaching a git secret needs secret:use/)).toBeVisible();
+        await expect(page.getByRole("button", { name: "Add git secret" })).toHaveCount(0);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect(overflow).toBeLessThanOrEqual(0);
         await page.getByLabel("Git secret").scrollIntoViewIfNeeded();
@@ -598,7 +599,7 @@ test.describe("dbt Studio on the mock API", () => {
       test(`add and delete a git secret, ${theme} at ${vp.name}`, async ({ page }) => {
         const server = new FakeDbtServer();
         await page.setViewportSize({ width: vp.width, height: vp.height });
-        await mockApi(page, server);
+        await mockApi(page, server, ["secret:read"]);
         await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
         await page.goto(`/explore/${WS}/dbt/${PROJECT}/settings`);
         await page.getByRole("button", { name: "Add git secret" }).click();

@@ -249,7 +249,7 @@ export default function ProjectForm() {
           )}
           <GitSecretActions
             ws={ws}
-            canManage={can("dbt:manage")}
+            canManage={can("dbt:manage") && !bindLocked}
             selected={secretId === NO_SECRET ? null : secretId}
             selectedName={secretList.find((x) => x.id === secretId)?.name ?? null}
             onCreated={setSecretId}
