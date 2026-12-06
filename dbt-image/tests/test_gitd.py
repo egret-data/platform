@@ -175,5 +175,57 @@ class Hardening(Base):
         self.assertNotIn("http.extraHeader", keys)
 
 
+class KnownGaps(Base):
+    """Bypasses found in review of #1009 (QA). expectedFailure: they run, they do not block.
+    Remove the decorator when the matching fix lands."""
+
+    @unittest.expectedFailure
+    def test_url_scoped_repo_config_cannot_send_the_credential_to_a_proxy(self):
+        # dbt can write .git/config. `http.<url>.proxy` is more specific than the global `-c`
+        # overrides, so git honours it and sends the Authorization header through it
+        # (with `http.<url>.sslVerify=false` the proxy reads it in clear).
+        import socket
+
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        srv.settimeout(5)
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+        url = "https://git.example.test:8443/r.git"
+        repo = os.path.join(self.ws, "repo")
+        sh("git", "init", "-q", "-b", "main", repo)
+        with open(os.path.join(repo, ".git", "config"), "a") as f:
+            f.write(f'[http "https://git.example.test:8443/"]\n\tproxy = http://127.0.0.1:{port}\n'
+                    "\tsslVerify = false\n")
+        s, b = self.tcp_call("/grants", {"url": url, "credential": {
+            "kind": "basic", "username": "u", "password": PW}})
+        self.assertEqual(s, 200, b)
+        try:
+            gitd_client.call(b["grant"], "fetch", path=self.sock)
+        except ApiError:
+            pass
+        try:
+            srv.accept()[0].close()
+            reached = True
+        except socket.timeout:
+            reached = False
+        self.assertFalse(reached, "git used a proxy named in the repository config")
+
+    @unittest.expectedFailure
+    def test_the_default_branch_is_protected_even_when_the_caller_omits_it(self):
+        # The guard is the `default_branch` param, which the (dbt uid) caller supplies. A caller
+        # holding the handle can omit it. The grant egret registers should carry the branch.
+        s, b = self.tcp_call("/grants", {"url": self.origin, "default_branch": "main"})
+        self.assertEqual(s, 200, b)
+        g = b["grant"]
+        gitd_client.call(g, "clone", {"branch": "main"}, path=self.sock)
+        repo = os.path.join(self.ws, "repo")
+        sh("git", "-C", repo, "commit", "-q", "--allow-empty", "-m", "direct")
+        with self.assertRaises(ApiError) as cm:
+            gitd_client.call(g, "push", {"branch": "main"}, path=self.sock)
+        self.assertEqual(cm.exception.code, "protected_branch")
+
+
 if __name__ == "__main__":
     unittest.main()
