@@ -8,6 +8,7 @@ keeps the durable copy, so a pod restart loses nothing egret already read.
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -54,6 +55,26 @@ def child_env(extra):
             env[k] = v
     env.update(extra)
     return env
+
+
+# Two known-benign banners that bury real output in the log panel (#1011). Both are matched
+# exactly: dbt's own event code Z050 (its "this dbt version is deprecated" note, which fires for
+# every 1.10.x) and the trino client's INFO line about the optional keyring module (we use JWT
+# auth, so no token is ever stored in a keyring). Every other line, including deprecation
+# warnings about the user's project (D-codes, level warn) and every trino warning or error, is kept.
+NOISE_CODES = {"Z050"}
+NOISE_TEXT = re.compile(r"^INFO:trino\.auth:keyring module not found\b")
+
+
+def is_noise(raw):
+    raw = raw.rstrip("\r\n")
+    if raw.startswith("{"):
+        try:
+            info = (json.loads(raw).get("info") or {})
+        except ValueError:
+            return False
+        return info.get("code") in NOISE_CODES
+    return bool(NOISE_TEXT.match(raw))
 
 
 def parse_line(raw):
@@ -243,7 +264,10 @@ class Invocations:
     def _pump(self, inv, pd, project_dir, token):
         try:
             for raw in inv.proc.stdout:
-                level, msg = parse_line(raw.decode("utf-8", "replace"))
+                text = raw.decode("utf-8", "replace")
+                if is_noise(text):
+                    continue
+                level, msg = parse_line(text)
                 inv.add(level, profile.redact(msg, token))
             rc = inv.proc.wait()
             with inv.lock:
