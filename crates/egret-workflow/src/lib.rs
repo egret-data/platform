@@ -67,6 +67,7 @@ pub(crate) mod labels;
 /// W11: `workflow.task_logs` -- the log vocabulary and `LogRepo`. `pub`
 /// because `tests/task_logs.rs` drives the repository directly.
 pub mod logs;
+pub mod managed;
 pub mod metrics;
 pub mod models;
 /// W7d: what the namespace pages read beyond the repository -- the

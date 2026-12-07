@@ -680,6 +680,9 @@ pub struct DbtConfig {
     /// Lifetime of the per-invocation engine token a dbt command runs with. A command still
     /// running when it expires is stopped (a dbt run cannot refresh its token). Max 14400.
     pub engine_token_ttl_s: u64,
+    /// Job runs one workspace may have running at once; further runs wait `queued` until one
+    /// ends (P3). Other workspaces are not held back. 1 to 64.
+    pub max_concurrent_runs_per_workspace: usize,
     /// Names this egret install on the working-copy volumes it creates (label
     /// `egret.io/dbt-instance`). The orphan reaper only ever removes volumes carrying ITS id, so
     /// two installs sharing a namespace (staging and prod, or a restored database) cannot reap
@@ -881,6 +884,9 @@ impl DbtConfig {
         if self.engine_token_ttl_s == 0 || self.engine_token_ttl_s > 14_400 {
             return Err("dbt.engine_token_ttl_s must be between 1 and 14400".into());
         }
+        if !(1..=64).contains(&self.max_concurrent_runs_per_workspace) {
+            return Err("dbt.max_concurrent_runs_per_workspace must be between 1 and 64".into());
+        }
         match self.launcher.as_str() {
             "" | "none" => Ok(()),
             "subprocess" => {
@@ -924,6 +930,7 @@ impl Default for DbtConfig {
             allow_dev_launcher: false,
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
+            max_concurrent_runs_per_workspace: 4,
             instance_id: "default".into(),
             pod: DbtPodConfig::default(),
         }
@@ -4695,6 +4702,14 @@ values = { allowed-images = [] }
         d.engine_token_ttl_s = 14_401;
         assert!(d.validate().unwrap_err().contains("engine_token_ttl_s"));
         d.engine_token_ttl_s = 3600;
+        d.max_concurrent_runs_per_workspace = 0;
+        assert!(d
+            .validate()
+            .unwrap_err()
+            .contains("max_concurrent_runs_per_workspace"));
+        d.max_concurrent_runs_per_workspace = 65;
+        assert!(d.validate().is_err());
+        d.max_concurrent_runs_per_workspace = 4;
         d.idle_minutes = 0;
         assert!(d.validate().unwrap_err().contains("idle_minutes"));
         d.idle_minutes = 60;

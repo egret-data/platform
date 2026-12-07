@@ -112,12 +112,17 @@ fn trashed_conflict(namespace: &str, flow_id: &str) -> Error {
 macro_rules! flow_cols {
     () => {
         "id, workspace_id, folder_id, namespace, flow_id, source, plan, state, \
-         live_version_id, created_by, created_at, updated_at, deleted_at"
+         live_version_id, created_by, created_at, updated_at, deleted_at, managed_by"
     };
 }
 // `scheduler::fire` re-reads a whole `FlowRow` to re-run `sync`; sharing the
 // projection keeps that read from drifting from every other one.
 pub(crate) use flow_cols;
+
+/// The message of the 409 a change to a flow egret owns (`managed_by`) is refused with.
+/// `egret_core`'s response conversion turns its prefix into `code: flow_system_managed`.
+pub const FLOW_SYSTEM_MANAGED: &str = "flow_system_managed: this flow belongs to egret (it is the \
+    schedule of a dbt job) and is changed from there, not through the workflow API";
 
 /// The creator's display name, for a row `r` read in a CTE: the profile
 /// name, else the email -- the same expression `DashboardRepo::attribution_names`
@@ -192,6 +197,10 @@ pub struct FlowRow {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// Which part of egret owns the flow (`dbt`), null for an author's flow (migration 0260).
+    /// `#[sqlx(default)]`: the reads that name their columns do not select it.
+    #[sqlx(default)]
+    pub managed_by: Option<String>,
 }
 
 /// A frozen, immutable published version.
@@ -519,6 +528,25 @@ impl FlowRepo {
         Self::get_on(&self.db.pool, ws, id).await
     }
 
+    /// Refuse (`409 flow_system_managed`) when any of `ids` is a flow of `ws` that egret owns.
+    /// Ids that are not in `ws` are ignored: the caller's own lookup answers 404 for them, so
+    /// this never tells whether a foreign id exists.
+    pub async fn refuse_any_managed(&self, ws: Uuid, ids: &[Uuid]) -> Result<()> {
+        let hit: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workflow.flows \
+              WHERE workspace_id = $1 AND id = ANY($2) AND managed_by IS NOT NULL)",
+        )
+        .bind(ws)
+        .bind(ids)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        if hit {
+            return Err(Error::Conflict(FLOW_SYSTEM_MANAGED.into()));
+        }
+        Ok(())
+    }
+
     /// [`Self::get`] on a given executor: a transaction reads the draft in
     /// its own snapshot, with the state it reads next.
     pub async fn get_on<'e, E: sqlx::PgExecutor<'e>>(
@@ -553,7 +581,8 @@ impl FlowRepo {
                    AND ($2::uuid IS NULL OR folder_id = $2) \
                    AND ($3::text IS NULL OR namespace = $3) \
                    AND ($4::text IS NULL OR state = $4) \
-                   AND $5 = (deleted_at IS NOT NULL)"
+                   AND $5 = (deleted_at IS NOT NULL) \
+                   AND managed_by IS NULL"
             ),
             " ORDER BY r.created_at DESC"
         ))

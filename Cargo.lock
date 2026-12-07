@@ -3539,6 +3539,7 @@ dependencies = [
 name = "egret-dbt-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "egret-core",
  "serde",
@@ -4017,6 +4018,7 @@ dependencies = [
  "egret-config",
  "egret-core",
  "egret-dataapi-api",
+ "egret-dbt-api",
  "egret-egress",
  "egret-events",
  "egret-metastore",

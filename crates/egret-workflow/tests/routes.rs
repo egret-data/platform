@@ -3627,3 +3627,109 @@ async fn replace_honours_scope_in_preview_apply_and_line() {
             .replace("mark_t\n", "zed_t\n")
     );
 }
+
+// ---------- BE#3: a flow egret owns (`managed_by`) ----------
+
+/// The flow of a dbt job schedule is hidden from the list, readable by id, and refuses every
+/// change made through this API with `409 flow_system_managed`.
+#[tokio::test]
+async fn a_managed_flow_is_hidden_and_refuses_every_change() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let app = common::app(&db).await;
+    let (id, _) = created_flow(&app, ws, user, "a.managed").await;
+    let (other, _) = created_flow(&app, ws, user, "a.plain").await;
+    sqlx::query("UPDATE workflow.flows SET managed_by = 'dbt' WHERE id = $1::uuid")
+        .bind(&id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let base = format!("/api/ws/{ws}/workflows/flows");
+
+    // Hidden from the list; the author's own flow stays.
+    let list = common::json(common::get(&app, &base, user).await).await;
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![other.as_str()], "managed flow listed: {list}");
+
+    // Readable by id, and says who owns it.
+    let got = common::json(common::get(&app, &format!("{base}/{id}"), user).await).await;
+    assert_eq!(got["managed_by"], "dbt", "{got}");
+
+    // Every change is a 409 with the code, and nothing is written.
+    let changed = |res: axum::response::Response| async move {
+        let st = res.status();
+        (st, common::json(res).await)
+    };
+    let (st, b) = changed(
+        common::put(
+            &app,
+            &format!("{base}/{id}"),
+            user,
+            serde_json::json!({ "source": minimal_flow("a.managed.edited") }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("flow_system_managed")),
+        "update {b}"
+    );
+    let (st, b) =
+        changed(common::post_no_body(&app, &format!("{base}/{id}/publish"), user).await).await;
+    assert_eq!(
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("flow_system_managed")),
+        "publish {b}"
+    );
+    let (st, b) = changed(common::delete(&app, &format!("{base}/{id}"), user).await).await;
+    assert_eq!(
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("flow_system_managed")),
+        "delete {b}"
+    );
+    let (st, b) =
+        changed(common::post_no_body(&app, &format!("{base}/{id}/restore"), user).await).await;
+    assert_eq!(
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("flow_system_managed")),
+        "restore {b}"
+    );
+    let (st, b) =
+        changed(common::delete(&app, &format!("{base}/{id}/permanent"), user).await).await;
+    assert_eq!(
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("flow_system_managed")),
+        "purge {b}"
+    );
+    let (st, _) = changed(
+        common::post(
+            &app,
+            &format!("{base}/delete/by-ids"),
+            user,
+            serde_json::json!([id]),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a bulk delete names it as not deletable"
+    );
+
+    let row: (String, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT namespace, deleted_at FROM workflow.flows WHERE id = $1::uuid")
+            .bind(&id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(row.0, "a.managed");
+    assert!(row.1.is_none(), "a refused delete wrote deleted_at");
+}

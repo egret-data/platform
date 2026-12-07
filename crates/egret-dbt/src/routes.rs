@@ -49,6 +49,9 @@ pub struct DbtState {
     pub runs: crate::runs::Runs,
     /// Job runs: the ephemeral-pod runner and its store.
     pub jobs: crate::job_runner::JobRunner,
+    /// The hidden workflow flows of scheduled jobs; `None` when the workflow engine is not part
+    /// of this process (a scheduled job is then stored and never fired).
+    pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
 }
 
 impl FromRef<DbtState> for SessionService {

@@ -1736,6 +1736,8 @@ fn fail_run(ctx: &claim::ExecutionCtx, run: RunIx, message: &str) -> Vec<claim::
 /// `if (flow.isDisabled())` -- which reads the YAML field, `Flow::disabled` at
 /// `models/flow.rs` -- and `if (flow instanceof FlowWithException)`
 /// (`ExecutableUtils.java:192-205`).
+/// A flow egret manages (`managed_by`, the hidden flow of a dbt job) is never a target: it
+/// resolves as a miss, whatever spelling of the namespace a template rendered to.
 async fn resolve(
     conn: &mut PgConnection,
     workspace_id: Uuid,
@@ -1746,7 +1748,8 @@ async fn resolve(
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, source FROM workflow.flows \
           WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 \
-            AND deleted_at IS NULL AND state <> 'disabled'",
+            AND deleted_at IS NULL AND state <> 'disabled' \
+            AND managed_by IS NULL",
     )
     .bind(workspace_id)
     .bind(namespace)

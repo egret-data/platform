@@ -1,5 +1,7 @@
 //! dbt Studio P3 (environments, jobs, schedule, defer): the 24 end-to-end cases of PR #8.
 //!
+//! BE#3's cases 2-6, 21 and 23 are real tests at the end of the file (23 lives in egret-workflow,
+//! tests/routes.rs, because dbt cannot depend on workflow); case 1 stays a skeleton (wall clock).
 //! Cases still waiting on a later backend PR are skeletons (`#[ignore = "chờ BE#N: ..."]`, the
 //! steps as comments). BE#2's cases (7, 8, 9, 10, 11, 18, 19, 20, 24) are real tests at the end of
 //! the file, against a real database and the real Cedar PDP. They need `DATABASE_URL`.
@@ -14,7 +16,7 @@ mod common;
 // ---- Lịch chạy ----
 /// 1. Job cron mỗi phút trên stack demo: tạo run đúng giờ, `triggered_by.kind=schedule`, SHA đúng.
 #[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền); cần cả BE#3"]
+#[ignore = "needs the real workflow scheduler ticking on the wall clock (a minute) on the demo stack; the schedule-to-run path is covered piecewise by cases 4/5/21 here and by egret-workflow tests/dbt_managed.rs"]
 fn case_01_schedule_cron_every_minute_creates_run_on_time() {
     // 1. tạo env production + job `*/1 * * * *` (steps: `dbt build`), bật job
     // 2. đợi tối đa 90s; GET /jobs/{job}/runs
@@ -24,62 +26,7 @@ fn case_01_schedule_cron_every_minute_creates_run_on_time() {
     unimplemented!("waiting on the backend PR named in the ignore reason");
 }
 
-/// 2. Đổi timezone và cron: `next_run_at` đúng; `validate-schedule` trả 5 lần chạy kế tiếp.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền); cần cả BE#3"]
-fn case_02_schedule_timezone_and_cron_change_updates_next_run_and_validate() {
-    // 1. POST /jobs/validate-schedule {cron:"0 9 * * *", timezone:"Asia/Ho_Chi_Minh"}
-    // 2. assert valid && next_fire_times.len() == 5, mỗi mốc 09:00 +07, cách nhau 24h
-    // 3. PATCH job sang timezone UTC; assert job.next_run_at đổi đúng 7 giờ
-    // 4. validate cron sai (`61 * * * *`): valid == false và có error
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 3. Tắt job: không có run mới. Bật lại: không chạy bù lịch đã lỡ.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền); cần cả BE#3"]
-fn case_03_disabling_job_stops_runs_and_enabling_does_not_backfill() {
-    // 1. job cron mỗi phút; PATCH enabled=false
-    // 2. đợi 130s; assert số run không tăng
-    // 3. PATCH enabled=true; assert KHÔNG có run nào có queued_at trong khoảng đã tắt
-    // 4. assert run kế tiếp chỉ ở mốc phút sau thời điểm bật
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 4. Xoá job hoặc đổi lịch: flow ẩn cập nhật hoặc bị xoá, không rác.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền); cần cả BE#3"]
-fn case_04_deleting_job_or_changing_schedule_updates_hidden_flow_without_leftovers() {
-    // 1. tạo job có lịch; lấy flow ẩn qua API workflow (namespace dbt, id theo job)
-    // 2. PATCH cron; assert trigger của flow đổi theo, không sinh flow thứ hai
-    // 3. DELETE job; assert flow ẩn không còn (404) và không còn dòng execution/trigger mồ côi trong DB
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
 // ---- Chồng chéo và song song ----
-/// 5. `on_overlap=skip`: run mới `overlap_skipped`, mã `job_overlap_skipped`, run cũ không bị ảnh hưởng.
-#[test]
-#[ignore = "chờ BE#3 (lịch/flow ẩn/overlap/concurrency)"]
-fn case_05_overlap_skip_marks_new_run_and_leaves_old_untouched() {
-    // 1. job on_overlap=skip, step `dbt run` giữ 60s (model sleep)
-    // 2. POST /jobs/{job}/run lần 1 -> run A running
-    // 3. POST /jobs/{job}/run lần 2 khi A đang chạy
-    // 4. assert run B.overlap_skipped == true, mã lỗi job_overlap_skipped, không có pod cho B
-    // 5. assert A vẫn running rồi success, log của A không đổi
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 6. Vượt `max_concurrent_per_workspace`: run thừa `queued`, chạy khi có chỗ; workspace khác không bị chặn.
-#[test]
-#[ignore = "chờ BE#3 (lịch/flow ẩn/overlap/concurrency)"]
-fn case_06_exceeding_max_concurrent_queues_extra_runs_and_other_workspace_unaffected() {
-    // 1. đặt dbt.jobs.max_concurrent_per_workspace = 2; 3 job khác nhau trong workspace W1
-    // 2. chạy cả 3; assert 2 running, 1 queued
-    // 3. ở workspace W2 chạy 1 job: assert running ngay (không bị queue)
-    // 4. khi một run của W1 xong: assert run queued chuyển running
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
 // ---- Cancel và timeout ----
 // ---- Defer và state ----
 /// 12. Chưa có run prod thành công: `no_deferral_state`, job có `defer_to` lỗi rõ, không chạy trần.
@@ -146,16 +93,6 @@ fn case_17_permission_matrix_for_the_seven_p3_permissions() {
     unimplemented!("waiting on the backend PR named in the ignore reason");
 }
 
-/// 21. Người tạo job rời workspace: job vẫn chạy bằng principal.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền); cần cả BE#3"]
-fn case_21_job_survives_creator_leaving_workspace() {
-    // 1. user U tạo job với run-as principal P
-    // 2. xoá U khỏi workspace (hoặc deactivate)
-    // 3. chờ lịch/gọi chạy tay bởi admin; assert run success và triggered_by không phải U
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
 /// 22. Xoá env còn job: 409 `environment_has_jobs`.
 #[test]
 #[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền)"]
@@ -163,16 +100,6 @@ fn case_22_deleting_environment_with_jobs_returns_409_environment_has_jobs() {
     // 1. env có 1 job
     // 2. DELETE /environments/{env} -> 409 code environment_has_jobs
     // 3. xoá job rồi DELETE env -> 2xx
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 23. Flow ẩn: sửa/xoá qua API workflow trả 409 system-managed.
-#[test]
-#[ignore = "chờ BE#3 (lịch/flow ẩn/overlap/concurrency)"]
-fn case_23_hidden_flow_cannot_be_edited_or_deleted_via_workflow_api() {
-    // 1. job có lịch -> lấy id flow ẩn
-    // 2. PUT và DELETE flow qua API workflow -> 409 code flow_system_managed
-    // 3. flow vẫn còn và trigger không đổi
     unimplemented!("waiting on the backend PR named in the ignore reason");
 }
 
@@ -187,6 +114,12 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
+
+/// `reconcile` takes ONE advisory lock for the whole database (`dbt-job-flows-reconcile`), and the
+/// tests share a database: two of them reconciling at once make one of them a replica that does
+/// not hold the lock (it touches nothing and answers 0). Every test that reconciles holds this
+/// first, so they run one after the other whatever `--test-threads` says.
+static RECONCILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use uuid::Uuid;
 
 /// A pod that is a few counters. A command containing `slow` waits for a cancel or its deadline.
@@ -878,6 +811,13 @@ async fn case_20_run_as_principal_disabled_fails_clearly_and_token_never_leaks()
         1,
         "no token was minted for the second run"
     );
+    // The run row turns `error` before the driver has removed the pod: wait for the removal.
+    for _ in 0..100 {
+        if c.exec.live.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(
         c.exec.live.lock().unwrap().is_empty(),
         "the pod of the failed run is removed"
@@ -1575,4 +1515,593 @@ async fn r7_run_start_audit_names_the_run_as_principal() {
             .is_some_and(|p| p.starts_with("svc_dbt_")),
         "{start}"
     );
+}
+
+// ============================ BE#3: hidden flow, overlap, concurrency ============================
+
+use egret_dbt_api::ports::{DbtJobPort, JobFlowPort, JobFlowSpec};
+
+/// A flow store in memory: what `egret-bin` gives the dbt routes is the workflow crate's.
+#[derive(Default)]
+struct FakeFlows {
+    flows: Mutex<std::collections::HashMap<(Uuid, Uuid), JobFlowSpec>>,
+    syncs: Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl JobFlowPort for FakeFlows {
+    async fn sync(&self, spec: &JobFlowSpec) -> egret_core::Result<()> {
+        *self.syncs.lock().unwrap() += 1;
+        self.flows
+            .lock()
+            .unwrap()
+            .insert((spec.workspace, spec.job), spec.clone());
+        Ok(())
+    }
+    async fn remove(&self, ws: Uuid, job: Uuid) -> egret_core::Result<()> {
+        self.flows.lock().unwrap().remove(&(ws, job));
+        Ok(())
+    }
+    async fn existing(&self) -> egret_core::Result<Vec<(Uuid, Uuid)>> {
+        Ok(self.flows.lock().unwrap().keys().cloned().collect())
+    }
+}
+
+async fn setup_flows() -> (E2e, Arc<FakeFlows>) {
+    let exec = Arc::new(FakeExec::default());
+    let flows = Arc::new(FakeFlows::default());
+    let fx = Fixture::with_flows(exec.clone(), flows.clone()).await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let project = project_in(&fx, &admin).await;
+    (
+        E2e {
+            fx,
+            admin,
+            project,
+            exec,
+        },
+        flows,
+    )
+}
+
+async fn scheduled_job(c: &E2e, env: &str, name: &str, cron: &str, tz: &str) -> Value {
+    let (s, j) = c
+        .call(
+            "POST",
+            "/jobs",
+            &c.admin,
+            json!({"name": name, "environment_id": env, "steps": ["build"],
+                   "schedule": {"cron": cron, "timezone": tz}, "timeout_s": 60}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    j
+}
+
+fn flow_of(flows: &FakeFlows, c: &E2e, job: &str) -> Option<JobFlowSpec> {
+    flows
+        .flows
+        .lock()
+        .unwrap()
+        .get(&(c.fx.ws.0, job.parse().unwrap()))
+        .cloned()
+}
+
+/// 2. Timezone and cron changes: `validate-schedule` gives 5 fire times, `next_run_at` moves by
+/// the offset, a bad cron is refused.
+#[tokio::test]
+async fn case_02_schedule_timezone_and_cron_change_updates_next_run_and_validate() {
+    let (c, flows) = setup_flows().await;
+    let (s, v) = c
+        .call(
+            "POST",
+            "/jobs/validate-schedule",
+            &c.admin,
+            json!({"cron": "0 9 * * *", "timezone": "Asia/Ho_Chi_Minh"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["valid"], true);
+    let times: Vec<chrono::DateTime<chrono::Utc>> = v["next_fire_times"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(times.len(), 5);
+    for t in &times {
+        // 09:00 +07 is 02:00 UTC
+        assert_eq!(t.format("%H:%M").to_string(), "02:00", "{t}");
+    }
+    for w in times.windows(2) {
+        assert_eq!(w[1] - w[0], chrono::Duration::hours(24));
+    }
+    let env = c.env("stg").await;
+    let job = scheduled_job(&c, &env, "daily", "0 9 * * *", "Asia/Ho_Chi_Minh").await;
+    let id = job["id"].as_str().unwrap();
+    let before: chrono::DateTime<chrono::Utc> =
+        job["next_run_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(before.format("%H:%M").to_string(), "02:00");
+    let (s, j) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{id}"),
+            &c.admin,
+            json!({"schedule": {"cron": "0 9 * * *", "timezone": "UTC"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let after: chrono::DateTime<chrono::Utc> = j["next_run_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(after.format("%H:%M").to_string(), "09:00");
+    assert_eq!(
+        flow_of(&flows, &c, id).unwrap().timezone,
+        "UTC",
+        "the hidden flow follows the timezone"
+    );
+    let (_, bad) = c
+        .call(
+            "POST",
+            "/jobs/validate-schedule",
+            &c.admin,
+            json!({"cron": "61 * * * *", "timezone": "UTC"}),
+        )
+        .await;
+    assert_eq!(bad["valid"], false);
+    assert!(bad["error"].is_string(), "{bad}");
+}
+
+/// 3 (flow level). Disabling a job disables its flow and clears `next_run_at`; enabling again
+/// re-enables it. Not covered here: the scheduler's wall-clock behaviour (no backfill is the
+/// flow's `recoverMissedSchedules: NONE`, asserted in egret-workflow tests/dbt_managed.rs).
+#[tokio::test]
+async fn case_03_disabling_job_disables_its_flow_and_enabling_restores_it() {
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let job = scheduled_job(&c, &env, "every5", "*/5 * * * *", "UTC").await;
+    let id = job["id"].as_str().unwrap();
+    assert!(flow_of(&flows, &c, id).unwrap().enabled);
+    let (s, j) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{id}"),
+            &c.admin,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert!(j["next_run_at"].is_null(), "{j}");
+    assert!(!flow_of(&flows, &c, id).unwrap().enabled);
+    let (_, j) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{id}"),
+            &c.admin,
+            json!({"enabled": true}),
+        )
+        .await;
+    assert!(j["next_run_at"].is_string(), "{j}");
+    assert!(flow_of(&flows, &c, id).unwrap().enabled);
+}
+
+/// 4. Changing the schedule updates the one flow; deleting the job removes it; clearing the
+/// schedule removes it; the reconciler drops a flow whose job is gone.
+#[tokio::test]
+async fn case_04_deleting_job_or_changing_schedule_updates_hidden_flow_without_leftovers() {
+    let _serial = RECONCILE.lock().await;
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let job = scheduled_job(&c, &env, "j", "*/10 * * * *", "UTC").await;
+    let id = job["id"].as_str().unwrap();
+    assert_eq!(flow_of(&flows, &c, id).unwrap().cron, "*/10 * * * *");
+    c.call(
+        "PATCH",
+        &format!("/jobs/{id}"),
+        &c.admin,
+        json!({"schedule": {"cron": "*/15 * * * *", "timezone": "UTC"}}),
+    )
+    .await;
+    assert_eq!(flow_of(&flows, &c, id).unwrap().cron, "*/15 * * * *");
+    assert_eq!(flows.flows.lock().unwrap().len(), 1, "no second flow");
+    c.call(
+        "PATCH",
+        &format!("/jobs/{id}"),
+        &c.admin,
+        json!({"clear_schedule": true}),
+    )
+    .await;
+    assert!(
+        flow_of(&flows, &c, id).is_none(),
+        "an unscheduled job has no flow"
+    );
+    let job2 = scheduled_job(&c, &env, "k", "*/10 * * * *", "UTC").await;
+    let id2 = job2["id"].as_str().unwrap();
+    assert!(flow_of(&flows, &c, id2).is_some());
+    let (s, _) = c
+        .call("DELETE", &format!("/jobs/{id2}"), &c.admin, json!({}))
+        .await;
+    assert!(s.is_success());
+    assert!(
+        flow_of(&flows, &c, id2).is_none(),
+        "the flow goes with the job"
+    );
+    // A flow whose job is gone (a missed delete) is dropped by the reconciler; a scheduled job
+    // without a flow gets one.
+    flows
+        .sync(&JobFlowSpec {
+            workspace: c.fx.ws.0,
+            job: Uuid::new_v4(),
+            cron: "* * * * *".into(),
+            timezone: "UTC".into(),
+            enabled: true,
+            by: None,
+        })
+        .await
+        .unwrap();
+    let job3 = scheduled_job(&c, &env, "m", "*/10 * * * *", "UTC").await;
+    let id3 = job3["id"].as_str().unwrap();
+    flows.remove(c.fx.ws.0, id3.parse().unwrap()).await.unwrap();
+    let runner = replica(&c, Duration::from_secs(60));
+    egret_dbt::reconcile(&runner, &*flows).await.unwrap();
+    // the database is shared with other tests' workspaces: look at this one only
+    let keys: Vec<_> = flows
+        .flows
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|k| k.0 == c.fx.ws.0)
+        .cloned()
+        .collect();
+    assert_eq!(keys, vec![(c.fx.ws.0, id3.parse().unwrap())], "{keys:?}");
+}
+
+/// 5. `on_overlap=skip`: a scheduled start while a run is active records a skipped run (no pod,
+/// code `job_overlap_skipped`); the active run is untouched. A manual start gets the 409.
+#[tokio::test]
+async fn case_05_overlap_skip_marks_new_run_and_leaves_old_untouched() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select slow_model"]), "skip")
+        .await;
+    let (s, a) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{a}");
+    let a = a["id"].as_str().unwrap().to_string();
+    c.wait(&a, "running", |r| r["status"] == "running").await;
+    let (s, b) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "job_overlap_skipped");
+
+    let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
+    let start = port
+        .start_scheduled(
+            c.fx.ws.0,
+            job.parse().unwrap(),
+            flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await,
+        )
+        .await
+        .unwrap();
+    let skipped = match start {
+        egret_dbt_api::ports::ScheduledStart::OverlapSkipped(id) => id.to_string(),
+        other => panic!("expected a skipped run, got {other:?}"),
+    };
+    let r = c.get_run(&skipped).await;
+    assert_eq!(r["overlap_skipped"], true, "{r}");
+    assert_eq!(r["status"], "cancelled", "{r}");
+    assert_eq!(r["error"], "job_overlap_skipped", "{r}");
+    assert_eq!(r["triggered_by"]["kind"], "schedule", "{r}");
+    assert_eq!(
+        c.exec.started.lock().unwrap().len(),
+        1,
+        "no pod for the skipped run"
+    );
+    assert_eq!(
+        c.get_run(&a).await["status"],
+        "running",
+        "the first run is untouched"
+    );
+    c.call("POST", &format!("/runs/{a}/cancel"), &c.admin, json!({}))
+        .await;
+}
+
+/// 6. `max_concurrent_per_workspace`: the extra run stays queued until a slot frees; another
+/// workspace is not held back.
+#[tokio::test]
+async fn case_06_exceeding_max_concurrent_queues_extra_runs_and_other_workspace_unaffected() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let mut jobs = Vec::new();
+    for n in ["a", "b", "c"] {
+        jobs.push(
+            c.job(&env, n, json!(["build --select slow_model"]), "skip")
+                .await,
+        );
+    }
+    let runner = replica(&c, Duration::from_secs(60)).with_max_concurrent(2);
+    let mut runs = Vec::new();
+    for j in &jobs {
+        runs.push(queue_run(&c, j, None).await.to_string());
+    }
+    runner.tick().await.unwrap();
+    for r in &runs[..2] {
+        c.wait(r, "running", |x| x["status"] == "running").await;
+    }
+    // give the third every chance to start
+    for _ in 0..3 {
+        runner.tick().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        c.get_run(&runs[2]).await["status"],
+        "queued",
+        "over the cap"
+    );
+
+    // Workspace 2, same database: runs at once with its own cap.
+    let exec2 = Arc::new(FakeExec::default());
+    let fx2 = Fixture::with_executor(exec2.clone()).await;
+    fx2.set_feature(true).await;
+    let admin2 = fx2.member("ws_admin").await;
+    let project2 = project_in(&fx2, &admin2).await;
+    let c2 = E2e {
+        fx: fx2,
+        admin: admin2,
+        project: project2,
+        exec: exec2,
+    };
+    let env2 = c2.env("stg").await;
+    let j2 = c2
+        .job(&env2, "w2", json!(["build --select slow_model"]), "skip")
+        .await;
+    let (s, r2) = c2.run(&j2, &c2.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r2}");
+    let r2 = r2["id"].as_str().unwrap().to_string();
+    c2.wait(&r2, "running", |x| x["status"] == "running").await;
+
+    // A slot frees: the queued run starts.
+    c.call(
+        "POST",
+        &format!("/runs/{}/cancel", runs[0]),
+        &c.admin,
+        json!({}),
+    )
+    .await;
+    for _ in 0..40 {
+        runner.tick().await.unwrap();
+        if c.get_run(&runs[2]).await["status"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(c.get_run(&runs[2]).await["status"], "running");
+    for r in &runs[1..] {
+        c.call("POST", &format!("/runs/{r}/cancel"), &c.admin, json!({}))
+            .await;
+    }
+    c2.call("POST", &format!("/runs/{r2}/cancel"), &c2.admin, json!({}))
+        .await;
+}
+
+/// 21. The creator of a scheduled job leaves the workspace: the schedule still starts runs, run
+/// as the job's principal, and the run is not attributed to the creator.
+#[tokio::test]
+async fn case_21_job_survives_creator_leaving_workspace() {
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let creator = c.fx.member("ws_admin").await;
+    let (s, j) =
+        c.fx.send_json(
+            "POST",
+            &c.p("/jobs"),
+            Some(&creator),
+            true,
+            &json!({"name": "nightly", "environment_id": env, "steps": ["build"],
+                    "schedule": {"cron": "0 3 * * *", "timezone": "UTC"}, "timeout_s": 60})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let id = j["id"].as_str().unwrap();
+    let u: Uuid = j["created_by"].as_str().unwrap().parse().unwrap();
+    egret_workspace::members::MemberRepo::new(c.fx.db.clone())
+        .remove(c.fx.ws, "user", u)
+        .await
+        .unwrap();
+    assert!(
+        flow_of(&flows, &c, id).is_some(),
+        "the flow does not depend on its creator"
+    );
+    let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
+    let run = match port
+        .start_scheduled(
+            c.fx.ws.0,
+            id.parse().unwrap(),
+            flow_execution(&c, "egret.dbt", &format!("job-{id}"), Some("dbt")).await,
+        )
+        .await
+        .unwrap()
+    {
+        egret_dbt_api::ports::ScheduledStart::Queued(r) => r.to_string(),
+        other => panic!("expected a queued run, got {other:?}"),
+    };
+    let done = c.wait_status(&run, "success").await;
+    assert_eq!(done["triggered_by"]["kind"], "schedule", "{done}");
+    assert!(done["triggered_by"]["user"].is_null(), "{done}");
+}
+
+// ============================ #1029 review: reconcile and runnable_job ============================
+
+/// A port whose `sync` fails for one job: the reconciler must go on with the others.
+struct FlakyFlows {
+    inner: FakeFlows,
+    bad: Uuid,
+}
+
+#[async_trait::async_trait]
+impl JobFlowPort for FlakyFlows {
+    async fn sync(&self, spec: &JobFlowSpec) -> egret_core::Result<()> {
+        if spec.job == self.bad {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!("boom")));
+        }
+        self.inner.sync(spec).await
+    }
+    async fn remove(&self, ws: Uuid, job: Uuid) -> egret_core::Result<()> {
+        self.inner.remove(ws, job).await
+    }
+    async fn existing(&self) -> egret_core::Result<Vec<(Uuid, Uuid)>> {
+        self.inner.existing().await
+    }
+}
+
+#[tokio::test]
+async fn reconcile_goes_on_after_one_job_fails() {
+    let _serial = RECONCILE.lock().await;
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let a = scheduled_job(&c, &env, "ra", "*/10 * * * *", "UTC").await;
+    let b = scheduled_job(&c, &env, "rb", "*/10 * * * *", "UTC").await;
+    let (a, b): (Uuid, Uuid) = (
+        a["id"].as_str().unwrap().parse().unwrap(),
+        b["id"].as_str().unwrap().parse().unwrap(),
+    );
+    // both lost their flow (missed writes)
+    flows.remove(c.fx.ws.0, a).await.unwrap();
+    flows.remove(c.fx.ws.0, b).await.unwrap();
+    // whichever comes first in the job list is the one that fails
+    for bad in [a, b] {
+        let good = if bad == a { b } else { a };
+        let flaky = FlakyFlows {
+            inner: FakeFlows::default(),
+            bad,
+        };
+        let runner = replica(&c, Duration::from_secs(60));
+        let n = egret_dbt::reconcile(&runner, &flaky).await.unwrap();
+        let keys: Vec<_> = flaky
+            .inner
+            .flows
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.0 == c.fx.ws.0)
+            .cloned()
+            .collect();
+        assert!(keys.contains(&(c.fx.ws.0, good)), "{keys:?}");
+        assert!(!keys.contains(&(c.fx.ws.0, bad)), "{keys:?}");
+        assert!(n >= 1, "the healthy job is counted");
+    }
+}
+
+#[tokio::test]
+async fn only_one_replica_reconciles_per_pass() {
+    let _serial = RECONCILE.lock().await;
+    let (c, flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let j = scheduled_job(&c, &env, "rl", "*/10 * * * *", "UTC").await;
+    let j: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    flows.remove(c.fx.ws.0, j).await.unwrap();
+    let other = RunRepo::new(c.fx.db.clone());
+    let held = other.try_reconcile_lock().await.unwrap();
+    assert!(held.is_some());
+    let runner = replica(&c, Duration::from_secs(60));
+    assert_eq!(egret_dbt::reconcile(&runner, &*flows).await.unwrap(), 0);
+    assert!(
+        flow_of(&flows, &c, &j.to_string()).is_none(),
+        "a replica that does not hold the lock touches nothing"
+    );
+    drop(held);
+    egret_dbt::reconcile(&runner, &*flows).await.unwrap();
+    assert!(flow_of(&flows, &c, &j.to_string()).is_some());
+}
+
+#[tokio::test]
+async fn runnable_job_is_none_for_a_disabled_job() {
+    let (c, _flows) = setup_flows().await;
+    let env = c.env("stg").await;
+    let j = scheduled_job(&c, &env, "re", "*/10 * * * *", "UTC").await;
+    let id = j["id"].as_str().unwrap();
+    let repo = RunRepo::new(c.fx.db.clone());
+    let jid: Uuid = id.parse().unwrap();
+    assert!(repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_some());
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{id}"),
+            &c.admin,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    assert!(
+        repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_none(),
+        "a switched-off job is not started by its schedule"
+    );
+}
+
+// ============================ #1029 review 2: who may start a scheduled run ============================
+
+/// An execution of a flow in this workspace, as the workflow engine would record it.
+async fn flow_execution(c: &E2e, namespace: &str, flow_id: &str, managed_by: Option<&str>) -> Uuid {
+    let flow: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
+         VALUES ($1, $2, $3, 'x', '{}', $4) RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(namespace)
+    .bind(flow_id)
+    .bind(managed_by)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO workflow.executions (workspace_id, flow_id, namespace, flow_key, source, state, history) \
+         VALUES ($1, $2, $3, $4, 'x', 'CREATED', '[]') RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(flow)
+    .bind(namespace)
+    .bind(flow_id)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn runs_of(c: &E2e, job: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE job_id = $1")
+        .bind(job.parse::<Uuid>().unwrap())
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let other = c.job(&env, "k", json!(["build"]), "skip").await;
+    let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
+    let ws = c.fx.ws.0;
+    let j: Uuid = job.parse().unwrap();
+
+    // A flow a person wrote (not managed), the hidden flow of ANOTHER job, and a flow that only
+    // looks like the hidden one (same name, not managed by dbt): none may start `job`.
+    let foreign = [
+        flow_execution(&c, "team.a", "mine", None).await,
+        flow_execution(&c, "egret.dbt", &format!("job-{other}"), Some("dbt")).await,
+        flow_execution(&c, "egret.dbt", &format!("job-{job}x"), None).await,
+    ];
+    for ex in foreign {
+        assert!(
+            port.start_scheduled(ws, j, ex).await.is_err(),
+            "execution {ex} started a run of a job it does not own"
+        );
+    }
+    assert_eq!(runs_of(&c, &job).await, 0, "a refused start recorded a run");
+
+    let own = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    assert!(matches!(
+        port.start_scheduled(ws, j, own).await.unwrap(),
+        egret_dbt_api::ports::ScheduledStart::Queued(_)
+    ));
+    assert_eq!(runs_of(&c, &job).await, 1);
 }
