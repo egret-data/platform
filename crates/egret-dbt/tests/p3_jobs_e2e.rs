@@ -2727,3 +2727,56 @@ async fn process_executor_stages_the_production_state_for_a_deferring_job() {
     assert!(text.contains("-r--r--r--"), "read-only: {text}");
     let _ = std::fs::remove_dir_all(&p.root);
 }
+
+// ============================ #1031 re-review (QA) ============================
+
+/// QA PoC: a staging environment has no deferral state (`GET .../state` is 409), so its own
+/// description must not claim one either. The environment DTO carries `state {run_id, at}`.
+#[tokio::test]
+async fn poc_a_staging_environment_does_not_report_a_state() {
+    let c = setup().await;
+    let stg = c.env("stg").await;
+    let job = c.job(&stg, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let (s, _) = c.state(&stg).await;
+    assert_eq!(s, StatusCode::CONFLICT, "staging has no state");
+    let (s, e) = c
+        .call("GET", &format!("/environments/{stg}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert!(
+        e["state"].is_null(),
+        "the environment says it has state while /state says it has none: {e}"
+    );
+}
+
+/// QA PoC: with `dbt.job_executor = none` a scheduled start must not queue a run nobody can
+/// ever execute (Run now answers 501 in that case).
+#[tokio::test]
+async fn poc_a_scheduled_start_without_an_executor_queues_nothing() {
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let none = JobRunner::new(
+        RunRepo::new(c.fx.db.clone()),
+        None,
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    );
+    let port = egret_dbt::ScheduledJobs::new(none);
+    let res = egret_dbt_api_start(&port, c.fx.ws.0, job.parse().unwrap()).await;
+    assert!(
+        !res,
+        "a scheduled start queued a run that no executor will ever pick up"
+    );
+}
+
+async fn egret_dbt_api_start(port: &egret_dbt::ScheduledJobs, ws: Uuid, job: Uuid) -> bool {
+    use egret_dbt_api::ports::{DbtJobPort, ScheduledStart};
+    matches!(
+        port.start_scheduled(ws, job).await.unwrap(),
+        ScheduledStart::Queued(_)
+    )
+}
