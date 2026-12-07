@@ -217,8 +217,12 @@ impl JobExecutor for ProcessJobExecutor {
         };
         let mut cmd = Command::new(&self.program);
         // The flags come last: a later `--profiles-dir` beats one a step carries itself.
-        cmd.args(command.split_whitespace())
-            .arg("--profiles-dir")
+        let words: Vec<&str> = command.split_whitespace().collect();
+        cmd.args(&words);
+        if command == crate::job_runner::DOCS_STEP {
+            cmd.arg("--static"); // one self-contained index.html
+        }
+        cmd.arg("--profiles-dir")
             .arg(&profiles)
             .arg("--project-dir")
             .arg(&project_dir)

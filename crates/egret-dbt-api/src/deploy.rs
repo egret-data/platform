@@ -273,7 +273,7 @@ pub struct DbtRunStepDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtRunArtifactDto {
-    /// `manifest.json`, `run_results.json`, `catalog.json` or `sources.json`.
+    /// `manifest.json`, `run_results.json`, `catalog.json`, `sources.json` or `index.html`.
     pub name: String,
     pub size: i64,
 }

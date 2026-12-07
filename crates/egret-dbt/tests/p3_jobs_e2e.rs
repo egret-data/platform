@@ -161,8 +161,15 @@ impl JobExecutor for FakeExec {
                 return Some(m);
             }
         }
-        matches!(name, "manifest.json" | "run_results.json")
-            .then(|| format!(r#"{{"artifact":"{name}"}}"#).into_bytes())
+        let docs_ran = self
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "docs generate");
+        (matches!(name, "manifest.json" | "run_results.json")
+            || (docs_ran && matches!(name, "catalog.json" | "index.html")))
+        .then(|| format!(r#"{{"artifact":"{name}"}}"#).into_bytes())
     }
     async fn abandon(&self, run: &RunPlanRow) {
         self.abandoned.lock().unwrap().push(run.id);
@@ -3022,4 +3029,82 @@ async fn b2_an_access_denied_run_names_the_principal_that_needs_rights() {
     let err = done["error"].as_str().unwrap();
     assert!(err.contains("svc_dbt_"), "names the principal: {err}");
     assert!(err.contains("grant"), "says what to do: {err}");
+}
+
+// ---- H1: generate_docs ----
+
+impl E2e {
+    async fn job_docs(&self, env: &str, name: &str, steps: Value, docs: bool) -> String {
+        let (s, j) = self
+            .call(
+                "POST",
+                "/jobs",
+                &self.admin,
+                json!({"name": name, "environment_id": env, "steps": steps,
+                  "on_overlap": "queue", "timeout_s": 60, "generate_docs": docs}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{j}");
+        j["id"].as_str().unwrap().to_string()
+    }
+}
+
+#[tokio::test]
+async fn h1_generate_docs_runs_docs_generate_after_the_steps_and_keeps_catalog_and_index() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job_docs(&env, "docs_job", json!(["seed", "build"]), true)
+        .await;
+    let run = c.run_ok(&job, None).await;
+    let done = c.wait_status(&run, "success").await;
+    assert_eq!(
+        *c.exec.commands.lock().unwrap(),
+        ["seed", "build", "docs generate"],
+        "docs generate runs last, once"
+    );
+    let steps = done["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3, "{done}");
+    assert_eq!(steps[2]["command"], "docs generate");
+    assert_eq!(steps[2]["status"], "success");
+    let names: Vec<_> = done["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"catalog.json".to_string()), "{names:?}");
+    assert!(names.contains(&"index.html".to_string()), "{names:?}");
+    let (s, _) = c
+        .call(
+            "GET",
+            &format!("/runs/{run}/artifacts/index.html"),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn h1_without_the_flag_no_docs_step_runs() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job_docs(&env, "plain", json!(["build"]), false).await;
+    let run = c.run_ok(&job, None).await;
+    let done = c.wait_status(&run, "success").await;
+    assert_eq!(*c.exec.commands.lock().unwrap(), ["build"]);
+    assert_eq!(done["steps"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn h1_a_failed_step_skips_docs_generate() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job_docs(&env, "broken", json!(["build --select fail"]), true)
+        .await;
+    let run = c.run_ok(&job, None).await;
+    c.wait_status(&run, "error").await;
+    assert_eq!(*c.exec.commands.lock().unwrap(), ["build --select fail"]);
 }
