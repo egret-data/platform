@@ -4216,6 +4216,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             allow_hosts: config.automation.webhook_allow_hosts.clone(),
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        branches: std::sync::Arc::new(egret_dbt::GitBranchProbe),
         studio: dbt_studio.clone(),
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id()),

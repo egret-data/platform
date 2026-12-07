@@ -3008,9 +3008,7 @@ async fn b2_an_access_denied_run_names_the_principal_that_needs_rights() {
         .await;
     let (s, r) = c.run(&job, &c.admin, json!({})).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{r}");
-    let done = c
-        .wait_status(r["id"].as_str().unwrap(), "error")
-        .await;
+    let done = c.wait_status(r["id"].as_str().unwrap(), "error").await;
     let err = done["error"].as_str().unwrap();
     assert!(err.contains("svc_dbt_"), "names the principal: {err}");
     assert!(err.contains("grant"), "says what to do: {err}");
