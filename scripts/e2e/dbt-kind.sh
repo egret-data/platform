@@ -451,6 +451,9 @@ jobs_only() {
   curl -s -b "$WORK/jar" -H 'accept: application/json' "http://127.0.0.1:18081$P/runs/$run/steps/0/logs" >"$WORK/logs.json" || true
   check "the step log has lines" jqe '(.lines|length)>0' "$WORK/logs.json"
   check "no certificate-validation warning in the log" test "$(grep -c 'SSL certificate validation is disabled' "$WORK/logs.json" || true)" = 0
+  if grep -q 'SSL certificate validation is disabled' "$WORK/logs.json"; then   # show the offending lines for the CI log
+    jq -r '.lines[]? | tostring' "$WORK/logs.json" | grep -n -B2 -A2 'SSL certificate validation is disabled' | head -20 || true
+  fi
   check "the job pod is gone" wait_for 60 "job pod deleted" no_job_pods
   if [ "$FAILS" -ne 0 ]; then
     k -n egret-dbt-jobs get pods -o wide || true; k -n "$NS" logs -l app=egret --tail=80 || true
