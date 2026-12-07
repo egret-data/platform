@@ -709,7 +709,7 @@ async fn list_flows(
     request_body = CreateFlowRequest,
     responses(
         (status = 201, description = "Draft created, with its validation report", body = FlowDto),
-        (status = 400, description = "The YAML does not parse", body = egret_core::http::ErrorBody),
+        (status = 400, description = "The YAML does not parse, or holds a task only egret's own flow of a dbt job may hold (`io.egret.dbt.RunJob`, or a `Subflow` into the `egret.dbt` namespace): `flow_system_managed`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets", body = egret_core::http::ErrorBody),
         (status = 409, description = "A flow with this namespace and id already exists in the workspace", body = egret_core::http::ErrorBody),
@@ -808,7 +808,7 @@ async fn get_flow(
     request_body = UpdateFlowRequest,
     responses(
         (status = 200, description = "Draft updated, with its validation report", body = FlowDto),
-        (status = 400, description = "The YAML does not parse", body = egret_core::http::ErrorBody),
+        (status = 400, description = "The YAML does not parse, or holds a task only egret's own flow of a dbt job may hold (`io.egret.dbt.RunJob`, or a `Subflow` into the `egret.dbt` namespace): `flow_system_managed`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
@@ -2355,7 +2355,7 @@ async fn apply_import_doc(
     request_body(content = ImportFlowsMultipart, content_type = "multipart/form-data", description = "A `fileUpload` part holding a multi-document YAML (flows separated by `---`). At most 1000 documents and 8 MiB. Zip archives are not accepted (follow-up)."),
     responses(
         (status = 200, description = "Each valid document was created (new namespace + id) or its draft updated (existing). DRAFTS only: nothing is published. `failed` lists the documents refused when `failOnError=false`.", body = ImportFlowsResponse),
-        (status = 400, description = "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash or is not yours to manage. A divergence from Kestra, which imports the rest.", body = bulk::BulkErrorResponse),
+        (status = 400, description = "Nothing was written: the upload is not a readable multipart file, has no documents, has more than 1000, or (with `failOnError=true`, the default) an `invalids` list names every document that does not parse, is a duplicate identity, calls secret() without workflow:use_secrets, is in the trash, is not yours to manage, or is managed by egret (`flow_system_managed`: the flow of a dbt job schedule, or a document with a task only that flow may hold). A divergence from Kestra, which imports the rest.", body = bulk::BulkErrorResponse),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
