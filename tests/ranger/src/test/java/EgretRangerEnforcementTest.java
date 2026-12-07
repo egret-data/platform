@@ -75,4 +75,28 @@ public class EgretRangerEnforcementTest {
                 engine().evaluatePolicies(req("carol", no), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
         }
     }
+    // The baseline `egret-user-system-metadata` opens ONE schema to everybody. It must not open
+    // data: dave has no other policy, so beyond system.metadata he is refused everywhere
+    // (what system.metadata.table_comments lists is then filtered by Trino through these same
+    // checks, so he sees only what he holds some right on).
+    private RangerAccessRequestImpl at(String user, String access, String catalog, String schema, String table) {
+        Map<String,Object> m = new HashMap<>();
+        m.put("catalog", catalog); m.put("schema", schema); m.put("table", table); m.put("column", "*");
+        return request(user, access, m);
+    }
+    @Test public void systemMetadataBaselineOpensThatSchemaAndNothingElse() throws Exception {
+        assertTrue("dave reads system.metadata",
+            engine().evaluatePolicies(at("dave","select","system","metadata","table_comments"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        String[][] refused = {
+            {"hive","default","t"}, {"lake","s1","t2"}, {"system","runtime","queries"}, {"system","jdbc","columns"}, {"memory","default","t"},
+        };
+        for (String[] r : refused) {
+            assertFalse("dave must not select " + String.join(".", r),
+                engine().evaluatePolicies(at("dave","select",r[0],r[1],r[2]), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        for (String no : new String[]{"insert", "create", "drop", "alter", "grant"}) {
+            assertFalse("dave must not " + no + " in system.metadata",
+                engine().evaluatePolicies(at("dave",no,"system","metadata","table_comments"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+    }
 }

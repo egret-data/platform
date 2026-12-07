@@ -795,6 +795,63 @@
           "delegateAdmin": false
         }
       ]
+    },
+    {
+      "id": 5,
+      "name": "egret-user-system-metadata",
+      "isEnabled": true,
+      "service": "trino_prod",
+      "serviceType": "trino",
+      "policyType": 0,
+      "resources": {
+        "catalog": {
+          "values": [
+            "system"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "schema": {
+          "values": [
+            "metadata"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "table": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "column": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        }
+      },
+      "policyItems": [
+        {
+          "accesses": [
+            {
+              "type": "select",
+              "isAllowed": true
+            },
+            {
+              "type": "use",
+              "isAllowed": true
+            }
+          ],
+          "users": [
+            "{USER}"
+          ],
+          "groups": [],
+          "delegateAdmin": false
+        }
+      ]
     }
   ]
 }
