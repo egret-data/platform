@@ -196,6 +196,17 @@ impl Target {
     pub(crate) fn session_id(&self) -> Uuid {
         self.session.id
     }
+    pub(crate) fn defer(&self) -> Option<&DbtSessionDeferDto> {
+        self.session.defer.as_ref()
+    }
+    pub(crate) async fn set_defer(
+        &self,
+        env: Option<Uuid>,
+        run: Option<Uuid>,
+        at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> egret_core::Result<()> {
+        self.mgr.set_defer(self.session.id, env, run, at).await
+    }
     pub(crate) fn project(&self) -> &DbtProjectDto {
         &self.project
     }

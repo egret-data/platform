@@ -2,6 +2,10 @@
 //!
 //! BE#3's cases 2-6, 21 and 23 are real tests at the end of the file (23 lives in egret-workflow,
 //! tests/routes.rs, because dbt cannot depend on workflow); case 1 stays a skeleton (wall clock).
+//! BE#4's cases (12-16, and 17 and 22, which BE#1 made possible) are real tests at the end of the
+//! file. Case 14's last step (the compiled SQL of an unchanged relation points at the production
+//! schema) needs a real dbt and warehouse: the test asserts the manifest staged and the flags dbt is
+//! given, and the SQL is verified by hand.
 //! Cases still waiting on a later backend PR are skeletons (`#[ignore = "chờ BE#N: ..."]`, the
 //! steps as comments). BE#2's cases (7, 8, 9, 10, 11, 18, 19, 20, 24) are real tests at the end of
 //! the file, against a real database and the real Cedar PDP. They need `DATABASE_URL`.
@@ -28,80 +32,7 @@ fn case_01_schedule_cron_every_minute_creates_run_on_time() {
 
 // ---- Chồng chéo và song song ----
 // ---- Cancel và timeout ----
-// ---- Defer và state ----
-/// 12. Chưa có run prod thành công: `no_deferral_state`, job có `defer_to` lỗi rõ, không chạy trần.
-#[test]
-#[ignore = "chờ BE#4 (defer/state)"]
-fn case_12_deferral_without_prod_state_fails_with_no_deferral_state() {
-    // 1. env production chưa có run success; job staging defer_to production
-    // 2. chạy job; assert run error với mã no_deferral_state
-    // 3. assert không có invocation nào chạy `dbt` không có --defer
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 13. Run prod `error`/`cancelled` không ghi đè state; chỉ `success` cập nhật `state {run_id, at}`.
-#[test]
-#[ignore = "chờ BE#4 (defer/state)"]
-fn case_13_only_successful_prod_run_updates_state() {
-    // 1. run success R1 -> env.state.run_id == R1
-    // 2. run error R2, run cancelled R3 -> state vẫn R1
-    // 3. run success R4 -> state == R4, `at` mới hơn
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 14. `state:modified+` chỉ chọn model đổi; relation chưa đổi defer sang schema prod (kiểm SQL).
-#[test]
-#[ignore = "chờ BE#4 (defer/state)"]
-fn case_14_state_modified_selects_only_changed_models_and_defers_unchanged_relations() {
-    // 1. prod run success; sửa 1 model trong staging
-    // 2. job `dbt build --select state:modified+` với defer_to prod
-    // 3. assert chỉ model đổi và hậu duệ chạy
-    // 4. assert compiled SQL ref tới model không đổi trỏ schema prod
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 15. Manifest hỏng hoặc quá lớn: lỗi rõ, không treo.
-#[test]
-#[ignore = "chờ BE#4 (defer/state)"]
-fn case_15_corrupt_or_oversized_manifest_fails_clearly_without_hanging() {
-    // 1. ghi manifest không phải JSON vào state; rồi manifest vượt giới hạn kích thước
-    // 2. chạy job defer_to env đó
-    // 3. assert run error trong thời gian ngắn, error một dòng nêu lý do, không treo running
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 16. Environment khác project/workspace: không đọc được state (404).
-#[test]
-#[ignore = "chờ BE#4 (defer/state); cần cả BE#1"]
-fn case_16_state_of_other_project_or_workspace_is_not_readable() {
-    // 1. tạo env ở project P2 và ở workspace W2
-    // 2. GET /environments/{env}/state bằng id đó qua đường project P1 / workspace W1
-    // 3. assert 404 cho cả hai, body không lộ run_id hay thời gian
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-// ---- Quyền và cách ly ----
-/// 17. Ma trận 7 quyền P3 × (`ws_admin`, `dbt:develop`, `dbt:read`, user workspace khác): đúng 200/403/404.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền)"]
-fn case_17_permission_matrix_for_the_seven_p3_permissions() {
-    // 1. 7 quyền: dbt:environment:read/manage/set_run_as, dbt:job:read/manage/run, dbt:run:read
-    // 2. với từng vai trò gọi endpoint tương ứng (GET/POST/PATCH/DELETE env, job, run, cancel, logs, artifacts)
-    // 3. assert ws_admin 200; dbt:read chỉ đọc nếu có quyền read tương ứng, còn lại 403
-    // 4. assert user workspace khác nhận 404; mỗi quyền ngụ ý dbt:read (thiếu dbt:read thì 403 dù có quyền mới)
-    // 5. đổi role qua API (không SQL thô) để Cedar biên dịch lại
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
-
-/// 22. Xoá env còn job: 409 `environment_has_jobs`.
-#[test]
-#[ignore = "chờ BE#1 (CRUD env/job + validate-schedule + quyền)"]
-fn case_22_deleting_environment_with_jobs_returns_409_environment_has_jobs() {
-    // 1. env có 1 job
-    // 2. DELETE /environments/{env} -> 409 code environment_has_jobs
-    // 3. xoá job rồi DELETE env -> 2xx
-    unimplemented!("waiting on the backend PR named in the ignore reason");
-}
+// Cases 12-17 and 22 are real tests at the end of the file (BE#4).
 
 // ============================ BE#2: runner, cancel, timeout, logs, artifacts ============================
 
@@ -135,10 +66,23 @@ struct FakeExec {
     /// `start` takes this long (ms) before it returns.
     start_delay_ms: std::sync::atomic::AtomicU64,
     abandoned: Mutex<Vec<Uuid>>,
+    /// Every command a step was given, in order.
+    commands: Mutex<Vec<String>>,
+    /// (pod, manifest) of every deferral state staged in a pod.
+    states: Mutex<Vec<(String, Vec<u8>)>>,
+    /// What `manifest.json` holds when set (a corrupt or huge one); else a tiny valid object.
+    manifest: Mutex<Option<Vec<u8>>>,
 }
 
 #[async_trait::async_trait]
 impl JobExecutor for FakeExec {
+    async fn put_state(&self, pod: &str, manifest: &[u8]) -> Result<String, String> {
+        self.states
+            .lock()
+            .unwrap()
+            .push((pod.to_string(), manifest.to_vec()));
+        Ok(format!("/state/{pod}"))
+    }
     async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
         self.started.lock().unwrap().push(run.id);
         if self.hang_start.load(std::sync::atomic::Ordering::SeqCst) {
@@ -166,6 +110,7 @@ impl JobExecutor for FakeExec {
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
+        self.commands.lock().unwrap().push(command.to_string());
         let token = engine["token"].as_str().unwrap_or("").to_string();
         self.tokens.lock().unwrap().push(token.clone());
         // The pod would echo its environment by mistake: the runner must scrub the token.
@@ -188,6 +133,11 @@ impl JobExecutor for FakeExec {
         }
     }
     async fn artifact(&self, _pod: &str, name: &str) -> Option<Vec<u8>> {
+        if name == "manifest.json" {
+            if let Some(m) = self.manifest.lock().unwrap().clone() {
+                return Some(m);
+            }
+        }
         matches!(name, "manifest.json" | "run_results.json")
             .then(|| format!(r#"{{"artifact":"{name}"}}"#).into_bytes())
     }
@@ -214,8 +164,12 @@ struct E2e {
 }
 
 async fn project_in(fx: &Fixture, admin: &User) -> Uuid {
+    project_named(fx, admin, "Shop").await
+}
+
+async fn project_named(fx: &Fixture, admin: &User, name: &str) -> Uuid {
     let eng = engine(fx, fx.ws.0, "trino", Some("ranger"), 1).await;
-    let body = json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+    let body = json!({"name": name, "repo_url": "https://git.example.test:1/acme/shop.git",
                       "engine_database_id": eng, "dev_catalog": "dbt_dev"});
     let (s, p) = fx
         .send_json("POST", "/projects", Some(admin), true, &body.to_string())
@@ -260,6 +214,20 @@ impl E2e {
         assert_eq!(s, StatusCode::CREATED, "{e}");
         e["id"].as_str().unwrap().to_string()
     }
+    /// The project's production environment: the only kind whose runs are deferral state.
+    async fn prod_env(&self) -> String {
+        let (s, e) = self
+            .call(
+                "POST",
+                "/environments",
+                &self.admin,
+                json!({"name": "prod", "deployment_type": "production",
+                  "target_catalog": "analytics", "target_schema": "prod"}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        e["id"].as_str().unwrap().to_string()
+    }
     async fn job(&self, env: &str, name: &str, steps: Value, on_overlap: &str) -> String {
         let (s, j) = self
             .call(
@@ -272,6 +240,34 @@ impl E2e {
             .await;
         assert_eq!(s, StatusCode::CREATED, "{j}");
         j["id"].as_str().unwrap().to_string()
+    }
+    async fn job_defer(&self, env: &str, name: &str, steps: Value, defer: Value) -> String {
+        let (s, j) = self
+            .call(
+                "POST",
+                "/jobs",
+                &self.admin,
+                json!({"name": name, "environment_id": env, "steps": steps,
+                  "on_overlap": "queue", "timeout_s": 60, "defer_to": defer}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{j}");
+        j["id"].as_str().unwrap().to_string()
+    }
+    async fn run_ok(&self, job: &str, steps: Option<Value>) -> String {
+        let body = steps.map_or(json!({}), |s| json!({"steps": s}));
+        let (s, r) = self.run(job, &self.admin, body).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+        r["id"].as_str().unwrap().to_string()
+    }
+    async fn state(&self, env: &str) -> (StatusCode, Value) {
+        self.call(
+            "GET",
+            &format!("/environments/{env}/state"),
+            &self.admin,
+            json!({}),
+        )
+        .await
     }
     async fn run(&self, job: &str, who: &User, body: Value) -> (StatusCode, Value) {
         self.call("POST", &format!("/jobs/{job}/run"), who, body)
@@ -466,7 +462,7 @@ async fn proc_setup(max_timeout: Option<Duration>) -> (Proc, Arc<ProcessJobExecu
     // anything else writes artifacts and succeeds.
     let script = root.join("fake-dbt");
     std::fs::write(&script, format!(
-        "#!/bin/sh\necho \"args: $@\"\ncase \"$1\" in\n run) sleep 300 & echo $! > {pid}; wait;;\n *) mkdir -p target; echo '{{\"m\":1}}' > target/manifest.json;;\nesac\n",
+        "#!/bin/sh\necho \"args: $@\"\nprev=; for a in \"$@\"; do [ \"$prev\" = --state ] && echo \"state: $(cat $a/manifest.json) $(ls -l $a/manifest.json | cut -c1-10)\"; prev=$a; done\ncase \"$1\" in\n run) sleep 300 & echo $! > {pid}; wait;;\n *) mkdir -p target; echo '{{\"m\":1}}' > target/manifest.json;;\nesac\n",
         pid = root.join("child.pid").display())).unwrap();
     sh(&root, &["chmod", "+x", script.to_str().unwrap()]);
     let exec = Arc::new(ProcessJobExecutor::new(
@@ -1790,6 +1786,14 @@ async fn case_05_overlap_skip_marks_new_run_and_leaves_old_untouched() {
     assert_eq!(r["status"], "cancelled", "{r}");
     assert_eq!(r["error"], "job_overlap_skipped", "{r}");
     assert_eq!(r["triggered_by"]["kind"], "schedule", "{r}");
+    // `running` is recorded just before the executor is asked for the pod: wait for run `a`'s
+    // pod (the race that made this case flaky), then the skipped run must not have added one.
+    for _ in 0..100 {
+        if !c.exec.started.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
         c.exec.started.lock().unwrap().len(),
         1,
@@ -2008,9 +2012,31 @@ async fn only_one_replica_reconciles_per_pass() {
         flow_of(&flows, &c, &j.to_string()).is_none(),
         "a replica that does not hold the lock touches nothing"
     );
-    drop(held);
+    // `drop` only queues a rollback for the connection's next use, so the lock could still be
+    // held when the second pass asks: release it for certain.
+    held.unwrap().rollback().await.unwrap();
     egret_dbt::reconcile(&runner, &*flows).await.unwrap();
     assert!(flow_of(&flows, &c, &j.to_string()).is_some());
+}
+
+/// Smoke test: after a pass the reconcile lock is free for the next one.
+///
+/// It does NOT guard the explicit `rollback()` in `reconcile`: with a plain `drop` of the
+/// transaction it still passes (sqlx rolls back in the background, so the lock is lost only now
+/// and then: QA measured 2 in 3000 passes under heavy load with `drop`, 0 in 12000 with
+/// `rollback()`). The explicit rollback is by construction, not proved by this test.
+#[tokio::test]
+async fn reconcile_passes_leave_the_lock_free_smoke() {
+    let _serial = RECONCILE.lock().await;
+    let (c, flows) = setup_flows().await;
+    let runner = replica(&c, Duration::from_secs(60));
+    let other = RunRepo::new(c.fx.db.clone());
+    for pass in 0..30 {
+        egret_dbt::reconcile(&runner, &*flows).await.unwrap();
+        let got = other.try_reconcile_lock().await.unwrap();
+        assert!(got.is_some(), "pass {pass} left the reconcile lock held");
+        got.unwrap().rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -2037,7 +2063,521 @@ async fn runnable_job_is_none_for_a_disabled_job() {
     );
 }
 
-// ============================ #1029 review 2: who may start a scheduled run ============================
+// ============================ BE#4: defer and state ============================
+
+/// 12. No successful production run yet: a job that defers fails with `no_deferral_state`, one
+/// line, before any pod exists, and dbt is never run bare.
+#[tokio::test]
+async fn case_12_deferral_without_prod_state_fails_with_no_deferral_state() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let stg = c.env("stg").await;
+    let prod_job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    for defer in [
+        json!({"kind": "environment", "id": prod}),
+        json!({"kind": "job", "id": prod_job}),
+    ] {
+        let name = format!("pr{}", Uuid::new_v4().simple());
+        let job = c.job_defer(&stg, &name, json!(["build"]), defer).await;
+        let run = c.run_ok(&job, None).await;
+        let done = c.wait_status(&run, "error").await;
+        let why = done["error"].as_str().unwrap();
+        assert!(why.starts_with("no_deferral_state"), "{done}");
+        assert!(!why.contains('\n'), "{why}");
+    }
+    assert!(c.exec.commands.lock().unwrap().is_empty(), "dbt ran bare");
+    assert!(c.exec.started.lock().unwrap().is_empty(), "no pod for it");
+    // The route says the same, and the environment shows no state.
+    let (s, b) = c.state(&prod).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("no_deferral_state"))
+    );
+    let (_, e) = c
+        .call("GET", &format!("/environments/{prod}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(e["state"], Value::Null);
+}
+
+/// 13. Only a successful run updates the state; an error or a cancelled run leaves it.
+#[tokio::test]
+async fn case_13_only_successful_prod_run_updates_state() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let r1 = c.run_ok(&job, None).await;
+    c.wait_status(&r1, "success").await;
+    let (s, st) = c.state(&prod).await;
+    assert_eq!(s, StatusCode::OK, "{st}");
+    assert_eq!(st["run_id"], r1.as_str());
+    assert_eq!(st["environment_id"], prod.as_str());
+    assert!(st["size"].as_i64().unwrap() > 0, "{st}");
+    let (_, e) = c
+        .call("GET", &format!("/environments/{prod}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(e["state"]["run_id"], r1.as_str(), "{e}");
+    let at1 = st["at"].as_str().unwrap().to_string();
+
+    let r2 = c.run_ok(&job, Some(json!(["build --select fail"]))).await;
+    c.wait_status(&r2, "error").await;
+    let r3 = c.run_ok(&job, Some(json!(["build --select slow"]))).await;
+    c.wait(&r3, "pod up", |_| !c.exec.live.lock().unwrap().is_empty())
+        .await;
+    c.call("POST", &format!("/runs/{r3}/cancel"), &c.admin, json!({}))
+        .await;
+    c.wait_status(&r3, "cancelled").await;
+    assert_eq!(
+        c.state(&prod).await.1["run_id"],
+        r1.as_str(),
+        "error/cancelled never overwrite"
+    );
+
+    let r4 = c.run_ok(&job, None).await;
+    c.wait_status(&r4, "success").await;
+    let (_, st) = c.state(&prod).await;
+    assert_eq!(st["run_id"], r4.as_str());
+    assert!(st["at"].as_str().unwrap() >= at1.as_str(), "{st}");
+    let (_, e) = c
+        .call("GET", &format!("/environments/{prod}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(e["state"]["run_id"], r4.as_str(), "{e}");
+}
+
+/// 14. A job that defers is given the production manifest and `--defer --state <dir>` on the
+/// commands that build or read relations (build, run, test, compile, snapshot; not seed or
+/// source freshness; a user cannot write `--defer` or `--state` in a step, the argv check
+/// refuses it). NOT verified here: that dbt's `state:modified+` selects only the
+/// changed models and compiles unchanged refs to the production schema; that needs a real dbt
+/// and a warehouse (checked by hand on the demo stack).
+#[tokio::test]
+async fn case_14_state_modified_selects_only_changed_models_and_defers_unchanged_relations() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let stg = c.env("stg").await;
+    let pj = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&pj, None).await;
+    c.wait_status(&r, "success").await;
+    let want = br#"{"artifact":"manifest.json"}"#.to_vec();
+    c.exec.commands.lock().unwrap().clear();
+    c.exec.states.lock().unwrap().clear();
+
+    let job = c
+        .job_defer(
+            &stg,
+            "ci",
+            json!([
+                "seed",
+                "build --select state:modified+",
+                "test",
+                "source freshness"
+            ]),
+            json!({"kind": "environment", "id": prod}),
+        )
+        .await;
+    let run = c.run_ok(&job, None).await;
+    c.wait_status(&run, "success").await;
+    let states = c.exec.states.lock().unwrap().clone();
+    assert_eq!(states.len(), 1, "staged once");
+    assert_eq!(states[0].1, want, "the production manifest, byte for byte");
+    let dir = format!("/state/{}", states[0].0);
+    assert_eq!(
+        *c.exec.commands.lock().unwrap(),
+        [
+            "seed".to_string(),
+            format!("build --select state:modified+ --defer --state {dir}"),
+            format!("test --defer --state {dir}"),
+            "source freshness".to_string(),
+        ]
+    );
+    // A job that does not defer gets nothing staged and no flags.
+    c.exec.commands.lock().unwrap().clear();
+    let plain = c.job(&stg, "plain", json!(["build"]), "queue").await;
+    let run = c.run_ok(&plain, None).await;
+    c.wait_status(&run, "success").await;
+    assert_eq!(*c.exec.commands.lock().unwrap(), ["build".to_string()]);
+    assert_eq!(c.exec.states.lock().unwrap().len(), 1);
+}
+
+/// 15. A corrupt or oversized manifest never becomes state; a job that defers to an environment
+/// with nothing else fails in one line instead of hanging, and an older good state stays.
+#[tokio::test]
+async fn case_15_corrupt_or_oversized_manifest_fails_clearly_without_hanging() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let stg = c.env("stg").await;
+    let pj = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let kind = json!({"kind": "environment", "id": prod});
+    let job = c.job_defer(&stg, "ci", json!(["build"]), kind).await;
+
+    // Corrupt: the run itself succeeded, its manifest is not state.
+    *c.exec.manifest.lock().unwrap() = Some(b"{not json".to_vec());
+    let bad = c.run_ok(&pj, None).await;
+    c.wait_status(&bad, "success").await;
+    assert_eq!(c.state(&prod).await.0, StatusCode::CONFLICT);
+    let run = c.run_ok(&job, None).await;
+    let done = tokio::time::timeout(Duration::from_secs(10), c.wait_status(&run, "error"))
+        .await
+        .expect("did not hang");
+    assert!(
+        done["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("no_deferral_state"),
+        "{done}"
+    );
+    // Valid JSON that is not an object (an array) is refused too.
+    *c.exec.manifest.lock().unwrap() = Some(b"[1,2]".to_vec());
+    let arr = c.run_ok(&pj, None).await;
+    c.wait_status(&arr, "success").await;
+    assert_eq!(c.state(&prod).await.0, StatusCode::CONFLICT);
+
+    // Oversize: a runner with a tiny cap keeps no manifest, so there is no state either.
+    *c.exec.manifest.lock().unwrap() =
+        Some(format!(r#"{{"pad":"{}"}}"#, "x".repeat(200)).into_bytes());
+    let queued = queue_run(&c, &pj, None).await;
+    replica(&c, Duration::from_secs(60))
+        .with_limits(egret_dbt::Limits {
+            log_lines: 1000,
+            log_bytes: 1 << 20,
+            artifact_bytes: 100,
+        })
+        .tick()
+        .await
+        .unwrap();
+    c.wait_status(&queued.to_string(), "success").await;
+    assert_eq!(c.state(&prod).await.0, StatusCode::CONFLICT);
+
+    // A good state, then a corrupt success: the good one stays.
+    *c.exec.manifest.lock().unwrap() = None;
+    let good = c.run_ok(&pj, None).await;
+    c.wait_status(&good, "success").await;
+    *c.exec.manifest.lock().unwrap() = Some(vec![0, 1, 2]);
+    let bad2 = c.run_ok(&pj, None).await;
+    c.wait_status(&bad2, "success").await;
+    assert_eq!(c.state(&prod).await.1["run_id"], good.as_str());
+}
+
+/// Retention never deletes the run an environment's state comes from, even when a newer success
+/// of the same job (one whose manifest was refused) would otherwise be the only one kept.
+#[tokio::test]
+async fn retention_keeps_the_run_that_is_the_environments_state() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let good = c.run_ok(&job, None).await;
+    c.wait_status(&good, "success").await;
+    *c.exec.manifest.lock().unwrap() = Some(b"{not json".to_vec());
+    let bad = c.run_ok(&job, None).await;
+    c.wait_status(&bad, "success").await;
+    assert_eq!(c.state(&prod).await.1["run_id"], good.as_str());
+    let repo = RunRepo::new(c.fx.db.clone());
+    repo.retain(job.parse().unwrap(), 0).await.unwrap();
+    assert_eq!(
+        c.state(&prod).await.1["run_id"],
+        good.as_str(),
+        "state survives retention"
+    );
+    let (s, _) = c
+        .call(
+            "GET",
+            &format!("/runs/{good}/artifacts/manifest.json"),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+/// 16. The state of an environment of another project or workspace is a 404 that says nothing,
+/// for the route and for the session defer.
+#[tokio::test]
+async fn case_16_state_of_other_project_or_workspace_is_not_readable() {
+    let c = setup().await;
+    let prod = c.prod_env().await;
+    let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    assert_eq!(c.state(&prod).await.0, StatusCode::OK);
+    let deny = |b: &Value| {
+        let t = b.to_string();
+        assert!(
+            !t.contains(&r) && !t.contains("run_id") && !t.contains("\"at\""),
+            "{t}"
+        );
+    };
+
+    // Another project of the same workspace.
+    let p2 = project_named(&c.fx, &c.admin, "Other").await;
+    let (s, b) =
+        c.fx.send_json(
+            "GET",
+            &format!("/projects/{p2}/environments/{prod}/state"),
+            Some(&c.admin),
+            true,
+            "{}",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    deny(&b);
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{p2}/session/defer"),
+            Some(&c.admin),
+            true,
+            &json!({"environment": prod}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    deny(&b);
+    // A job of the other project cannot defer to it either.
+    let (s, e) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{p2}/environments"),
+            Some(&c.admin),
+            true,
+            &json!({"name": "stg", "deployment_type": "staging",
+                    "target_catalog": "analytics", "target_schema": "stg"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let stg2 = e["id"].as_str().unwrap().to_string();
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{p2}/jobs"),
+            Some(&c.admin),
+            true,
+            &json!({"name": "x", "environment_id": stg2, "steps": ["build"],
+                    "defer_to": {"kind": "environment", "id": prod}})
+            .to_string(),
+        )
+        .await;
+    assert!(s.is_client_error(), "{s} {b}");
+
+    // Another workspace, through its own project and through ours.
+    let fx2 = Fixture::with_executor(Arc::new(FakeExec::default())).await;
+    fx2.set_feature(true).await;
+    let admin2 = fx2.member("ws_admin").await;
+    let project2 = project_in(&fx2, &admin2).await;
+    for project in [project2, c.project] {
+        let (s, b) = fx2
+            .send_json(
+                "GET",
+                &format!("/projects/{project}/environments/{prod}/state"),
+                Some(&admin2),
+                true,
+                "{}",
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+        deny(&b);
+    }
+}
+
+/// 22. An environment that still has jobs cannot be deleted; once they are gone it can.
+#[tokio::test]
+async fn case_22_deleting_environment_with_jobs_returns_409_environment_has_jobs() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "queue").await;
+    let del = format!("/environments/{env}");
+    let (s, b) = c.call("DELETE", &del, &c.admin, json!({})).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("environment_has_jobs")),
+        "{b}"
+    );
+    // A job that only defers to it counts too.
+    let other = c.env("other").await;
+    let kind = json!({"kind": "environment", "id": env});
+    let def = c.job_defer(&other, "d", json!(["build"]), kind).await;
+    let (s, _) = c
+        .call("DELETE", &format!("/jobs/{job}"), &c.admin, json!({}))
+        .await;
+    assert!(s.is_success(), "{s}");
+    let (s, b) = c.call("DELETE", &del, &c.admin, json!({})).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("environment_has_jobs")),
+        "defer: {b}"
+    );
+    let (s, _) = c
+        .call("DELETE", &format!("/jobs/{def}"), &c.admin, json!({}))
+        .await;
+    assert!(s.is_success());
+    let (s, b) = c.call("DELETE", &del, &c.admin, json!({})).await;
+    assert!(s.is_success(), "{s} {b}");
+}
+
+async fn send_as(
+    fx: &Fixture,
+    m: String,
+    path: String,
+    u: &User,
+    body: String,
+) -> (StatusCode, Value) {
+    fx.send_json(&m, &path, Some(u), true, &body).await
+}
+
+/// 17. The seven P3 permissions: each opens exactly its routes (and needs `dbt:read` too), the
+/// state route included; set_run_as is separate from manage; the session defer needs
+/// `dbt:develop`; a viewer and an editor are refused; another workspace gets a 404. Removing a
+/// `need`/`require` check, or the `dbt:read` half of it, turns a row red.
+#[tokio::test]
+async fn case_17_permission_matrix_for_the_seven_p3_permissions() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let routes: Vec<(&str, String, &str, Value)> = vec![
+        (
+            "GET",
+            "/environments".into(),
+            "dbt:environment:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            format!("/environments/{env}"),
+            "dbt:environment:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            format!("/environments/{env}/state"),
+            "dbt:environment:read",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/environments".into(),
+            "dbt:environment:manage",
+            json!({}),
+        ),
+        (
+            "PATCH",
+            format!("/environments/{env}"),
+            "dbt:environment:manage",
+            json!({}),
+        ),
+        ("GET", "/jobs".into(), "dbt:job:read", json!({})),
+        ("GET", format!("/jobs/{job}"), "dbt:job:read", json!({})),
+        ("POST", "/jobs".into(), "dbt:job:manage", json!({})),
+        ("PATCH", format!("/jobs/{job}"), "dbt:job:manage", json!({})),
+        ("POST", format!("/jobs/{job}/run"), "dbt:job:run", json!({})),
+        (
+            "POST",
+            format!("/runs/{}/cancel", Uuid::new_v4()),
+            "dbt:job:run",
+            json!({}),
+        ),
+        ("GET", "/runs".into(), "dbt:run:read", json!({})),
+        ("GET", format!("/runs/{r}"), "dbt:run:read", json!({})),
+        (
+            "GET",
+            format!("/runs/{r}/steps/0/logs"),
+            "dbt:run:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            format!("/runs/{r}/artifacts/manifest.json"),
+            "dbt:run:read",
+            json!({}),
+        ),
+    ];
+    let mut only = std::collections::BTreeMap::new();
+    let mut noread = std::collections::BTreeMap::new();
+    for p in common::DEPLOY_PERMS {
+        only.insert(p, c.fx.member(&only_role(p)).await);
+        noread.insert(p, c.fx.member(&common::noread_role(p)).await);
+    }
+    let viewer = c.fx.member("ws_viewer").await;
+    let editor = c.fx.member("ws_editor").await;
+    macro_rules! send {
+        ($m:expr, $p:expr, $u:expr, $b:expr) => {
+            send_as(&c.fx, $m.to_string(), $p, $u, $b.to_string())
+        };
+    }
+    for (m, rest, perm, body) in &routes {
+        let path = c.p(rest);
+        let (s, b) = send!(m, path.clone(), &only[perm], body).await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "{m} {rest} with {perm}: {b}");
+        let (s, _) = send!(m, path.clone(), &noread[perm], body).await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "{m} {rest}: {perm} without dbt:read"
+        );
+        for other in common::DEPLOY_PERMS.iter().filter(|o| *o != perm) {
+            let (s, _) = send!(m, path.clone(), &only[other], body).await;
+            assert_eq!(
+                s,
+                StatusCode::FORBIDDEN,
+                "{m} {rest}: {other} is not {perm}"
+            );
+        }
+        for (who, u) in [("viewer", &viewer), ("editor", &editor)] {
+            let (s, _) = send!(m, path.clone(), u, body).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+        }
+        let (s, b) = send!(m, path, &c.admin, body).await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "admin {m} {rest}: {b}");
+    }
+    // set_run_as: managing an environment is not enough to choose its principal.
+    let body = json!({"name": "x", "deployment_type": "staging", "target_catalog": "a",
+                      "target_schema": "x", "run_as": {"principal": "svc_not_mine"}});
+    let (s, _) = send!(
+        "POST",
+        c.p("/environments"),
+        &only["dbt:environment:manage"],
+        &body
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "run_as needs dbt:environment:set_run_as"
+    );
+    let (s, _) = send!(
+        "POST",
+        c.p("/environments"),
+        &only["dbt:environment:set_run_as"],
+        &body
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "set_run_as alone cannot create an environment"
+    );
+    // The session defer needs dbt:develop only (the editor has it, the viewer not).
+    let dbody = json!({"environment": env});
+    let (s, b) = send!("POST", c.p("/session/defer"), &editor, &dbody).await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, _) = send!("POST", c.p("/session/defer"), &viewer, &dbody).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // Another workspace's admin: 404 on every one of our routes.
+    let fx2 = Fixture::with_executor(Arc::new(FakeExec::default())).await;
+    fx2.set_feature(true).await;
+    let admin2 = fx2.member("ws_admin").await;
+    for (m, rest, _, body) in &routes {
+        // The body is parsed before the project is looked up: leave out the routes that need one.
+        if *m == "PATCH" || (*m == "POST" && matches!(rest.as_str(), "/environments" | "/jobs")) {
+            continue;
+        }
+        let (s, b) = fx2
+            .send_json(m, &c.p(rest), Some(&admin2), true, &body.to_string())
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "other workspace {m} {rest}: {b}");
+    }
+}
+
+// ============================ #1029 review 2: who may start a scheduled run =====================
 
 /// An execution of a flow in this workspace, as the workflow engine would record it.
 async fn flow_execution(c: &E2e, namespace: &str, flow_id: &str, managed_by: Option<&str>) -> Uuid {
@@ -2104,4 +2644,177 @@ async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
         egret_dbt_api::ports::ScheduledStart::Queued(_)
     ));
     assert_eq!(runs_of(&c, &job).await, 1);
+}
+
+// ── QA: guards of the state query that no case above exercises on its own ──────────────────
+// (test-only; green on this head, red when the guard in `RunRepo::env_state` is removed)
+
+/// The state query is scoped by workspace and project in its own SQL, not only by the
+/// `get_environment` check the routes make first (`runs::start` reaches it from a session's
+/// recorded environment, with no such check).
+#[tokio::test]
+async fn qa_env_state_query_is_scoped_to_its_workspace_and_project() {
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let repo = RunRepo::new(c.fx.db.clone());
+    let env_id: Uuid = env.parse().unwrap();
+    let ok = repo.env_state(c.fx.ws.0, c.project, env_id).await.unwrap();
+    assert_eq!(ok.map(|s| s.run_id.to_string()), Some(r.clone()));
+    assert!(
+        repo.env_state(Uuid::new_v4(), c.project, env_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another workspace must not see the state"
+    );
+    assert!(
+        repo.env_state(c.fx.ws.0, Uuid::new_v4(), env_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "another project must not see the state"
+    );
+}
+
+/// Only a `success` run is state, by the query itself: a run that did not succeed and somehow
+/// holds a `manifest.json` (a future change that keeps artifacts of failed runs, say) is not it.
+#[tokio::test]
+async fn qa_env_state_query_ignores_a_failed_run_even_if_it_holds_a_manifest() {
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let good = c.run_ok(&job, None).await;
+    c.wait_status(&good, "success").await;
+    let bad = c.run_ok(&job, Some(json!(["build --select fail"]))).await;
+    c.wait_status(&bad, "error").await;
+    let repo = RunRepo::new(c.fx.db.clone());
+    repo.put_artifact(bad.parse().unwrap(), "manifest.json", br#"{"poison":1}"#)
+        .await
+        .unwrap();
+    let s = repo
+        .env_state(c.fx.ws.0, c.project, env.parse().unwrap())
+        .await
+        .unwrap()
+        .expect("state");
+    assert_eq!(
+        s.run_id.to_string(),
+        good,
+        "an error run must never be the state"
+    );
+}
+
+// ============================ #1031 review ============================
+
+/// Only a successful run of a *production* environment is deferral state (spec): a staging run,
+/// however successful and whatever it is called, is not.
+#[tokio::test]
+async fn state_comes_only_from_a_production_environment() {
+    let c = setup().await;
+    let stg = c.env("prod").await; // named like production, but staging
+    let job = c.job(&stg, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let (s, b) = c.state(&stg).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("no_deferral_state")),
+        "{b}"
+    );
+    let repo = RunRepo::new(c.fx.db.clone());
+    assert!(repo
+        .env_state(c.fx.ws.0, c.project, stg.parse().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// The process executor stages the production manifest read-only next to the checkout and the
+/// step gets `--defer --state <dir>`: a job that defers runs outside `FakeExec` (cases 12-15 on
+/// the real executor).
+#[tokio::test]
+async fn process_executor_stages_the_production_state_for_a_deferring_job() {
+    let (p, _exec) = proc_setup(None).await;
+    let prod = p.c.prod_env().await;
+    let stg = p.c.env("stg").await;
+    let pj = p.c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let r = p.c.run_ok(&pj, None).await;
+    p.c.wait_status(&r, "success").await;
+    let kind = json!({"kind": "environment", "id": prod});
+    let job = p.c.job_defer(&stg, "ci", json!(["build"]), kind).await;
+    let run = p.c.run_ok(&job, None).await;
+    let done = p.c.wait_status(&run, "success").await;
+    let (s, text) =
+        p.c.fx
+            .get_text(
+                &format!("/projects/{}/runs/{run}/steps/0/logs", p.c.project),
+                &p.c.admin,
+            )
+            .await;
+    assert_eq!(s, StatusCode::OK, "{done} {text}");
+    assert!(text.contains("--defer --state "), "{text}");
+    assert!(text.contains("state: {"), "the staged manifest: {text}");
+    assert!(text.contains("-r--r--r--"), "read-only: {text}");
+    let _ = std::fs::remove_dir_all(&p.root);
+}
+
+// ============================ #1031 re-review (QA) ============================
+
+/// QA PoC: a staging environment has no deferral state (`GET .../state` is 409), so its own
+/// description must not claim one either. The environment DTO carries `state {run_id, at}`.
+#[tokio::test]
+async fn poc_a_staging_environment_does_not_report_a_state() {
+    let c = setup().await;
+    let stg = c.env("stg").await;
+    let job = c.job(&stg, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let (s, _) = c.state(&stg).await;
+    assert_eq!(s, StatusCode::CONFLICT, "staging has no state");
+    let (s, e) = c
+        .call("GET", &format!("/environments/{stg}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert!(
+        e["state"].is_null(),
+        "the environment says it has state while /state says it has none: {e}"
+    );
+}
+
+/// QA PoC: with `dbt.job_executor = none` a scheduled start must not queue a run nobody can
+/// ever execute (Run now answers 501 in that case).
+#[tokio::test]
+async fn poc_a_scheduled_start_without_an_executor_queues_nothing() {
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let none = JobRunner::new(
+        RunRepo::new(c.fx.db.clone()),
+        None,
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    );
+    let port = egret_dbt::ScheduledJobs::new(none);
+    let hidden = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    let res = egret_dbt_api_start(&port, c.fx.ws.0, job.parse().unwrap(), hidden).await;
+    assert!(
+        !res,
+        "a scheduled start queued a run that no executor will ever pick up"
+    );
+}
+
+async fn egret_dbt_api_start(
+    port: &egret_dbt::ScheduledJobs,
+    ws: Uuid,
+    job: Uuid,
+    execution: Uuid,
+) -> bool {
+    use egret_dbt_api::ports::{DbtJobPort, ScheduledStart};
+    matches!(
+        port.start_scheduled(ws, job, execution).await.unwrap(),
+        ScheduledStart::Queued(_)
+    )
 }

@@ -683,6 +683,14 @@ pub struct DbtConfig {
     /// Job runs one workspace may have running at once; further runs wait `queued` until one
     /// ends (P3). Other workspaces are not held back. 1 to 64.
     pub max_concurrent_runs_per_workspace: usize,
+    /// What runs a job: `none` (default: runs answer 501 `not_implemented`), or `process`
+    /// (dev/demo only: a checkout in a host directory and dbt as a child process, no isolation;
+    /// needs `allow_dev_launcher`). There is no Kubernetes runner yet.
+    pub job_executor: String,
+    /// `job_executor = "process"`: parent directory of the per-run checkouts.
+    pub job_executor_dir: String,
+    /// `job_executor = "process"`: the program a step runs (`dbt`).
+    pub job_executor_command: String,
     /// Names this egret install on the working-copy volumes it creates (label
     /// `egret.io/dbt-instance`). The orphan reaper only ever removes volumes carrying ITS id, so
     /// two installs sharing a namespace (staging and prod, or a restored database) cannot reap
@@ -887,6 +895,27 @@ impl DbtConfig {
         if !(1..=64).contains(&self.max_concurrent_runs_per_workspace) {
             return Err("dbt.max_concurrent_runs_per_workspace must be between 1 and 64".into());
         }
+        match self.job_executor.as_str() {
+            "" | "none" => {}
+            "process" => {
+                if !self.allow_dev_launcher {
+                    return Err("dbt.job_executor = \"process\" is dev only: it runs dbt as an \
+                                unisolated host process; set dbt.allow_dev_launcher = true to use it"
+                        .into());
+                }
+                if self.job_executor_dir.is_empty() || self.job_executor_command.is_empty() {
+                    return Err("dbt.job_executor = \"process\" needs job_executor_dir and \
+                                job_executor_command"
+                        .into());
+                }
+            }
+            other => {
+                return Err(format!(
+                    "dbt.job_executor = {other:?} is not supported (none or process; there is no \
+                     Kubernetes job runner yet)"
+                ))
+            }
+        }
         match self.launcher.as_str() {
             "" | "none" => Ok(()),
             "subprocess" => {
@@ -931,6 +960,9 @@ impl Default for DbtConfig {
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
             max_concurrent_runs_per_workspace: 4,
+            job_executor: "none".into(),
+            job_executor_dir: "data/dbt-jobs".into(),
+            job_executor_command: "dbt".into(),
             instance_id: "default".into(),
             pod: DbtPodConfig::default(),
         }
@@ -4686,6 +4718,21 @@ values = { allowed-images = [] }
     }
 
     #[test]
+    fn dbt_job_executor_is_none_or_a_dev_only_process() {
+        let mut d = DbtConfig::default();
+        assert_eq!(d.job_executor, "none", "no runner by default");
+        d.job_executor = "process".into();
+        assert!(d.validate().unwrap_err().contains("allow_dev_launcher"));
+        d.allow_dev_launcher = true;
+        assert!(d.validate().is_ok());
+        d.job_executor_command = String::new();
+        assert!(d.validate().is_err());
+        d.job_executor_command = "dbt".into();
+        d.job_executor = "kubernetes".into();
+        assert!(d.validate().unwrap_err().contains("Kubernetes job runner"));
+    }
+
+    #[test]
     fn dbt_subprocess_launcher_needs_sane_values() {
         let mut d = DbtConfig {
             launcher: "subprocess".into(),
@@ -4710,6 +4757,7 @@ values = { allowed-images = [] }
         d.max_concurrent_runs_per_workspace = 65;
         assert!(d.validate().is_err());
         d.max_concurrent_runs_per_workspace = 4;
+        d.job_executor = "none".into();
         d.idle_minutes = 0;
         assert!(d.validate().unwrap_err().contains("idle_minutes"));
         d.idle_minutes = 60;

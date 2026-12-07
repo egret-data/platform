@@ -95,6 +95,29 @@ pub struct RunPlanRow {
     pub repo_url: String,
     pub default_branch: String,
     pub subdirectory: String,
+    /// What the job defers to (at most one is set).
+    pub defer_environment_id: Option<Uuid>,
+    pub defer_job_id: Option<Uuid>,
+}
+
+/// Which run an environment's state comes from.
+#[derive(Debug, Clone, FromRow)]
+pub struct StateRow {
+    pub run_id: Uuid,
+    pub at: DateTime<Utc>,
+    pub git_sha: Option<String>,
+    pub size: i64,
+}
+
+/// What a job that may defer finds.
+#[derive(Debug)]
+pub enum Deferral {
+    /// The job does not defer.
+    None,
+    /// It defers and there is no state: the run must fail, never run bare.
+    Missing,
+    /// The manifest to stage.
+    State(Vec<u8>),
 }
 
 #[derive(FromRow)]
@@ -463,7 +486,8 @@ impl RunRepo {
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
              COALESCE(r.steps_override, j.steps) AS steps, j.timeout_s, j.generate_docs, \
              e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
-             e.env_vars, e.run_as_principal, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory \
+             e.env_vars, e.run_as_principal, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
+             j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
              JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
              WHERE r.id = $1",
@@ -739,6 +763,77 @@ impl RunRepo {
         Ok(())
     }
 
+    /// The manifest an environment defers to: the newest `success` run of any of its jobs that
+    /// kept a (valid) `manifest.json`, when the environment is the project's *production* one
+    /// (a staging run is never deferral state). Scoped to the workspace and project of the route; an
+    /// environment of another project or workspace is `None`, like one with no state.
+    pub async fn env_state(&self, ws: Uuid, project: Uuid, env: Uuid) -> Result<Option<StateRow>> {
+        sqlx::query_as(
+            "SELECT r.id AS run_id, COALESCE(r.finished_at, r.queued_at) AS at, r.git_sha, a.size \
+             FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
+             JOIN dbt.projects p ON p.id = r.project_id \
+             JOIN dbt.environments e ON e.id = r.environment_id AND e.deployment_type = 'production' \
+             WHERE r.environment_id = $3 AND r.project_id = $2 AND p.workspace_id = $1 AND r.status = 'success' \
+             ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1",
+        )
+        .bind(ws)
+        .bind(project)
+        .bind(env)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// As [`Self::env_state`], for a job that defers to another job: that job's newest success.
+    pub async fn job_state(&self, ws: Uuid, project: Uuid, job: Uuid) -> Result<Option<StateRow>> {
+        sqlx::query_as(
+            "SELECT r.id AS run_id, COALESCE(r.finished_at, r.queued_at) AS at, r.git_sha, a.size \
+             FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
+             JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE r.job_id = $3 AND r.project_id = $2 AND p.workspace_id = $1 AND r.status = 'success' \
+             ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1",
+        )
+        .bind(ws)
+        .bind(project)
+        .bind(job)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The state a run's job defers to, with its manifest bytes. `None`: the job does not defer,
+    /// or what it defers to has no state.
+    pub async fn deferral_for(&self, plan: &RunPlanRow) -> Result<Deferral> {
+        let row = if let Some(env) = plan.defer_environment_id {
+            self.env_state(plan.workspace_id, plan.project_id, env)
+                .await?
+        } else if let Some(job) = plan.defer_job_id {
+            self.job_state(plan.workspace_id, plan.project_id, job)
+                .await?
+        } else {
+            return Ok(Deferral::None);
+        };
+        let Some(row) = row else {
+            return Ok(Deferral::Missing);
+        };
+        Ok(self
+            .state_manifest(row.run_id)
+            .await?
+            .map_or(Deferral::Missing, Deferral::State))
+    }
+
+    /// The manifest of a run that [`Self::env_state`] / [`Self::job_state`] named. Callers got the
+    /// run id from those, which are scoped to the workspace and project.
+    pub async fn state_manifest(&self, run: Uuid) -> Result<Option<Vec<u8>>> {
+        sqlx::query_scalar(
+            "SELECT content FROM dbt.job_run_artifacts WHERE run_id = $1 AND name = 'manifest.json'",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// An artifact's bytes. Scoped to the workspace and project of the route.
     pub async fn artifact(
         &self,
@@ -830,7 +925,11 @@ impl RunRepo {
             "DELETE FROM dbt.job_runs WHERE id IN (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
              AND status NOT IN ('queued','running') ORDER BY queued_at DESC, id DESC OFFSET $2) \
              AND id IS DISTINCT FROM (SELECT id FROM dbt.job_runs WHERE job_id = $1 \
-             AND status = 'success' ORDER BY queued_at DESC, id DESC LIMIT 1)",
+             AND status = 'success' ORDER BY queued_at DESC, id DESC LIMIT 1) \
+             AND id IS DISTINCT FROM (SELECT r.id FROM dbt.job_runs r \
+             JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
+             WHERE r.environment_id = (SELECT environment_id FROM dbt.jobs WHERE id = $1) \
+             AND r.status = 'success' ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1)",
         )
         .bind(job)
         .bind(keep)
@@ -841,8 +940,6 @@ impl RunRepo {
         Ok(n)
     }
 
-    /// The newest successful run's manifest metadata is BE#4's; this only says whether a run of
-    /// the environment may publish: nothing is published by a run that did not succeed.
     pub async fn job_ids_with_runs(&self) -> Result<Vec<Uuid>> {
         sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs")
             .fetch_all(&self.db.pool)

@@ -817,6 +817,16 @@ impl SessionManager {
         Ok(n)
     }
 
+    pub async fn set_defer(
+        &self,
+        id: Uuid,
+        env: Option<Uuid>,
+        run: Option<Uuid>,
+        at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        self.repo.set_defer(id, env, run, at).await
+    }
+
     pub async fn touch(&self, id: Uuid) -> Result<()> {
         self.repo.touch(id).await
     }
