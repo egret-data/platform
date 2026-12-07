@@ -84,6 +84,40 @@ async fn actions(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The job list says what the newest run did (the UI shows "Never run" only when there is none).
+#[tokio::test]
+async fn a_job_reports_its_newest_run() {
+    let c = setup().await;
+    let (_, e) = c.env("prod", "production").await;
+    let (s, j) = c.job(&id(&e), "nightly", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    assert_eq!(j["last_run"], Value::Null, "no run yet");
+    let (job, env, proj) = (id(&j), id(&e), j["project_id"].as_str().unwrap().to_string());
+    let (job_u, env_u) = (job.parse::<uuid::Uuid>().unwrap(), env.parse::<uuid::Uuid>().unwrap());
+    for (status, ago) in [("success", 20), ("error", 10)] {
+        sqlx::query(
+            "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+             queued_at, finished_at) VALUES ($1::uuid, $2, $3, $4, 'user', \
+             now() - make_interval(mins => $5), now() - make_interval(mins => $5))",
+        )
+        .bind(&proj)
+        .bind(job_u)
+        .bind(env_u)
+        .bind(status)
+        .bind(ago)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let (s, list) = c.call("GET", "/jobs", &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let last = &list[0]["last_run"];
+    assert_eq!(last["status"], "error", "{list}");
+    assert!(last["id"].is_string() && last["finished_at"].is_string(), "{last}");
+    let (s, one) = c.call("GET", &format!("/jobs/{job}"), &c.admin, json!({})).await;
+    assert_eq!((s, one["last_run"]["status"].as_str()), (StatusCode::OK, Some("error")), "{one}");
+}
+
 /// The run-as principal is a real workspace service account (so it is listed under Service
 /// accounts and an admin can grant it catalog rights by the ordinary flow), whose engine username
 /// is exactly the principal the runner signs for. Creating the same environment name again

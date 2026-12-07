@@ -30,7 +30,7 @@ pub fn status_str(s: DbtRunStatus) -> &'static str {
     }
 }
 
-fn parse_status(s: &str) -> DbtRunStatus {
+pub(crate) fn parse_status(s: &str) -> DbtRunStatus {
     match s {
         "running" => DbtRunStatus::Running,
         "success" => DbtRunStatus::Success,
