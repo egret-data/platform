@@ -323,3 +323,23 @@ describe("Run page", () => {
     await screen.findByText(/dbt:run:read/, undefined, LONG);
   });
 });
+
+describe("Run history (UX gaps)", () => {
+  it("opens a run when its row is clicked and names who started it", async () => {
+    const user = userEvent.setup();
+    open("?tab=runs", ALL, () => server.runs.push(aRun("run00001", { triggered_by: { kind: "user", user: "someone-else-id" } })));
+    const row = (await screen.findAllByRole("row", undefined, LONG))[1]!;
+    expect(within(row).getByText("Manual · someone-")).toBeTruthy();
+    await user.click(within(row).getByText("nightly"));
+    expect(await screen.findByRole("heading", { name: "Steps" }, LONG)).toBeTruthy();
+  });
+
+  it("the Jobs tab links to the history of one job", async () => {
+    const user = userEvent.setup();
+    open("?tab=jobs", ALL, () => server.runs.push(aRun("run00001"), aRun("run00002", { job_id: "job2", environment_id: "env2" })));
+    await user.click(await screen.findByRole("button", { name: "Run history of hourly" }, LONG));
+    const rows = await screen.findAllByRole("row", undefined, LONG);
+    expect(rows).toHaveLength(2);
+    expect(within(rows[1]!).getByText("hourly")).toBeTruthy();
+  });
+});

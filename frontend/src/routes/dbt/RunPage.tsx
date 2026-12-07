@@ -10,6 +10,7 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { RelativeTime } from "@/components/explore/RelativeTime";
+import { useMe } from "@/api/hooks";
 import { apiFetch } from "@/api/client";
 import { getDbtGetRunQueryKey, getDbtRunArtifactUrl, useDbtCancelRun, useDbtGetRun, useDbtListJobs } from "@/api/generated/dbt/dbt";
 import type { DbtRunDto, DbtRunStepDto } from "@/api/generated/model";
@@ -20,7 +21,7 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { runsListKey, RUNS_POLL_MS } from "@/routes/dbt/deploy/RunsTab";
-import { RUN_STATUS_LABEL, RUN_STATUS_TONE, TRIGGER_LABEL, isActiveRun, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
+import { RUN_STATUS_LABEL, RUN_STATUS_TONE, triggerText, isActiveRun, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
 
 /**
  * One job run (`dbt:run:read`): its steps, the log of the step you open, its artifacts, and
@@ -31,6 +32,7 @@ import { RUN_STATUS_LABEL, RUN_STATUS_TONE, TRIGGER_LABEL, isActiveRun, runDurat
 export default function RunPage() {
   const { workspace: ws = "", projectId = "", runId = "" } = useParams();
   const can = useWorkspacePermission();
+  const me = useMe().data?.user_id;
   const qc = useQueryClient();
   const { data, isLoading, isError, error } = useDbtGetRun(ws, projectId, runId, {
     query: {
@@ -108,7 +110,7 @@ export default function RunPage() {
         }
         meta={
           <>
-            {fact("Trigger", TRIGGER_LABEL[run.triggered_by.kind])}
+            {fact("Started by", triggerText(run.triggered_by, me))}
             {fact("Queued", <RelativeTime iso={run.queued_at} />)}
             {duration ? fact("Duration", duration) : null}
             {run.git_sha ? fact("Commit", <span className="font-mono text-xs" title={run.git_sha}>{shortSha(run.git_sha)}</span>) : null}
