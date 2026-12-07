@@ -705,6 +705,7 @@ impl JobRunner {
             let token2 = token.clone();
             let limits = self.limits;
             let drain = tokio::spawn(async move {
+                let mut denied = false;
                 let mut lines = 0usize;
                 let mut bytes = 0usize;
                 let mut truncated = false;
@@ -712,6 +713,7 @@ impl JobRunner {
                     let mut batch: Vec<LogLine> = Vec::new();
                     let mut next = Some(l);
                     while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
+                        denied |= l.1.to_ascii_lowercase().contains("access denied");
                         if truncated {
                             continue; // read and dropped: the step is never held up for its log
                         }
@@ -733,11 +735,12 @@ impl JobRunner {
                     }
                     let _ = repo.append_logs(run, idx, &batch).await;
                 }
+                denied
             });
             let end = exec
                 .run_step(&started.pod_ref, i, command, &engine, remaining, tx)
                 .await;
-            let _ = drain.await;
+            let denied = drain.await.unwrap_or(false);
             drop(ident);
             let step_status = match &end {
                 StepEnd::Success => DbtRunStatus::Success,
@@ -749,7 +752,16 @@ impl JobRunner {
             match end {
                 StepEnd::Success => {}
                 StepEnd::Failed(why) => {
-                    return (DbtRunStatus::Error, Some(one_line(&redact(&why, &token2))))
+                    let mut msg = one_line(&redact(&why, &token2));
+                    if denied {
+                        msg.push_str(&format!(
+                            " (access denied: the run-as principal {} has no rights on the \
+                             data it reads; an administrator must grant it catalog access \
+                             under Service accounts, then a policy)",
+                            plan.run_as_principal
+                        ));
+                    }
+                    return (DbtRunStatus::Error, Some(msg));
                 }
                 StepEnd::TimedOut => {
                     return (DbtRunStatus::TimedOut, Some("the run timed out".into()))

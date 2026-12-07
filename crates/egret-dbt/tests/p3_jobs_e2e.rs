@@ -136,6 +136,13 @@ impl JobExecutor for FakeExec {
                 let _ = logs.send(("info".into(), format!("line {i} {}", "x".repeat(100))));
             }
         }
+        if command.contains("denied") {
+            let _ = logs.send((
+                "error".into(),
+                "Access Denied: Cannot access catalog demo_warehouse".into(),
+            ));
+            return StepEnd::Failed("dbt exited with status 1".into());
+        }
         if command.contains("fail") {
             return StepEnd::Failed("dbt exited with status 1".into());
         }
@@ -2989,4 +2996,22 @@ async fn m3_a_finished_run_notifies_its_targets() {
     );
     assert!(sent.iter().all(|s| s.2 == "error"));
     assert_eq!(c.get_run(&bad.to_string()).await["status"], "error");
+}
+
+/// B2: a run whose principal has no rights on the data says so, by name, and what to do.
+#[tokio::test]
+async fn b2_an_access_denied_run_names_the_principal_that_needs_rights() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select denied"]), "queue")
+        .await;
+    let (s, r) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let done = c
+        .wait_status(r["id"].as_str().unwrap(), "error")
+        .await;
+    let err = done["error"].as_str().unwrap();
+    assert!(err.contains("svc_dbt_"), "names the principal: {err}");
+    assert!(err.contains("grant"), "says what to do: {err}");
 }
