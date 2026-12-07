@@ -63,4 +63,16 @@ public class EgretRangerEnforcementTest {
         RangerAccessResult res = engine().evaluatePolicies(tableReq("alice","select"), RangerPolicy.POLICY_TYPE_ROWFILTER, null);
         assertEquals("country = 'US'", res.getFilterExpr());
     }
+    // `build` compiles to drop + alter (egret-perm engine_accesses(Build)), never grant/revoke:
+    // the run-as account of a dbt job can rebuild its models but cannot hand rights on.
+    @Test public void buildAllowsDropAndAlterButNeverGrantOrRevoke() throws Exception {
+        for (String ok : new String[]{"select", "create", "drop", "alter"}) {
+            assertTrue("carol (build) should be allowed " + ok,
+                engine().evaluatePolicies(req("carol", ok), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        for (String no : new String[]{"grant", "revoke"}) {
+            assertFalse("carol (build) must not " + no,
+                engine().evaluatePolicies(req("carol", no), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+    }
 }

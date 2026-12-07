@@ -1029,3 +1029,38 @@ fn sp5a_a_browse_privilege_is_lowered_on_ranger_not_refused() {
         assert_eq!(out.items[0].accesses, vec!["select"]);
     }
 }
+
+/// dbt's service accounts rebuild their own models, so they need `drop` and
+/// `alter`, but never `grant`/`revoke`: a run-as account that could grant would
+/// hand rights on to anyone (privilege escalation). `build` is the level that
+/// stops short of that, and `manage` still carries them.
+#[test]
+fn build_is_drop_and_alter_without_grant_or_revoke() {
+    for engine in [EngineType::Trino, EngineType::StarRocks] {
+        assert_eq!(
+            engine_accesses(Action::Build, engine).unwrap(),
+            vec!["drop", "alter"],
+            "{engine:?}"
+        );
+    }
+    let mut g = grant_allow_read_for_user("svc_dbt_w_prod");
+    g.actions = vec![Action::Read, Action::Write, Action::Create, Action::Build];
+    let out = compile_grant(&g, "warehouse", "trino-1", EngineType::Trino).unwrap();
+    let mut got: Vec<&str> = out.items[0].accesses.iter().map(|a| a.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        vec!["alter", "create", "delete", "drop", "insert", "select"]
+    );
+    assert!(!got.contains(&"grant") && !got.contains(&"revoke"));
+
+    g.actions.push(Action::Manage);
+    let out = compile_grant(&g, "warehouse", "trino-1", EngineType::Trino).unwrap();
+    assert!(out.items[0].accesses.iter().any(|a| a == "grant"));
+}
+
+#[test]
+fn build_round_trips_through_its_stored_spelling() {
+    assert_eq!(Action::Build.as_str(), "build");
+    assert_eq!(Action::parse("build"), Some(Action::Build));
+}

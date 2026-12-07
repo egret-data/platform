@@ -754,6 +754,7 @@ pub fn engine_accesses(a: Action, e: EngineType) -> Result<Vec<&'static str>, Co
         (Action::Create, EngineType::StarRocks) => {
             Ok(vec!["create database", "create table", "create view"])
         }
+        (Action::Build, EngineType::Trino | EngineType::StarRocks) => Ok(vec!["drop", "alter"]),
         (Action::Manage, EngineType::Trino) => Ok(vec!["drop", "alter", "grant", "revoke"]),
         (Action::Manage, EngineType::StarRocks) => Ok(vec!["drop", "alter", "grant"]),
         (Action::Browse, e) => Err(CompileError::UnsupportedAction {
