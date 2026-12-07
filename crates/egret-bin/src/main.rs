@@ -28,6 +28,38 @@ use egret_workspace::routes::WorkspaceState;
 use egret_workspace::workspaces::WorkspaceRepo;
 use tracing_subscriber::EnvFilter;
 
+/// The runner of dbt job runs: `None` leaves them at 501; `process` is dev/demo only.
+fn dbt_job_executor(
+    dbt: &egret_config::DbtConfig,
+) -> Option<std::sync::Arc<dyn egret_dbt::JobExecutor>> {
+    match dbt.job_executor.as_str() {
+        "process" => {
+            tracing::warn!(
+                "dbt.job_executor = \"process\": dev only, dbt job runs are unisolated host \
+                 processes and the engine token is readable by dbt's own uid"
+            );
+            Some(std::sync::Arc::new(egret_dbt::ProcessJobExecutor::new(
+                std::path::PathBuf::from(&dbt.job_executor_dir),
+                dbt.job_executor_command.clone(),
+            )))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod dbt_job_executor_tests {
+    use super::dbt_job_executor;
+
+    #[test]
+    fn none_leaves_runs_unrunnable_and_process_gives_a_runner() {
+        let mut d = egret_config::DbtConfig::default();
+        assert!(dbt_job_executor(&d).is_none(), "default: no runner (501)");
+        d.job_executor = "process".into();
+        assert!(dbt_job_executor(&d).is_some(), "process: a runner");
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // kube-rs (engine provisioning) builds a rustls client for the k8s API. The
@@ -4092,10 +4124,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             tokens: dbt_tokens.clone(),
             token_ttl_s: config.dbt.engine_token_ttl_s,
         },
-        // No pod executor is wired yet: job runs answer 501 until the Kubernetes runner lands.
+        // `dbt.job_executor`: `none` leaves job runs at 501; `process` (dev/demo, no isolation)
+        // runs dbt as a child process. There is no Kubernetes runner yet.
         jobs: egret_dbt::JobRunner::new(
             egret_dbt::RunRepo::new(db.clone()),
-            None,
+            dbt_job_executor(&config.dbt),
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
