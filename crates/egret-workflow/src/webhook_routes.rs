@@ -1189,6 +1189,19 @@ mod tests {
         assert_ne!(percent_decode("a%20b"), "a%20b");
     }
 
+    /// The first key `make` yields (`make(0)`, `make(1)`, ...) that the guard
+    /// serves from a different slot than `key`.
+    fn in_another_slot(
+        g: &WebhookGuard,
+        key: &AttemptKey,
+        make: impl Fn(usize) -> AttemptKey,
+    ) -> AttemptKey {
+        (0..)
+            .map(make)
+            .find(|candidate| g.slot(candidate) != g.slot(key))
+            .expect("some candidate lands in another slot")
+    }
+
     /// The attempt window admits exactly [`WEBHOOK_ATTEMPTS_PER_WINDOW`] and
     /// then refuses, per key, and the clock is a parameter rather than a sleep.
     #[test]
@@ -1208,8 +1221,23 @@ mod tests {
         // A DIFFERENT target has its own budget -- without this row the
         // assertion above is satisfied by a limiter that refuses everything
         // after N globally.
-        assert!(g.admit_attempt(("ws".into(), "ns".into(), "other-flow".into()), t0));
-        assert!(g.admit_attempt(("other-ws".into(), "ns".into(), "flow".into()), t0));
+        //
+        // The two targets must land in another slot than `key()`. A slot is
+        // chosen by a per-guard random hash of the key (so that an attacker
+        // cannot aim a collision), and two keys that share one of the 4096
+        // slots share its window by design. A hard-coded "other" key collided
+        // with the spent one about 1 time in 2000 (197 of 400 000 guards), which
+        // failed CI run 47763043182 attempt 2 on `admit_attempt(("other-ws" ...`.
+        // Each is still the key with ONE component changed, which is what the
+        // row is about.
+        let other_flow = in_another_slot(&g, &key(), |i| {
+            ("ws".into(), "ns".into(), format!("other-flow-{i}"))
+        });
+        let other_ws = in_another_slot(&g, &key(), |i| {
+            (format!("other-ws-{i}"), "ns".into(), "flow".into())
+        });
+        assert!(g.admit_attempt(other_flow, t0));
+        assert!(g.admit_attempt(other_ws, t0));
 
         // The window rolls.
         assert!(
