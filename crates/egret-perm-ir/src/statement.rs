@@ -38,6 +38,9 @@ pub enum InfraKind {
     SelfImpersonate,
     ExecuteQuery,
     QueryTimeout,
+    /// Every user may read Trino's `system.metadata` (the catalog dbt-trino lists
+    /// relations through). Trino filters its rows by what the asker can see.
+    SystemMetadataRead,
     /// The native monitor's grant to view and kill every user's queries.
     MonitorViewQueries,
     /// The StarRocks AuditLoader's `insert` on the query-log table.
@@ -98,6 +101,8 @@ pub enum InfraObject {
     AnyQuery,
     /// One system session property.
     SystemProperty(String),
+    /// Trino's `system.metadata` schema and everything in it.
+    SystemMetadata,
     /// The StarRocks query-log table (`starrocks_audit_db__.starrocks_audit_tbl__`).
     QueryLogTable,
     /// The StarRocks query-log database (`starrocks_audit_db__`) and everything in it.

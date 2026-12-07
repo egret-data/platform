@@ -42,6 +42,8 @@ pub struct DbtState {
     /// Operator egress policy (`automation.webhook_allow_hosts`) for repository hosts.
     pub egress_policy: egret_egress::SsrfPolicy,
     pub resolver: Arc<dyn egret_egress::Resolver>,
+    /// Checks a project's default branch on the remote when it is saved.
+    pub branches: Arc<dyn crate::git::BranchProbe>,
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
     /// routes at 501 after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,

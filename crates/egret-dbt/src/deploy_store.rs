@@ -60,8 +60,12 @@ macro_rules! job_select {
         "SELECT j.id, j.project_id, j.environment_id, j.name, j.enabled, \
      j.steps, j.generate_docs, j.defer_environment_id, j.defer_job_id, j.timeout_s, \
      j.schedule_cron, j.schedule_timezone, j.api_trigger, j.on_overlap, j.notifications, \
-     j.created_by, j.created_at, j.updated_at \
-     FROM dbt.jobs j JOIN dbt.projects p ON p.id = j.project_id"
+     j.created_by, j.created_at, j.updated_at, \
+     lr.id AS last_run_id, lr.status AS last_run_status, lr.finished_at AS last_run_finished_at \
+     FROM dbt.jobs j \
+     LEFT JOIN LATERAL (SELECT r.id, r.status, r.finished_at FROM dbt.job_runs r \
+        WHERE r.job_id = j.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1) lr ON true \
+     JOIN dbt.projects p ON p.id = j.project_id"
     };
 }
 
@@ -192,6 +196,50 @@ impl DeployRepo {
         .map_err(internal)?;
         row.map(Into::into)
             .ok_or_else(|| Error::NotFound("dbt environment".into()))
+    }
+
+    /// The workspace service account behind a run-as principal: listed under Service accounts,
+    /// and its engine username is exactly `principal`, so a grant an admin gives it (by the
+    /// ordinary policy flow) is what the runner's token carries. Created once; an environment
+    /// created again under the same name reuses it, with the grants it already has. It starts
+    /// with no rights at all.
+    pub async fn ensure_run_as_account(&self, ws: Uuid, principal: &str, by: Uuid) -> Result<()> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM service_accounts \
+             WHERE scope = 'workspace' AND workspace_id = $1 AND name = $2)",
+        )
+        .bind(ws)
+        .bind(principal)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        if exists {
+            return Ok(());
+        }
+        let sa = egret_auth::service_accounts::ServiceAccountRepo::new(self.db.pool.clone())
+            .create(
+                egret_auth::service_accounts::SaScope::Workspace,
+                Some(ws),
+                principal,
+                "dbt deployment principal: the identity this environment's jobs run as. It has no \
+                 data rights until an admin grants them.",
+                by,
+            )
+            .await?;
+        // The engine username is the principal itself (not a slug of the account's email), so the
+        // name in the token and the name in a policy are the same string.
+        sqlx::query("UPDATE users SET username = $2 WHERE id = $1 AND username IS NULL")
+            .bind(sa.user_id)
+            .bind(principal)
+            .execute(&self.db.pool)
+            .await
+            .map_err(|e| match &e {
+                sqlx::Error::Database(d) if d.is_unique_violation() => Error::Conflict(format!(
+                    "the engine name {principal} was used before; pick another environment name"
+                )),
+                _ => internal(e),
+            })?;
+        Ok(())
     }
 
     pub async fn insert_environment(
@@ -555,6 +603,9 @@ struct JobRow {
     created_by: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    last_run_id: Option<Uuid>,
+    last_run_status: Option<String>,
+    last_run_finished_at: Option<DateTime<Utc>>,
 }
 
 /// The next time a schedule fires after now, in UTC; `None` without a schedule or one that
@@ -603,7 +654,11 @@ impl From<JobRow> for DbtJobDto {
                 DbtOverlap::Skip
             },
             notifications: serde_json::from_value(r.notifications).unwrap_or_default(),
-            last_run: None,
+            last_run: r.last_run_id.map(|id| egret_dbt_api::DbtJobLastRun {
+                id,
+                status: crate::run_store::parse_status(r.last_run_status.as_deref().unwrap_or("")),
+                finished_at: r.last_run_finished_at,
+            }),
             next_run_at: next,
             created_by: r.created_by,
             created_at: r.created_at,

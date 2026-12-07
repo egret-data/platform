@@ -158,9 +158,15 @@ pub fn lower_infra(i: &InfraInputs) -> Vec<Statement> {
     ));
     out.push(statement(
         InfraKind::QueryTimeout,
-        everyone,
+        everyone.clone(),
         InfraObject::SystemProperty(QUERY_TIMEOUT_PROPERTY.to_string()),
         "alter",
+    ));
+    out.push(statement(
+        InfraKind::SystemMetadataRead,
+        everyone,
+        InfraObject::SystemMetadata,
+        "select",
     ));
     if i.native_monitor {
         out.push(statement(
@@ -210,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn trino_impersonate_emits_all_five_in_order() {
+    fn trino_impersonate_emits_all_six_in_order() {
         let s = lower_infra(&inputs(EngineType::Trino, &["a", "b"], true, true));
         assert_eq!(
             kinds(&s),
@@ -219,7 +225,8 @@ mod tests {
                 InfraKind::DelegatorImpersonate,
                 InfraKind::SelfImpersonate,
                 InfraKind::ExecuteQuery,
-                InfraKind::QueryTimeout
+                InfraKind::QueryTimeout,
+                InfraKind::SystemMetadataRead
             ]
         );
         assert_eq!(s[0].target, Target::Infra(InfraObject::WholeEp));
@@ -299,7 +306,7 @@ mod tests {
     fn jwt_trino_has_no_delegator_grant() {
         let s = lower_infra(&inputs(EngineType::Trino, &["a"], true, false));
         assert!(!kinds(&s).contains(&InfraKind::DelegatorImpersonate));
-        assert_eq!(s.len(), 4);
+        assert_eq!(s.len(), 5);
     }
 
     #[test]
@@ -450,7 +457,7 @@ mod tests {
         );
     }
 
-    /// KI-333: an open Trino engine (bound, not delegating) gets the three
+    /// KI-333: an open Trino engine (bound, not delegating) gets the four
     /// per-user statements and nothing delegation-specific.
     #[test]
     fn an_open_trino_engine_emits_the_user_baseline_only() {
@@ -461,7 +468,8 @@ mod tests {
             vec![
                 InfraKind::SelfImpersonate,
                 InfraKind::ExecuteQuery,
-                InfraKind::QueryTimeout
+                InfraKind::QueryTimeout,
+                InfraKind::SystemMetadataRead
             ]
         );
         i.engine = EngineType::StarRocks;

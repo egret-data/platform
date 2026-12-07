@@ -31,6 +31,7 @@ egret-machine-idp.workspace = true
 egret-dataapi.workspace = true
 egret-workflow.workspace = true
 egret-dbt.workspace = true
+egret-dbt-api.workspace = true
 egret-egress.workspace = true
 # Composition root for the embedded lakekeeper catalog engine (CE-2 T5): builds
 egret-storage.workspace = true
@@ -53,6 +54,7 @@ egret-provisioner.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 async-trait.workspace = true
+reqwest.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 # `EgretEngineProvisioner::pod_logs_stream` names the boxed byte-chunk stream

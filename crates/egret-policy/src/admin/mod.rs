@@ -1307,6 +1307,10 @@ pub struct PrincipalQuery {
     /// Optional kind filter: `user` | `group`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// Also list service accounts (machine identities such as the dbt run-as
+    /// account). Off by default: the picker is for people. A grant may name one.
+    #[serde(default)]
+    pub include_service_accounts: bool,
 }
 
 /// One egret identity offered by the policy picker.
@@ -1329,6 +1333,9 @@ pub struct Principal {
     /// *and* appends `-2`/`-3`/… on collision, which no client can reproduce.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// True for a machine identity (`provider = 'service'`), listed only when the
+    /// request sets `include_service_accounts`.
+    pub service_account: bool,
 }
 
 /// The picker's cap, applied to each search and to the merged answer.
@@ -1370,7 +1377,7 @@ async fn list_principals(
     if want_users {
         let users = st
             .users
-            .search(&q, PRINCIPAL_LIMIT)
+            .search_with(&q, PRINCIPAL_LIMIT, qp.include_service_accounts)
             .await
             .map_err(|_| PolicyHttpError::Internal)?;
         let ids: Vec<uuid::Uuid> = users.iter().map(|u| u.id.0).collect();
@@ -1388,6 +1395,7 @@ async fn list_principals(
             out.push(Principal {
                 kind: "user",
                 username: usernames.get(&u.id.0).cloned(),
+                service_account: u.provider == "service",
                 name: u.email,
                 label,
             });
@@ -1405,6 +1413,7 @@ async fn list_principals(
                 name: g.name.clone(),
                 label: g.name,
                 username: None,
+                service_account: false,
             });
         }
     }

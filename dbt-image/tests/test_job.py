@@ -56,6 +56,15 @@ class Artifacts(Base):
         r = self.run_job("artifact", extra=["run_results.json"])
         self.assertEqual((r.returncode, r.stdout), (0, b'{"ok":1}'))
 
+    def test_index_html_is_read_from_the_static_docs_page(self):
+        with open(os.path.join(self.target(), "static_index.html"), "w") as f:
+            f.write("<html>docs</html>")
+        r = self.run_job("artifact", extra=["index.html"])
+        self.assertEqual((r.returncode, r.stdout), (0, b"<html>docs</html>"))
+        # the plain name of the file on disk is not an artifact of its own
+        r = self.run_job("artifact", extra=["static_index.html"])
+        self.assertEqual((r.returncode, r.stdout), (3, b""))
+
     def test_a_symlinked_file_is_not_followed(self):
         secret = os.path.join(self.work, "secret")
         open(secret, "w").write("TOPSECRET")
@@ -165,10 +174,18 @@ class Steps(Base):
         msgs = " ".join(m["message"] for m in self.lines(r))
         self.assertIn('PROFILE {"egret": {"target": "dev"', msgs)  # profiles.yml holds that profile
 
+    def test_the_docs_step_runs_docs_generate_static_and_nothing_more(self):
+        r = self.step("docs generate")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        argv = json.loads(next(m["message"] for m in self.lines(r)
+                               if m["message"].startswith("ARGV "))[5:])
+        self.assertEqual(argv[argv.index("docs"):argv.index("docs") + 3],
+                         ["docs", "generate", "--static"])
+
     def test_the_request_cannot_redirect_dbt(self):
         for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation x",
                     "build --vars {a:1}", "build --target-path /x", "build --select a;b",
-                    "docs generate", ""):
+                    "docs generate --static", "docs generate --select x", ""):
             r = self.step(cmd)
             self.assertEqual(r.returncode, 2, cmd)
             self.assertNotIn(b"ARGV", r.stdout, cmd)

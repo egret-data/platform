@@ -767,6 +767,61 @@ async fn list_principals_exposes_the_allocated_username_including_on_collision()
     );
 }
 
+/// H2: a grant can name a service account (the dbt run-as identity), so the picker
+/// must be able to offer one. Default stays human-only (noise otherwise); with
+/// `include_service_accounts=true` the row comes back flagged, with its engine username.
+#[tokio::test]
+async fn list_principals_offers_service_accounts_only_when_asked() {
+    let Some(f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let token = session_for(&f, "principals_svc_admin", true).await;
+    let tag = Uuid::new_v4().simple().to_string();
+    let email = format!("svc-{tag}@service.egret.local");
+    let uid = f
+        .users
+        .insert_service(&email, &format!("svc_dbt_{tag}"))
+        .await
+        .expect("insert service account");
+    let un = f.users.ensure_username(uid).await.expect("username");
+
+    let (status, body) = into_json(
+        f.app_empty()
+            .oneshot(req("GET", &format!("/principals?q={tag}"), &token, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body.as_array().unwrap().iter().any(|p| p["name"] == email),
+        "default stays human-only; body={body}"
+    );
+
+    let (status, body) = into_json(
+        f.app_empty()
+            .oneshot(req(
+                "GET",
+                &format!("/principals?q={tag}&include_service_accounts=true"),
+                &token,
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == email)
+        .unwrap_or_else(|| panic!("service account missing; body={body}"));
+    assert_eq!(row["username"], un, "{body}");
+    assert_eq!(row["service_account"], true, "{body}");
+}
+
 #[tokio::test]
 async fn platform_admin_can_lookup_resource_values() {
     let Some(f) = setup().await else {

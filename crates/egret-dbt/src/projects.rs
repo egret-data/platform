@@ -69,6 +69,37 @@ async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
     }
 }
 
+/// The branch must be on the remote (422 `default_branch_not_found`). A remote that cannot be
+/// asked (down, no network, credential unreadable) does not block the save: the first session
+/// reports it, and a repository that is briefly away must not stop an edit of another field.
+async fn check_branch(
+    st: &DbtState,
+    ws: Uuid,
+    url: &str,
+    branch: &str,
+    secret: Option<Uuid>,
+) -> DbtResult<()> {
+    let cred = match secret {
+        Some(sid) => match credential(st, ws, sid).await {
+            Ok(c) => c,
+            Err(_) => return Ok(()),
+        },
+        None => None,
+    };
+    match st
+        .branches
+        .exists(url, branch, cred.as_ref(), &st.egress_policy, &*st.resolver)
+        .await
+    {
+        Ok(false) => Err(ApiError::Domain(DbtHttpError::DefaultBranchNotFound)),
+        Ok(true) => Ok(()),
+        Err(e) => {
+            tracing::warn!(error = %e, "default branch not checked: the remote could not be asked");
+            Ok(())
+        }
+    }
+}
+
 const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
@@ -169,6 +200,7 @@ pub async fn create(
         check_secret(st, ws, sid).await?;
     }
     check_engine(st, ws, p.engine_database_id).await?;
+    check_branch(st, ws, &p.repo_url, &p.default_branch, p.git_secret_id).await?;
     let created = st.projects.insert(ws, ctx.principal.user_id.0, &p).await?;
     audit(
         st,
@@ -263,6 +295,19 @@ pub async fn update(
         if next.git_secret_id.is_some() && !same_remote(&cur.repo_url, &next.repo_url) {
             require_bind(st, ctx, DbtHttpError::GitHostChangeRequiresBind).await?;
         }
+    }
+    if next.repo_url != cur.repo_url
+        || next.default_branch != cur.default_branch
+        || next.git_secret_id != cur.git_secret_id
+    {
+        check_branch(
+            st,
+            ws,
+            &next.repo_url,
+            &next.default_branch,
+            next.git_secret_id,
+        )
+        .await?;
     }
     // Moving to another engine or dev catalog leaves the developers' personal-schema grants on the
     // OLD engine/catalog; who loses them is read now, from the old target and the session rows,

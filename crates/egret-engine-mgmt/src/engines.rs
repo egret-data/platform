@@ -11243,7 +11243,7 @@ mod tests {
         // its profile also carries that user's view-queries grant.
         assert_eq!(
             open_rows.len(),
-            4,
+            5,
             "an open engine's profile gets the baseline and the monitor grant, nothing else: \
              {open_rows:#?}"
         );
