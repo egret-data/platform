@@ -870,6 +870,9 @@ mod environments {
         };
         let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
         let principal = resolve_principal(st, ctx, project, &name, req.run_as.as_ref()).await?;
+        repo(st)
+            .ensure_run_as_account(ws, &principal, ctx.principal.user_id.0)
+            .await?;
         let new = NewEnvironment {
             name,
             deployment_type: req.deployment_type,

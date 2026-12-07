@@ -194,6 +194,55 @@ impl DeployRepo {
             .ok_or_else(|| Error::NotFound("dbt environment".into()))
     }
 
+    /// The workspace service account behind a run-as principal: listed under Service accounts,
+    /// and its engine username is exactly `principal`, so a grant an admin gives it (by the
+    /// ordinary policy flow) is what the runner's token carries. Created once; an environment
+    /// created again under the same name reuses it, with the grants it already has. It starts
+    /// with no rights at all.
+    pub async fn ensure_run_as_account(
+        &self,
+        ws: Uuid,
+        principal: &str,
+        by: Uuid,
+    ) -> Result<()> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM service_accounts \
+             WHERE scope = 'workspace' AND workspace_id = $1 AND name = $2)",
+        )
+        .bind(ws)
+        .bind(principal)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        if exists {
+            return Ok(());
+        }
+        let sa = egret_auth::service_accounts::ServiceAccountRepo::new(self.db.pool.clone())
+            .create(
+                egret_auth::service_accounts::SaScope::Workspace,
+                Some(ws),
+                principal,
+                "dbt deployment principal: the identity this environment's jobs run as. It has no \
+                 data rights until an admin grants them.",
+                by,
+            )
+            .await?;
+        // The engine username is the principal itself (not a slug of the account's email), so the
+        // name in the token and the name in a policy are the same string.
+        sqlx::query("UPDATE users SET username = $2 WHERE id = $1 AND username IS NULL")
+            .bind(sa.user_id)
+            .bind(principal)
+            .execute(&self.db.pool)
+            .await
+            .map_err(|e| match &e {
+                sqlx::Error::Database(d) if d.is_unique_violation() => Error::Conflict(format!(
+                    "the engine name {principal} was used before; pick another environment name"
+                )),
+                _ => internal(e),
+            })?;
+        Ok(())
+    }
+
     pub async fn insert_environment(
         &self,
         ws: Uuid,

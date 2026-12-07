@@ -84,6 +84,45 @@ async fn actions(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The run-as principal is a real workspace service account (so it is listed under Service
+/// accounts and an admin can grant it catalog rights by the ordinary flow), whose engine username
+/// is exactly the principal the runner signs for. Creating the same environment name again
+/// reuses it (its grants stay); another workspace's account of the same name is never touched.
+#[tokio::test]
+async fn an_environment_creates_its_run_as_service_account() {
+    let c = setup().await;
+    let (s, e) = c.env("prod", "production").await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let principal = e["run_as"]["principal"].as_str().unwrap().to_string();
+    let rows: Vec<(String, Option<String>, String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT sa.name, u.username::text, u.status, sa.workspace_id FROM service_accounts sa \
+         JOIN users u ON u.id = sa.user_id WHERE sa.name = $1",
+    )
+    .bind(&principal)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "one service account named {principal}");
+    assert_eq!(rows[0].1.as_deref(), Some(principal.as_str()), "engine username");
+    assert_eq!(rows[0].2, "active");
+    assert!(rows[0].3.is_some(), "workspace scoped");
+    // Deleting the environment and creating it again must not fail or duplicate the account.
+    let eid = id(&e);
+    let (s, _) = c
+        .call("DELETE", &format!("/environments/{eid}"), &c.admin, json!({}))
+        .await;
+    assert!(s.is_success(), "{s}");
+    let (s, e2) = c.env("prod", "production").await;
+    assert_eq!(s, StatusCode::CREATED, "{e2}");
+    assert_eq!(e2["run_as"]["principal"], e["run_as"]["principal"]);
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM service_accounts WHERE name = $1")
+        .bind(&principal)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
 #[tokio::test]
 async fn environment_crud_applies_defaults_derives_the_principal_and_audits() {
     let c = setup().await;
