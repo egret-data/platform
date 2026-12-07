@@ -45,6 +45,12 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
+
+/// `reconcile` takes ONE advisory lock for the whole database (`dbt-job-flows-reconcile`), and the
+/// tests share a database: two of them reconciling at once make one of them a replica that does
+/// not hold the lock (it touches nothing and answers 0). Every test that reconciles holds this
+/// first, so they run one after the other whatever `--test-threads` says.
+static RECONCILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use uuid::Uuid;
 
 /// A pod that is a few counters. A command containing `slow` waits for a cancel or its deadline.
@@ -1678,6 +1684,7 @@ async fn case_03_disabling_job_disables_its_flow_and_enabling_restores_it() {
 /// schedule removes it; the reconciler drops a flow whose job is gone.
 #[tokio::test]
 async fn case_04_deleting_job_or_changing_schedule_updates_hidden_flow_without_leftovers() {
+    let _serial = RECONCILE.lock().await;
     let (c, flows) = setup_flows().await;
     let env = c.env("stg").await;
     let job = scheduled_job(&c, &env, "j", "*/10 * * * *", "UTC").await;
@@ -1952,6 +1959,7 @@ impl JobFlowPort for FlakyFlows {
 
 #[tokio::test]
 async fn reconcile_goes_on_after_one_job_fails() {
+    let _serial = RECONCILE.lock().await;
     let (c, flows) = setup_flows().await;
     let env = c.env("stg").await;
     let a = scheduled_job(&c, &env, "ra", "*/10 * * * *", "UTC").await;
@@ -1989,6 +1997,7 @@ async fn reconcile_goes_on_after_one_job_fails() {
 
 #[tokio::test]
 async fn only_one_replica_reconciles_per_pass() {
+    let _serial = RECONCILE.lock().await;
     let (c, flows) = setup_flows().await;
     let env = c.env("stg").await;
     let j = scheduled_job(&c, &env, "rl", "*/10 * * * *", "UTC").await;
@@ -2014,6 +2023,7 @@ async fn only_one_replica_reconciles_per_pass() {
 /// pass (here, of another replica) always gets it.
 #[tokio::test]
 async fn a_reconcile_pass_releases_the_lock_when_it_ends() {
+    let _serial = RECONCILE.lock().await;
     let (c, flows) = setup_flows().await;
     let runner = replica(&c, Duration::from_secs(60));
     let other = RunRepo::new(c.fx.db.clone());
