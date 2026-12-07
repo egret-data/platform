@@ -78,6 +78,10 @@ pub(crate) fn render(
             bodies::QUERY_TIMEOUT_POLICY_NAME,
             bodies::query_timeout_policy(service_name),
         ),
+        InfraKind::SystemMetadataRead => one(
+            bodies::SYSTEM_METADATA_POLICY_NAME,
+            bodies::system_metadata_policy(service_name),
+        ),
         InfraKind::MonitorViewQueries => one(
             bodies::MONITOR_VIEW_QUERIES_POLICY_NAME,
             bodies::monitor_view_queries_policy(service_name),
