@@ -933,7 +933,18 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
         }
         for (who, u) in [("viewer", &viewer), ("editor", &editor)] {
             let (s, _) = send_as(&c.fx, m, &path, u, &body_s).await;
-            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+            // An editor sees environments, jobs and run history (as a developer does in dbt
+            // Cloud); changing or running anything stays with the admin.
+            let reads = who == "editor"
+                && matches!(
+                    *perm,
+                    "dbt:environment:read" | "dbt:job:read" | "dbt:run:read"
+                );
+            if reads {
+                assert_ne!(s, StatusCode::FORBIDDEN, "editor {m} {rest}");
+            } else {
+                assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+            }
         }
         // The admin is seeded every one of them.
         let (s, b) =
