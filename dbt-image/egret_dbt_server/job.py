@@ -38,10 +38,11 @@ COMMANDS = ("build", "run", "test", "seed", "snapshot", "compile")
 SELECTABLE = COMMANDS
 FLAGS_NO_VALUE = ("--full-refresh", "--fail-fast", "--store-failures", "--defer")
 FLAGS_VALUE = ("--select", "--exclude", "--threads", "--state")
-_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
-_ENV_DENY_PREFIX = ("DBT_", "LD_", "PYTHON", "GIT_", "EGRET_", "SSL_", "REQUESTS_")
-_ENV_DENY = {"PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "NO_PROXY", "HTTP_PROXY",
-             "HTTPS_PROXY", "SHELL", "USER", "IFS", "BASH_ENV", "ENV", "PWD"}
+# One list for the API (`deploy_validate::env_name_allowed`) and for the pod: env_rules.json is read
+# here and compared with the Rust constants by a test in egret-dbt.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_rules.json")) as _f:
+    _RULES = json.load(_f)
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SELECTOR = re.compile(r"^[A-Za-z0-9_.:+@*/,\-]{1,500}$")
 _REF = re.compile(r"^[A-Za-z0-9_./\-]{1,255}$")
 
@@ -63,9 +64,13 @@ def env_file():
 
 
 def env_ok(name, value):
-    return (isinstance(name, str) and isinstance(value, str) and bool(_ENV_NAME.match(name))
-            and not name.startswith(_ENV_DENY_PREFIX) and name not in _ENV_DENY
-            and len(value) <= 4096 and "\n" not in value and "\r" not in value and "\0" not in value)
+    return (isinstance(name, str) and isinstance(value, str)
+            and len(name) <= _RULES["max_name"] and bool(_ENV_NAME.match(name))
+            and name not in _RULES["exact"]
+            and not name.startswith(tuple(_RULES["prefix"]) + (_RULES["secret_prefix"],))
+            and not name.endswith(tuple(_RULES["suffix"]))
+            and len(value) <= _RULES["max_value"]
+            and "\n" not in value and "\r" not in value and "\0" not in value)
 
 
 def project_dir(subdirectory):
@@ -148,20 +153,23 @@ def checkout(req):
     project_dir(req.get("subdirectory"))  # validates
     os.makedirs(WORK, exist_ok=True)
     try:
-        resp = gitd_client.call(grant, "clone", {"branch": default})
+        resp = gitd_client.call(grant, "clone", {"branch": default, "tags": True})
         mirror = gitops.Git._mirror_path(resp)
     except profile.ApiError as e:
         raise Refused(str(getattr(e, "message", e)))
     _git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", "--no-recurse-submodules", "--",
           mirror, repo_dir()], local=True)
-    # Every branch of the remote is in the mirror, no tags; a sha must be reachable from one.
+    # Every branch and tag of the remote is in the mirror. A branch wins over a tag of the same
+    # name; otherwise a tag (annotated ones are peeled to the commit); otherwise a sha, which must
+    # be reachable from one of them.
     target = ref
-    try:
-        _git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + ref + "^{commit}"],
-             cwd=repo_dir())
-        target = "refs/remotes/origin/" + ref
-    except Refused:
-        pass
+    for full in ("refs/remotes/origin/" + ref, "refs/tags/" + ref):
+        try:
+            _git(["rev-parse", "--verify", "--quiet", full + "^{commit}"], cwd=repo_dir())
+            target = full
+            break
+        except Refused:
+            pass
     _git(["checkout", "--quiet", "--detach", target, "--"], cwd=repo_dir())
     _git(["remote", "remove", "origin"], cwd=repo_dir())  # the mirror path is not the project's
     sha = _git(["rev-parse", "HEAD"], cwd=repo_dir())
@@ -244,26 +252,38 @@ def step(req):
     return code
 
 
+def _open_dir_nofollow(path_parts, flags):
+    """The checkout, then each component of `subdirectory`, then `target`: every one opened with
+    O_NOFOLLOW relative to the one before, so a link anywhere on the way is refused."""
+    fd = os.open(repo_dir(), flags | os.O_DIRECTORY)
+    try:
+        for part in path_parts:
+            nxt = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def artifact(name):
     if name not in ARTIFACT_NAMES:
         return 3
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        root = os.open(project_dir(_meta()["subdirectory"]),
-                       flags | os.O_DIRECTORY)
+        sub = [p for p in (_meta()["subdirectory"] or "").strip("/").split("/") if p]
+        project_dir(_meta()["subdirectory"])  # the shape check (no `..`, no odd characters)
+        target = _open_dir_nofollow(sub + ["target"], flags)
         try:
-            target = os.open("target", flags | os.O_DIRECTORY, dir_fd=root)  # a link is refused
-            try:
-                fd = os.open(name, flags, dir_fd=target)
-            finally:
-                os.close(target)
+            fd = os.open(name, flags, dir_fd=target)
         finally:
-            os.close(root)
+            os.close(target)
     except (OSError, Refused):
         return 3
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_ARTIFACT_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1 or st.st_size > MAX_ARTIFACT_BYTES:
             return 3
         data = b""
         with os.fdopen(fd, "rb", closefd=False) as f:

@@ -72,10 +72,8 @@ spec:
             - { name: EGRET_APPS__POD__CALLBACK_URL, value: "http://egret.{{ .Release.Namespace }}.svc.cluster.local:8080" }
             {{- end }}
             {{- end }}
-            {{- if eq .Values.dbt.launcher "kubernetes" }}
-            - { name: EGRET_DBT__LAUNCHER, value: "kubernetes" }
-            - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
-            - { name: EGRET_DBT__REMOVED_USER_SWEEP_MINUTES, value: "{{ .Values.dbt.pod.removedUserSweepMinutes }}" }
+            {{- if or (eq .Values.dbt.launcher "kubernetes") (eq .Values.dbt.jobExecutor "kubernetes") }}
+            # shared by the session launcher and the job executor: one source for each key
             - { name: EGRET_DBT__START_TIMEOUT_SECS, value: "{{ .Values.dbt.pod.startTimeoutSecs }}" }
             - { name: EGRET_DBT__ENGINE_TOKEN_TTL_S, value: "{{ .Values.dbt.pod.engineTokenTtlS }}" }
             - { name: EGRET_DBT__INSTANCE_ID, value: {{ .Values.dbt.instanceId | default (printf "%s-%s" .Release.Name .Release.Namespace) | quote }} }
@@ -86,16 +84,26 @@ spec:
             - { name: EGRET_DBT__POD__MEM_REQUEST, value: "{{ .Values.dbt.pod.resources.memRequest }}" }
             - { name: EGRET_DBT__POD__CPU_LIMIT, value: "{{ .Values.dbt.pod.resources.cpuLimit }}" }
             - { name: EGRET_DBT__POD__MEM_LIMIT, value: "{{ .Values.dbt.pod.resources.memLimit }}" }
-            - { name: EGRET_DBT__POD__PVC_SIZE, value: "{{ .Values.dbt.pod.pvcSize }}" }
             {{- with .Values.dbt.pod.imagePullSecret }}
             - { name: EGRET_DBT__POD__PULL_SECRET, value: "{{ . }}" }
             {{- end }}
+            {{- end }}
+            {{- if eq .Values.dbt.launcher "kubernetes" }}
+            - { name: EGRET_DBT__LAUNCHER, value: "kubernetes" }
+            - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
+            - { name: EGRET_DBT__REMOVED_USER_SWEEP_MINUTES, value: "{{ .Values.dbt.pod.removedUserSweepMinutes }}" }
+            - { name: EGRET_DBT__POD__PVC_SIZE, value: "{{ .Values.dbt.pod.pvcSize }}" }
             {{- with .Values.dbt.pod.storageClass }}
             - { name: EGRET_DBT__POD__STORAGE_CLASS, value: "{{ . }}" }
             {{- end }}
             {{- with .Values.dbt.pod.knownHostsConfigMap }}
             - { name: EGRET_DBT__POD__KNOWN_HOSTS_CONFIGMAP, value: "{{ . }}" }
             {{- end }}
+            {{- end }}
+            {{- if eq .Values.dbt.jobExecutor "kubernetes" }}
+            - { name: EGRET_DBT__JOB_EXECUTOR, value: "kubernetes" }
+            - { name: EGRET_DBT__JOB_NAMESPACE, value: "{{ .Values.dbt.job.namespace }}" }
+            - { name: EGRET_DBT__JOB_SERVICE_ACCOUNT, value: "{{ .Values.dbt.job.serviceAccount }}" }
             {{- end }}
           # BOTH probes were `tcpSocket`, which is why `/readyz` — a handler that
           # pings the database — had never once been called in this deployment: a

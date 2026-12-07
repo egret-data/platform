@@ -1,0 +1,36 @@
+{{- /*
+What egret's service account may do in the dbt JOB namespace. It creates, gets, lists and deletes
+the job Pod, and drives it with `pods/exec`. kube-rs opens exec as a WebSocket, which Kubernetes
+authorizes as `get` AND `create` on pods/exec: with only `create` every exec is refused (measured
+on kind, see rbac-tasks.yaml). Exec is granted ONLY here, never in the session namespace. No
+secrets, no PVCs, no `pods/log`, no `patch`/`update`.
+
+The job pod itself runs as the empty ServiceAccount below (no Role, token not mounted), so user
+code in it can call nothing in the cluster.
+*/ -}}
+{{- if eq .Values.dbt.jobExecutor "kubernetes" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: {{ .Values.dbt.job.serviceAccount }}, namespace: {{ .Values.dbt.job.namespace }} }
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: egret-dbt-job-manager, namespace: {{ .Values.dbt.job.namespace }} }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","list","create","delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get","create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: egret-dbt-job-manager, namespace: {{ .Values.dbt.job.namespace }} }
+subjects:
+  - kind: ServiceAccount
+    name: egret
+    namespace: {{ .Release.Namespace }}
+roleRef: { kind: Role, name: egret-dbt-job-manager, apiGroup: rbac.authorization.k8s.io }
+{{- end }}

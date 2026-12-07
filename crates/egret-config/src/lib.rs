@@ -685,12 +685,20 @@ pub struct DbtConfig {
     pub max_concurrent_runs_per_workspace: usize,
     /// What runs a job: `none` (default: runs answer 501 `not_implemented`), or `process`
     /// (dev/demo only: a checkout in a host directory and dbt as a child process, no isolation;
-    /// needs `allow_dev_launcher`). There is no Kubernetes runner yet.
+    /// needs `allow_dev_launcher`), or `kubernetes` (one hardened Pod per run in `job_namespace`,
+    /// driven by `pods/exec`; needs `pod.image` and `instance_id`, refuses `allow_dev_launcher`).
     pub job_executor: String,
     /// `job_executor = "process"`: parent directory of the per-run checkouts.
     pub job_executor_dir: String,
     /// `job_executor = "process"`: the program a step runs (`dbt`).
     pub job_executor_command: String,
+    /// `job_executor = "kubernetes"`: the namespace of the job pods. It MUST differ from
+    /// `pod.namespace` (the session pods): egret's service account may `pods/exec` here, and a
+    /// session pod's git sidecar holds a credential. Chart-managed.
+    pub job_namespace: String,
+    /// `job_executor = "kubernetes"`: the service account the job pods run as (an empty one,
+    /// created by the chart; the pods mount no token).
+    pub job_service_account: String,
     /// Names this egret install on the working-copy volumes it creates (label
     /// `egret.io/dbt-instance`). The orphan reaper only ever removes volumes carrying ITS id, so
     /// two installs sharing a namespace (staging and prod, or a restored database) cannot reap
@@ -926,6 +934,21 @@ impl DbtConfig {
                     );
                 }
                 self.pod.validate()?;
+                if !is_dns_label(&self.job_namespace) || !is_dns_label(&self.job_service_account) {
+                    return Err(
+                        "dbt.job_namespace and dbt.job_service_account must be valid \
+                                Kubernetes names"
+                            .into(),
+                    );
+                }
+                if self.job_namespace == self.pod.namespace {
+                    return Err(
+                        "dbt.job_namespace must differ from dbt.pod.namespace: egret may exec \
+                                into the job pods, and a session pod's git sidecar holds a \
+                                credential"
+                            .into(),
+                    );
+                }
             }
             other => {
                 return Err(format!(
@@ -980,6 +1003,8 @@ impl Default for DbtConfig {
             job_executor: "none".into(),
             job_executor_dir: "data/dbt-jobs".into(),
             job_executor_command: "dbt".into(),
+            job_namespace: "egret-dbt-jobs".into(),
+            job_service_account: "egret-dbt-job".into(),
             instance_id: "default".into(),
             pod: DbtPodConfig::default(),
         }
@@ -4772,6 +4797,18 @@ values = { allowed-images = [] }
         d.pod.namespace = "Not A Namespace".into();
         assert!(d.validate().unwrap_err().contains("dbt.pod.namespace"));
         d.pod.namespace = "egret-dbt".into();
+        // The job namespace is its own: never the session pods' (F3).
+        d.job_namespace = "egret-dbt".into();
+        assert!(d
+            .validate()
+            .unwrap_err()
+            .contains("dbt.job_namespace must differ"));
+        d.job_namespace = "Not A Namespace".into();
+        assert!(d.validate().unwrap_err().contains("dbt.job_namespace"));
+        d.job_namespace = "egret-dbt-jobs".into();
+        d.job_service_account = "".into();
+        assert!(d.validate().unwrap_err().contains("job_service_account"));
+        d.job_service_account = "egret-dbt-job".into();
         d.pod.cpu_request = "4".into();
         d.pod.cpu_limit = "1".into();
         assert!(d.validate().unwrap_err().contains("cpu_request"));

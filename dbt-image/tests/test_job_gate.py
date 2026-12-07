@@ -1,6 +1,7 @@
 """The `gate` container of a job pod (#1034): engine proxy, git ops allowlist, checkout via grant."""
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -266,6 +267,44 @@ class Checkout(unittest.TestCase):
         return subprocess.run([sys.executable, "-m", "egret_dbt_server.job", "checkout"],
                               input=json.dumps(req).encode(), capture_output=True, env=e,
                               cwd=ROOT, timeout=60)
+
+    def test_a_tag_is_a_git_ref(self):
+        # A lightweight tag and an annotated one (peeled to the commit), through the gate.
+        seed = os.path.join(self.tmp, "seed")
+        sh("git", "tag", "-a", "v2", "-m", "annotated", self.sha1, cwd=seed)
+        sh("git", "push", "-q", self.origin, "--tags", cwd=seed)
+        for tag in ("v1", "v2"):
+            shutil.rmtree(os.path.join(self.work, "repo"), ignore_errors=True)  # one clone a run
+            r = self.job({"grant": self.grant(), "default_branch": "main", "git_ref": tag})
+            self.assertEqual(r.returncode, 0, (tag, r.stdout + r.stderr))
+            self.assertEqual(r.stdout.decode().split()[1], self.sha1, tag)
+
+    def test_a_tag_on_a_commit_no_branch_has_is_a_git_ref(self):
+        # Git's own tag auto-following only brings tags of fetched history: this one needs the
+        # explicit tag refspec.
+        seed = os.path.join(self.tmp, "seed")
+        sh("git", "checkout", "-q", "--orphan", "lone", cwd=seed)
+        open(os.path.join(seed, "z.txt"), "w").write("z\n")
+        sh("git", "add", "-A", cwd=seed)
+        sh("git", "commit", "-qm", "orphan", cwd=seed)
+        lone = subprocess.run(["git", "rev-parse", "HEAD"], cwd=seed, env=ENV,
+                              capture_output=True, text=True).stdout.strip()
+        sh("git", "tag", "release-1", cwd=seed)
+        sh("git", "push", "-q", self.origin, "release-1", cwd=seed)
+        r = self.job({"grant": self.grant(), "default_branch": "main", "git_ref": "release-1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.decode().split()[1], lone)
+
+    def test_a_branch_wins_over_a_tag_of_the_same_name(self):
+        seed = os.path.join(self.tmp, "seed")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=seed, env=ENV,
+                              capture_output=True, text=True).stdout.strip()
+        sh("git", "tag", "dup", self.sha1, cwd=seed)  # the tag: the first commit
+        sh("git", "push", "-q", self.origin, "dup", cwd=seed)
+        sh("git", "push", "-q", self.origin, "HEAD:refs/heads/dup", cwd=seed)  # the branch: the second
+        r = self.job({"grant": self.grant(), "default_branch": "main", "git_ref": "dup"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.decode().split()[1], head)
 
     def test_checks_out_the_default_branch_through_the_grant(self):
         r = self.job({"grant": self.grant(), "default_branch": "main"})

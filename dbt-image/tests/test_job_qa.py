@@ -1,7 +1,7 @@
 """QA PoCs for the job-pod artifact reader and env filter (#1038 review).
 
-The first three fail on the current head; the last one passes and exists so that the in-pod read
-bound (the third of the three size layers) is covered on its own.
+The first three failed on the #1038 head (now fixed). The size layers (fstat `st_size`, the bounded
+read, the length of what was read) each have a test that goes red when only that layer is removed.
 """
 import io
 import json
@@ -69,10 +69,76 @@ class ArtifactReaderQA(unittest.TestCase):
             f.write(b"x" * 4096)
         small = os.fstat(os.open(target, os.O_RDONLY))
         with mock.patch.object(job, "MAX_ARTIFACT_BYTES", 1024), mock.patch.object(
-            job.os, "fstat", return_value=mock.Mock(st_mode=small.st_mode, st_size=10)
+            job.os, "fstat", return_value=mock.Mock(st_mode=small.st_mode, st_size=10, st_nlink=1)
         ):
             code, data = self.read()
         self.assertEqual((code, data), (3, b""))
+
+    def test_the_read_itself_is_bounded_not_only_its_result_checked(self):
+        # F7: the memory layer. An unbounded `read()` followed by a length check still refuses the
+        # file but has already pulled all of it into memory; the read must ask for a bounded size.
+        target = os.path.join(self.work, "repo", "proj", "target", "manifest.json")
+        with open(target, "wb") as f:
+            f.write(b"x" * 10)
+        asked = []
+        real_fdopen = os.fdopen
+
+        def spy(*a, **k):
+            f = real_fdopen(*a, **k)
+            inner = f.read
+            f.read = lambda n=-1: (asked.append(n), inner(n))[1]
+            return f
+
+        with mock.patch.object(job, "MAX_ARTIFACT_BYTES", 1024), mock.patch.object(job.os, "fdopen", spy):
+            self.assertEqual(self.read()[0], 0)
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(0 < asked[0] <= 1025, asked)
+
+    def test_fstat_size_alone_refuses_a_big_file(self):
+        # F7: the first size layer. The bytes are small (the bounded read would pass them), fstat
+        # says too big: only the `st_size` check can refuse it.
+        target = os.path.join(self.work, "repo", "proj", "target", "manifest.json")
+        with open(target, "wb") as f:
+            f.write(b"x" * 10)
+        real = os.fstat(os.open(target, os.O_RDONLY))
+        with mock.patch.object(job, "MAX_ARTIFACT_BYTES", 1024), mock.patch.object(
+            job.os, "fstat",
+            return_value=mock.Mock(st_mode=real.st_mode, st_size=4096, st_nlink=1),
+        ):
+            code, data = self.read()
+        self.assertEqual((code, data), (3, b""))
+
+    def test_a_link_at_every_depth_of_subdirectory_is_refused(self):
+        # F5, each component: first, middle and last.
+        for sub, link in (("l1/d", "l1"), ("a/l2/d", "a/l2"), ("a/b/l3", "a/b/l3")):
+            with self.subTest(sub=sub):
+                outside = os.path.join(self.work, "o-" + sub.replace("/", "-"), "target")
+                os.makedirs(outside)
+                with open(os.path.join(outside, "manifest.json"), "w") as f:
+                    f.write("OUTSIDE")
+                at = os.path.join(self.work, "repo", link)
+                os.makedirs(os.path.dirname(at), exist_ok=True)
+                os.symlink(os.path.dirname(outside), at)
+                if sub.endswith("/d"):
+                    os.makedirs(os.path.join(os.path.dirname(outside), "d", "target"), exist_ok=True)
+                self.meta(sub)
+                self.assertEqual(self.read()[0], 3)
+
+    def test_a_plain_nested_subdirectory_still_works(self):
+        os.makedirs(os.path.join(self.work, "repo", "a", "b", "target"))
+        with open(os.path.join(self.work, "repo", "a", "b", "target", "manifest.json"), "w") as f:
+            f.write("{}")
+        self.meta("a/b")
+        self.assertEqual(self.read(), (0, b"{}"))
+
+    def test_the_pod_env_rules_are_the_rules_of_the_api(self):
+        # The same name list as `deploy_validate`: this is the Python half of the cross-check
+        # (the Rust half compares env_rules.json with its constants).
+        for name in ("PATH", "LD_PRELOAD", "DYLD_X", "GIT_DIR", "EGRET_X", "DBT_PROFILES_DIR",
+                     "DBT_LOG_PATH", "X_PROXY", "DBT_ENV_SECRET_A", "lower", "A" * 65):
+            self.assertFalse(job.env_ok(name, "x"), name)
+        for name in ("DBT_ENV_A", "MY_VAR", "TZ", "LANG", "DBT_THREADS", "A" * 64):
+            self.assertTrue(job.env_ok(name, "x"), name)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,13 @@
 //!   executor only ever deletes pods with its own prefix and role label.
 //! * **The reaper** (`JobRunner::reap`) stops what `pods()` lists and no queued or running run
 //!   names. `pods()` lists only this install's job pods (`egret.io/dbt-instance`) that are at
-//!   least a minute old, so a pod still being started and another install's pods are never
-//!   returned.
+//!   least a minute old AND whose `start()` is not still running in this process (a run has no
+//!   `pod_ref` until `start()` returns, and a slow pull plus a big clone takes longer than a
+//!   minute). Another install's pods are never returned. A pod whose egret died mid-start is
+//!   listed once it is old enough, and reaped.
+//! * **Own namespace.** Job pods live in `dbt.job_namespace`, never the session pods' namespace:
+//!   egret's service account may `pods/exec` only there. They run as the chart's empty
+//!   `dbt.job_service_account` (no token mounted).
 //!
 //! The cluster is behind the [`Cluster`] trait so the flow is tested with a recording fake; the
 //! `kube` implementation ([`KubeCluster`]) is thin and is NOT exercised without a real cluster.
@@ -78,6 +83,30 @@ const DEADLINE_MARGIN_S: i64 = 600;
 const STEP_GRACE: Duration = Duration::from_secs(15);
 const MAX_STATE_BYTES: usize = 200 * 1024 * 1024;
 const MAX_LOG_LINE: usize = 8192;
+
+/// Marks a pod as being started for as long as it lives (also on an early return or a panic).
+struct Starting {
+    set: Arc<Mutex<HashSet<String>>>,
+    name: String,
+}
+
+impl Starting {
+    fn new(set: &Arc<Mutex<HashSet<String>>>, name: &str) -> Self {
+        set.lock().expect("starting").insert(name.to_string());
+        Self {
+            set: set.clone(),
+            name: name.to_string(),
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.set.lock() {
+            s.remove(&self.name);
+        }
+    }
+}
 
 /// `dbt-j-<run id, hex>`.
 pub fn job_pod_name(run: uuid::Uuid) -> String {
@@ -199,6 +228,8 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
             termination_grace_period_seconds: Some(5),
             // The kubelet's own backstop if egret dies mid-run; egret's timeout fires first.
             active_deadline_seconds: Some(i64::from(run.timeout_s.max(1)) + DEADLINE_MARGIN_S),
+            // The chart's empty service account, and no token mounted either way.
+            service_account_name: cfg.service_account.clone(),
             automount_service_account_token: Some(false),
             enable_service_links: Some(false),
             image_pull_secrets: cfg
@@ -284,6 +315,9 @@ pub struct KubernetesJobExecutor {
     grants: Arc<dyn GitGrants>,
     cfg: K8sDbtConfig,
     cancelled: Mutex<HashSet<String>>,
+    /// Pods whose `start()` has not returned: their `pod_ref` is not saved yet, so the reaper
+    /// must not see them (a slow image pull or a big clone outlasts `ORPHAN_AFTER`).
+    starting: Arc<Mutex<HashSet<String>>>,
     poll: Duration,
     grace: Duration,
 }
@@ -357,6 +391,7 @@ impl KubernetesJobExecutor {
             grants,
             cfg,
             cancelled: Default::default(),
+            starting: Default::default(),
             poll: Duration::from_secs(1),
             grace: STEP_GRACE,
         }
@@ -455,6 +490,8 @@ impl JobExecutor for KubernetesJobExecutor {
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
         let pod = build_job_pod(run, &self.cfg);
         let name = job_pod_name(run.id);
+        // Until this function returns, the run has no `pod_ref`: hide the pod from `pods()`.
+        let _starting = Starting::new(&self.starting, &name);
         self.cluster
             .create_pod(&pod)
             .await
@@ -658,7 +695,13 @@ impl JobExecutor for KubernetesJobExecutor {
             .list_pods(&selector(&self.cfg.instance_id))
             .await
         {
-            Ok(pods) => listable_pods(&pods, &self.cfg.instance_id, ORPHAN_AFTER),
+            Ok(pods) => {
+                let starting = self.starting.lock().expect("starting");
+                listable_pods(&pods, &self.cfg.instance_id, ORPHAN_AFTER)
+                    .into_iter()
+                    .filter(|n| !starting.contains(n))
+                    .collect()
+            }
             Err(_) => Vec::new(),
         }
     }
@@ -972,6 +1015,7 @@ mod tests {
             known_hosts_configmap: None,
             instance_id: "egret-a".into(),
             start_timeout: Duration::from_secs(2),
+            service_account: Some("egret-dbt-job".into()),
         }
     }
 
@@ -1668,5 +1712,37 @@ mod tests {
             !listed.contains(&name),
             "the reaper would delete the pod of a run that is still being started (listed: {listed:?})"
         );
+    }
+
+    // ---- F1 / F3: the reaper never sees a starting pod; the job pod's own namespace and SA ---
+
+    #[test]
+    fn a_starting_mark_is_dropped_when_start_ends_however_it_ends() {
+        let set: Arc<Mutex<HashSet<String>>> = Default::default();
+        {
+            let _g = Starting::new(&set, "dbt-j-a");
+            assert!(set.lock().unwrap().contains("dbt-j-a"));
+        }
+        assert!(
+            set.lock().unwrap().is_empty(),
+            "a pod stays hidden from the reaper for ever"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_deletes_the_pod_and_clears_its_mark() {
+        let f = Arc::new(Fake::default());
+        *f.grant_error.lock().unwrap() = Some("denied".into());
+        let e = exec(&f);
+        assert!(e.start(&run(), "main").await.is_err());
+        assert!(e.starting.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_job_pod_runs_as_the_pinned_service_account_with_no_token() {
+        let pod = build_job_pod(&run(), &cfg());
+        let spec = pod.spec.unwrap();
+        assert_eq!(spec.service_account_name.as_deref(), Some("egret-dbt-job"));
+        assert_eq!(spec.automount_service_account_token, Some(false));
     }
 }

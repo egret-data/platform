@@ -29,25 +29,58 @@ use egret_workspace::routes::WorkspaceState;
 use egret_workspace::workspaces::WorkspaceRepo;
 use tracing_subscriber::EnvFilter;
 
+/// The Kubernetes client of the job executor: the in-cluster configuration (the pod's own service
+/// account), never an ambient kubeconfig, unless `dbt.allow_dev_launcher` says this is a dev
+/// machine. A failure is a start-up error naming the key, not a panic.
+async fn dbt_job_kube_client(allow_dev: bool) -> Result<kube::Client, String> {
+    let cfg = pick_kube_config(
+        kube::Config::incluster().map_err(|e| e.to_string()),
+        allow_dev,
+        async { kube::Config::infer().await.map_err(|e| e.to_string()) },
+    )
+    .await?;
+    kube::Client::try_from(cfg).map_err(|e| {
+        format!("dbt.job_executor = \"kubernetes\": the Kubernetes client could not be built: {e}")
+    })
+}
+
+/// In-cluster configuration, or, only with `allow_dev` (dbt.allow_dev_launcher), whatever
+/// kubeconfig the machine has. `infer` is not even polled without `allow_dev`.
+async fn pick_kube_config(
+    incluster: Result<kube::Config, String>,
+    allow_dev: bool,
+    infer: impl std::future::Future<Output = Result<kube::Config, String>>,
+) -> Result<kube::Config, String> {
+    match incluster {
+        Ok(c) => Ok(c),
+        Err(e) if allow_dev => infer.await.map_err(|e2| {
+            format!("dbt.job_executor = \"kubernetes\": no Kubernetes configuration ({e}; {e2})")
+        }),
+        Err(e) => Err(format!(
+            "dbt.job_executor = \"kubernetes\" needs the in-cluster Kubernetes configuration \
+             (run egret in the cluster; set dbt.allow_dev_launcher = true only on a dev \
+             machine to use a kubeconfig): {e}"
+        )),
+    }
+}
+
 /// The runner of dbt job runs: `None` leaves them at 501; `process` is dev/demo only.
 async fn dbt_job_executor(
     dbt: &egret_config::DbtConfig,
     grants: std::sync::Arc<dyn egret_dbt::GitGrants>,
-) -> Option<std::sync::Arc<dyn egret_dbt::JobExecutor>> {
-    match dbt.job_executor.as_str() {
+) -> Result<Option<std::sync::Arc<dyn egret_dbt::JobExecutor>>, String> {
+    Ok(match dbt.job_executor.as_str() {
         "kubernetes" => {
-            let client = kube::Client::try_default()
-                .await
-                .expect("dbt.job_executor=kubernetes but no in-cluster kube config");
-            tracing::info!(namespace = %dbt.pod.namespace, "dbt job executor: kubernetes");
+            let client = dbt_job_kube_client(dbt.allow_dev_launcher).await?;
+            tracing::info!(namespace = %dbt.job_namespace, "dbt job executor: kubernetes");
             Some(std::sync::Arc::new(
                 crate::dbt_job_k8s::KubernetesJobExecutor::new(
                     std::sync::Arc::new(crate::dbt_job_k8s::KubeCluster::new(
                         client,
-                        dbt.pod.namespace.clone(),
+                        dbt.job_namespace.clone(),
                     )),
                     grants,
-                    crate::dbt_pod_k8s::K8sDbtConfig::from_dbt(dbt),
+                    crate::dbt_pod_k8s::K8sDbtConfig::for_jobs(dbt),
                 ),
             ))
         }
@@ -62,12 +95,12 @@ async fn dbt_job_executor(
             )))
         }
         _ => None,
-    }
+    })
 }
 
 #[cfg(test)]
 mod dbt_job_executor_tests {
-    use super::dbt_job_executor;
+    use super::{dbt_job_executor, pick_kube_config};
 
     struct NoGrants;
     #[async_trait::async_trait]
@@ -83,6 +116,7 @@ mod dbt_job_executor_tests {
         assert!(
             dbt_job_executor(&d, std::sync::Arc::new(NoGrants))
                 .await
+                .unwrap()
                 .is_none(),
             "default: no runner (501)"
         );
@@ -90,8 +124,53 @@ mod dbt_job_executor_tests {
         assert!(
             dbt_job_executor(&d, std::sync::Arc::new(NoGrants))
                 .await
+                .unwrap()
                 .is_some(),
             "process: a runner"
+        );
+    }
+
+    /// The kubeconfig fallback is a dev-only door: without `allow_dev` it is never consulted,
+    /// whatever kubeconfig the machine has (independent of the machine running the test).
+    #[tokio::test]
+    async fn a_kubeconfig_is_used_only_with_the_dev_flag() {
+        let dummy = || kube::Config::new("http://127.0.0.1:1".parse().unwrap());
+        let no_cluster = || Err("not in a cluster".to_string());
+        let e = pick_kube_config(no_cluster(), false, async { Ok(dummy()) })
+            .await
+            .expect_err("a kubeconfig was used without allow_dev_launcher");
+        assert!(
+            e.contains("in-cluster") && e.contains("dbt.job_executor"),
+            "{e}"
+        );
+        assert!(pick_kube_config(no_cluster(), true, async { Ok(dummy()) })
+            .await
+            .is_ok());
+        assert!(
+            pick_kube_config(Ok(dummy()), false, async { Err("unused".into()) })
+                .await
+                .is_ok()
+        );
+    }
+
+    /// F8: outside a cluster the executor is a clear start-up error naming the key (no panic, no
+    /// silent fall-back to whatever kubeconfig is on the machine). Skipped inside a pod.
+    #[tokio::test]
+    async fn kubernetes_outside_a_cluster_is_a_startup_error_not_a_panic() {
+        if std::env::var_os("KUBERNETES_SERVICE_HOST").is_some() {
+            return;
+        }
+        let d = egret_config::DbtConfig {
+            job_executor: "kubernetes".into(),
+            ..Default::default()
+        };
+        let e = match dbt_job_executor(&d, std::sync::Arc::new(NoGrants)).await {
+            Err(e) => e,
+            Ok(_) => panic!("a kubeconfig was used without allow_dev_launcher"),
+        };
+        assert!(
+            e.contains("dbt.job_executor") && e.contains("in-cluster"),
+            "{e}"
         );
     }
 }
@@ -4160,7 +4239,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     resolver: std::sync::Arc::new(egret_egress::SystemResolver),
                 }),
             )
-            .await,
+            .await
+            .map_err(anyhow::Error::msg)?,
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),

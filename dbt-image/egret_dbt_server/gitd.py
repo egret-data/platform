@@ -67,6 +67,8 @@ KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_host
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 ALL_HEADS = "+refs/heads/*:refs/remotes/origin/*"
 ALL_TO_MIRROR = "+refs/heads/*:refs/heads/*"
+# A job run may check out a tag (`git_ref`): its clone asks for the tags too. Sessions never do.
+TAGS_TO_MIRROR = "+refs/tags/*:refs/tags/*"
 PUSH_REF = "refs/egret/push"
 INCOMING = ".egret-incoming"  # in the working volume: where dbt drops a bundle to push
 MAX_BUNDLE = 1024 * 1024 * 1024
@@ -249,7 +251,8 @@ class Gitd:
         branch = check_branch(p.get("branch"))
         with self.git_lock:
             _, bare, rel = self._mirror(g)
-            self._remote(g, ["fetch", "--prune", "--no-recurse-submodules", "--", g.url, ALL_TO_MIRROR])
+            specs = [ALL_TO_MIRROR] + ([TAGS_TO_MIRROR] if p.get("tags") is True else [])
+            self._remote(g, ["fetch", "--prune", "--no-recurse-submodules", "--", g.url, *specs])
             if self._local(
                 ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=bare, git_dir=bare,
                 check=False,

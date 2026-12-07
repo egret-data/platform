@@ -21,17 +21,6 @@ Both halves are needed: the engine side is default-deny too (networkpolicy-engin
 NOTE: kind's default CNI (kindnet) does NOT enforce NetworkPolicy; enforcement needs Calico, Cilium, ...
 */ -}}
 {{- if and (eq .Values.dbt.launcher "kubernetes") .Values.dbt.pod.networkPolicy.enabled }}
-{{- $np := .Values.dbt.pod.networkPolicy }}
-{{- $api := list }}
-{{- range $np.apiServerCidrs }}{{ $api = append $api . }}{{ end }}
-{{- $ep := lookup "v1" "Endpoints" "default" "kubernetes" }}
-{{- if $ep }}{{ range $ep.subsets }}{{ range .addresses }}{{ $api = append $api (printf "%s/32" .ip) }}{{ end }}{{ end }}{{ end }}
-{{- if not (and $np.podCidr $np.serviceCidr) }}
-{{- fail "dbt.pod.networkPolicy.podCidr and serviceCidr must be set to the cluster's pod and service CIDRs (kind: 10.244.0.0/16, 10.96.0.0/12): with wrong ones the rule that keeps dbt pods off in-cluster addresses silently fails on CNIs that match ipBlock against pod IPs" }}
-{{- end }}
-{{- if not $api }}
-{{- fail "dbt.pod.networkPolicy.apiServerCidrs is empty and the API server's endpoints could not be looked up: set the API server's addresses (kubectl get endpoints kubernetes -n default) so dbt pods cannot reach it" }}
-{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: egret-dbt-pod-isolation, namespace: {{ .Values.dbt.pod.namespace }} }
@@ -50,45 +39,5 @@ spec:
         # the git sidecar (own uid, holds the git credential): egret registers a grant here
         - { protocol: TCP, port: 8081 }
   egress:
-    # 1. DNS
-    - to:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: kube-system }
-      ports:
-        - { protocol: UDP, port: 53 }
-        - { protocol: TCP, port: 53 }
-    # 2. the engines egret provisions (in-cluster): TLS port only
-    - to:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: {{ .Values.engineNamespace }} }
-      ports:
-        - { protocol: TCP, port: 8443 }
-    {{- if $np.engineCidrs }}
-    # 2b. engines outside the cluster on private addresses: TLS port, listed CIDRs only
-    - to:
-        {{- range $np.engineCidrs }}
-        - ipBlock: { cidr: {{ . }} }
-        {{- end }}
-      ports:
-        - { protocol: TCP, port: 8443 }
-    {{- end }}
-    # 3. git remotes, the dbt hub, GitHub, engines outside the cluster: public addresses only
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - {{ $np.podCidr }}
-              - {{ $np.serviceCidr }}
-              {{- range (uniq $api) }}
-              - {{ . }}
-              {{- end }}
-              {{- range $np.deniedCidrs }}
-              - {{ . }}
-              {{- end }}
-      ports:
-        - { protocol: TCP, port: 443 }
-        - { protocol: TCP, port: 22 }
-        {{- range $np.extraPorts }}
-        - { protocol: TCP, port: {{ . }} }
-        {{- end }}
+{{ include "egret.dbtEgress" . | indent 4 }}
 {{- end }}

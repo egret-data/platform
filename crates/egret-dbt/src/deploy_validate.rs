@@ -88,38 +88,43 @@ pub fn is_secret_like_env_name(name: &str) -> bool {
 /// stack behave, or point dbt at files of the runner. Anything else is allowed only inside the
 /// allowlist shape below.
 pub fn is_reserved_env_name(name: &str) -> bool {
-    const EXACT: [&str; 14] = [
-        "PATH",
-        "HOME",
-        "SHELL",
-        "ENV",
-        "BASH_ENV",
-        "IFS",
-        "TMPDIR",
-        "NODE_OPTIONS",
-        "REQUESTS_CA_BUNDLE",
-        "CURL_CA_BUNDLE",
-        "DBT_PROFILES_DIR",
-        "DBT_TARGET_PATH",
-        "DBT_PROJECT_DIR",
-        "DBT_LOG_PATH",
-    ];
-    const PREFIX: [&str; 6] = ["LD_", "DYLD_", "PYTHON", "GIT_", "SSL_", "EGRET_"];
-    EXACT.contains(&name)
-        || PREFIX.iter().any(|p| name.starts_with(p))
-        || name.ends_with("_PROXY")
-        || name.ends_with("_proxy")
+    RESERVED_EXACT.contains(&name)
+        || RESERVED_PREFIX.iter().any(|p| name.starts_with(p))
+        || RESERVED_SUFFIX.iter().any(|p| name.ends_with(p))
 }
+
+/// The name rules, one list for the API and for the job pod (`dbt-image/egret_dbt_server/job.py`
+/// reads the same data from `env_rules.json`; a test here compares the file with these).
+pub const RESERVED_EXACT: [&str; 14] = [
+    "PATH",
+    "HOME",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "TMPDIR",
+    "NODE_OPTIONS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "DBT_PROFILES_DIR",
+    "DBT_TARGET_PATH",
+    "DBT_PROJECT_DIR",
+    "DBT_LOG_PATH",
+];
+pub const RESERVED_PREFIX: [&str; 6] = ["LD_", "DYLD_", "PYTHON", "GIT_", "SSL_", "EGRET_"];
+pub const RESERVED_SUFFIX: [&str; 2] = ["_PROXY", "_proxy"];
+pub const MAX_ENV_NAME: usize = 64;
+pub const SECRET_ENV_PREFIX: &str = "DBT_ENV_SECRET_";
 
 /// The allowlist: `DBT_ENV_*`, or an upper-case name (`[A-Z][A-Z0-9_]*`) that is not reserved and
 /// not secret-like. Lower-case names are refused: `http_proxy` and friends are read by tools in
 /// that spelling.
 pub fn env_name_allowed(k: &str) -> bool {
     let mut chars = k.chars();
-    let shape = k.len() <= 64
+    let shape = k.len() <= MAX_ENV_NAME
         && chars.next().is_some_and(|c| c.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    shape && !is_reserved_env_name(k) && !(k.starts_with("DBT_ENV_SECRET_"))
+    shape && !is_reserved_env_name(k) && !k.starts_with(SECRET_ENV_PREFIX)
 }
 
 /// A value the runner can pass on without it becoming more than one variable or a cut string.
@@ -322,6 +327,30 @@ pub fn principal_for(workspace_slug: &str, env_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// F6: the job pod filters env names with the same rules as this module (the pod is "the last
+    /// line"): both read one list, and this is the check that the file is that list.
+    #[test]
+    fn the_pod_env_rules_file_is_the_rules_of_this_module() {
+        let rules: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../dbt-image/egret_dbt_server/env_rules.json"
+        ))
+        .unwrap();
+        let strs = |k: &str| -> Vec<String> {
+            rules[k]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(strs("exact"), RESERVED_EXACT);
+        assert_eq!(strs("prefix"), RESERVED_PREFIX);
+        assert_eq!(strs("suffix"), RESERVED_SUFFIX);
+        assert_eq!(rules["secret_prefix"], SECRET_ENV_PREFIX);
+        assert_eq!(rules["max_name"], MAX_ENV_NAME);
+        assert_eq!(rules["max_value"], MAX_ENV_VALUE);
+    }
+
     use super::*;
 
     #[test]

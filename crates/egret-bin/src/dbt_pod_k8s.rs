@@ -85,6 +85,9 @@ pub struct K8sDbtConfig {
     pub instance_id: String,
     /// How long `launch` waits for the pod to become ready (`dbt.start_timeout_secs`).
     pub start_timeout: Duration,
+    /// The service account the pod runs as. `None` for a session pod (the namespace default);
+    /// a job pod pins the chart's empty one (`dbt.job_service_account`).
+    pub service_account: Option<String>,
 }
 
 impl K8sDbtConfig {
@@ -106,6 +109,17 @@ impl K8sDbtConfig {
             known_hosts_configmap: pod.known_hosts_configmap.clone(),
             instance_id: dbt.instance_id.clone(),
             start_timeout: Duration::from_secs(dbt.start_timeout_secs),
+            service_account: None,
+        }
+    }
+
+    /// The job executor's view: the same image, pull secret and sizes, but its own namespace
+    /// (`dbt.job_namespace`, never the session pods') and the pinned service account.
+    pub fn for_jobs(dbt: &egret_config::DbtConfig) -> Self {
+        Self {
+            namespace: dbt.job_namespace.clone(),
+            service_account: Some(dbt.job_service_account.clone()),
+            ..Self::from_dbt(dbt)
         }
     }
 }
@@ -999,11 +1013,28 @@ mod tests {
             known_hosts_configmap: None,
             instance_id: "prod-egret".into(),
             start_timeout: Duration::from_secs(60),
+            service_account: None,
         }
     }
 
     fn json(v: &impl serde::Serialize) -> serde_json::Value {
         serde_json::to_value(v).unwrap()
+    }
+
+    /// F3: the job executor's pods never share the session pods' namespace.
+    #[test]
+    fn the_job_executor_gets_its_own_namespace_and_service_account() {
+        let mut d = egret_config::DbtConfig::default();
+        d.pod.namespace = "egret-dbt".into();
+        d.job_namespace = "egret-dbt-jobs".into();
+        d.job_service_account = "egret-dbt-job".into();
+        let jobs = K8sDbtConfig::for_jobs(&d);
+        assert_eq!(jobs.namespace, "egret-dbt-jobs");
+        assert_eq!(jobs.service_account.as_deref(), Some("egret-dbt-job"));
+        let sessions = K8sDbtConfig::from_dbt(&d);
+        assert_eq!(sessions.namespace, "egret-dbt");
+        assert_eq!(sessions.service_account, None);
+        assert_eq!(jobs.image, sessions.image, "the same image and sizes");
     }
 
     #[test]

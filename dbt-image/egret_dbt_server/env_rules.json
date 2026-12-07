@@ -1,0 +1,33 @@
+{
+ "max_name": 64,
+ "max_value": 1024,
+ "secret_prefix": "DBT_ENV_SECRET_",
+ "exact": [
+  "PATH",
+  "HOME",
+  "SHELL",
+  "ENV",
+  "BASH_ENV",
+  "IFS",
+  "TMPDIR",
+  "NODE_OPTIONS",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "DBT_PROFILES_DIR",
+  "DBT_TARGET_PATH",
+  "DBT_PROJECT_DIR",
+  "DBT_LOG_PATH"
+ ],
+ "prefix": [
+  "LD_",
+  "DYLD_",
+  "PYTHON",
+  "GIT_",
+  "SSL_",
+  "EGRET_"
+ ],
+ "suffix": [
+  "_PROXY",
+  "_proxy"
+ ]
+}
