@@ -4314,6 +4314,32 @@ mod tests {
         }
     }
 
+    /// Make a shim just written safe to `exec`.
+    ///
+    /// Linux refuses `execve` of a file that any process still holds open for
+    /// writing (`ETXTBSY`, "Text file busy"). `std::fs::write` closes the
+    /// shim, but another test thread that forks in that instant inherits the
+    /// descriptor and keeps it until its own `exec`, so the runner's spawn of
+    /// the shim can fail with `os error 26`. Seen on CI: `could not run
+    /// .../docker-shim.sh cp: Text file busy`, a worker error where the test
+    /// expects the store's.
+    ///
+    /// The fix is to give the path a file this process never had open for
+    /// writing: a child process (`cp -p`) writes the copy, exits, and the copy
+    /// is renamed over the shim. Probing by running the shim would do too, but
+    /// several shims log every call, which the tests assert on.
+    fn seal_shim(shim: &std::path::Path) {
+        let copy = shim.with_extension("sh.new");
+        let status = std::process::Command::new("cp")
+            .arg("-p")
+            .arg(shim)
+            .arg(&copy)
+            .status()
+            .expect("run cp");
+        assert!(status.success(), "cp -p {shim:?} {copy:?}: {status}");
+        std::fs::rename(&copy, shim).expect("rename the copy over the shim");
+    }
+
     /// A staging directory this test owns, prefixed so parallel agents sharing
     /// one temp dir cannot collide.
     fn staging(tag: &str) -> std::path::PathBuf {
@@ -5013,6 +5039,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let runner = DockerRunner::with_binary(shim.display().to_string())
             .with_listing_cap(64 * 1024)
@@ -5168,6 +5195,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
         (dir, shim.display().to_string())
     }
 
@@ -5486,6 +5514,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let runner = DockerRunner::with_binary(shim.display().to_string());
         let task = leased(1_700_000_000);
@@ -5547,6 +5576,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
         let runner = DockerRunner::with_binary(shim.display().to_string());
         let task = leased(1_700_000_000);
         let name = container_name(&task);
@@ -5623,6 +5653,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let runner = DockerRunner::with_binary(shim.display().to_string()).with_files(mem_files());
         let task = leased(1_700_000_000);
@@ -5721,6 +5752,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let fs = mem_files();
         let runner = DockerRunner::with_binary(shim.display().to_string()).with_files(fs.clone());
@@ -5799,6 +5831,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let runner = DockerRunner::with_binary(shim.display().to_string());
         let task = leased(1_700_000_000);
@@ -5879,6 +5912,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
         shim.display().to_string()
     }
 
@@ -5955,6 +5989,64 @@ mod tests {
     }
 
     // ---- W9a Task 6: `docker cp c:<path> -` -----------------------------
+
+    /// Write 300 one-line shims and `exec` each at once while 8 other threads
+    /// fork as fast as they can (what the rest of the suite does to a test).
+    /// Returns how many `exec`s failed with `ETXTBSY`.
+    fn etxtbsy_count(seal: bool) -> usize {
+        use std::os::unix::fs::PermissionsExt;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawners: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("/bin/sh")
+                            .args(["-c", ":"])
+                            .status();
+                    }
+                })
+            })
+            .collect();
+        let dir = staging("etxtbsy");
+        let mut busy = 0;
+        for i in 0..300 {
+            let shim = dir.join(format!("s{i}.sh"));
+            std::fs::write(&shim, "#!/bin/sh\nexit 0\n").expect("write");
+            let mut perms = std::fs::metadata(&shim).expect("stat").permissions();
+            perms.set_mode(0o700);
+            std::fs::set_permissions(&shim, perms).expect("chmod");
+            if seal {
+                seal_shim(&shim);
+            }
+            if let Err(e) = std::process::Command::new(&shim).status() {
+                assert_eq!(e.raw_os_error(), Some(26), "only ETXTBSY is expected: {e}");
+                busy += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in spawners {
+            t.join().expect("spawner");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        busy
+    }
+
+    /// The race behind a CI failure of the test below (`os error 26`): not a
+    /// guard, a measurement. Ignored because it is *meant* to fail on a busy
+    /// machine; run it with `--ignored --nocapture` to see the rate.
+    #[test]
+    #[ignore = "measures the ETXTBSY race that `seal_shim` removes"]
+    fn an_unsealed_shim_can_hit_etxtbsy_under_concurrent_spawns() {
+        eprintln!("unsealed: {} of 300 execs failed", etxtbsy_count(false));
+    }
+
+    /// **A sealed shim never hits `ETXTBSY`**, however many other threads
+    /// fork meanwhile. Red without `seal_shim` on Linux (see above).
+    #[test]
+    fn a_sealed_shim_never_hits_etxtbsy_under_concurrent_spawns() {
+        assert_eq!(etxtbsy_count(true), 0);
+    }
 
     /// **An unreachable store while collecting is a worker error, not a
     /// failed task** (spec §11): the run is re-claimed and no attempt is
@@ -6253,6 +6345,7 @@ mod tests {
                 perms.set_mode(0o700);
             }
             std::fs::set_permissions(&shim, perms).expect("chmod");
+            seal_shim(&shim);
             DockerRunner::with_binary(shim.display().to_string())
         };
 
@@ -6313,6 +6406,7 @@ mod tests {
             perms.set_mode(0o700);
         }
         std::fs::set_permissions(&shim, perms).expect("chmod");
+        seal_shim(&shim);
 
         let runner = DockerRunner::with_binary(shim.display().to_string()).with_files(mem_files());
         let cmds = TaskCommands {
