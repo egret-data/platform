@@ -75,7 +75,7 @@ macro_rules! env_select {
      FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
      LEFT JOIN LATERAL (SELECT r.id, COALESCE(r.finished_at, r.queued_at) AS at \
        FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
-       WHERE r.environment_id = e.id AND r.status = 'success' \
+       WHERE r.environment_id = e.id AND e.deployment_type = 'production' AND r.status = 'success' \
        ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1) st ON true"
     };
 }

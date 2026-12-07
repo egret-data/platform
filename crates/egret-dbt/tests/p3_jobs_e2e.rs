@@ -2003,9 +2003,26 @@ async fn only_one_replica_reconciles_per_pass() {
         flow_of(&flows, &c, &j.to_string()).is_none(),
         "a replica that does not hold the lock touches nothing"
     );
-    drop(held);
+    // `drop` only queues a rollback for the connection's next use, so the lock could still be
+    // held when the second pass asks: release it for certain.
+    held.unwrap().rollback().await.unwrap();
     egret_dbt::reconcile(&runner, &*flows).await.unwrap();
     assert!(flow_of(&flows, &c, &j.to_string()).is_some());
+}
+
+/// A pass gives the lock back when it ends, not whenever its connection is next used: the next
+/// pass (here, of another replica) always gets it.
+#[tokio::test]
+async fn a_reconcile_pass_releases_the_lock_when_it_ends() {
+    let (c, flows) = setup_flows().await;
+    let runner = replica(&c, Duration::from_secs(60));
+    let other = RunRepo::new(c.fx.db.clone());
+    for pass in 0..30 {
+        egret_dbt::reconcile(&runner, &*flows).await.unwrap();
+        let got = other.try_reconcile_lock().await.unwrap();
+        assert!(got.is_some(), "pass {pass} left the reconcile lock held");
+        got.unwrap().rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -2613,7 +2630,8 @@ async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
         egret_dbt_api::ports::ScheduledStart::Queued(_)
     ));
     assert_eq!(runs_of(&c, &job).await, 1);
-=======
+}
+
 // ── QA: guards of the state query that no case above exercises on its own ──────────────────
 // (test-only; green on this head, red when the guard in `RunRepo::env_state` is removed)
 
@@ -2766,17 +2784,23 @@ async fn poc_a_scheduled_start_without_an_executor_queues_nothing() {
         egret_audit::AuditSink::new(64).0,
     );
     let port = egret_dbt::ScheduledJobs::new(none);
-    let res = egret_dbt_api_start(&port, c.fx.ws.0, job.parse().unwrap()).await;
+    let hidden = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    let res = egret_dbt_api_start(&port, c.fx.ws.0, job.parse().unwrap(), hidden).await;
     assert!(
         !res,
         "a scheduled start queued a run that no executor will ever pick up"
     );
 }
 
-async fn egret_dbt_api_start(port: &egret_dbt::ScheduledJobs, ws: Uuid, job: Uuid) -> bool {
+async fn egret_dbt_api_start(
+    port: &egret_dbt::ScheduledJobs,
+    ws: Uuid,
+    job: Uuid,
+    execution: Uuid,
+) -> bool {
     use egret_dbt_api::ports::{DbtJobPort, ScheduledStart};
     matches!(
-        port.start_scheduled(ws, job).await.unwrap(),
+        port.start_scheduled(ws, job, execution).await.unwrap(),
         ScheduledStart::Queued(_)
     )
 }
