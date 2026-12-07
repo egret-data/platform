@@ -2019,10 +2019,15 @@ async fn only_one_replica_reconciles_per_pass() {
     assert!(flow_of(&flows, &c, &j.to_string()).is_some());
 }
 
-/// A pass gives the lock back when it ends, not whenever its connection is next used: the next
-/// pass (here, of another replica) always gets it.
+/// Smoke test: after a pass the reconcile lock is free for the next one.
+///
+/// It does NOT guard the explicit `rollback()` in `reconcile`: with a plain `drop` of the
+/// transaction it still passes (sqlx rolls back in the background, so the lock is lost only now
+/// and then: QA measured 2 in 3000 passes under heavy load with `drop`, 0 in 12000 with
+/// `rollback()`). The explicit rollback is by construction, not proved by this test.
 #[tokio::test]
-async fn a_reconcile_pass_releases_the_lock_when_it_ends() {
+async fn reconcile_passes_leave_the_lock_free_smoke() {
+    let _serial = RECONCILE.lock().await;
     let (c, flows) = setup_flows().await;
     let runner = replica(&c, Duration::from_secs(60));
     let other = RunRepo::new(c.fx.db.clone());
