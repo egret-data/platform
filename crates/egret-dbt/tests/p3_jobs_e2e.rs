@@ -2587,10 +2587,20 @@ async fn case_17_permission_matrix_for_the_seven_p3_permissions() {
                 "{m} {rest}: {other} is not {perm}"
             );
         }
-        for (who, u) in [("viewer", &viewer), ("editor", &editor)] {
-            let (s, _) = send!(m, path.clone(), u, body).await;
-            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+        // M2: a developer sees environments, jobs and run history (like dbt Cloud) and nothing
+        // that changes them or starts a run.
+        let editor_reads = matches!(
+            *perm,
+            "dbt:environment:read" | "dbt:job:read" | "dbt:run:read"
+        );
+        let (s, b) = send!(m, path.clone(), &editor, body).await;
+        if editor_reads {
+            assert_ne!(s, StatusCode::FORBIDDEN, "editor {m} {rest}: {b}");
+        } else {
+            assert_eq!(s, StatusCode::FORBIDDEN, "editor {m} {rest}");
         }
+        let (s, _) = send!(m, path.clone(), &viewer, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "viewer {m} {rest}");
         let (s, b) = send!(m, path, &c.admin, body).await;
         assert_ne!(s, StatusCode::FORBIDDEN, "admin {m} {rest}: {b}");
     }
