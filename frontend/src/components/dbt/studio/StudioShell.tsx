@@ -10,6 +10,7 @@ import { parseCommandLine } from "../commandBar";
 import { diagnosticsToMarkers, loadLintOnSave, saveLintOnSave } from "../lintMarkers";
 import { shortcutFor, type StudioShortcut } from "../shortcuts";
 import { ConsolePanel, type ConsoleTab } from "./ConsolePanel";
+import { DeferControl } from "./DeferControl";
 import { EditorArea, type EditorHandle } from "./EditorArea";
 import { FileExplorer } from "./FileExplorer";
 import { GitPanel } from "./GitPanel";
@@ -268,6 +269,7 @@ function StudioShellBody({
               onLint={() => void doLint()}
               onFix={() => void doFix()}
               onFormat={() => void doFormat()}
+              extra={<DeferControl ws={ws} projectId={projectId} session={session} />}
               onLintOnSave={(on) => {
                 setLintOnSave(on);
                 saveLintOnSave(user, on);

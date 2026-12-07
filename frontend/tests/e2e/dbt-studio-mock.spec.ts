@@ -656,4 +656,34 @@ test.describe("dbt Studio on the mock API", () => {
       });
     }
   }
+
+  // P3 FE 7: the Defer to menu in the Studio toolbar. Screenshots for the docs (mock data, not a real backend).
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "768", width: 768, height: 1024 },
+  ]) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`defer to production in the toolbar, ${theme} at ${vp.name}`, async ({ page }) => {
+        const server = new FakeDbtServer({ permissions: ["dbt:read", "dbt:manage", "dbt:develop", "dbt:environment:read"] });
+        const stamp = "2026-12-01T00:00:00Z";
+        server.environments.push(
+          { id: "env1", project_id: PROJECT, name: "prod", kind: "deployment", deployment_type: "production", git_ref: null, target_catalog: "analytics", target_schema: "marts", dbt_version: "1.9.4", env_vars: {}, run_as: null, job_count: 1, state: { run_id: "run00001abcdef", at: stamp }, created_by: "u1", created_at: stamp, updated_at: stamp },
+        );
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await mockApi(page, server);
+        await openStudio(page, theme);
+        const defer = page.getByRole("button", { name: "Defer to" });
+        await expect(defer).toBeEnabled({ timeout: 20_000 });
+        await expect(defer).toContainText("Defer to: none");
+        await defer.click();
+        await expect(page.getByRole("menuitemradio", { name: "prod (production)" })).toBeVisible();
+        await page.screenshot({ path: `${PVC}/p3-defer-menu-${theme}-${vp.name}.png` });
+        await page.getByRole("menuitemradio", { name: "prod (production)" }).click();
+        await expect(defer).toContainText("Defer to: prod");
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: `${PVC}/p3-defer-on-${theme}-${vp.name}.png` });
+      });
+    }
+  }
 });

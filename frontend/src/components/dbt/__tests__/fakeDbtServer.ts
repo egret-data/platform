@@ -90,6 +90,7 @@ interface Inv {
   started_at: string;
   finished_at: string | null;
   polls: number;
+  deferred_to?: string | null;
 }
 
 export class FakeDbtServer {
@@ -120,6 +121,8 @@ export class FakeDbtServer {
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** What the session defers to (`environment`, `state_run_id`, `state_at`), or null. `POST /session/defer` sets it. */
+  deferred: { environment: string; state_run_id: string; state_at: string } | null = null;
   jobs: Record<string, any>[] = [];
   /** P3 job runs, newest first. A test seeds them, or "Run now" adds one (`queued`). */
   runs: Record<string, any>[] = [];
@@ -209,6 +212,7 @@ export class FakeDbtServer {
       error: state === "failed" ? (this.openFailed ?? this.sessionError ?? "Could not clone the repository.") : null,
       started_at: "2026-12-04T08:00:00Z",
       last_activity_at: "2026-12-04T08:05:00Z",
+      defer: state === "ready" ? this.deferred : null,
       git:
         state === "ready"
           ? { branch: this.branch, protected_branch: !this.statusHidesProtection && this.branch === this.defaultBranch, ahead: this.ahead, behind: 0, changed: ch }
@@ -269,6 +273,7 @@ export class FakeDbtServer {
       started_at: i.started_at,
       finished_at: i.finished_at,
       error: !active && i.status === "error" ? "stopped: the engine token expired" : null,
+      deferred_to: i.deferred_to ?? null,
       summary: active ? null : { success: 3, error: 0, skipped: 0, warn: 0, pass: 0, fail: 0 },
     };
   }
@@ -590,6 +595,17 @@ export class FakeDbtServer {
     }
     if (this.sessionStates.length) return err(409, "session_not_ready", "The session is not ready.");
 
+    if (rel === "/session/defer" && method === "POST") {
+      if (b.environment == null) {
+        this.deferred = null;
+      } else {
+        const env = this.environments.find((e) => e.id === b.environment);
+        if (!env) return err(404, "not_found", "environment not found");
+        if (!env.state) return err(409, "no_deferral_state", "the environment has no successful run yet");
+        this.deferred = { environment: env.id, state_run_id: env.state.run_id, state_at: env.state.at };
+      }
+      return { status: 200, body: this.sessionDto("ready") };
+    }
     if (rel === "/session/files" && method === "GET" && this.openFailure) {
       const f = this.openFailure;
       this.openFailed = `${f.code}: ${f.message}`;
@@ -741,6 +757,7 @@ export class FakeDbtServer {
         started_at: "2026-12-04T08:06:00Z",
         finished_at: null,
         polls: 0,
+        deferred_to: this.deferred?.environment ?? null,
       };
       this.invocations.unshift(inv);
       return { status: 202, body: this.invDto(inv) };

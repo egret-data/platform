@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { AlignLeft, ChevronDown, FileCode2, Hammer, ListChecks, Play, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -42,6 +42,7 @@ export function Toolbar({
   onFix,
   onFormat,
   onLintOnSave,
+  extra,
 }: {
   activePath: string | null;
   previewing: boolean;
@@ -59,6 +60,8 @@ export function Toolbar({
   onFix: () => void;
   onFormat: () => void;
   onLintOnSave: (on: boolean) => void;
+  /** More controls after Build (the Defer menu). */
+  extra?: ReactNode;
 }) {
   const lintOk = hasSqlFile(activePath) && lintReady && !lintBusy;
   const lintTitle = (what: string, keys = "") =>
@@ -133,6 +136,7 @@ export function Toolbar({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        {extra}
 
         <form
           className="flex min-w-[14rem] flex-1 items-center gap-1"
