@@ -228,6 +228,33 @@ mod tests {
         }
     }
 
+    /// `--defer` and `--state` are egret's, added after this check: a caller never writes them,
+    /// whatever the value and whichever command (the session is deferred with /session/defer).
+    #[test]
+    fn a_caller_cannot_write_defer_or_state() {
+        for cmd in [DbtCommand::Build, DbtCommand::Run, DbtCommand::Test] {
+            for key in ["defer", "state", "no-defer", "defer-state"] {
+                for v in [
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::String("x".into()),
+                ] {
+                    let mut f = Map::new();
+                    f.insert(key.into(), v);
+                    let e = build(cmd, None, Some(&f)).unwrap_err();
+                    assert!(!e.is_empty(), "{key}");
+                }
+            }
+        }
+        let mut f = Map::new();
+        f.insert("defer".into(), Value::Bool(true));
+        let e = build(DbtCommand::Run, None, Some(&f)).unwrap_err();
+        assert!(e.contains("session/defer"), "{e}");
+        // a selector cannot smuggle the flags in either
+        assert!(build(DbtCommand::Run, Some("--defer"), None).is_err());
+        assert!(build(DbtCommand::Run, Some("--state"), None).is_err());
+    }
+
     #[test]
     fn flags_that_are_not_objects_cannot_exist_in_the_typed_request() {
         // `flags` is an object or absent by type; a threads bool is still refused.

@@ -668,3 +668,52 @@ async fn deferring_to_an_environment_without_state_is_409() {
     );
     assert!(pod.calls("PUT", "/defer-state").is_empty());
 }
+
+/// The session server takes a 12 MiB body and the manifest travels inside it: a state over
+/// 11 MiB is refused as a 400 (invalid input) before anything is staged; exactly 11 MiB is accepted.
+#[tokio::test]
+async fn deferring_to_an_oversized_manifest_is_400_and_stages_nothing() {
+    let (r, pod) = ready_rig().await;
+    let (env, run) = env_with_state(&r, "big").await;
+    let set_size = |n: i64| {
+        let pool = r.fx.db.pool.clone();
+        let run: Uuid = run.parse().unwrap();
+        async move {
+            sqlx::query("UPDATE dbt.job_run_artifacts SET size = $2 WHERE run_id = $1")
+                .bind(run)
+                .bind(n)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    set_size(11 * 1024 * 1024 + 1).await;
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": env}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["error"].as_str().unwrap_or("").contains("limit 11 MiB"),
+        "{v}"
+    );
+    assert!(
+        pod.calls("PUT", "/defer-state").is_empty(),
+        "nothing staged"
+    );
+    set_size(11 * 1024 * 1024).await;
+    let (s, v) = r
+        .pcall(
+            &r.dev,
+            "POST",
+            "/defer",
+            &json!({"environment": env}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(pod.calls("PUT", "/defer-state").len(), 1);
+}

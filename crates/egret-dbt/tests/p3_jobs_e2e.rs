@@ -214,6 +214,20 @@ impl E2e {
         assert_eq!(s, StatusCode::CREATED, "{e}");
         e["id"].as_str().unwrap().to_string()
     }
+    /// The project's production environment: the only kind whose runs are deferral state.
+    async fn prod_env(&self) -> String {
+        let (s, e) = self
+            .call(
+                "POST",
+                "/environments",
+                &self.admin,
+                json!({"name": "prod", "deployment_type": "production",
+                  "target_catalog": "analytics", "target_schema": "prod"}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        e["id"].as_str().unwrap().to_string()
+    }
     async fn job(&self, env: &str, name: &str, steps: Value, on_overlap: &str) -> String {
         let (s, j) = self
             .call(
@@ -448,7 +462,7 @@ async fn proc_setup(max_timeout: Option<Duration>) -> (Proc, Arc<ProcessJobExecu
     // anything else writes artifacts and succeeds.
     let script = root.join("fake-dbt");
     std::fs::write(&script, format!(
-        "#!/bin/sh\necho \"args: $@\"\ncase \"$1\" in\n run) sleep 300 & echo $! > {pid}; wait;;\n *) mkdir -p target; echo '{{\"m\":1}}' > target/manifest.json;;\nesac\n",
+        "#!/bin/sh\necho \"args: $@\"\nprev=; for a in \"$@\"; do [ \"$prev\" = --state ] && echo \"state: $(cat $a/manifest.json) $(ls -l $a/manifest.json | cut -c1-10)\"; prev=$a; done\ncase \"$1\" in\n run) sleep 300 & echo $! > {pid}; wait;;\n *) mkdir -p target; echo '{{\"m\":1}}' > target/manifest.json;;\nesac\n",
         pid = root.join("child.pid").display())).unwrap();
     sh(&root, &["chmod", "+x", script.to_str().unwrap()]);
     let exec = Arc::new(ProcessJobExecutor::new(
@@ -1772,6 +1786,14 @@ async fn case_05_overlap_skip_marks_new_run_and_leaves_old_untouched() {
     assert_eq!(r["status"], "cancelled", "{r}");
     assert_eq!(r["error"], "job_overlap_skipped", "{r}");
     assert_eq!(r["triggered_by"]["kind"], "schedule", "{r}");
+    // `running` is recorded just before the executor is asked for the pod: wait for run `a`'s
+    // pod (the race that made this case flaky), then the skipped run must not have added one.
+    for _ in 0..100 {
+        if !c.exec.started.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
         c.exec.started.lock().unwrap().len(),
         1,
@@ -2026,7 +2048,7 @@ async fn runnable_job_is_none_for_a_disabled_job() {
 #[tokio::test]
 async fn case_12_deferral_without_prod_state_fails_with_no_deferral_state() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let stg = c.env("stg").await;
     let prod_job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     for defer in [
@@ -2059,7 +2081,7 @@ async fn case_12_deferral_without_prod_state_fails_with_no_deferral_state() {
 #[tokio::test]
 async fn case_13_only_successful_prod_run_updates_state() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     let r1 = c.run_ok(&job, None).await;
     c.wait_status(&r1, "success").await;
@@ -2108,7 +2130,7 @@ async fn case_13_only_successful_prod_run_updates_state() {
 #[tokio::test]
 async fn case_14_state_modified_selects_only_changed_models_and_defers_unchanged_relations() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let stg = c.env("stg").await;
     let pj = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     let r = c.run_ok(&pj, None).await;
@@ -2159,7 +2181,7 @@ async fn case_14_state_modified_selects_only_changed_models_and_defers_unchanged
 #[tokio::test]
 async fn case_15_corrupt_or_oversized_manifest_fails_clearly_without_hanging() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let stg = c.env("stg").await;
     let pj = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     let kind = json!({"kind": "environment", "id": prod});
@@ -2218,7 +2240,7 @@ async fn case_15_corrupt_or_oversized_manifest_fails_clearly_without_hanging() {
 #[tokio::test]
 async fn retention_keeps_the_run_that_is_the_environments_state() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     let good = c.run_ok(&job, None).await;
     c.wait_status(&good, "success").await;
@@ -2249,7 +2271,7 @@ async fn retention_keeps_the_run_that_is_the_environments_state() {
 #[tokio::test]
 async fn case_16_state_of_other_project_or_workspace_is_not_readable() {
     let c = setup().await;
-    let prod = c.env("prod").await;
+    let prod = c.prod_env().await;
     let job = c.job(&prod, "nightly", json!(["build"]), "queue").await;
     let r = c.run_ok(&job, None).await;
     c.wait_status(&r, "success").await;
@@ -2610,7 +2632,7 @@ async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
 #[tokio::test]
 async fn qa_env_state_query_is_scoped_to_its_workspace_and_project() {
     let c = setup().await;
-    let env = c.env("prod").await;
+    let env = c.prod_env().await;
     let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
     let r = c.run_ok(&job, None).await;
     c.wait_status(&r, "success").await;
@@ -2639,7 +2661,7 @@ async fn qa_env_state_query_is_scoped_to_its_workspace_and_project() {
 #[tokio::test]
 async fn qa_env_state_query_ignores_a_failed_run_even_if_it_holds_a_manifest() {
     let c = setup().await;
-    let env = c.env("prod").await;
+    let env = c.prod_env().await;
     let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
     let good = c.run_ok(&job, None).await;
     c.wait_status(&good, "success").await;
@@ -2659,4 +2681,58 @@ async fn qa_env_state_query_ignores_a_failed_run_even_if_it_holds_a_manifest() {
         good,
         "an error run must never be the state"
     );
+}
+
+// ============================ #1031 review ============================
+
+/// Only a successful run of a *production* environment is deferral state (spec): a staging run,
+/// however successful and whatever it is called, is not.
+#[tokio::test]
+async fn state_comes_only_from_a_production_environment() {
+    let c = setup().await;
+    let stg = c.env("prod").await; // named like production, but staging
+    let job = c.job(&stg, "nightly", json!(["build"]), "queue").await;
+    let r = c.run_ok(&job, None).await;
+    c.wait_status(&r, "success").await;
+    let (s, b) = c.state(&stg).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("no_deferral_state")),
+        "{b}"
+    );
+    let repo = RunRepo::new(c.fx.db.clone());
+    assert!(repo
+        .env_state(c.fx.ws.0, c.project, stg.parse().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// The process executor stages the production manifest read-only next to the checkout and the
+/// step gets `--defer --state <dir>`: a job that defers runs outside `FakeExec` (cases 12-15 on
+/// the real executor).
+#[tokio::test]
+async fn process_executor_stages_the_production_state_for_a_deferring_job() {
+    let (p, _exec) = proc_setup(None).await;
+    let prod = p.c.prod_env().await;
+    let stg = p.c.env("stg").await;
+    let pj = p.c.job(&prod, "nightly", json!(["build"]), "queue").await;
+    let r = p.c.run_ok(&pj, None).await;
+    p.c.wait_status(&r, "success").await;
+    let kind = json!({"kind": "environment", "id": prod});
+    let job = p.c.job_defer(&stg, "ci", json!(["build"]), kind).await;
+    let run = p.c.run_ok(&job, None).await;
+    let done = p.c.wait_status(&run, "success").await;
+    let (s, text) =
+        p.c.fx
+            .get_text(
+                &format!("/projects/{}/runs/{run}/steps/0/logs", p.c.project),
+                &p.c.admin,
+            )
+            .await;
+    assert_eq!(s, StatusCode::OK, "{done} {text}");
+    assert!(text.contains("--defer --state "), "{text}");
+    assert!(text.contains("state: {"), "the staged manifest: {text}");
+    assert!(text.contains("-r--r--r--"), "read-only: {text}");
+    let _ = std::fs::remove_dir_all(&p.root);
 }
