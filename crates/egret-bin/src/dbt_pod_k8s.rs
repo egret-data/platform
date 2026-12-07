@@ -87,6 +87,29 @@ pub struct K8sDbtConfig {
     pub start_timeout: Duration,
 }
 
+impl K8sDbtConfig {
+    /// The pod settings of `[dbt]` (`dbt.pod.*`, `dbt.instance_id`): shared by the session
+    /// launcher and the job executor.
+    pub fn from_dbt(dbt: &egret_config::DbtConfig) -> Self {
+        let pod = &dbt.pod;
+        Self {
+            namespace: pod.namespace.clone(),
+            image: pod.image.clone(),
+            image_pull_policy: pod.image_pull_policy.clone(),
+            pull_secret: pod.pull_secret.clone(),
+            cpu_request: pod.cpu_request.clone(),
+            mem_request: pod.mem_request.clone(),
+            cpu_limit: pod.cpu_limit.clone(),
+            mem_limit: pod.mem_limit.clone(),
+            storage_class: pod.storage_class.clone(),
+            pvc_size: pod.pvc_size.clone(),
+            known_hosts_configmap: pod.known_hosts_configmap.clone(),
+            instance_id: dbt.instance_id.clone(),
+            start_timeout: Duration::from_secs(dbt.start_timeout_secs),
+        }
+    }
+}
+
 /// `dbt-s-<session id>`: DNS-safe (hex and dashes only). Pod and Secret share it.
 pub fn pod_name(spec: &LaunchSpec) -> String {
     format!("{POD_PREFIX}{}", spec.session_id.simple())
@@ -189,7 +212,7 @@ pub fn build_pvc(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> PersistentVolumeClaim
     }
 }
 
-fn plain(name: &str, value: &str) -> EnvVar {
+pub(crate) fn plain(name: &str, value: &str) -> EnvVar {
     EnvVar {
         name: name.to_string(),
         value: Some(value.to_string()),
@@ -212,7 +235,7 @@ fn from_secret(name: &str, key: &str) -> EnvVar {
     }
 }
 
-fn empty_dir(name: &str, limit: &str) -> Volume {
+pub(crate) fn empty_dir(name: &str, limit: &str) -> Volume {
     Volume {
         name: name.to_string(),
         empty_dir: Some(EmptyDirVolumeSource {
@@ -223,11 +246,44 @@ fn empty_dir(name: &str, limit: &str) -> Volume {
     }
 }
 
-fn mount(name: &str, path: &str, read_only: bool) -> VolumeMount {
+pub(crate) fn mount(name: &str, path: &str, read_only: bool) -> VolumeMount {
     VolumeMount {
         name: name.to_string(),
         mount_path: path.to_string(),
         read_only: read_only.then_some(true),
+        ..Default::default()
+    }
+}
+
+/// The pod-level security every egret dbt pod (session and job) runs with: non-root 1000/1000,
+/// the runtime's default seccomp profile.
+pub(crate) fn pod_security() -> PodSecurityContext {
+    PodSecurityContext {
+        run_as_non_root: Some(true),
+        run_as_user: Some(1000),
+        run_as_group: Some(1000),
+        fs_group: Some(1000),
+        seccomp_profile: Some(SeccompProfile {
+            type_: "RuntimeDefault".to_string(),
+            localhost_profile: None,
+        }),
+        ..Default::default()
+    }
+}
+
+/// The container-level hardening shared by every container: no privilege escalation, a read-only
+/// root file system, every capability dropped. `user` pins a uid (the git sidecar's).
+pub(crate) fn container_security(user: Option<i64>) -> SecurityContext {
+    SecurityContext {
+        run_as_user: user,
+        run_as_group: user.map(|_| 1000),
+        run_as_non_root: user.map(|_| true),
+        allow_privilege_escalation: Some(false),
+        read_only_root_filesystem: Some(true),
+        capabilities: Some(Capabilities {
+            add: None,
+            drop: Some(vec!["ALL".to_string()]),
+        }),
         ..Default::default()
     }
 }
@@ -325,15 +381,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             failure_threshold: Some(3),
             ..Default::default()
         }),
-        security_context: Some(SecurityContext {
-            allow_privilege_escalation: Some(false),
-            read_only_root_filesystem: Some(true),
-            capabilities: Some(Capabilities {
-                add: None,
-                drop: Some(vec!["ALL".to_string()]),
-            }),
-            ..Default::default()
-        }),
+        security_context: Some(container_security(None)),
         volume_mounts: Some(mounts),
         ..Default::default()
     };
@@ -383,18 +431,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
             failure_threshold: Some(3),
             ..Default::default()
         }),
-        security_context: Some(SecurityContext {
-            run_as_user: Some(GITD_UID),
-            run_as_group: Some(1000),
-            run_as_non_root: Some(true),
-            allow_privilege_escalation: Some(false),
-            read_only_root_filesystem: Some(true),
-            capabilities: Some(Capabilities {
-                add: None,
-                drop: Some(vec!["ALL".to_string()]),
-            }),
-            ..Default::default()
-        }),
+        security_context: Some(container_security(Some(GITD_UID))),
         volume_mounts: Some(git_mounts),
         ..Default::default()
     };
@@ -419,17 +456,7 @@ pub fn build_pod(spec: &LaunchSpec, cfg: &K8sDbtConfig) -> Pod {
                 .pull_secret
                 .as_ref()
                 .map(|n| vec![LocalObjectReference { name: n.clone() }]),
-            security_context: Some(PodSecurityContext {
-                run_as_non_root: Some(true),
-                run_as_user: Some(1000),
-                run_as_group: Some(1000),
-                fs_group: Some(1000),
-                seccomp_profile: Some(SeccompProfile {
-                    type_: "RuntimeDefault".to_string(),
-                    localhost_profile: None,
-                }),
-                ..Default::default()
-            }),
+            security_context: Some(pod_security()),
             containers: vec![container, git],
             volumes: Some(volumes),
             ..Default::default()
@@ -502,11 +529,11 @@ fn pod_state(p: &Pod) -> PodState {
     PodState::Spawning
 }
 
-fn api_err(what: &str, e: kube::Error) -> String {
+pub(crate) fn api_err(what: &str, e: kube::Error) -> String {
     format!("{what}: {e}")
 }
 
-fn is_status(e: &kube::Error, code: u16) -> bool {
+pub(crate) fn is_status(e: &kube::Error, code: u16) -> bool {
     matches!(e, kube::Error::Api(r) if r.code == code)
 }
 
@@ -568,7 +595,7 @@ fn has_instance(pvc: &PersistentVolumeClaim, instance: &str) -> bool {
         .is_some_and(|v| v == &instance_label(instance))
 }
 
-fn is_our_pod_ref(r: &str) -> bool {
+pub(crate) fn is_our_pod_ref(r: &str) -> bool {
     r.strip_prefix(POD_PREFIX)
         .is_some_and(|h| h.len() == 32 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
@@ -607,7 +634,7 @@ fn orphan_secrets(
 /// labels.
 /// Whether an object carries the labels egret puts on everything it creates for a session
 /// (`app`, `managed-by` and the volume hash). A pod name alone is not proof of ownership.
-fn is_egret_dbt(meta: &ObjectMeta) -> bool {
+pub(crate) fn is_egret_dbt(meta: &ObjectMeta) -> bool {
     let l = meta.labels.as_ref();
     let get = |k: &str| l.and_then(|l| l.get(k)).map(String::as_str);
     get("app") == Some(APP_LABEL)

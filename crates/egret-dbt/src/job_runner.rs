@@ -711,13 +711,17 @@ impl JobRunner {
         // A pod no queued or running run of any replica names (and old enough not to be one
         // still being started).
         let owned = self.repo.owned_pods().await?;
-        for pod in exec.pods().await {
-            if !owned.contains(&pod) {
-                exec.stop(&pod).await;
-            }
+        for pod in orphan_pods(exec.pods().await, &owned) {
+            exec.stop(&pod).await;
         }
         Ok(ended.len())
     }
+}
+
+/// The listed pods that no queued or running run names: the only ones the reaper may stop. A
+/// pod of a live run is in `owned` and is never returned.
+pub fn orphan_pods(listed: Vec<String>, owned: &[String]) -> Vec<String> {
+    listed.into_iter().filter(|p| !owned.contains(p)).collect()
 }
 
 /// `s` cut to at most `max` bytes on a character boundary.

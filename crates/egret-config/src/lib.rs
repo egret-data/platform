@@ -909,10 +909,27 @@ impl DbtConfig {
                         .into());
                 }
             }
+            "kubernetes" => {
+                if self.pod.image.trim().is_empty() {
+                    return Err(
+                        "dbt.job_executor = \"kubernetes\" requires dbt.pod.image (the \
+                                job pods run the session image)"
+                            .into(),
+                    );
+                }
+                if self.instance_id.trim().is_empty() || self.instance_id.len() > 253 {
+                    return Err(
+                        "dbt.job_executor = \"kubernetes\" requires dbt.instance_id \
+                                (1 to 253 characters): it labels this install's job pods so the \
+                                reaper never touches another install's"
+                            .into(),
+                    );
+                }
+                self.pod.validate()?;
+            }
             other => {
                 return Err(format!(
-                    "dbt.job_executor = {other:?} is not supported (none or process; there is no \
-                     Kubernetes job runner yet)"
+                    "dbt.job_executor = {other:?} is not supported (none, process or kubernetes)"
                 ))
             }
         }
@@ -4728,8 +4745,36 @@ values = { allowed-images = [] }
         d.job_executor_command = String::new();
         assert!(d.validate().is_err());
         d.job_executor_command = "dbt".into();
-        d.job_executor = "kubernetes".into();
-        assert!(d.validate().unwrap_err().contains("Kubernetes job runner"));
+        d.job_executor = "bogus".into();
+        assert!(d.validate().unwrap_err().contains("kubernetes"));
+    }
+
+    #[test]
+    fn dbt_kubernetes_job_executor_needs_image_and_instance_id_and_not_the_dev_flag() {
+        let mut d = DbtConfig {
+            job_executor: "kubernetes".into(),
+            ..DbtConfig::default()
+        };
+        // Missing image: a clear error naming the key.
+        let e = d.validate().unwrap_err();
+        assert!(
+            e.contains("dbt.job_executor = \"kubernetes\"") && e.contains("dbt.pod.image"),
+            "{e}"
+        );
+        d.pod.image = "ghcr.io/egret-data/egret-dbt:1".into();
+        // Not dev-only: no allow_dev_launcher needed, and the session launcher stays off.
+        assert!(!d.allow_dev_launcher);
+        assert_eq!(d.launcher, "none");
+        d.validate().unwrap();
+        d.instance_id = " ".into();
+        assert!(d.validate().unwrap_err().contains("dbt.instance_id"));
+        d.instance_id = "egret-a".into();
+        d.pod.namespace = "Not A Namespace".into();
+        assert!(d.validate().unwrap_err().contains("dbt.pod.namespace"));
+        d.pod.namespace = "egret-dbt".into();
+        d.pod.cpu_request = "4".into();
+        d.pod.cpu_limit = "1".into();
+        assert!(d.validate().unwrap_err().contains("cpu_request"));
     }
 
     #[test]

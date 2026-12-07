@@ -3,6 +3,7 @@
 mod apps_pod_k8s;
 mod backfill;
 mod cli;
+mod dbt_job_k8s;
 mod dbt_pod_k8s;
 
 use anyhow::Context;
@@ -29,10 +30,25 @@ use egret_workspace::workspaces::WorkspaceRepo;
 use tracing_subscriber::EnvFilter;
 
 /// The runner of dbt job runs: `None` leaves them at 501; `process` is dev/demo only.
-fn dbt_job_executor(
+async fn dbt_job_executor(
     dbt: &egret_config::DbtConfig,
 ) -> Option<std::sync::Arc<dyn egret_dbt::JobExecutor>> {
     match dbt.job_executor.as_str() {
+        "kubernetes" => {
+            let client = kube::Client::try_default()
+                .await
+                .expect("dbt.job_executor=kubernetes but no in-cluster kube config");
+            tracing::info!(namespace = %dbt.pod.namespace, "dbt job executor: kubernetes");
+            Some(std::sync::Arc::new(
+                crate::dbt_job_k8s::KubernetesJobExecutor::new(
+                    std::sync::Arc::new(crate::dbt_job_k8s::KubeCluster::new(
+                        client,
+                        dbt.pod.namespace.clone(),
+                    )),
+                    crate::dbt_pod_k8s::K8sDbtConfig::from_dbt(dbt),
+                ),
+            ))
+        }
         "process" => {
             tracing::warn!(
                 "dbt.job_executor = \"process\": dev only, dbt job runs are unisolated host \
@@ -51,12 +67,15 @@ fn dbt_job_executor(
 mod dbt_job_executor_tests {
     use super::dbt_job_executor;
 
-    #[test]
-    fn none_leaves_runs_unrunnable_and_process_gives_a_runner() {
+    #[tokio::test]
+    async fn none_leaves_runs_unrunnable_and_process_gives_a_runner() {
         let mut d = egret_config::DbtConfig::default();
-        assert!(dbt_job_executor(&d).is_none(), "default: no runner (501)");
+        assert!(
+            dbt_job_executor(&d).await.is_none(),
+            "default: no runner (501)"
+        );
         d.job_executor = "process".into();
-        assert!(dbt_job_executor(&d).is_some(), "process: a runner");
+        assert!(dbt_job_executor(&d).await.is_some(), "process: a runner");
     }
 }
 
@@ -3976,23 +3995,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     tracing::info!(namespace = %pod.namespace, "dbt session launcher: kubernetes");
                     std::sync::Arc::new(crate::dbt_pod_k8s::KubernetesDbtLauncher::new(
                         client,
-                        crate::dbt_pod_k8s::K8sDbtConfig {
-                            namespace: pod.namespace.clone(),
-                            image: pod.image.clone(),
-                            image_pull_policy: pod.image_pull_policy.clone(),
-                            pull_secret: pod.pull_secret.clone(),
-                            cpu_request: pod.cpu_request.clone(),
-                            mem_request: pod.mem_request.clone(),
-                            cpu_limit: pod.cpu_limit.clone(),
-                            mem_limit: pod.mem_limit.clone(),
-                            storage_class: pod.storage_class.clone(),
-                            pvc_size: pod.pvc_size.clone(),
-                            known_hosts_configmap: pod.known_hosts_configmap.clone(),
-                            instance_id: config.dbt.instance_id.clone(),
-                            start_timeout: std::time::Duration::from_secs(
-                                config.dbt.start_timeout_secs,
-                            ),
-                        },
+                        crate::dbt_pod_k8s::K8sDbtConfig::from_dbt(&config.dbt),
                     ))
                 } else {
                     tracing::warn!(
@@ -4125,10 +4128,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             token_ttl_s: config.dbt.engine_token_ttl_s,
         },
         // `dbt.job_executor`: `none` leaves job runs at 501; `process` (dev/demo, no isolation)
-        // runs dbt as a child process. There is no Kubernetes runner yet.
+        // runs dbt as a child process; `kubernetes` runs one ephemeral pod per run.
         jobs: egret_dbt::JobRunner::new(
             egret_dbt::RunRepo::new(db.clone()),
-            dbt_job_executor(&config.dbt),
+            dbt_job_executor(&config.dbt).await,
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
