@@ -6,8 +6,10 @@
 #   scripts/e2e/dbt-kind.sh up       cluster + CNI + images + chart + fake Trino + seed data
 #   scripts/e2e/dbt-kind.sh verify   run every check, print PASS/FAIL per item (exit 1 on a FAIL)
 #   scripts/e2e/dbt-kind.sh volumes  only the working-copy (PVC) checks of section 9 (~13 min: waits for the reaper)
+#   scripts/e2e/dbt-kind.sh jobs     one job `build` in a Kubernetes job pod (dbt.jobExecutor=kubernetes), asserts success (~3 min on a cluster that is up)
 #   scripts/e2e/dbt-kind.sh down     delete the cluster
 #   scripts/e2e/dbt-kind.sh all      up, verify, down (down also on failure)
+#   JOBS=1 scripts/e2e/dbt-kind.sh up   the same cluster with the job executor on (jobs needs it)
 #
 # Env: CLUSTER (egret-dbt-e2e), SKIP_BUILD=1 (reuse egret-backend:dev / egret-dbt:dev),
 #      DBT_REPO_URL (public https git repo with a dbt project; default: dbt-labs/jaffle_shop),
@@ -88,7 +90,7 @@ up() {
 
   say "helm install (dbt on, launcher=kubernetes, 2 replicas)"
   helm upgrade --install egret deploy/helm/egret -n "$NS" --create-namespace \
-    -f deploy/k8s/values-dbt-e2e.yaml --wait --timeout 10m
+    -f deploy/k8s/values-dbt-e2e.yaml ${JOBS:+--set dbt.jobExecutor=kubernetes} --wait --timeout 10m
 
   say "fake Trino (TLS, in $ENG_NS)"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=fake-trino" \
@@ -419,12 +421,50 @@ volumes_only() {
   echo; if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; return 1; fi
 }
 
+# jobs: one dbt job run in an ephemeral job pod (dbt.jobExecutor=kubernetes, set by JOBS=1 up). Covers
+# what no unit test can: the gate/dbt uid split on a real fsGroup volume (gitd chmod, git
+# safe.directory), the exec into the pod, the proxy to the fake Trino, the artifacts, and that the
+# pod is gone afterwards. The fake Trino answers every statement with the same rows, so the data
+# tests cannot pass: the build excludes them (seeds and models still run through the proxy).
+# The repository is the public DBT_REPO_URL (the gate clones over https only).
+no_job_pods() { [ -z "$(k -n egret-dbt-jobs get pods --no-headers 2>/dev/null)" ]; }
+
+jobs_only() {
+  local pods_arr; read -r -a pods_arr <<<"$(pods)"
+  forward "${pods_arr[0]}" 18081
+  seed 18081 || return 1
+  local P="/api/ws/e2e/dbt/projects/$PROJECT_ID" r env job run st i
+  check "the job namespace exists (dbt.jobExecutor=kubernetes was installed)" k get ns egret-dbt-jobs
+  r="$(api 18081 POST "$P/environments" '{"name":"prod","deployment_type":"production","target_catalog":"dbt_dev","target_schema":"e2e_jobs"}')"
+  env="$(echo "${r#* }" | jq -r .id)"; [ "$env" != null ] || { fail "environment: $r"; return 1; }
+  r="$(api 18081 POST "$P/jobs" "$(jq -nc --arg e "$env" '{name:"build",environment_id:$e,steps:["build --exclude resource_type:test"],timeout_s:600}')")"
+  job="$(echo "${r#* }" | jq -r .id)"; [ "$job" != null ] || { fail "job: $r"; return 1; }
+  r="$(api 18081 POST "$P/jobs/$job/run" '{}')"
+  run="$(echo "${r#* }" | jq -r .id)"; [ "$run" != null ] || { fail "run now: $r"; return 1; }
+  for i in $(seq 1 100); do   # about 5 min
+    st="$(curl -s -b "$WORK/jar" "http://127.0.0.1:18081$P/runs/$run")"
+    case "$(echo "$st" | jq -r .status)" in queued|running) sleep 3 ;; *) break ;; esac
+  done
+  check "the run ends in success" test "$(echo "$st" | jq -r .status)" = success
+  check "the run has a commit sha" jqe '.git_sha|length==40' <<<"$st"
+  check "step 0 (build) succeeded" jqe '.steps[0].status=="success"' <<<"$st"
+  curl -s -b "$WORK/jar" -H 'accept: application/json' "http://127.0.0.1:18081$P/runs/$run/steps/0/logs" >"$WORK/logs.json" || true
+  check "the step log has lines" jqe '(.lines|length)>0' "$WORK/logs.json"
+  check "no certificate-validation warning in the log" test "$(grep -c 'SSL certificate validation is disabled' "$WORK/logs.json" || true)" = 0
+  check "the job pod is gone" wait_for 60 "job pod deleted" no_job_pods
+  if [ "$FAILS" -ne 0 ]; then
+    k -n egret-dbt-jobs get pods -o wide || true; k -n "$NS" logs -l app=egret --tail=80 || true
+  fi
+  echo; if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; return 1; fi
+}
+
 down() { kind delete cluster --name "$CLUSTER"; }
 
 # --------------------------------------------------------------------------------------- main
 case "${1:-}" in
   up) up ;;
   verify) kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; verify ;;
+  jobs) kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; jobs_only ;;
   volumes) kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"; volumes_only ;;
   down) down ;;
   all)
