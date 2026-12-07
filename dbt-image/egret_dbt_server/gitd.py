@@ -67,6 +67,8 @@ KNOWN_HOSTS = os.environ.get("EGRET_DBT_KNOWN_HOSTS", "/etc/egret-dbt/known_host
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 ALL_HEADS = "+refs/heads/*:refs/remotes/origin/*"
 ALL_TO_MIRROR = "+refs/heads/*:refs/heads/*"
+# A job run may check out a tag (`git_ref`): its clone asks for the tags too. Sessions never do.
+TAGS_TO_MIRROR = "+refs/tags/*:refs/tags/*"
 PUSH_REF = "refs/egret/push"
 INCOMING = ".egret-incoming"  # in the working volume: where dbt drops a bundle to push
 MAX_BUNDLE = 1024 * 1024 * 1024
@@ -143,8 +145,11 @@ class Grant:
 
 
 class Gitd:
-    def __init__(self, workspace, token, protocols=None, mirror_root=None):
+    def __init__(self, workspace, token, protocols=None, mirror_root=None, ops=None):
         self.workspace = os.path.realpath(workspace)
+        # The operations this sidecar will run: all four in a session pod; a job pod's only
+        # clones and fetches, so a step that holds the handle can never push.
+        self.ops = frozenset(ops) if ops else frozenset(("clone", "fetch", "push", "ls_remote"))
         self.token = token
         self.protocols = protocols or os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh")
         self.grants = {}
@@ -157,7 +162,18 @@ class Gitd:
         # read-write and the dbt container read-only, so the dbt server can clone and fetch from it.
         self.mirror_root = os.path.realpath(mirror_root or os.path.join(self.state, "mirrors"))
         os.makedirs(self.mirror_root, mode=0o755, exist_ok=True)
-        os.chmod(self.mirror_root, 0o755)
+        self._open_mirror_root()
+
+    def _open_mirror_root(self):
+        """The dbt container (another uid) must be able to read the mirrors. In a pod the root is
+        a volume the kubelet made group-writable (`fsGroup`, mode 2777) and owned by root: this
+        uid may use it but may not chmod it (EPERM), so a refused chmod is fine exactly when the
+        directory already lets everyone in; anything less is an error."""
+        try:
+            os.chmod(self.mirror_root, 0o755)
+        except PermissionError:
+            if os.stat(self.mirror_root).st_mode & 0o555 != 0o555:
+                raise
 
     # -- grants -----------------------------------------------------------------------
 
@@ -219,7 +235,7 @@ class Gitd:
             "push": self._push,
             "ls_remote": self._ls_remote,
         }.get(name)
-        if fn is None:
+        if fn is None or name not in self.ops:
             raise ApiError(400, "invalid_input", "unknown operation")
         return fn(g, p)
 
@@ -246,7 +262,8 @@ class Gitd:
         branch = check_branch(p.get("branch"))
         with self.git_lock:
             _, bare, rel = self._mirror(g)
-            self._remote(g, ["fetch", "--prune", "--no-recurse-submodules", "--", g.url, ALL_TO_MIRROR])
+            specs = [ALL_TO_MIRROR] + ([TAGS_TO_MIRROR] if p.get("tags") is True else [])
+            self._remote(g, ["fetch", "--prune", "--no-recurse-submodules", "--", g.url, *specs])
             if self._local(
                 ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=bare, git_dir=bare,
                 check=False,
@@ -543,11 +560,15 @@ class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
         return req, ("unix", 0)
 
 
-def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None):
-    """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both."""
-    app = Gitd(workspace, token, protocols, mirror_root)
+def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None,
+          ops=None, extra_routes=None):
+    """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both.
+
+    `extra_routes` are more token-protected TCP routes (the job pod's engine proxy)."""
+    app = Gitd(workspace, token, protocols, mirror_root, ops)
     # Egret registers grants (token required); the dbt server runs operations (handle required).
-    tcp = ThreadingHTTPServer((host, port), _handler(app, {("POST", "/grants"): app.register}, token))
+    routes = {("POST", "/grants"): app.register, **(extra_routes or {})}
+    tcp = ThreadingHTTPServer((host, port), _handler(app, routes, token))
     tcp.daemon_threads = True
     old = os.umask(0o007)  # the socket is reachable by the group (1000) only
     try:

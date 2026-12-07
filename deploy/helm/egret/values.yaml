@@ -219,6 +219,17 @@ workflow:
 # Needs the `dbt` workspace feature too (off until a platform admin enables it per workspace).
 dbt:
   launcher: none            # "kubernetes" starts one hardened Pod per session + a PVC per (user, project)
+  # "kubernetes" runs scheduled dbt jobs in one throwaway Pod per run (dbt.job_executor), in their OWN
+  # namespace `job.namespace` (never the session namespace: the exec right below is granted only
+  # there). Independent of `launcher`; either one makes the shared `pod.*` keys (image, sizes,
+  # instanceId, startTimeoutSecs, imagePullSecret, networkPolicy) apply. Needs the egret-dbt image.
+  jobExecutor: none
+  job:
+    # MUST be used only by this install's job pods. Must differ from `pod.namespace` and from the
+    # release namespace (the render fails otherwise). Chart-managed, Pod Security `restricted`.
+    namespace: egret-dbt-jobs
+    # Empty-permission ServiceAccount the job pod runs as (created by the chart, token not mounted).
+    serviceAccount: egret-dbt-job
   pod:
     # MUST be a namespace used only by this egret install's dbt sessions: the Role lets egret list
     # and delete PersistentVolumeClaims across the whole namespace, and the orphan reaper deletes
@@ -244,7 +255,7 @@ dbt:
     knownHostsConfigMap: ""
     idleMinutes: 60         # a session unused this long is stopped (dbt.idle_minutes)
     removedUserSweepMinutes: 10  # how often grants of deleted/deactivated users are taken back (dbt.removed_user_sweep_minutes)
-    startTimeoutSecs: 120   # cold start incl. image pull and PVC attach (dbt.start_timeout_secs)
+    startTimeoutSecs: 120   # cold start incl. image pull and PVC attach (dbt.start_timeout_secs); also the job pod's start budget: one source for both, the chart always renders it
     engineTokenTtlS: 3600   # lifetime of the per-command engine token; a longer command is stopped
     networkPolicy:
       enabled: true

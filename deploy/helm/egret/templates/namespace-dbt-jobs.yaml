@@ -1,0 +1,21 @@
+{{- /*
+The namespace dbt JOB pods (one throwaway Pod per scheduled run, dbt.job_executor=kubernetes) live in.
+Separate from the session namespace on purpose: egret may `pods/exec` here and nowhere else, and a
+job pod never shares a namespace with a session pod's PVCs and Secrets. Pod Security `restricted`
+is ENFORCED. Rendered when dbt.jobExecutor is "kubernetes", whatever dbt.launcher is.
+*/ -}}
+{{- if eq .Values.dbt.jobExecutor "kubernetes" }}
+{{- if eq .Values.dbt.job.namespace .Release.Namespace }}
+{{- fail "dbt.job.namespace must not be the release namespace: the chart would relabel egret's own namespace `restricted` and apply the dbt NetworkPolicy to egret itself" }}
+{{- end }}
+{{- if eq .Values.dbt.job.namespace .Values.dbt.pod.namespace }}
+{{- fail "dbt.job.namespace must differ from dbt.pod.namespace: exec on pods is granted only in the job namespace, and session PVCs/Secrets must not share it" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.dbt.job.namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+{{- end }}

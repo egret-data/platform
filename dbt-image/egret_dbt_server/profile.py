@@ -23,8 +23,11 @@ def _bad(msg):
     return ApiError(400, "invalid_input", msg)
 
 
-def parse_engine(engine):
-    """Validate the `engine` object of a request; returns a clean dict."""
+def parse_engine(engine, need_token=True):
+    """Validate the `engine` object of a request; returns a clean dict.
+
+    A job pod passes `need_token=False`: dbt reaches the engine through the pod's engine proxy,
+    which holds the token, so a request that carries one is refused rather than ignored."""
     if not isinstance(engine, dict):
         raise _bad("engine is required")
     out = {}
@@ -42,7 +45,11 @@ def parse_engine(engine):
         raise _bad("engine.http_scheme must be http or https")
     out["http_scheme"] = scheme
     token = engine.get("token")
-    if not isinstance(token, str) or not token or len(token) > 16384 or "\n" in token:
+    if not need_token:
+        if token is not None:
+            raise _bad("engine.token must not be sent to dbt")
+        token = None
+    elif not isinstance(token, str) or not token or len(token) > 16384 or "\n" in token:
         raise _bad("engine.token is missing or invalid")
     out["token"] = token
     ca = engine.get("tls_cert")
@@ -97,8 +104,7 @@ class ProfileDir:
             cert = ca
         out = {
             "type": "trino",
-            "method": "jwt",
-            "jwt_token": "{{ env_var('" + TOKEN_ENV + "') }}",
+            "method": "jwt" if e["token"] else "none",
             "user": e["user"],
             "host": e["host"],
             "port": e["port"],
@@ -107,13 +113,16 @@ class ProfileDir:
             "schema": e["schema"],
             "threads": threads,
         }
+        if e["token"]:
+            out["jwt_token"] = "{{ env_var('" + TOKEN_ENV + "') }}"
         if e["http_scheme"] == "https":
             out["cert"] = cert
         doc = {PROFILE_NAME: {"target": TARGET, "outputs": {TARGET: out}}}
         # JSON is valid YAML: no hand-written quoting.
         with open(os.path.join(self.path, "profiles.yml"), "w") as f:
             json.dump(doc, f)
-        self.env = {TOKEN_ENV: e["token"]}
+        # No token (a job pod: the proxy adds it): nothing secret reaches dbt's environment.
+        self.env = {TOKEN_ENV: e["token"]} if e["token"] else {}
 
     def close(self):
         shutil.rmtree(self.path, ignore_errors=True)

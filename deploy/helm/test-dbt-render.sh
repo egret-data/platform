@@ -54,3 +54,65 @@ eg = np["spec"]["egress"]
 raise "engineCidrs rule" unless eg.size == 4 && eg[2]["to"] == [{ "ipBlock" => { "cidr" => "10.20.30.0/24" } }] && eg[2]["ports"].map { |p| p["port"] } == [8443]
 puts "engineCidrs OK"
 '
+# launcher x job_executor matrix: what renders for each combination
+net=(--set dbt.pod.networkPolicy.podCidr=10.244.0.0/16 --set dbt.pod.networkPolicy.serviceCidr=10.96.0.0/12
+     --set 'dbt.pod.networkPolicy.apiServerCidrs={172.18.0.2/32}')
+for l in none kubernetes; do for j in none kubernetes; do
+  helm template egret . -n egret "${net[@]}" --set dbt.launcher=$l --set dbt.jobExecutor=$j | L=$l J=$j ruby -ryaml -e '
+l, j = ENV["L"], ENV["J"]
+docs = YAML.load_stream($stdin.read).compact
+has = ->(k, n) { docs.any? { |d| d["kind"] == k && d["metadata"]["name"] == n } }
+chk = ->(c, m) { raise "#{l}/#{j}: #{m}" unless c }
+ns = docs.select { |d| d["kind"] == "Namespace" }.map { |d| d["metadata"]["name"] }
+chk.(ns.include?("egret-dbt") == (l == "kubernetes"), "session namespace #{ns}")
+chk.(ns.include?("egret-dbt-jobs") == (j == "kubernetes"), "job namespace #{ns}")
+chk.(has.("Role", "egret-dbt-pod-manager") == (l == "kubernetes"), "session role")
+chk.(has.("Role", "egret-dbt-job-manager") == (j == "kubernetes"), "job role")
+chk.(has.("NetworkPolicy", "egret-dbt-pod-isolation") == (l == "kubernetes"), "session policy")
+chk.(has.("NetworkPolicy", "egret-dbt-job-isolation") == (j == "kubernetes"), "job policy")
+chk.(has.("ServiceAccount", "egret-dbt-job") == (j == "kubernetes"), "job SA")
+# exec is granted in the job namespace only, as get + create, and nowhere in the session namespace
+docs.select { |d| d["kind"] == "Role" }.each do |r|
+  ex = r["rules"].select { |x| x["resources"].include?("pods/exec") }
+  if r["metadata"]["name"] == "egret-dbt-job-manager"
+    chk.(r["metadata"]["namespace"] == "egret-dbt-jobs", "job role ns")
+    chk.(ex.size == 1 && ex[0]["verbs"].sort == %w[create get], "exec get+create #{ex}")
+    chk.(r["rules"].none? { |x| (x["resources"] & %w[secrets persistentvolumeclaims]).any? }, "job role has no secrets/pvc")
+  else
+    chk.(ex.empty?, "exec outside the job role: #{r["metadata"]["name"]}")
+  end
+end
+if j == "kubernetes"
+  jp = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"] == "egret-dbt-job-isolation" }
+  chk.(jp["spec"]["ingress"].to_a.empty? && jp["spec"]["policyTypes"].sort == %w[Egress Ingress], "job ingress denied")
+  sp = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"] == "egret-dbt-pod-isolation" }
+  chk.(sp.nil? || sp["spec"]["egress"] == jp["spec"]["egress"], "same egress as sessions")
+  sa = docs.find { |d| d["kind"] == "ServiceAccount" && d["metadata"]["name"] == "egret-dbt-job" }
+  chk.(sa["automountServiceAccountToken"] == false, "SA token not mounted")
+  eng = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"].include?("engine") }
+  froms = eng["spec"]["ingress"].flat_map { |r| r["from"] }.select { |f| (f.dig("podSelector", "matchLabels") || {}) == { "app" => "egret-dbt" } }
+  chk.(froms.any? { |f| f["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "egret-dbt-jobs" }, "engines allow the job namespace")
+end
+dep = docs.find { |d| d["kind"] == "Deployment" && d["metadata"]["name"] == "egret" } or raise "no egret deployment"
+env = dep["spec"]["template"]["spec"]["containers"][0]["env"].to_h { |e| [e["name"], e["value"]] }
+chk.(env["EGRET_DBT__JOB_EXECUTOR"] == (j == "kubernetes" ? "kubernetes" : nil), "JOB_EXECUTOR env")
+chk.(env["EGRET_DBT__LAUNCHER"] == (l == "kubernetes" ? "kubernetes" : nil), "LAUNCHER env")
+if j == "kubernetes"
+  chk.(env["EGRET_DBT__JOB_NAMESPACE"] == "egret-dbt-jobs" && env["EGRET_DBT__JOB_SERVICE_ACCOUNT"] == "egret-dbt-job", "job keys")
+end
+if l == "kubernetes" || j == "kubernetes"
+  chk.(env["EGRET_DBT__START_TIMEOUT_SECS"] == "120" && env["EGRET_DBT__INSTANCE_ID"] && env["EGRET_DBT__POD__IMAGE"], "shared keys")
+else
+  chk.(env.keys.none? { |k| k.start_with?("EGRET_DBT__") }, "no dbt env when both off")
+end
+puts "matrix launcher=#{l} job_executor=#{j}: ok (namespaces #{ns.grep(/dbt/).inspect}, roles #{docs.select { |d| d["kind"] == "Role" && d["metadata"]["name"].start_with?("egret-dbt") }.map { |d| d["metadata"]["name"] }.inspect})"
+'
+done; done
+# job namespace guards
+out=$(helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.job.namespace=egret 2>&1 || true)
+grep -q 'dbt.job.namespace must not be the release namespace' <<<"$out" || { echo "job ns == release ns not rejected"; exit 1; }
+out=$(helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.launcher=kubernetes --set dbt.job.namespace=egret-dbt 2>&1 || true)
+grep -q 'dbt.job.namespace must differ from dbt.pod.namespace' <<<"$out" || { echo "job ns == session ns not rejected"; exit 1; }
+out=$(helm template egret . -n egret --set dbt.jobExecutor=kubernetes 2>&1 || true)
+grep -q 'podCidr and serviceCidr must be set' <<<"$out" || { echo "job executor without CIDRs not rejected"; exit 1; }
+echo "job namespace guards OK"
