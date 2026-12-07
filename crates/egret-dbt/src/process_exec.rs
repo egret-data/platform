@@ -242,6 +242,44 @@ impl JobExecutor for ProcessJobExecutor {
         .flatten()
     }
 
+    /// The manifest goes to `<pod>/state/manifest.json`: next to the checkout, not in it (a
+    /// project cannot ship its own over it), written through a temp file of its own and renamed,
+    /// read-only. The directory is what `--state` gets.
+    async fn put_state(&self, pod_ref: &str, manifest: &[u8]) -> Result<String, String> {
+        let dir = self.dir(pod_ref).ok_or("unknown run")?;
+        if !dir.is_dir() {
+            return Err("unknown run".into());
+        }
+        let state = dir.join("state");
+        let manifest = manifest.to_vec();
+        let out = state.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::create_dir_all(&state)?;
+            let tmp = state.join(format!(".manifest-{}.tmp", Uuid::new_v4()));
+            let written = (|| {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o444)
+                    .open(&tmp)?;
+                f.write_all(&manifest)?;
+                f.sync_all()?;
+                std::fs::rename(&tmp, state.join("manifest.json"))
+            })();
+            if written.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            written?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| "the deferral state could not be staged".to_string())?
+        .map_err(|_| "the deferral state could not be staged".to_string())?;
+        Ok(out.to_string_lossy().to_string())
+    }
+
     async fn abandon(&self, run: &RunPlanRow) {
         self.stop(&pod_name(run.id)).await;
     }
