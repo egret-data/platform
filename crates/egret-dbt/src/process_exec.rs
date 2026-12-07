@@ -466,7 +466,14 @@ mod tests {
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let end = exec
-            .run_step(&pod, 0, "build --select x", &engine("trino"), Duration::from_secs(20), tx)
+            .run_step(
+                &pod,
+                0,
+                "build --select x",
+                &engine("trino"),
+                Duration::from_secs(20),
+                tx,
+            )
             .await;
         assert!(matches!(end, StepEnd::Success), "{end:?}");
         let mut out = String::new();
@@ -474,15 +481,34 @@ mod tests {
             out.push_str(&l);
             out.push('\n');
         }
-        assert!(out.contains("--profile egret") && out.contains("--target dev"), "{out}");
-        assert!(out.contains("--profiles-dir") && out.contains("--project-dir"), "{out}");
-        assert!(out.contains("\"database\": \"cat\"") || out.contains("\"database\":\"cat\""), "{out}");
+        assert!(
+            out.contains("--profile egret") && out.contains("--target dev"),
+            "{out}"
+        );
+        assert!(
+            out.contains("--profiles-dir") && out.contains("--project-dir"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"database\": \"cat\"") || out.contains("\"database\":\"cat\""),
+            "{out}"
+        );
         assert!(out.contains("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN"), "{out}");
-        assert!(!out.contains("SECRET-JWT"), "the token must not be in the profile: {out}");
+        assert!(
+            !out.contains("SECRET-JWT"),
+            "the token must not be in the profile: {out}"
+        );
         // The profile is removed when the pod is.
         let (tx, _rx) = mpsc::unbounded_channel();
         let bad = exec
-            .run_step(&pod, 0, "build", &engine("{{ env_var('X') }}"), Duration::from_secs(20), tx)
+            .run_step(
+                &pod,
+                0,
+                "build",
+                &engine("{{ env_var('X') }}"),
+                Duration::from_secs(20),
+                tx,
+            )
             .await;
         assert!(matches!(bad, StepEnd::Failed(_)), "{bad:?}");
         let _ = std::fs::remove_dir_all(&root);

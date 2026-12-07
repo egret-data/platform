@@ -193,7 +193,37 @@ pub struct JobRunner {
     limits: Limits,
     /// Runs one workspace may have running at once; the rest wait `queued`.
     max_concurrent: i64,
+    /// Where a finished run's notifications go; none means they are not sent.
+    notifier: Option<Arc<dyn RunNotifier>>,
 }
+
+/// What a notification says about a run that ended.
+#[derive(Debug, Clone)]
+pub struct RunNotice {
+    pub run_id: Uuid,
+    pub job_id: Uuid,
+    pub job_name: String,
+    /// `success`, `error` or `timed_out`.
+    pub status: String,
+    /// The run's one-line error, already scrubbed of secrets.
+    pub error: Option<String>,
+}
+
+/// Delivers a job's notifications (email, webhook). The binary implements it with the
+/// workspace's SMTP settings and the egress policy; the runner only decides who and when.
+#[async_trait]
+pub trait RunNotifier: Send + Sync {
+    /// `Err` is a one-line reason; it is logged and audited, never a failure of the run.
+    async fn send(
+        &self,
+        workspace: Uuid,
+        target: &egret_dbt_api::DbtNotifyTarget,
+        notice: &RunNotice,
+    ) -> std::result::Result<(), String>;
+}
+
+/// One notification gets this long.
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What a step's output and a run's artifacts may take.
 #[derive(Debug, Clone, Copy)]
@@ -272,7 +302,14 @@ impl JobRunner {
             lease: DEFAULT_LEASE,
             limits: Limits::default(),
             max_concurrent: DEFAULT_MAX_CONCURRENT,
+            notifier: None,
         }
+    }
+
+    /// Send the job's `on_success` / `on_failure` notifications when a run ends.
+    pub fn with_notifier(mut self, notifier: Arc<dyn RunNotifier>) -> Self {
+        self.notifier = Some(notifier);
+        self
     }
 
     /// How many runs one workspace may have running at once (default 4, at least 1).
@@ -406,6 +443,51 @@ impl JobRunner {
                 plan.id,
                 json!({"job_id": plan.job_id, "status": crate::run_store::status_str(status), "error": error}),
             );
+            self.notify(plan, status, error).await;
+        }
+    }
+
+    /// Tell the job's targets how the run ended: success → `on_success`, error or timeout →
+    /// `on_failure`, a cancel nobody. A target that fails is logged and audited (kind only: the
+    /// address is personal data) and the others are still tried.
+    async fn notify(&self, plan: &RunPlanRow, status: DbtRunStatus, error: Option<&str>) {
+        let Some(notifier) = &self.notifier else {
+            return;
+        };
+        let Ok(Some((job_name, n))) = self.repo.job_notifications(plan.id).await else {
+            return;
+        };
+        let targets = match status {
+            DbtRunStatus::Success => n.on_success,
+            DbtRunStatus::Error | DbtRunStatus::TimedOut => n.on_failure,
+            _ => return,
+        };
+        let notice = RunNotice {
+            run_id: plan.id,
+            job_id: plan.job_id,
+            job_name,
+            status: crate::run_store::status_str(status).to_string(),
+            error: error.map(str::to_string),
+        };
+        for t in targets {
+            let sent = match tokio::time::timeout(
+                NOTIFY_TIMEOUT,
+                notifier.send(plan.workspace_id, &t, &notice),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => Err("timed out".to_string()),
+            };
+            if let Err(why) = sent {
+                tracing::warn!(run = %plan.id, kind = ?t.kind, %why, "dbt run notification failed");
+                self.system_audit(
+                    Some(plan.workspace_id),
+                    "dbt.run.notify_failed",
+                    plan.id,
+                    json!({"job_id": plan.job_id, "kind": format!("{:?}", t.kind).to_lowercase(), "error": why}),
+                );
+            }
         }
     }
 

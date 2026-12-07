@@ -203,12 +203,7 @@ impl DeployRepo {
     /// ordinary policy flow) is what the runner's token carries. Created once; an environment
     /// created again under the same name reuses it, with the grants it already has. It starts
     /// with no rights at all.
-    pub async fn ensure_run_as_account(
-        &self,
-        ws: Uuid,
-        principal: &str,
-        by: Uuid,
-    ) -> Result<()> {
+    pub async fn ensure_run_as_account(&self, ws: Uuid, principal: &str, by: Uuid) -> Result<()> {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM service_accounts \
              WHERE scope = 'workspace' AND workspace_id = $1 AND name = $2)",

@@ -92,8 +92,15 @@ async fn a_job_reports_its_newest_run() {
     let (s, j) = c.job(&id(&e), "nightly", json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{j}");
     assert_eq!(j["last_run"], Value::Null, "no run yet");
-    let (job, env, proj) = (id(&j), id(&e), j["project_id"].as_str().unwrap().to_string());
-    let (job_u, env_u) = (job.parse::<uuid::Uuid>().unwrap(), env.parse::<uuid::Uuid>().unwrap());
+    let (job, env, proj) = (
+        id(&j),
+        id(&e),
+        j["project_id"].as_str().unwrap().to_string(),
+    );
+    let (job_u, env_u) = (
+        job.parse::<uuid::Uuid>().unwrap(),
+        env.parse::<uuid::Uuid>().unwrap(),
+    );
     for (status, ago) in [("success", 20), ("error", 10)] {
         sqlx::query(
             "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
@@ -113,9 +120,18 @@ async fn a_job_reports_its_newest_run() {
     assert_eq!(s, StatusCode::OK, "{list}");
     let last = &list[0]["last_run"];
     assert_eq!(last["status"], "error", "{list}");
-    assert!(last["id"].is_string() && last["finished_at"].is_string(), "{last}");
-    let (s, one) = c.call("GET", &format!("/jobs/{job}"), &c.admin, json!({})).await;
-    assert_eq!((s, one["last_run"]["status"].as_str()), (StatusCode::OK, Some("error")), "{one}");
+    assert!(
+        last["id"].is_string() && last["finished_at"].is_string(),
+        "{last}"
+    );
+    let (s, one) = c
+        .call("GET", &format!("/jobs/{job}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(
+        (s, one["last_run"]["status"].as_str()),
+        (StatusCode::OK, Some("error")),
+        "{one}"
+    );
 }
 
 /// The run-as principal is a real workspace service account (so it is listed under Service
@@ -137,13 +153,22 @@ async fn an_environment_creates_its_run_as_service_account() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1, "one service account named {principal}");
-    assert_eq!(rows[0].1.as_deref(), Some(principal.as_str()), "engine username");
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some(principal.as_str()),
+        "engine username"
+    );
     assert_eq!(rows[0].2, "active");
     assert!(rows[0].3.is_some(), "workspace scoped");
     // Deleting the environment and creating it again must not fail or duplicate the account.
     let eid = id(&e);
     let (s, _) = c
-        .call("DELETE", &format!("/environments/{eid}"), &c.admin, json!({}))
+        .call(
+            "DELETE",
+            &format!("/environments/{eid}"),
+            &c.admin,
+            json!({}),
+        )
         .await;
     assert!(s.is_success(), "{s}");
     let (s, e2) = c.env("prod", "production").await;

@@ -2877,3 +2877,116 @@ async fn egret_dbt_api_start(
         ScheduledStart::Queued(_)
     )
 }
+
+/// Records what the runner would send.
+#[derive(Default)]
+struct RecordingNotifier {
+    sent: std::sync::Mutex<Vec<(String, String, String)>>,
+}
+#[async_trait::async_trait]
+impl egret_dbt::RunNotifier for RecordingNotifier {
+    async fn send(
+        &self,
+        _workspace: Uuid,
+        target: &egret_dbt_api::DbtNotifyTarget,
+        notice: &egret_dbt::RunNotice,
+    ) -> Result<(), String> {
+        self.sent.lock().unwrap().push((
+            target.target.clone(),
+            notice.job_name.clone(),
+            notice.status.clone(),
+        ));
+        if target.target.contains("broken") {
+            return Err("smtp is down".into());
+        }
+        Ok(())
+    }
+}
+
+/// M3: a finished run notifies the job's `on_failure` (error, timed out) or `on_success`
+/// targets; a target that cannot be reached does not fail the run or stop the others.
+#[tokio::test]
+async fn m3_a_finished_run_notifies_its_targets() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let (s, j) = c
+        .call(
+            "POST",
+            "/jobs",
+            &c.admin,
+            json!({"name": "nightly", "environment_id": env, "steps": ["build"],
+              "on_overlap": "queue", "timeout_s": 60,
+              "notifications": {
+                "on_success": [{"kind": "email", "target": "ok@example.test"}],
+                "on_failure": [{"kind": "email", "target": "broken@example.test"},
+                               {"kind": "webhook", "target": "https://hooks.example.test/x"}]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let notifier = Arc::new(RecordingNotifier::default());
+    let runner = JobRunner::new(
+        RunRepo::new(c.fx.db.clone()),
+        Some(Arc::new(FakeExec::default())),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    )
+    .for_workspace(c.fx.ws.0)
+    .with_notifier(notifier.clone());
+    let repo = RunRepo::new(c.fx.db.clone());
+    let start = |steps: Option<Vec<String>>| {
+        let repo = repo.clone();
+        let (ws, project) = (c.fx.ws.0, c.project);
+        async move {
+            match repo
+                .create(
+                    ws,
+                    project,
+                    job,
+                    egret_dbt::Trigger::Api,
+                    None,
+                    steps.as_deref(),
+                )
+                .await
+                .unwrap()
+            {
+                egret_dbt::Created::Run(id) => id,
+                _ => panic!("overlap"),
+            }
+        }
+    };
+    // Success: only on_success.
+    let ok = start(None).await;
+    runner.tick().await.unwrap();
+    c.wait_status(&ok.to_string(), "success").await;
+    for _ in 0..40 {
+        if !notifier.sent.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        *notifier.sent.lock().unwrap(),
+        [("ok@example.test".into(), "nightly".into(), "success".into())]
+    );
+    // Failure: every on_failure target is tried, though the first one is broken.
+    notifier.sent.lock().unwrap().clear();
+    let bad = start(Some(vec!["build --select fail".into()])).await;
+    runner.tick().await.unwrap();
+    c.wait_status(&bad.to_string(), "error").await;
+    for _ in 0..40 {
+        if notifier.sent.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sent = notifier.sent.lock().unwrap().clone();
+    let targets: Vec<&str> = sent.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(
+        targets,
+        ["broken@example.test", "https://hooks.example.test/x"]
+    );
+    assert!(sent.iter().all(|s| s.2 == "error"));
+    assert_eq!(c.get_run(&bad.to_string()).await["status"], "error");
+}
