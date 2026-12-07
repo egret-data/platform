@@ -31,6 +31,25 @@ pub const ARTIFACT_NAMES: [&str; 5] = [
 /// The step a job with `generate_docs` ends with. Only egret adds it: a step a person writes is
 /// refused by `deploy_validate::step`. The executors run it as `dbt docs generate --static`, so
 /// the one `index.html` carries the manifest and the catalog and opens without any other file.
+/// What an operator should do about an `Access Denied` line from the engine: the line itself (it
+/// says WHICH right is missing, e.g. `Cannot create schema x`), and where rights are granted.
+fn denial_hint(principal: &str, line: &str) -> String {
+    let said = line
+        .find("Access Denied")
+        .or_else(|| line.to_ascii_lowercase().find("access denied"))
+        .map_or(line, |at| &line[at..]);
+    let said = cut(said.trim(), 300);
+    let what = if said.to_ascii_lowercase().contains("cannot access catalog") {
+        "catalog access, then the data rights"
+    } else {
+        "the missing right named above, on that catalog or schema"
+    };
+    format!(
+        " (the engine said \"{said}\"; the run-as principal {principal} lacks it: an \
+         administrator must grant {what} to this service account under Governance)"
+    )
+}
+
 pub const DOCS_STEP: &str = "docs generate";
 
 /// The file in `target/` an artifact is read from: `index.html` is dbt's `static_index.html`.
@@ -576,6 +595,12 @@ impl JobRunner {
                 Some("the run-as principal is not valid".into()),
             );
         }
+        // An environment from before the run-as account was created with it gets the account now,
+        // so an administrator can find it under Service accounts and grant it. A failure here
+        // must not stop the run: the grants it needs are checked by the engine.
+        if let Err(e) = self.repo.ensure_run_as_account(plan).await {
+            tracing::warn!(run = %plan.id, error = %e, "could not ensure the run-as service account");
+        }
         // A job that defers needs the state it defers to before anything runs: no state fails
         // the run here, in one line, so dbt never runs bare (it would rebuild everything).
         let deferral = match self.repo.deferral_for(plan).await {
@@ -737,7 +762,7 @@ impl JobRunner {
             let token2 = token.clone();
             let limits = self.limits;
             let drain = tokio::spawn(async move {
-                let mut denied = false;
+                let mut denied: Option<String> = None;
                 let mut lines = 0usize;
                 let mut bytes = 0usize;
                 let mut truncated = false;
@@ -745,7 +770,9 @@ impl JobRunner {
                     let mut batch: Vec<LogLine> = Vec::new();
                     let mut next = Some(l);
                     while let Some(l) = next.take().or_else(|| rx.try_recv().ok()) {
-                        denied |= l.1.to_ascii_lowercase().contains("access denied");
+                        if denied.is_none() && l.1.to_ascii_lowercase().contains("access denied") {
+                            denied = Some(l.1.clone());
+                        }
                         if truncated {
                             continue; // read and dropped: the step is never held up for its log
                         }
@@ -772,7 +799,7 @@ impl JobRunner {
             let end = exec
                 .run_step(&started.pod_ref, i, command, &engine, remaining, tx)
                 .await;
-            let denied = drain.await.unwrap_or(false);
+            let denied = drain.await.unwrap_or(None);
             drop(ident);
             let step_status = match &end {
                 StepEnd::Success => DbtRunStatus::Success,
@@ -785,12 +812,10 @@ impl JobRunner {
                 StepEnd::Success => {}
                 StepEnd::Failed(why) => {
                     let mut msg = one_line(&redact(&why, &token2));
-                    if denied {
-                        msg.push_str(&format!(
-                            " (access denied: the run-as principal {} has no rights on the \
-                             data it reads; an administrator must grant it catalog access \
-                             under Service accounts, then a policy)",
-                            plan.run_as_principal
+                    if let Some(line) = denied {
+                        msg.push_str(&denial_hint(
+                            &plan.run_as_principal,
+                            &redact(&line, &token2),
                         ));
                     }
                     return (DbtRunStatus::Error, Some(msg));

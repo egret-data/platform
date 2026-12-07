@@ -136,6 +136,14 @@ impl JobExecutor for FakeExec {
                 let _ = logs.send(("info".into(), format!("line {i} {}", "x".repeat(100))));
             }
         }
+        if command.contains("deniedschema") {
+            let _ = logs.send((
+                "error".into(),
+                "trino.exceptions.TrinoUserError: Access Denied: Cannot create schema default.dbt_x"
+                    .into(),
+            ));
+            return StepEnd::Failed("dbt exited with status 1".into());
+        }
         if command.contains("denied") {
             let _ = logs.send((
                 "error".into(),
@@ -3029,6 +3037,59 @@ async fn b2_an_access_denied_run_names_the_principal_that_needs_rights() {
     let err = done["error"].as_str().unwrap();
     assert!(err.contains("svc_dbt_"), "names the principal: {err}");
     assert!(err.contains("grant"), "says what to do: {err}");
+}
+
+/// Low: the hint names the right Trino says is missing, not always "catalog access".
+#[tokio::test]
+async fn low_an_access_denied_run_quotes_the_missing_right() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c
+        .job(&env, "j", json!(["build --select deniedschema"]), "queue")
+        .await;
+    let (s, r) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let done = c.wait_status(r["id"].as_str().unwrap(), "error").await;
+    let err = done["error"].as_str().unwrap();
+    assert!(
+        err.contains("Cannot create schema default.dbt_x"),
+        "quotes Trino: {err}"
+    );
+    assert!(err.contains("svc_dbt_"), "{err}");
+    assert!(
+        !err.contains("catalog access"),
+        "a schema right is not 'catalog access': {err}"
+    );
+}
+
+/// Low: an environment created before the run-as account existed gets its service account at
+/// its first run, so an admin can find and grant it.
+#[tokio::test]
+async fn low_the_first_run_backfills_a_missing_run_as_service_account() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    // An environment from before the account was created with it: a principal with no account
+    // (the username ledger is append-only, so the account cannot simply be deleted).
+    let principal = format!("svc_dbt_legacy{}", uuid::Uuid::new_v4().simple());
+    sqlx::query("UPDATE dbt.environments SET run_as_principal = $2 WHERE id = $1::uuid")
+        .bind(&env)
+        .bind(&principal)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let job = c.job(&env, "j", json!(["build"]), "queue").await;
+    let (s, r) = c.run(&job, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    c.wait_status(r["id"].as_str().unwrap(), "success").await;
+    let username: Option<String> = sqlx::query_scalar(
+        "SELECT u.username::text FROM service_accounts sa JOIN users u ON u.id = sa.user_id \
+         WHERE sa.name = $1",
+    )
+    .bind(&principal)
+    .fetch_optional(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(username.as_deref(), Some(principal.as_str()), "backfilled");
 }
 
 // ---- H1: generate_docs ----
