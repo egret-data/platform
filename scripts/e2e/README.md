@@ -40,3 +40,16 @@ re-runnable): project delete removes the PVC and audits `volumes_removed >= 1`; 
 install's `egret.io/dbt-instance` and leaves a foreign-instance and an unlabelled claim; the egret
 service account may list/delete PVCs in the dbt namespace and nowhere else (`egret-engines` has its
 own older Role). Hand-made claims need the `egret.io/volume` label too, or the launcher ignores them.
+
+## Job pods — `JOBS=1 dbt-kind.sh up` then `dbt-kind.sh jobs`
+
+`JOBS=1` installs the chart with `dbt.jobExecutor=kubernetes`; `jobs` creates an environment and a
+job (`build --exclude resource_type:test`), runs it, and asserts: the run ends in `success`, has a
+commit sha, its step log has lines and no "SSL certificate validation is disabled" warning, and the
+job pod is gone afterwards. It covers what the unit tests cannot: the gate/dbt uid split on a real
+`fsGroup` volume, git `safe.directory`, exec into the pod, NetworkPolicy and the proxy to the fake
+Trino. The data tests are excluded because the fake Trino answers every statement with the same
+rows. The repository is the public `DBT_REPO_URL`: the gate clones over https only, so a throwaway
+local git server would need a trusted certificate. Unlike the manual session e2e above, the
+`dbt-job-kind-e2e` workflow runs on pull requests that touch `dbt-image/**`, `crates/egret-dbt/**`,
+the job executor, the chart or these scripts (Docker layers cached in the Actions cache).

@@ -1,0 +1,73 @@
+# End-to-end check of the Kubernetes dbt JOB executor (dbt.jobExecutor=kubernetes) on kind + Calico:
+# one `build` job run in a throwaway job pod against the in-cluster fake Trino, asserted `success`.
+# It catches what unit tests cannot (the gate/dbt uid split on a real volume, exec, NetworkPolicy).
+# Runs only when the executor, its image or the chart change. Script: scripts/e2e/dbt-kind.sh jobs
+# (see scripts/e2e/README.md). The repository it clones is public (a dbt-labs example project).
+name: dbt-job-kind-e2e
+
+on:
+  pull_request:
+    paths:
+      - "dbt-image/**"
+      - "crates/egret-dbt/**"
+      - "crates/egret-bin/src/dbt_job_k8s.rs"
+      - "deploy/helm/**"
+      - "deploy/k8s/**"
+      - "scripts/e2e/**"
+      - ".github/workflows/dbt-job-kind-e2e.yml"
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: Public https git repo with a dbt 1.x project
+        default: https://github.com/dbt-labs/jaffle_shop.git
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dbt-job-kind-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the backend image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/backend.Dockerfile
+          tags: egret-backend:dev
+          load: true
+          cache-from: type=gha,scope=dbt-e2e-backend
+          cache-to: type=gha,mode=max,scope=dbt-e2e-backend
+      - name: Build the dbt image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: dbt-image
+          tags: egret-dbt:dev
+          load: true
+          cache-from: type=gha,scope=dbt-e2e-dbt
+          cache-to: type=gha,mode=max,scope=dbt-e2e-dbt
+      - name: Install kind and helm
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: Job pod on kind
+        env:
+          SKIP_BUILD: "1"
+          JOBS: "1"
+          DBT_REPO_URL: ${{ inputs.repo_url || 'https://github.com/dbt-labs/jaffle_shop.git' }}
+        run: |
+          scripts/e2e/dbt-kind.sh up
+          scripts/e2e/dbt-kind.sh jobs
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n egret logs -l app=egret --tail=200 || true
+          kubectl -n egret-dbt-jobs describe pods || true
