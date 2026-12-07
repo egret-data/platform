@@ -250,6 +250,21 @@ describe("principal page: header", () => {
     expect(where()).toBe("/governance/people/users/u-ana");
   });
 
+  it("?grant=build opens it on the dbt / Build level; ?grant=1 starts on Read only", async () => {
+    serve({ "users/u-ana": { status: 200, body: ANA } });
+    const first = open("/governance/people/users/u-ana?grant=build", me(["policy:read", "policy:update"]));
+    const dialog = await screen.findByRole("dialog");
+    for (const name of ["Read", "Write", "Create", "Manage"]) {
+      expect(within(dialog).getByRole("checkbox", { name })).toBeChecked();
+    }
+    first.unmount();
+    serve({ "users/u-ana": { status: 200, body: ANA } });
+    open("/governance/people/users/u-ana?grant=1", me(["policy:read", "policy:update"]));
+    const plain = await screen.findByRole("dialog");
+    expect(within(plain).getByRole("checkbox", { name: "Read" })).toBeChecked();
+    expect(within(plain).getByRole("checkbox", { name: "Create" })).not.toBeChecked();
+  });
+
   it("without ?grant=1 the dialog stays closed", async () => {
     serve({ "users/u-ana": { status: 200, body: ANA } });
     open("/governance/people/users/u-ana");

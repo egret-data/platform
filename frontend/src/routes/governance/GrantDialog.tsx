@@ -41,7 +41,7 @@ const ACTION_CHOICES: { action: Action; label: string }[] = [
 ];
 
 /** The "dbt / Build" level: Trino select, insert, delete, create, drop, alter, grant, revoke. */
-const DBT_BUILD_ACTIONS: Action[] = ["read", "write", "create", "manage"];
+export const DBT_BUILD_ACTIONS: Action[] = ["read", "write", "create", "manage"];
 
 function bodyOf(effect: Effect, actions: Action[], scope: Scope, principals: PrincipalSet): NewGrant {
   return { effect, actions, scope, principals };
@@ -64,6 +64,7 @@ export function GrantDialog({
   existing,
   initialScope,
   initialPrincipals,
+  initialActions,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -72,6 +73,8 @@ export function GrantDialog({
   initialScope?: Scope;
   /** Who a NEW grant starts with (a People page's Grant access); ignored when `existing` is set. */
   initialPrincipals?: PrincipalSet;
+  /** The actions a NEW grant starts with (default Read); ignored when `existing` is set. */
+  initialActions?: Action[];
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -81,6 +84,7 @@ export function GrantDialog({
             existing={existing}
             initialScope={initialScope}
             initialPrincipals={initialPrincipals}
+            initialActions={initialActions}
             onOpenChange={onOpenChange}
           />
         )}
@@ -93,11 +97,14 @@ function GrantForm({
   existing,
   initialScope,
   initialPrincipals,
+  initialActions,
   onOpenChange,
 }: {
   existing?: Grant | null;
   initialScope?: Scope;
   initialPrincipals?: PrincipalSet;
+  /** The actions a NEW grant starts with (default Read); ignored when `existing` is set. */
+  initialActions?: Action[];
   onOpenChange: (open: boolean) => void;
 }) {
   // The catalog list is read HERE, not passed down from the list page
@@ -111,7 +118,7 @@ function GrantForm({
   const catalogName = (id: string) => catalogs.find((c) => c.id === id)?.name ?? id;
 
   const [effect, setEffect] = useState<Effect>(existing?.effect ?? "allow");
-  const [actions, setActions] = useState<Action[]>(existing?.actions ?? ["read"]);
+  const [actions, setActions] = useState<Action[]>(existing?.actions ?? initialActions ?? ["read"]);
   const [scope, setScope] = useState<Scope>(existing ? existing.scope : (initialScope ?? EMPTY_SCOPE));
   const [principals, setPrincipals] = useState<PrincipalSet>(
     existing ? existing.principals : (initialPrincipals ?? EMPTY_PRINCIPALS),

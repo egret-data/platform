@@ -113,7 +113,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                       <span className="break-all font-mono text-xs">{e.run_as.principal}</span>
                       {canGrant ? (
                         <Link
-                          to={principalUrl({ kind: "user", username: e.run_as.principal }, undefined, true)}
+                          to={principalUrl({ kind: "user", username: e.run_as.principal }, undefined, "build")}
                           aria-label={`Grant access to ${e.run_as.principal}`}
                           className="text-xs text-primary hover:underline"
                         >

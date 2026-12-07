@@ -23,8 +23,17 @@ export type PrincipalLink =
 
 export const PEOPLE_BASE = "/governance/people";
 
+/** What a People link asks of the Grant access dialog: nothing, open it, or open it on the dbt / Build level. */
+export type GrantLink = boolean | "build";
+
+/** The `grant` query parameter as a {@link GrantLink} (anything else is "not asked"). */
+export function grantLinkOf(search: URLSearchParams): GrantLink {
+  const v = search.get("grant");
+  return v === "build" ? "build" : v === "1";
+}
+
 /** The URL of `p`'s page, on `tab` when given. */
-export function principalUrl(p: PrincipalLink, tab?: string, grant = false): string {
+export function principalUrl(p: PrincipalLink, tab?: string, grant: GrantLink = false): string {
   let path: string;
   if (p.kind === "user") {
     path = "userId" in p ? `users/${encodeSegment(p.userId)}` : `users/by-name/${encodeSegment(p.username)}`;
@@ -33,7 +42,8 @@ export function principalUrl(p: PrincipalLink, tab?: string, grant = false): str
   }
   const params = new URLSearchParams(tab ? { tab } : {});
   // `grant=1` opens the page's Grant access dialog on arrival (the dbt environment's link).
-  if (grant) params.set("grant", "1");
+  // `grant=build` also starts it on the "dbt / Build" level.
+  if (grant) params.set("grant", grant === true ? "1" : grant);
   const query = params.size > 0 ? `?${params.toString()}` : "";
   return `${PEOPLE_BASE}/${path}${query}`;
 }

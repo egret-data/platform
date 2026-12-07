@@ -178,7 +178,7 @@ describe("Environments tab", () => {
     open("environments", ALL, () => seedEnv(), { permissions: ["policy:read", "policy:update"] });
     const link = await screen.findByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG);
     expect(screen.getByText("svc_dbt_acme_prod")).toBeTruthy();
-    expect(link.getAttribute("href")).toBe("/governance/people/users/by-name/svc_dbt_acme_prod?grant=1");
+    expect(link.getAttribute("href")).toBe("/governance/people/users/by-name/svc_dbt_acme_prod?grant=build");
     cleanup();
 
     // `platform_admin` carries no permission list of its own and passes both gates.

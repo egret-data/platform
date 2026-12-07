@@ -46,6 +46,9 @@ describe("principalUrl", () => {
     expect(principalUrl({ kind: "user", userId: "u-1" }, "grants", true)).toBe(
       "/governance/people/users/u-1?tab=grants&grant=1",
     );
+    expect(principalUrl({ kind: "user", username: "svc_dbt_a_b" }, undefined, "build")).toBe(
+      "/governance/people/users/by-name/svc_dbt_a_b?grant=build",
+    );
     expect(principalUrl({ kind: "user", username: "ana" })).not.toContain("grant");
   });
 

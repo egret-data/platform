@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { GrantView, PrincipalSet } from "@/api/generated/model";
-import { GrantDialog } from "@/routes/governance/GrantDialog";
+import { DBT_BUILD_ACTIONS, GrantDialog } from "@/routes/governance/GrantDialog";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TabError } from "@/routes/governance/tabParts";
 import { PrincipalHeader } from "@/routes/governance/people/PrincipalHeader";
 import { usePrincipal, type PageKind, type Principal } from "@/routes/governance/people/principalData";
-import { PEOPLE_BASE, principalParam } from "@/routes/governance/people/peopleUrl";
+import { grantLinkOf, PEOPLE_BASE, principalParam } from "@/routes/governance/people/peopleUrl";
 import { OverviewTab } from "@/routes/governance/people/tabs/OverviewTab";
 import { PermissionsTab } from "@/routes/governance/people/tabs/PermissionsTab";
 import { MasksFiltersTab } from "@/routes/governance/people/tabs/MasksFiltersTab";
@@ -81,7 +81,8 @@ export default function PrincipalPage({ kind }: { kind: PageKind }) {
   // `?grant=1` (a dbt environment's "Grant access" link) opens the dialog on arrival, once the
   // principal is known; closing it drops the parameter so a reload does not reopen it.
   const [search, setSearch] = useSearchParams();
-  const openFromLink = search.get("grant") === "1" && !!include && grantDialog === null;
+  const grantLink = grantLinkOf(search);
+  const openFromLink = grantLink !== false && !!include && grantDialog === null;
   const dialogOpen = grantDialog !== null || openFromLink;
   const closeDialog = () => {
     setGrantDialog(null);
@@ -118,6 +119,7 @@ export default function PrincipalPage({ kind }: { kind: PageKind }) {
         }}
         existing={grantDialog?.existing ?? null}
         initialPrincipals={include ?? undefined}
+        initialActions={grantDialog === null && grantLink === "build" ? DBT_BUILD_ACTIONS : undefined}
       />
     </PageContainer>
   );
