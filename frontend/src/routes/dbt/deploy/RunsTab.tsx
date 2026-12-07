@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { History } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { BookOpen, History } from "lucide-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtListRuns, useDbtListEnvironments, useDbtListJobs } from "@/api/generated/dbt/dbt";
 import type { DbtListRunsParams, DbtRunDto, DbtRunStatus } from "@/api/generated/model";
+import { useMe } from "@/api/hooks";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import {
@@ -22,7 +23,7 @@ import {
   RUN_STATUS_TONE,
   isActiveRun,
   runDuration,
-  TRIGGER_LABEL,
+  triggerText,
   shortSha,
 } from "@/routes/dbt/deploy/runStatus";
 
@@ -42,7 +43,11 @@ export const runsListKey = (ws: string, projectId: string) => ["dbt", ws, "runs"
  */
 export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const can = useWorkspacePermission();
-  const [job, setJob] = useState(ALL);
+  const navigate = useNavigate();
+  const me = useMe().data?.user_id;
+  // `?job=<id>` opens the tab already filtered: the Jobs tab links here for one job's history.
+  const [searchParams] = useSearchParams();
+  const [job, setJob] = useState(searchParams.get("job") ?? ALL);
   const [environment, setEnvironment] = useState(ALL);
   const [status, setStatus] = useState<string>(ALL);
 
@@ -103,6 +108,11 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
           ? picker("Environment", "runs-env", environment, setEnvironment, "All environments", environments.map((e) => [e.id, e.name]))
           : null}
         {picker("Status", "runs-status", status, setStatus, "All statuses", RUN_STATUSES.map((s) => [s, RUN_STATUS_LABEL[s]]))}
+        <Button asChild variant="outline" size="sm" className="ml-auto">
+          <Link to="docs">
+            <BookOpen className="mr-1 h-4 w-4" /> Project docs
+          </Link>
+        </Button>
         {filtered ? (
           <Button
             variant="ghost"
@@ -140,7 +150,7 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Status</TableHead>
                 <TableHead>Job</TableHead>
                 <TableHead>Environment</TableHead>
-                <TableHead>Trigger</TableHead>
+                <TableHead>Started by</TableHead>
                 <TableHead>Queued</TableHead>
                 <TableHead>Duration</TableHead>
                 <TableHead>Commit</TableHead>
@@ -148,9 +158,9 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
             </TableHeader>
             <TableBody>
               {runs.map((r) => (
-                <TableRow key={r.id}>
+                <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate(`runs/${r.id}`)}>
                   <TableCell>
-                    <Link to={`runs/${r.id}`} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open run ${r.id.slice(0, 8)}`}>
+                    <Link to={`runs/${r.id}`} onClick={(e) => e.stopPropagation()} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open run ${r.id.slice(0, 8)}`}>
                       {r.id.slice(0, 8)}
                     </Link>
                   </TableCell>
@@ -162,7 +172,7 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
                   </TableCell>
                   <TableCell className="font-medium">{jobName(r.job_id)}</TableCell>
                   <TableCell>{envName(r.environment_id)}</TableCell>
-                  <TableCell className="text-sm">{TRIGGER_LABEL[r.triggered_by.kind]}</TableCell>
+                  <TableCell className="text-sm"><span title={r.triggered_by.user ?? undefined}>{triggerText(r.triggered_by, me)}</span></TableCell>
                   <TableCell className="text-sm">
                     <RelativeTime iso={r.queued_at} />
                   </TableCell>

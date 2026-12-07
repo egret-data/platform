@@ -60,6 +60,7 @@ export default function ProjectPage() {
   const tab = activeProjectTab(searchParams.get("tab"), tabs);
   const setTab = (v: string) => {
     const next = new URLSearchParams(searchParams);
+    next.delete("job"); // the per-job run filter belongs to one visit of the Runs tab
     if (v === "overview") next.delete("tab");
     else next.set("tab", v);
     setSearchParams(next);

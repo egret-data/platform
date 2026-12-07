@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, EyeOff, File, FilePlus, Folder, FolderOpen, FolderPlus, MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,7 +14,7 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ancestors, baseName, joinPath, parentDir, validateNewName, visibleRows, type TreeNode } from "../fileTree";
+import { ancestors, baseName, BUILD_DIRS, isBuildPath, joinPath, parentDir, validateNewName, visibleRows, type TreeNode } from "../fileTree";
 import { refFor } from "../modelRef";
 import type { StudioFiles } from "./useStudioFiles";
 
@@ -65,7 +65,14 @@ export function FileExplorer({ files, onOpen }: { files: StudioFiles; onOpen: (p
     setExpanded((prev) => (prev.size ? prev : new Set(files.tree.filter((n) => n.kind === "dir").map((n) => n.path))));
   }
 
-  const rows = useMemo(() => visibleRows(files.tree, expanded), [files.tree, expanded]);
+  // dbt's `target/` and `logs/` are generated output: hidden until asked for, then dimmed.
+  const [showBuild, setShowBuild] = useState(false);
+  const hasBuild = files.tree.some((n) => n.kind === "dir" && BUILD_DIRS.has(n.path));
+  const roots = useMemo(
+    () => (showBuild ? files.tree : files.tree.filter((n) => !(n.kind === "dir" && BUILD_DIRS.has(n.path)))),
+    [files.tree, showBuild],
+  );
+  const rows = useMemo(() => visibleRows(roots, expanded), [roots, expanded]);
   const toggle = (path: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -83,6 +90,19 @@ export function FileExplorer({ files, onOpen }: { files: StudioFiles; onOpen: (p
       <div className="flex items-center justify-between px-2 pt-2">
         <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Files</h2>
         <div className="flex gap-0.5">
+          {hasBuild ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 w-6 p-0"
+              title={showBuild ? "Hide target/ and logs/" : "Show target/ and logs/"}
+              aria-label={showBuild ? "Hide target and logs" : "Show target and logs"}
+              aria-pressed={showBuild}
+              onClick={() => setShowBuild((v) => !v)}
+            >
+              {showBuild ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </Button>
+          ) : null}
           <Button variant="ghost" size="sm" className="h-6 w-6 p-0" title="New file" aria-label="New file" onClick={() => setNameDialog({ kind: "file", dir: "" })}>
             <FilePlus className="h-4 w-4" />
           </Button>
@@ -111,7 +131,7 @@ export function FileExplorer({ files, onOpen }: { files: StudioFiles; onOpen: (p
                   role="treeitem"
                   aria-expanded={isDir ? open : undefined}
                   aria-selected={selected}
-                  className="group/row relative"
+                  className={"group/row relative" + (isBuildPath(node.path) ? " opacity-50" : "")}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setMenu({ node, x: e.clientX, y: e.clientY });
@@ -216,12 +236,12 @@ export function FileExplorer({ files, onOpen }: { files: StudioFiles; onOpen: (p
           }
           if (d.kind === "folder") {
             const p = await files.createFolder(d.dir, name);
-            if (p) setExpanded((prev) => new Set(prev).add(joinPath(d.dir, name)).add(d.dir));
+            if (p) setExpanded((prev) => new Set([...prev, ...ancestors(joinPath(d.dir, name)), joinPath(d.dir, name)]));
             return p ? null : "The folder could not be created.";
           }
           const p = await files.createFile(d.dir, name);
           if (p) {
-            if (d.dir) setExpanded((prev) => new Set(prev).add(d.dir));
+            if (p.includes("/")) setExpanded((prev) => new Set([...prev, ...ancestors(p)]));
             onOpen(p);
           }
           return p ? null : "The file could not be created.";
@@ -276,7 +296,7 @@ function NameDialogView({
   }
 
   const title = dialog?.kind === "rename" ? `Rename ${dialog.node.name}` : dialog?.kind === "folder" ? "New folder" : "New file";
-  const validation = name === "" ? null : validateNewName(name);
+  const validation = name === "" ? null : validateNewName(name, { allowPath: dialog?.kind !== "rename" });
   const target = dialog ? joinPath(dialog.kind === "rename" ? parentDir(dialog.node.path) : dialog.dir, name.trim()) : "";
   const exists = dialog && name.trim() !== "" && taken.has(target) && !(dialog.kind === "rename" && dialog.node.path === target);
 
@@ -303,6 +323,9 @@ function NameDialogView({
           <div className="my-4 space-y-2">
             <Label htmlFor="dbt-file-name">Name</Label>
             <Input id="dbt-file-name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            {dialog && dialog.kind !== "rename" ? (
+              <p className="text-xs text-muted-foreground">A path like models/staging/x.sql also creates its folders.</p>
+            ) : null}
             {validation || exists || error ? (
               <p className="text-xs text-destructive">{validation ?? (exists ? `${target} already exists.` : error)}</p>
             ) : null}

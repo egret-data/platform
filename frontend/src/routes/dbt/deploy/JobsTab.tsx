@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CalendarClock, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, History, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -125,7 +125,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Last run</TableHead>
                 <TableHead>Next run</TableHead>
                 <TableHead>Enabled</TableHead>
-                {canManage || canRun ? <TableHead className="w-32" /> : null}
+                {canManage || canRun || can("dbt:run:read") ? <TableHead className="w-40" /> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -163,9 +163,14 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
                       onCheckedChange={(v) => onToggle(j, v)}
                     />
                   </TableCell>
-                  {canManage || canRun ? (
+                  {canManage || canRun || can("dbt:run:read") ? (
                     <TableCell>
                       <div className="flex justify-end gap-1">
+                        {can("dbt:run:read") ? (
+                          <Button variant="ghost" size="icon" aria-label={`Run history of ${j.name}`} title="Run history" onClick={() => navigate(`?tab=runs&job=${j.id}`)}>
+                            <History className="h-4 w-4" />
+                          </Button>
+                        ) : null}
                         {canRun ? (
                           <Button variant="ghost" size="icon" aria-label={`Run ${j.name} now`} title="Run now" disabled={starting === j.id} onClick={() => void onRunNow(j)}>
                             <Play className="h-4 w-4" />

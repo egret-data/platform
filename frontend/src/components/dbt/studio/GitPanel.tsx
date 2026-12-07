@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
+import { Link, useLocation } from "react-router-dom";
 import { ChevronDown, GitBranch, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { DbtGitSummaryDto } from "@/api/generated/model";
-import { dbtErrorMessage } from "../dbtErrors";
+import { dbtErrorMessage, pushFailure } from "../dbtErrors";
 import { gitMenu, gitPrimaryAction } from "../gitActions";
 import type { GitResult, StudioGit } from "./useStudioGit";
 
@@ -53,6 +54,10 @@ export function GitPanel({
 }) {
   const [dialog, setDialog] = useState<null | "commit" | "branch" | "revert">(null);
   const [protectedNote, setProtectedNote] = useState(false);
+  /** The commit went through but the push did not: the next submit only pushes. */
+  const [pushPending, setPushPending] = useState(false);
+  const { pathname } = useLocation();
+  const settingsTo = pathname.replace(/\/studio(\/.*)?$/, "/settings");
   const primary = gitPrimaryAction(summary);
   const menu = gitMenu(summary);
   const changes = git.status?.changes ?? [];
@@ -192,13 +197,21 @@ export function GitPanel({
       <CommitDialog
         open={dialog === "commit"}
         count={changes.length}
+        pushPending={pushPending}
+        settingsTo={settingsTo}
         onClose={() => setDialog(null)}
         onSubmit={async (message) => {
-          const r = await git.commitAndSync(message);
+          const r = pushPending ? await git.push() : await git.commitAndSync(message);
           if (r.ok) {
-            toast.success(r.message || "Committed and pushed");
+            toast.success(pushPending ? "Pushed" : r.message || "Committed and pushed");
+            setPushPending(false);
             setDialog(null);
             return null;
+          }
+          if (pushPending || r.stage === "push") {
+            setPushPending(true);
+            const f = pushFailure(r.error);
+            return { text: f.message, detail: f.detail, credentialHint: true };
           }
           if (r.protectedBranch) {
             // The summary can lag the server: ask for a branch instead of a dead end.
@@ -206,7 +219,7 @@ export function GitPanel({
             setDialog("branch");
             return null;
           }
-          return dbtErrorMessage(r.error, "The commit failed.");
+          return { text: dbtErrorMessage(r.error, "The commit failed.") };
         }}
       />
       <BranchDialog
@@ -249,18 +262,29 @@ export function GitPanel({
   );
 }
 
+type CommitFailure = { text: string; detail?: string | null; credentialHint?: boolean };
+
 function CommitDialog({
-  open, count, onClose, onSubmit,
+  open, count, pushPending, settingsTo, onClose, onSubmit,
 }: {
   open: boolean;
   count: number;
+  pushPending: boolean;
+  settingsTo: string;
   onClose: () => void;
-  /** Resolves to an error message, or null when done. */
-  onSubmit: (message: string) => Promise<string | null>;
+  /** Resolves to what went wrong, or null when done. */
+  onSubmit: (message: string) => Promise<CommitFailure | null>;
 }) {
   const [message, setMessage] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<CommitFailure | null>(null);
   const [busy, setBusy] = useState(false);
+  // The count is taken when the dialog opens: a commit empties the change list while the dialog still shows.
+  const [frozen, setFrozen] = useState(count);
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setFrozen(count);
+  }
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -278,15 +302,32 @@ function CommitDialog({
           <DialogHeader>
             <DialogTitle>Commit and sync</DialogTitle>
             <DialogDescription>
-              Commits {count} changed file{count === 1 ? "" : "s"} and pushes them.
+              {pushPending
+                ? "Your changes are committed. Push them to the remote."
+                : `Commits ${frozen} changed file${frozen === 1 ? "" : "s"} and pushes them.`}
             </DialogDescription>
           </DialogHeader>
           <div className="my-4 space-y-2">
             <Label htmlFor="dbt-commit-message">Commit message</Label>
-            <Textarea id="dbt-commit-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={3} autoFocus />
+            <Textarea id="dbt-commit-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={3} autoFocus disabled={pushPending} />
             {error ? (
               <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>
+                  <p>{error.text}</p>
+                  {error.credentialHint ? (
+                    <p className="mt-2">
+                      <Link className="font-medium underline" to={settingsTo}>
+                        Open project settings to attach a git credential
+                      </Link>
+                    </p>
+                  ) : null}
+                  {error.detail ? (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-xs">Details from git</summary>
+                      <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-xs">{error.detail}</pre>
+                    </details>
+                  ) : null}
+                </AlertDescription>
               </Alert>
             ) : null}
           </div>
@@ -294,8 +335,8 @@ function CommitDialog({
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={message.trim() === "" || busy}>
-              {busy ? "Committing…" : "Commit and sync"}
+            <Button type="submit" disabled={(message.trim() === "" && !pushPending) || busy}>
+              {busy ? (pushPending ? "Pushing…" : "Committing…") : pushPending ? "Try push again" : "Commit and sync"}
             </Button>
           </DialogFooter>
         </form>

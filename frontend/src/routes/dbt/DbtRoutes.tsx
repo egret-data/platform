@@ -4,6 +4,8 @@ import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
 import RunPage from "@/routes/dbt/RunPage";
+import RunDocsPage from "@/routes/dbt/RunDocsPage";
+import RunResultsPage from "@/routes/dbt/RunResultsPage";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 
@@ -23,6 +25,9 @@ export default function DbtRoutes() {
       <Route path="new" element={<ProjectForm />} />
       <Route path=":projectId" element={<ProjectPage />} />
       <Route path=":projectId/runs/:runId" element={<RunPage />} />
+      <Route path=":projectId/runs/:runId/docs" element={<RunDocsPage />} />
+      <Route path=":projectId/runs/:runId/results" element={<RunResultsPage />} />
+      <Route path=":projectId/docs" element={<RunDocsPage />} />
       <Route path=":projectId/settings" element={<ProjectForm />} />
       <Route
         path=":projectId/studio"
