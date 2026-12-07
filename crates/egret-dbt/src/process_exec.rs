@@ -128,7 +128,9 @@ fn write_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, String> {
     } else {
         cert = Value::Bool(true);
     }
-    let has_token = engine.get("token").and_then(Value::as_str).is_some();
+    // Over plain http the Trino client cannot carry a bearer token (it would switch to https
+    // and fail): such an engine (the demo's) takes the user name alone.
+    let has_token = scheme == "https" && engine.get("token").and_then(Value::as_str).is_some();
     let mut out = serde_json::json!({
         "type": "trino",
         "method": if has_token { "jwt" } else { "none" },
@@ -493,6 +495,23 @@ mod tests {
             out.contains("\"database\": \"cat\"") || out.contains("\"database\":\"cat\""),
             "{out}"
         );
+        assert!(
+            out.contains("\"method\":\"none\"") && !out.contains("jwt_token"),
+            "an http engine takes the user name alone: {out}"
+        );
+        // An https engine gets the token by reference.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tls = engine("trino");
+        tls["http_scheme"] = "https".into();
+        let end = exec
+            .run_step(&pod, 0, "build", &tls, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
         assert!(out.contains("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN"), "{out}");
         assert!(
             !out.contains("SECRET-JWT"),
