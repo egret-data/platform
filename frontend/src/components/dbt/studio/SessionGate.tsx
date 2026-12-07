@@ -71,8 +71,21 @@ export function SessionGate({
             ) : null}
           </>
         ) : (
-          <p className="text-destructive">{s.error || "No reason was reported."}</p>
+          <>
+            <p className="text-destructive">The server could not start your session.</p>
+            {s.error?.trim() ? (
+              <pre
+                data-testid="dbt-session-failed-detail"
+                className="max-h-48 w-full max-w-xl overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted p-3 text-left font-mono text-xs"
+              >
+                {s.error.trim()}
+              </pre>
+            ) : (
+              <p data-testid="dbt-session-failed-detail">No reason was reported.</p>
+            )}
+          </>
         )}
+        {startError ? <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p> : null}
         <Button onClick={onStart} disabled={starting}>
           Try again
         </Button>

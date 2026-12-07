@@ -473,7 +473,7 @@ class Gitd:
                 except ProcessLookupError:
                     pass
                 p.communicate()
-                raise ApiError(504, "git_timeout", "git timed out")
+                raise ApiError(504, "git_timeout", f"git timed out after {TIMEOUT_REMOTE}s")
             if p.returncode != 0 and not check:
                 return ""
             if p.returncode != 0:

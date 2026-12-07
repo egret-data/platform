@@ -307,6 +307,47 @@ class Checkout(unittest.TestCase):
         self.assertIn("dubious ownership", out)
         self.assertNotIn("sekrit", out)
 
+    def test_a_gate_clone_that_times_out_says_so(self):
+        # The gate's own git ran out of time: the step log says "timed out after Ns", not just
+        # that the checkout failed.
+        from egret_dbt_server import errors, gitd_client, job
+        def slow(*a, **k):
+            raise errors.ApiError(504, "git_timeout", "git timed out after 180s")
+        orig, gitd_client.call = gitd_client.call, slow
+        self.addCleanup(setattr, gitd_client, "call", orig)
+        self.addCleanup(setattr, job, "WORK", job.WORK)
+        job.WORK = self.work
+        with self.assertRaises(job.Refused) as c:
+            job.checkout({"grant": "g", "default_branch": "main"})
+        self.assertEqual(str(c.exception),
+                         "the repository could not be checked out: git timed out after 180s")
+
+    def test_a_client_socket_timeout_is_a_git_timeout_not_an_unreachable_gate(self):
+        import socket
+        from egret_dbt_server import errors, gitd_client
+        class C:
+            def request(self, *a, **k): raise socket.timeout("t")
+            def close(self): pass
+        orig, gitd_client._Conn = gitd_client._Conn, lambda p: C()
+        self.addCleanup(setattr, gitd_client, "_Conn", orig)
+        with self.assertRaises(errors.ApiError) as c:
+            gitd_client.call("g", "clone")
+        self.assertEqual((c.exception.status, c.exception.code), (504, "git_timeout"))
+        self.assertIn("timed out after", c.exception.message)
+
+    def test_the_local_clone_that_times_out_says_so(self):
+        from egret_dbt_server import job
+        d = self.shim("sleep 5")
+        old = job.GIT_TIMEOUT
+        job.GIT_TIMEOUT = 1
+        self.addCleanup(setattr, job, "GIT_TIMEOUT", old)
+        oldp = os.environ["PATH"]
+        os.environ["PATH"] = d + os.pathsep + oldp
+        self.addCleanup(os.environ.__setitem__, "PATH", oldp)
+        with self.assertRaises(job.Refused) as c:
+            job._git(["status"])
+        self.assertIn("timed out after 1s", str(c.exception))
+
     def test_a_tag_is_a_git_ref(self):
         # A lightweight tag and an annotated one (peeled to the commit), through the gate.
         seed = os.path.join(self.tmp, "seed")

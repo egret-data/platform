@@ -533,7 +533,19 @@ impl JobExecutor for KubernetesJobExecutor {
                 .await?;
             let text = String::from_utf8_lossy(&out);
             if code != 0 {
-                return Err("the repository could not be checked out".to_string());
+                // The job's own error line (already scrubbed and bounded there) says why: a
+                // timeout, a refused ref... Anything else is the generic message.
+                let why = text
+                    .lines()
+                    .map(parse_log)
+                    .filter(|(level, m)| {
+                        level == "error" && m.starts_with("the repository could not be checked out")
+                    })
+                    .map(|(_, m)| m)
+                    .next_back();
+                return Err(
+                    why.unwrap_or_else(|| "the repository could not be checked out".to_string())
+                );
             }
             text.lines()
                 .find_map(|l| l.strip_prefix("SHA "))
@@ -1171,6 +1183,26 @@ mod tests {
         let f = Arc::new(Fake::default());
         f.reply("checkout", 0, b"SHA not-a-sha\n");
         assert!(exec(&f).start(&run(), "main").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_checkout_that_times_out_says_so_in_the_start_error() {
+        let f = Arc::new(Fake::default());
+        f.reply(
+            "checkout",
+            2,
+            b"{\"level\":\"error\",\"message\":\"the repository could not be checked out: git timed out after 180s\"}\n",
+        );
+        let e = exec(&f).start(&run(), "main").await.unwrap_err();
+        assert_eq!(
+            e,
+            "the repository could not be checked out: git timed out after 180s"
+        );
+        // no message from the job: the generic one
+        let f = Arc::new(Fake::default());
+        f.reply("checkout", 2, b"plain noise\n");
+        let e = exec(&f).start(&run(), "main").await.unwrap_err();
+        assert_eq!(e, "the repository could not be checked out");
     }
 
     // ---- 2: the engine token is not in the cluster, only on the step's stdin ------------------

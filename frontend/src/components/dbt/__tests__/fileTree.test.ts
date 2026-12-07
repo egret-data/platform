@@ -82,6 +82,18 @@ describe("paths", () => {
     expect(validateNewName("..")).not.toBeNull();
     expect(validateNewName("orders.sql")).toBeNull();
   });
+
+  it("accepts a sub-path for a new file and refuses traversal, absolute and empty segments", () => {
+    const o = { allowPath: true };
+    expect(validateNewName("models/staging/x.sql", o)).toBeNull();
+    expect(validateNewName("../x.sql", o)).not.toBeNull();
+    expect(validateNewName("models/../../x.sql", o)).not.toBeNull();
+    expect(validateNewName("./x.sql", o)).not.toBeNull();
+    expect(validateNewName("/etc/x.sql", o)).not.toBeNull();
+    expect(validateNewName("models\\x.sql", o)).not.toBeNull();
+    expect(validateNewName("models//x.sql", o)).not.toBeNull();
+    expect(validateNewName("models/", o)).not.toBeNull();
+  });
   it("maps extensions to the editor language", () => {
     expect(languageFor("models/a.SQL")).toBe("dbt-sql");
     expect(languageFor("schema.yml")).toBe("yaml");

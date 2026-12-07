@@ -115,8 +115,10 @@ class ProfileDir:
         }
         if e["token"]:
             out["jwt_token"] = "{{ env_var('" + TOKEN_ENV + "') }}"
-        if e["http_scheme"] == "https":
-            out["cert"] = cert
+        # Always explicit: left unset, dbt-trino prints "SSL certificate validation is disabled by
+        # default" on every connect. Over http (a job pod's loopback proxy, which does the TLS and
+        # the verification itself) the value is not used by the client.
+        out["cert"] = cert if e["http_scheme"] == "https" else True
         doc = {PROFILE_NAME: {"target": TARGET, "outputs": {TARGET: out}}}
         # JSON is valid YAML: no hand-written quoting.
         with open(os.path.join(self.path, "profiles.yml"), "w") as f:

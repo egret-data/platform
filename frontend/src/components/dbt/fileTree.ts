@@ -122,13 +122,29 @@ export function duplicateName(path: string, existing: ReadonlySet<string>): stri
   }
 }
 
-/** A name the user typed for a new file or folder: one segment, no traversal. */
-export function validateNewName(name: string): string | null {
+/** dbt's own output folders at the project root: generated, never edited by hand (dbt Cloud dims them too). */
+export const BUILD_DIRS: ReadonlySet<string> = new Set(["target", "logs"]);
+
+export function isBuildPath(path: string): boolean {
+  return BUILD_DIRS.has(path.split("/")[0]);
+}
+
+/**
+ * A name the user typed for a new file or folder. By default one segment, no
+ * traversal. With `allowPath` (a NEW file or folder) it may be a sub-path such
+ * as `models/staging/x.sql`; the folders are created with the file. `..`,
+ * `.`, empty segments, a leading `/` and backslashes stay refused.
+ */
+export function validateNewName(name: string, opts: { allowPath?: boolean } = {}): string | null {
   const n = name.trim();
   if (n === "") return "Enter a name.";
-  if (n === "." || n === "..") return "That name is not allowed.";
-  if (/[\\/]/.test(n)) return "A name cannot contain a slash. Create folders one at a time.";
   if ([...n].some((c) => c.charCodeAt(0) < 32)) return "A name cannot contain control characters.";
+  if (n.includes("\\")) return "Use / between folders, not a backslash.";
+  if (n.startsWith("/")) return "Use a path inside the project: it cannot start with /.";
+  if (!opts.allowPath && n.includes("/")) return "A name cannot contain a slash. Create folders one at a time.";
+  const segments = n.split("/");
+  if (segments.some((s) => s === "." || s === "..")) return "That name is not allowed: . and .. cannot appear in a path.";
+  if (segments.some((s) => s.trim() === "")) return "A path cannot have an empty folder name or end with a slash.";
   return null;
 }
 

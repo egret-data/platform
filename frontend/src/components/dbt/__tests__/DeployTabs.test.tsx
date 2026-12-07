@@ -375,6 +375,39 @@ describe("Jobs tab", () => {
     expect(sent("PATCH", "/jobs/job1")[0].body).toMatchObject({ clear_schedule: true, schedule: null });
   });
 
+  it("sets email notifications on a job and keeps a webhook target set through the API", async () => {
+    open("jobs", ALL, () => {
+      withEnv();
+      seedJob({ notifications: { on_failure: [{ kind: "webhook", target: "https://hooks.example.com/x" }] } });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit nightly" }, LONG));
+    await userEvent.type(screen.getByLabelText("When a run fails"), "ana@example.com, ops@example.com");
+    await userEvent.type(screen.getByLabelText("When a run succeeds"), "lead@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(sent("PATCH", "/jobs/job1")).toHaveLength(1), LONG);
+    expect((sent("PATCH", "/jobs/job1")[0].body as { notifications: unknown }).notifications).toEqual({
+      on_failure: [
+        { kind: "email", target: "ana@example.com" },
+        { kind: "email", target: "ops@example.com" },
+        { kind: "webhook", target: "https://hooks.example.com/x" },
+      ],
+      on_success: [{ kind: "email", target: "lead@example.com" }],
+    });
+  });
+
+  it("shows the saved addresses when a job is edited, and refuses a bad address before the server", async () => {
+    open("jobs", ALL, () => {
+      withEnv();
+      seedJob({ notifications: { on_success: [{ kind: "email", target: "lead@example.com" }] } });
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit nightly" }, LONG));
+    expect((screen.getByLabelText("When a run succeeds") as HTMLInputElement).value).toBe("lead@example.com");
+    await userEvent.type(screen.getByLabelText("When a run fails"), "not-an-address");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/"not-an-address" is not an email address/)).toBeTruthy();
+    expect(sent("PATCH", "/jobs/job1")).toHaveLength(0);
+  });
+
   it("deletes a job after typing its name", async () => {
     open("jobs", ALL, () => {
       withEnv();

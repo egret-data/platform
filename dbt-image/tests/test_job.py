@@ -199,3 +199,31 @@ class Steps(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileCert(unittest.TestCase):
+    """dbt-trino warns "SSL certificate validation is disabled by default" whenever `cert` is left
+    unset (it then reads its legacy behavior flag). Setting it explicitly silences that without
+    weakening anything: over the pod's loopback http the value is unused (TLS to the engine is the
+    gate proxy's, with the engine's own verify/tls_cert), and over https it is the real setting."""
+
+    def doc(self, engine):
+        sys.path.insert(0, ROOT)
+        from egret_dbt_server import profile
+        with tempfile.TemporaryDirectory() as t:
+            with profile.ProfileDir(t, profile.parse_engine(engine, need_token=False)
+                                    if engine["http_scheme"] == "http" else
+                                    profile.parse_engine(engine)) as pd:
+                with open(os.path.join(pd.path, "profiles.yml")) as f:
+                    return json.load(f)["egret"]["outputs"]["dev"]
+
+    def test_the_job_pods_loopback_profile_sets_cert_explicitly(self):
+        out = self.doc(ENGINE)
+        self.assertEqual(out["http_scheme"], "http")
+        self.assertIs(out["cert"], True)
+
+    def test_https_keeps_the_engines_own_verify_setting(self):
+        e = {"host": "t.example.test", "port": 8443, "http_scheme": "https", "user": "u",
+             "catalog": "c", "schema": "s", "token": "x" * 20, "verify": True}
+        self.assertIs(self.doc(e)["cert"], True)
+        self.assertIs(self.doc({**e, "verify": False})["cert"], False)

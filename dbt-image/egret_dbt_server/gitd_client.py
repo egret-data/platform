@@ -36,6 +36,8 @@ def call(grant, op, params=None, path=None):
         )
         r = conn.getresponse()
         raw = r.read()
+    except socket.timeout:
+        raise ApiError(504, "git_timeout", f"git timed out after {TIMEOUT}s")
     except OSError:
         raise ApiError(503, "git_sidecar_unavailable", "the git sidecar is not reachable")
     finally:

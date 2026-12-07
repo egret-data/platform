@@ -17,7 +17,7 @@ import { invalidateSession, useNotReadyRefresh } from "./session";
 /** What a git action ended in, so the caller can pick the right next step. */
 export type GitResult =
   | { ok: true; message?: string | null }
-  | { ok: false; protectedBranch: boolean; error: unknown };
+  | { ok: false; protectedBranch: boolean; error: unknown; stage?: "commit" | "push" };
 
 /**
  * Git status, branches and the actions on them. A commit the server refuses on
@@ -69,7 +69,9 @@ export function useStudioGit(ws: string, id: string, onFilesChanged: () => void)
     commitAndSync: async (message: string, paths?: string[]): Promise<GitResult> => {
       const c = await run(() => commit.mutateAsync({ workspace: ws, id, data: { message, paths: paths ?? null } }));
       if (!c.ok) return c;
-      return run(() => push.mutateAsync({ workspace: ws, id, data: {} }));
+      const p = await run(() => push.mutateAsync({ workspace: ws, id, data: {} }));
+      // The commit is already made: a failed push is its own stage, so the UI can offer a retry of the push only.
+      return p.ok ? p : { ...p, stage: "push" };
     },
     push: () => run(() => push.mutateAsync({ workspace: ws, id, data: {} })),
     pull: () => run(() => pull.mutateAsync({ workspace: ws, id, data: {} }), { filesChanged: true }),

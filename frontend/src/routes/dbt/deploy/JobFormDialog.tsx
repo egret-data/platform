@@ -13,6 +13,7 @@ import { getDbtListJobsQueryKey, useDbtCreateJob, useDbtUpdateJob } from "@/api/
 import { DbtOverlap, type DbtDeferTo, type DbtEnvironmentDto, type DbtJobDto } from "@/api/generated/model";
 import { localTimezone } from "@/lib/cronSchedule";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { buildNotifications, emailsProblem, emailsText } from "@/routes/dbt/deploy/jobNotify";
 import { ScheduleField, type ScheduleValue } from "@/routes/dbt/deploy/ScheduleField";
 import { MAX_TIMEOUT_MIN, MIN_TIMEOUT_MIN, parseSteps, stepsProblem, timeoutProblem } from "@/routes/dbt/deploy/jobSteps";
 
@@ -49,6 +50,8 @@ export function JobFormDialog({
   const [enabled, setEnabled] = useState(job?.enabled ?? true);
   const [scheduled, setScheduled] = useState(!!job?.schedule);
   const [schedule, setSchedule] = useState<ScheduleValue | null>(job?.schedule ?? null);
+  const [mailFail, setMailFail] = useState(emailsText(job?.notifications?.on_failure));
+  const [mailOk, setMailOk] = useState(emailsText(job?.notifications?.on_success));
   const [error, setError] = useState<string | null>(null);
   const onValid = useCallback((v: ScheduleValue | null) => setSchedule(v), []);
   const busy = create.isPending || update.isPending;
@@ -65,6 +68,8 @@ export function JobFormDialog({
     const minutes = Number(timeoutMin);
     const tp = timeoutProblem(minutes);
     if (tp) return setError(`Timeout: ${tp}`);
+    const mp = emailsProblem(mailFail) ?? emailsProblem(mailOk);
+    if (mp) return setError(`Notifications: ${mp}`);
     if (scheduled && !schedule) return setError("Fix the schedule first, or turn it off.");
     const deferTo: DbtDeferTo | null =
       defer === NO_DEFER ? null : ({ kind: defer.split(":")[0], id: defer.split(":")[1] } as DbtDeferTo);
@@ -87,6 +92,7 @@ export function JobFormDialog({
             clear_schedule: !scheduled && job.schedule ? true : null,
             api_trigger: apiTrigger,
             on_overlap: overlap,
+            notifications: buildNotifications(job.notifications, mailFail, mailOk),
           },
         });
         toast.success("Job saved");
@@ -105,6 +111,7 @@ export function JobFormDialog({
             schedule: scheduled ? schedule : null,
             api_trigger: apiTrigger,
             on_overlap: overlap,
+            notifications: buildNotifications(undefined, mailFail, mailOk),
           },
         });
         toast.success("Job created");
@@ -226,6 +233,18 @@ export function JobFormDialog({
               </Select>
             </div>
           </div>
+          <fieldset className="space-y-3 rounded-md border p-3">
+            <legend className="px-1 text-sm font-medium">Email notifications</legend>
+            <div className="space-y-1.5">
+              <Label htmlFor="job-mail-fail">When a run fails</Label>
+              <Input id="job-mail-fail" type="text" placeholder="ana@example.com, ops@example.com" value={mailFail} onChange={(e) => setMailFail(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="job-mail-ok">When a run succeeds</Label>
+              <Input id="job-mail-ok" type="text" placeholder="Leave empty to send nothing" value={mailOk} onChange={(e) => setMailOk(e.target.value)} />
+            </div>
+            <p className="text-xs text-muted-foreground">Separate addresses with commas.</p>
+          </fieldset>
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="job-api">Allow starting it by API</Label>
             <Switch id="job-api" checked={apiTrigger} onCheckedChange={setApiTrigger} />
