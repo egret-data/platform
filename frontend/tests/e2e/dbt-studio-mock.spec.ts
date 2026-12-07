@@ -686,4 +686,119 @@ test.describe("dbt Studio on the mock API", () => {
       });
     }
   }
+
+  // UX gaps: run history, docs and results viewers, push failure, sub-path new file, build dirs, failed session.
+  const UXG = process.env.UXGAPS_SHOTS ?? SHOTS;
+  mkdirSync(UXG, { recursive: true });
+  const aRun = (id: string, over: Record<string, unknown> = {}) => ({
+    id, job_id: "job1", environment_id: "env1", status: "success",
+    git_sha: "0123456789abcdef0123456789abcdef01234567",
+    triggered_by: { kind: "user", user: "u1" },
+    queued_at: "2026-12-06T07:00:00Z", started_at: "2026-12-06T07:00:05Z", finished_at: "2026-12-06T07:03:10Z",
+    error: null, overlap_skipped: false,
+    steps: [{ index: 0, command: "dbt build", status: "success", invocation_id: null }],
+    artifacts: [{ name: "manifest.json", size: 900 }, { name: "catalog.json", size: 400 }, { name: "run_results.json", size: 2048 }],
+    ...over,
+  });
+  const DEPLOY_PERMS = { permissions: ["dbt:read", "dbt:manage", "dbt:environment:read", "dbt:environment:write", "dbt:job:read", "dbt:job:manage", "dbt:job:write", "dbt:job:run", "dbt:run:read"] };
+  const seedDeploy = (server: FakeDbtServer) => {
+    const stamp = "2026-12-01T00:00:00Z";
+    server.environments.push(
+      { id: "env1", project_id: PROJECT, name: "prod", kind: "deployment", deployment_type: "production", git_ref: null, target_catalog: "analytics", target_schema: "marts", dbt_version: "1.9.4", env_vars: {}, run_as: { principal: "svc_dbt_acme_prod" }, job_count: 1, state: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+    );
+    server.jobs.push(
+      { id: "job1", project_id: PROJECT, environment_id: "env1", name: "nightly", enabled: true, steps: ["build", "test"], generate_docs: true, defer_to: null, timeout_s: 3600, schedule: { cron: "0 6 * * *", timezone: "UTC" }, api_trigger: false, on_overlap: "skip", notifications: {}, last_run: null, next_run_at: null, created_by: "u1", created_at: stamp, updated_at: stamp },
+    );
+    server.runs.push(aRun("run00001"), aRun("run00002", { status: "failed", error: "1 test failed", triggered_by: { kind: "schedule", user: null } }));
+    server.artifactBodies = {
+      "manifest.json": {
+        nodes: { "model.shop.orders": { resource_type: "model", name: "orders", package_name: "shop", description: "One row per order", original_file_path: "models/orders.sql", schema: "analytics", config: { materialized: "table" }, tags: [], depends_on: { nodes: [] }, columns: { id: { description: "Order id" } } } },
+        sources: {},
+      },
+      "catalog.json": { nodes: { "model.shop.orders": { columns: { id: { type: "BIGINT", index: 1 } } } }, sources: {} },
+      "run_results.json": { elapsed_time: 4.2, results: [
+        { unique_id: "model.shop.orders", status: "success", execution_time: 1.5, message: "OK" },
+        { unique_id: "test.shop.not_null_orders_id", status: "fail", execution_time: 0.2, message: "Got 3 results" },
+      ] },
+    };
+  };
+  for (const vp of [
+    { name: "1440", width: 1440, height: 900, theme: "light" as const },
+    { name: "768", width: 768, height: 1024, theme: "dark" as const },
+  ]) {
+    const tag = `${vp.theme}-${vp.name}`;
+    const setup = async (page: Page, server: FakeDbtServer) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockApi(page, server);
+      await page.addInitScript((t) => localStorage.setItem("egret-theme", t), vp.theme);
+    };
+
+    test(`run history, docs and results screens, ${tag}`, async ({ page }) => {
+      const server = new FakeDbtServer(DEPLOY_PERMS);
+      seedDeploy(server);
+      await setup(page, server);
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=runs`);
+      await expect(page.getByText("run00001").first()).toBeVisible();
+      await page.screenshot({ path: `${UXG}/run-history-${tag}.png` });
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/runs/run00001/results`);
+      await expect(page.getByText("Got 3 results")).toBeVisible();
+      await page.screenshot({ path: `${UXG}/run-results-${tag}.png` });
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/runs/run00001/docs`);
+      await expect(page.getByRole("heading", { name: "orders" })).toBeVisible();
+      await page.screenshot({ path: `${UXG}/run-docs-${tag}.png` });
+    });
+
+    test(`job form with email notifications, ${tag}`, async ({ page }) => {
+      const server = new FakeDbtServer(DEPLOY_PERMS);
+      seedDeploy(server);
+      await setup(page, server);
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=jobs`);
+      await page.getByRole("button", { name: "Edit nightly" }).click();
+      await page.getByLabel("When a run fails").fill("ana@example.com");
+      await page.screenshot({ path: `${UXG}/job-notifications-${tag}.png` });
+    });
+
+    test(`commit and sync when the push fails, ${tag}`, async ({ page }) => {
+      const server = new FakeDbtServer({ branch: "feat/x", pushError: "fatal: could not read Username for 'https://github.com': terminal prompts disabled" });
+      await setup(page, server);
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
+      await expect(page.getByTestId("dbt-studio")).toBeVisible();
+      await page.getByRole("tree", { name: "Project files" }).getByText("README.md", { exact: true }).click();
+      await page.locator(".monaco-editor").first().click();
+      await page.keyboard.type("x");
+      await page.keyboard.press("ControlOrMeta+s");
+      await page.getByRole("region", { name: "Git" }).getByRole("button", { name: "Commit and sync" }).click();
+      await page.getByLabel("Commit message").fill("update readme");
+      await page.getByRole("dialog").getByRole("button", { name: "Commit and sync" }).click();
+      await expect(page.getByRole("link", { name: /attach a git credential/i })).toBeVisible();
+      await expect(page.getByText(/Commits 0 changed/)).toHaveCount(0);
+      await page.screenshot({ path: `${UXG}/push-failed-${tag}.png` });
+    });
+
+    test(`new file at a sub-path and hidden target/logs, ${tag}`, async ({ page }) => {
+      const server = new FakeDbtServer({ extraFiles: { "target/manifest.json": "{}", "logs/dbt.log": "x" } });
+      await setup(page, server);
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
+      const tree = page.getByRole("tree", { name: "Project files" });
+      await expect(tree.getByText("models", { exact: true })).toBeVisible();
+      await expect(tree.getByText("target", { exact: true })).toHaveCount(0);
+      await page.getByRole("button", { name: "New file" }).click();
+      await page.getByLabel("Name").fill("models/staging/x.sql");
+      await expect(page.getByRole("dialog").getByRole("button", { name: "Create" })).toBeEnabled();
+      await page.screenshot({ path: `${UXG}/new-file-subpath-${tag}.png` });
+      await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
+      await page.getByRole("button", { name: "Show target and logs" }).click();
+      await expect(tree.getByText("target", { exact: true })).toBeVisible();
+      await page.screenshot({ path: `${UXG}/build-dirs-shown-${tag}.png` });
+    });
+
+    test(`a failed session shows the backend error, ${tag}`, async ({ page }) => {
+      // Every read of the session says `failed`: the browser reads it more than once.
+      const server = new FakeDbtServer({ sessionStates: Array(100).fill("failed"), sessionError: "clone failed:\nfatal: repository 'https://example.com/x.git/' not found" });
+      await setup(page, server);
+      await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
+      await expect(page.getByTestId("dbt-session-failed-detail")).toContainText("not found", { timeout: 20_000 });
+      await page.screenshot({ path: `${UXG}/session-failed-detail-${tag}.png` });
+    });
+  }
 });
