@@ -492,7 +492,7 @@ pub const ENTRIES: &[Entry] = &[
         capability: "EnforcePrivilege(Build)",
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
         answer: Answer::Native,
-        evidence: "egret-perm actions.rs engine_accesses(Build): drop/alter (no grant/revoke)",
+        evidence: "egret-perm actions.rs:757 engine_accesses(Build): drop/alter, no grant/revoke",
         min_egret_image: None,
     },
     Entry {
@@ -546,7 +546,7 @@ pub const ENTRIES: &[Entry] = &[
         capability: "EnforcePrivilege(Build)",
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
         answer: Answer::Native,
-        evidence: "egret-perm actions.rs engine_accesses(Build): drop/alter (no grant/revoke)",
+        evidence: "egret-perm actions.rs:757 engine_accesses(Build): drop/alter, no grant/revoke",
         min_egret_image: None,
     },
     Entry {
@@ -600,7 +600,7 @@ pub const ENTRIES: &[Entry] = &[
         capability: "EnforcePrivilege(Build)",
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
         answer: Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
-        evidence: "egret-perm-eval decide.rs decides data privileges (read/write) only; no build verdict exists",
+        evidence: "egret-perm-eval decide.rs:451-557 decides data privileges (read/write) only; no build verdict exists",
         min_egret_image: None,
     },
     Entry {

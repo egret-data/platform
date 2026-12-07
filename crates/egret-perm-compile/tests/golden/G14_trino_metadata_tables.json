@@ -926,6 +926,70 @@
         "id": 4,
         "isDenyAllElse": false,
         "isEnabled": true,
+        "name": "egret-user-system-metadata",
+        "policyItems": [
+          {
+            "accesses": [
+              {
+                "isAllowed": true,
+                "type": "select"
+              },
+              {
+                "isAllowed": true,
+                "type": "use"
+              }
+            ],
+            "delegateAdmin": false,
+            "groups": [],
+            "roles": [],
+            "users": [
+              "{USER}"
+            ]
+          }
+        ],
+        "policyPriority": 0,
+        "policyType": 0,
+        "resources": {
+          "catalog": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "system"
+            ]
+          },
+          "column": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "schema": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "metadata"
+            ]
+          },
+          "table": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          }
+        },
+        "service": "{g14.trino}",
+        "serviceType": "trino",
+        "version": 1
+      },
+      {
+        "allowExceptions": [],
+        "denyExceptions": [],
+        "denyPolicyItems": [],
+        "id": 5,
+        "isDenyAllElse": false,
+        "isEnabled": true,
         "name": "egret-monitor-view-queries",
         "policyItems": [
           {
@@ -979,7 +1043,7 @@
           }
         ],
         "description": "",
-        "id": 5,
+        "id": 6,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-grant-{g14.deny}",
@@ -1042,7 +1106,7 @@
           }
         ],
         "description": "",
-        "id": 6,
+        "id": 7,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-g14 hand deny",
@@ -1120,7 +1184,7 @@
           }
         ],
         "description": "",
-        "id": 7,
+        "id": 8,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-clearance-{g14.secret}-gold_g14_cat.hr.staff",
@@ -1183,7 +1247,7 @@
           }
         ],
         "description": "",
-        "id": 8,
+        "id": 9,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-grant-{g14.deny}",
@@ -1261,7 +1325,7 @@
           }
         ],
         "description": "",
-        "id": 9,
+        "id": 10,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-rule-{g14.mask}",
@@ -1324,7 +1388,7 @@
           }
         ],
         "description": "",
-        "id": 10,
+        "id": 11,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-rule-{g14.filter}",
@@ -1387,7 +1451,7 @@
           }
         ],
         "description": "",
-        "id": 11,
+        "id": 12,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-rule-{g14.tagmask}-gold_g14_cat.sales.leads",
@@ -1466,7 +1530,7 @@
         ],
         "denyPolicyItems": [],
         "description": "",
-        "id": 12,
+        "id": 13,
         "isEnabled": true,
         "name": "perm-rule-{g14.mask}",
         "policyItems": [],
@@ -1510,7 +1574,7 @@
       {
         "denyPolicyItems": [],
         "description": "",
-        "id": 13,
+        "id": 14,
         "isEnabled": true,
         "name": "perm-rule-{g14.filter}",
         "policyItems": [],
