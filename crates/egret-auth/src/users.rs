@@ -185,14 +185,27 @@ impl UserRepo {
     /// [`list`](Self::list) returns, filtered in SQL — `list` pages by recency, so
     /// filtering its page in the caller can never find an older user.
     pub async fn search(&self, q: &str, limit: i64) -> Result<Vec<User>> {
+        self.search_with(q, limit, false).await
+    }
+
+    /// [`search`](Self::search), optionally also matching service accounts. A grant may
+    /// name a service account (the dbt run-as identity), so the permission picker asks
+    /// for them explicitly; every other caller keeps the human-only default.
+    pub async fn search_with(
+        &self,
+        q: &str,
+        limit: i64,
+        include_service_accounts: bool,
+    ) -> Result<Vec<User>> {
         let rows = sqlx::query_as::<_, UserRow>(
             "SELECT id, provider, email, name, password_hash, status FROM users \
-             WHERE provider <> 'service' \
+             WHERE ($3::bool OR provider <> 'service') \
                AND (email ILIKE $1 ESCAPE '\\' OR name ILIKE $1 ESCAPE '\\') \
              ORDER BY created_at DESC, id DESC LIMIT $2",
         )
         .bind(crate::contains_pattern(q))
         .bind(limit)
+        .bind(include_service_accounts)
         .fetch_all(&self.db.pool)
         .await
         .map_err(db_err)?;
