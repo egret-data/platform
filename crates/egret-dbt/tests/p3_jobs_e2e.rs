@@ -63,6 +63,9 @@ struct FakeExec {
     cancel: Notify,
     /// `start` never returns (a clone of a huge repository, a stuck registry).
     hang_start: std::sync::atomic::AtomicBool,
+    /// `start` creates its pod before it hangs or waits (as a real one does), and the pod's name is
+    /// known from the run id (`planned_pod_ref`).
+    create_early: std::sync::atomic::AtomicBool,
     /// `start` takes this long (ms) before it returns.
     start_delay_ms: std::sync::atomic::AtomicU64,
     abandoned: Mutex<Vec<Uuid>>,
@@ -83,8 +86,16 @@ impl JobExecutor for FakeExec {
             .push((pod.to_string(), manifest.to_vec()));
         Ok(format!("/state/{pod}"))
     }
+    fn planned_pod_ref(&self, run: &RunPlanRow) -> Option<String> {
+        self.create_early
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .then(|| format!("pod-{}", run.id))
+    }
     async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
         self.started.lock().unwrap().push(run.id);
+        if self.create_early.load(std::sync::atomic::Ordering::SeqCst) {
+            self.live.lock().unwrap().push(format!("pod-{}", run.id));
+        }
         if self.hang_start.load(std::sync::atomic::Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
@@ -95,7 +106,12 @@ impl JobExecutor for FakeExec {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
         let pod = format!("pod-{}", run.id);
-        self.live.lock().unwrap().push(pod.clone());
+        {
+            let mut live = self.live.lock().unwrap();
+            if !live.contains(&pod) {
+                live.push(pod.clone());
+            }
+        }
         Ok(Started {
             pod_ref: pod,
             git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
@@ -1256,6 +1272,49 @@ async fn r1_a_driven_run_keeps_its_lease_while_it_runs() {
     }
     assert_eq!(c.get_run(&run.to_string()).await["status"], "running");
     driver.cancel(run).await.unwrap();
+}
+
+/// F-C: two replicas. Replica A is still starting a run (its clone is slow); the pod already
+/// exists. The reaper of replica B, which lists the pod as old enough and knows nothing of A's
+/// in-memory state, must not delete it: the run's pod_ref is in the database from the moment the
+/// pod is created.
+#[tokio::test]
+async fn f_c_another_replicas_reaper_never_deletes_a_pod_that_is_still_starting() {
+    let c = setup().await;
+    c.exec
+        .create_early
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    c.exec
+        .hang_start
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let run = queue_run(&c, &job, None).await;
+    let a = replica(&c, Duration::from_secs(60));
+    a.tick().await.unwrap();
+    c.wait(&run.to_string(), "start called", |_| {
+        c.exec.started.lock().unwrap().contains(&run)
+    })
+    .await;
+    let pod = format!("pod-{run}");
+    assert!(c.exec.live.lock().unwrap().contains(&pod));
+    let b = replica(&c, Duration::from_secs(60));
+    assert_eq!(b.reap().await.unwrap(), 0);
+    assert!(
+        !c.exec.stopped.lock().unwrap().contains(&pod),
+        "replica B's reaper deleted the pod of a run replica A is still starting"
+    );
+    assert!(c.exec.live.lock().unwrap().contains(&pod));
+    // and a pod nobody owns is still reaped
+    c.exec.live.lock().unwrap().push("pod-orphan".into());
+    b.reap().await.unwrap();
+    assert!(c
+        .exec
+        .stopped
+        .lock()
+        .unwrap()
+        .contains(&"pod-orphan".to_string()));
+    a.cancel(run).await.unwrap();
 }
 
 /// R4: the clone counts against the deadline: a start that never returns ends `timed_out` and

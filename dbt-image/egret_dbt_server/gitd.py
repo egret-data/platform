@@ -162,7 +162,18 @@ class Gitd:
         # read-write and the dbt container read-only, so the dbt server can clone and fetch from it.
         self.mirror_root = os.path.realpath(mirror_root or os.path.join(self.state, "mirrors"))
         os.makedirs(self.mirror_root, mode=0o755, exist_ok=True)
-        os.chmod(self.mirror_root, 0o755)
+        self._open_mirror_root()
+
+    def _open_mirror_root(self):
+        """The dbt container (another uid) must be able to read the mirrors. In a pod the root is
+        a volume the kubelet made group-writable (`fsGroup`, mode 2777) and owned by root: this
+        uid may use it but may not chmod it (EPERM), so a refused chmod is fine exactly when the
+        directory already lets everyone in; anything less is an error."""
+        try:
+            os.chmod(self.mirror_root, 0o755)
+        except PermissionError:
+            if os.stat(self.mirror_root).st_mode & 0o555 != 0o555:
+                raise
 
     # -- grants -----------------------------------------------------------------------
 

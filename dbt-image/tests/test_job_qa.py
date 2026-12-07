@@ -143,3 +143,32 @@ class ArtifactReaderQA(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MirrorRootOwnership(unittest.TestCase):
+    """F-A: in a pod the mirror volume is root-owned (fsGroup, 2777) and the gate's uid cannot chmod
+    it; gitd crashed at start with EPERM and every run failed."""
+
+    def gitd(self, mode):
+        from egret_dbt_server import gitd
+
+        root = os.path.join(tempfile.mkdtemp(), "mirrors")
+        os.makedirs(root)
+        os.chmod(root, mode)
+
+        def eperm(path, m):
+            if os.path.realpath(path) == os.path.realpath(root):
+                raise PermissionError(1, "Operation not permitted", path)
+            return real(path, m)
+
+        real = os.chmod
+        with mock.patch.object(gitd.os, "chmod", side_effect=eperm):
+            return gitd.Gitd(tempfile.mkdtemp(), "t" * 8, "file", root, ("clone", "fetch")), root
+
+    def test_gitd_starts_when_it_may_not_chmod_a_volume_that_is_already_open(self):
+        g, root = self.gitd(0o2777)
+        self.assertEqual(g.mirror_root, os.path.realpath(root))
+
+    def test_gitd_still_refuses_a_root_it_can_neither_chmod_nor_the_others_can_read(self):
+        with self.assertRaises(PermissionError):
+            self.gitd(0o700)

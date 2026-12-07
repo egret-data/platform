@@ -20,10 +20,13 @@
 //!   executor only ever deletes pods with its own prefix and role label.
 //! * **The reaper** (`JobRunner::reap`) stops what `pods()` lists and no queued or running run
 //!   names. `pods()` lists only this install's job pods (`egret.io/dbt-instance`) that are at
-//!   least a minute old AND whose `start()` is not still running in this process (a run has no
-//!   `pod_ref` until `start()` returns, and a slow pull plus a big clone takes longer than a
-//!   minute). Another install's pods are never returned. A pod whose egret died mid-start is
-//!   listed once it is old enough, and reaped.
+//!   least a minute old AND whose `start()` is not still running in this process. That is only
+//!   the in-process half: a reaper in ANOTHER replica knows nothing of it, so the runner also
+//!   records the pod's name (`planned_pod_ref`, derived from the run id) as the run's `pod_ref`
+//!   in the database BEFORE `start()` creates the pod; every replica then sees the pod owned by
+//!   a queued or running run, however long the clone takes. Another install's pods are never
+//!   returned. A pod whose egret died mid-start belongs to a run whose heartbeat goes stale: the
+//!   run is settled and its pod stopped by whichever replica reaps it.
 //! * **Own namespace.** Job pods live in `dbt.job_namespace`, never the session pods' namespace:
 //!   egret's service account may `pods/exec` only there. They run as the chart's empty
 //!   `dbt.job_service_account` (no token mounted).
@@ -487,6 +490,10 @@ impl KubernetesJobExecutor {
 
 #[async_trait]
 impl JobExecutor for KubernetesJobExecutor {
+    fn planned_pod_ref(&self, run: &RunPlanRow) -> Option<String> {
+        Some(job_pod_name(run.id))
+    }
+
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
         let pod = build_job_pod(run, &self.cfg);
         let name = job_pod_name(run.id);
@@ -1086,6 +1093,20 @@ mod tests {
     }
 
     // ---- 1: one ephemeral pod per run, with the run-as principal ----------------------------
+
+    /// F-C: the runner records this name in the database before `start`, so it must be the name
+    /// `start` really gives the pod (and returns as its `pod_ref`).
+    #[tokio::test]
+    async fn the_pod_ref_is_known_before_the_pod_exists_and_is_the_one_start_returns() {
+        let f = Arc::new(Fake::default());
+        let a = run();
+        let e = exec(&f);
+        let planned = e.planned_pod_ref(&a);
+        assert_eq!(planned.as_deref(), Some(job_pod_name(a.id).as_str()));
+        let started = e.start(&a, "main").await.unwrap();
+        assert_eq!(planned, Some(started.pod_ref));
+        assert_eq!(f.created.lock().unwrap()[0].metadata.name, planned);
+    }
 
     #[tokio::test]
     async fn a_run_gets_one_ephemeral_pod_of_its_own_and_carries_its_principal() {

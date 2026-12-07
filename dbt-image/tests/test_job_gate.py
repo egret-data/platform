@@ -261,12 +261,51 @@ class Checkout(unittest.TestCase):
     def grant(self):
         return self.app.register({"url": self.origin, "default_branch": "main"})["grant"]
 
-    def job(self, req):
+    def job(self, req, path=None):
         e = dict(os.environ, EGRET_JOB_WORK=self.work, EGRET_GITD_SOCKET=self.sock,
                  EGRET_GITD_MIRROR=self.mirrors, PYTHONPATH=ROOT)
+        if path:
+            e["PATH"] = path + os.pathsep + e["PATH"]
         return subprocess.run([sys.executable, "-m", "egret_dbt_server.job", "checkout"],
                               input=json.dumps(req).encode(), capture_output=True, env=e,
                               cwd=ROOT, timeout=60)
+
+    def shim(self, body):
+        """A `git` ahead of the real one on PATH: `body` runs for the clone, then real git."""
+        d = tempfile.mkdtemp(prefix="shim")
+        real = shutil.which("git")
+        with open(os.path.join(d, "git"), "w") as f:
+            f.write("#!/bin/sh\n" + body + "\nexec " + real + ' "$@"\n')
+        os.chmod(os.path.join(d, "git"), 0o755)
+        return d
+
+    def test_the_clone_from_the_mirror_trusts_that_mirror_and_only_it(self):
+        # F-B: the mirror is the gate's (another uid), so git needs safe.directory for it. The
+        # clone must run with a global config naming exactly the mirror, never `*`.
+        log = os.path.join(self.tmp, "cfg.log")
+        d = self.shim('case "$*" in *clone*) cat "$GIT_CONFIG_GLOBAL" >> ' + log + '; esac')
+        r = self.job({"grant": self.grant(), "default_branch": "main"}, path=d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = open(log).read()
+        self.assertIn("directory = " + os.path.realpath(self.mirrors), cfg)
+        self.assertNotIn("*", cfg)
+        self.assertEqual(cfg.count("directory ="), 1)
+        # and only for that command: the other git calls have no safe.directory config
+        log2 = os.path.join(self.tmp, "cfg2.log")
+        d2 = self.shim('case " $* " in *" checkout "*|*" rev-parse "*) echo "$GIT_CONFIG_GLOBAL" >> ' + log2 + '; esac')
+        shutil.rmtree(os.path.join(self.work, "repo"), ignore_errors=True)
+        r = self.job({"grant": self.grant(), "default_branch": "main"}, path=d2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(set(open(log2).read().split()), {"/dev/null"})
+
+    def test_a_failed_git_command_says_why_in_the_step_log(self):
+        # F-B: stderr used to be dropped. A url credential in it is scrubbed.
+        d = self.shim('case "$*" in *clone*) echo "fatal: detected dubious ownership in https://u:sekrit@h/x" >&2; exit 128; esac')
+        r = self.job({"grant": self.grant(), "default_branch": "main"}, path=d)
+        out = (r.stdout + r.stderr).decode()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("dubious ownership", out)
+        self.assertNotIn("sekrit", out)
 
     def test_a_tag_is_a_git_ref(self):
         # A lightweight tag and an annotated one (peeled to the commit), through the gate.

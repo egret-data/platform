@@ -152,6 +152,19 @@ class Steps(Base):
         self.assertIn('"host": "127.0.0.1"', msgs)
         self.assertNotIn("jwt", msgs)
 
+    def test_a_project_naming_its_own_profile_still_gets_the_one_egret_writes(self):
+        # `profile: jaffle_shop` in dbt_project.yml: dbt must be told to use egret's profile.
+        with open(os.path.join(self.repo, "dbt_project.yml"), "w") as f:
+            f.write("name: shop\nprofile: jaffle_shop\n")
+        r = self.step("build")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        argv = json.loads(next(m["message"] for m in self.lines(r)
+                               if m["message"].startswith("ARGV "))[5:])
+        self.assertEqual(argv[argv.index("--profile") + 1], "egret")
+        self.assertEqual(argv[argv.index("--target") + 1], "dev")
+        msgs = " ".join(m["message"] for m in self.lines(r))
+        self.assertIn('PROFILE {"egret": {"target": "dev"', msgs)  # profiles.yml holds that profile
+
     def test_the_request_cannot_redirect_dbt(self):
         for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation x",
                     "build --vars {a:1}", "build --target-path /x", "build --select a;b",

@@ -122,6 +122,14 @@ pub trait JobExecutor: Send + Sync {
     /// Create the ephemeral pod for the run, check out `git_ref` of the project and report the
     /// commit. The pod is labelled with the run id.
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> std::result::Result<Started, String>;
+    /// The `pod_ref` `start` will return, when it is known before the pod exists (it is derived
+    /// from the run id). The runner records it in the database BEFORE calling `start`, so a
+    /// reaper in any replica finds the pod owned by a queued or running run from the moment it
+    /// is created, not only after `start` returns (a clone can take longer than the reaper's
+    /// minimum pod age, and the replica that reaps is rarely the one that is starting).
+    fn planned_pod_ref(&self, _run: &RunPlanRow) -> Option<String> {
+        None
+    }
     /// Run `dbt <command>` in the pod with `engine` (it carries the run-as token: the executor
     /// must not let dbt's own uid read it) and stream its output into `logs`. Returns when the
     /// command ended, `timeout` passed (killing the whole process group) or `cancel` was called.
@@ -485,6 +493,21 @@ impl JobRunner {
             .clone()
             .or_else(|| plan.env_git_ref.clone())
             .unwrap_or_default();
+        // Claim the pod's name in the database first: from here on every replica's reaper sees it
+        // owned by this run, even while `start` is still cloning.
+        if let Some(planned) = exec.planned_pod_ref(plan) {
+            if self
+                .repo
+                .set_pod(plan.id, Some(&planned), None)
+                .await
+                .is_err()
+            {
+                return (
+                    DbtRunStatus::Error,
+                    Some("egret could not record the run".into()),
+                );
+            }
+        }
         // The clone is part of the run: it counts against the deadline and a cancel interrupts it.
         let started = {
             let start = exec.start(plan, &git_ref);

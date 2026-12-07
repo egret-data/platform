@@ -121,18 +121,40 @@ def build_args(command, state):
     return out
 
 
-def _git(args, cwd=None, local=False):
+def _scrub(text):
+    """git's stderr for the step log: no credential in a url, bounded."""
+    text = re.sub(r"(://)[^/@\s]+@", r"\1***@", text.decode("utf-8", "replace")).strip()
+    return text[-1000:]
+
+
+def _git(args, cwd=None, local=False, safe_dir=None):
     """git as this uid with no credential and no network: `local` allows the file transport for the
-    one clone from the gate's read-only mirror (a `file:` url in a project can never reach it)."""
+    one clone from the gate's read-only mirror (a `file:` url in a project can never reach it).
+
+    The mirror belongs to the gate's uid and this process is another one, so git refuses it as
+    "dubious ownership". `safe_dir` (the mirror, exactly) is trusted through a one-line global
+    config for that one command: `*`, `-c safe.directory` and GIT_CONFIG_COUNT do not work with
+    GIT_CONFIG_GLOBAL set, and the global config is otherwise /dev/null."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file" if local else "https",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"})
-    r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null",
-                        "-c", "protocol.file.allow=" + ("always" if local else "never"),
-                        *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
+    cfg = None
+    try:
+        if local and safe_dir:
+            fd, cfg = tempfile.mkstemp(prefix="gitcfg-")
+            with os.fdopen(fd, "w") as f:
+                f.write("[safe]\n\tdirectory = " + safe_dir + "\n")
+            env["GIT_CONFIG_GLOBAL"] = cfg
+        r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null",
+                            "-c", "protocol.file.allow=" + ("always" if local else "never"),
+                            *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+    finally:
+        if cfg:
+            os.unlink(cfg)
     if r.returncode != 0:
-        raise Refused("the repository could not be checked out")
+        why = _scrub(r.stderr)
+        raise Refused("the repository could not be checked out" + (": " + why if why else ""))
     return r.stdout.decode("utf-8", "replace").strip()
 
 
@@ -158,7 +180,7 @@ def checkout(req):
     except profile.ApiError as e:
         raise Refused(str(getattr(e, "message", e)))
     _git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", "--no-recurse-submodules", "--",
-          mirror, repo_dir()], local=True)
+          mirror, repo_dir()], local=True, safe_dir=os.path.realpath(mirror))
     # Every branch and tag of the remote is in the mirror. A branch wins over a tag of the same
     # name; otherwise a tag (annotated ones are peeled to the commit); otherwise a sha, which must
     # be reachable from one of them.
@@ -215,8 +237,12 @@ def step(req):
         pass
     with profile.ProfileDir(WORK, engine, threads=4) as pd:
         argv = invocations.dbt_command() + args + [
-            "--profiles-dir", pd.path, "--project-dir", proj, "--log-format", "json",
-            "--no-use-colors"]
+            "--profiles-dir", pd.path, "--project-dir", proj,
+            # The profile egret writes is always `egret`, whatever `profile:` the project's
+            # dbt_project.yml names (jaffle_shop, ...): without these dbt fails with "Could not
+            # find profile named ...". Sessions do the same (runner.py).
+            "--profile", profile.PROFILE_NAME, "--target", profile.TARGET,
+            "--log-format", "json", "--no-use-colors"]
         env = invocations.child_env({**meta["env"], **pd.env})
         proc = subprocess.Popen(argv, cwd=proj, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
