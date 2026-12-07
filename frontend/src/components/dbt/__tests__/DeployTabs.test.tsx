@@ -385,7 +385,7 @@ describe("Jobs tab", () => {
     await userEvent.type(screen.getByLabelText("When a run succeeds"), "lead@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(sent("PATCH", "/jobs/job1")).toHaveLength(1), LONG);
-    expect(sent("PATCH", "/jobs/job1")[0].body.notifications).toEqual({
+    expect((sent("PATCH", "/jobs/job1")[0].body as { notifications: unknown }).notifications).toEqual({
       on_failure: [
         { kind: "email", target: "ana@example.com" },
         { kind: "email", target: "ops@example.com" },

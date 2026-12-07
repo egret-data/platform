@@ -252,6 +252,85 @@ describe("dbt Studio", () => {
     });
   });
 
+  describe("commit and sync when the push fails", () => {
+    const commitOnFeature = async (pushError: string) => {
+      renderStudio({ branch: "feat/x", pushError });
+      await editFile("README.md", "# changed");
+      runEditorCommand("save");
+      await waitFor(() => expect(server.files.get("README.md")).toBe("# changed"), LONG);
+      const git = await screen.findByRole("region", { name: "Git" });
+      await userEvent.click(await within(git).findByRole("button", { name: "Commit and sync" }, LONG));
+      await typeIn(await screen.findByLabelText("Commit message", undefined, LONG), "update readme");
+      await userEvent.click(screen.getByRole("button", { name: "Commit and sync", hidden: false }));
+    };
+
+    it("explains the failure, links to the credential screen and keeps the raw stderr behind Details", async () => {
+      await commitOnFeature("fatal: could not read Username for 'https://github.com': terminal prompts disabled");
+      expect(await screen.findByText(/Your changes are committed, but pushing them/, undefined, LONG)).toBeTruthy();
+      const link = screen.getByRole("link", { name: /attach a git credential/i });
+      expect(link.getAttribute("href")).toMatch(/\/dbt\/.+\/settings$/);
+      expect(screen.getByText(/could not read Username/).closest("details")).toBeTruthy();
+    });
+
+    it("keeps the count of the changed files while the dialog stays open after the commit", async () => {
+      await commitOnFeature("fatal: Authentication failed");
+      await screen.findByText(/Your changes are committed, but pushing them/, undefined, LONG);
+      expect(screen.queryByText(/Commits 0 changed files/)).toBeNull();
+      expect(screen.getByText(/Your changes are committed. Push them to the remote./)).toBeTruthy();
+    });
+
+    it("retries only the push, without a second commit", async () => {
+      await commitOnFeature("fatal: Authentication failed");
+      await screen.findByText(/Your changes are committed, but pushing them/, undefined, LONG);
+      server.pushError = null;
+      await userEvent.click(screen.getByRole("button", { name: "Try push again" }));
+      await waitFor(() => expect(screen.queryByLabelText("Commit message")).toBeNull(), LONG);
+      expect(server.calls.filter((c) => c.path.endsWith("/git/commit"))).toHaveLength(1);
+      expect(server.calls.filter((c) => c.path.endsWith("/git/push"))).toHaveLength(2);
+    });
+  });
+
+  describe("file explorer (UX gaps)", () => {
+    it("creates a file at a sub-path, folders included, and refuses .. and absolute paths", async () => {
+      renderStudio();
+      await screen.findByTestId("dbt-studio", undefined, LONG);
+      await userEvent.click(await screen.findByRole("button", { name: "New file" }, LONG));
+      const dlg = await screen.findByRole("dialog");
+      const name = within(dlg).getByLabelText("Name");
+      const create = within(dlg).getByRole("button", { name: "Create" }) as HTMLButtonElement;
+      await typeIn(name, "../x.sql");
+      expect(create.disabled).toBe(true);
+      await userEvent.clear(name);
+      await typeIn(name, "/etc/x.sql");
+      expect(create.disabled).toBe(true);
+      await userEvent.clear(name);
+      await typeIn(name, "models/staging/x.sql");
+      expect(create.disabled).toBe(false);
+      await userEvent.click(create);
+      await waitFor(() => expect(server.files.has("models/staging/x.sql")).toBe(true), LONG);
+    });
+
+    it("hides target/ and logs/ until the toggle shows them, dimmed", async () => {
+      renderStudio({ extraFiles: { "target/manifest.json": "{}", "logs/dbt.log": "x" } });
+      const tree = await screen.findByRole("tree", { name: "Project files" }, LONG);
+      await within(tree).findByText("models", undefined, LONG);
+      expect(within(tree).queryByText("target")).toBeNull();
+      expect(within(tree).queryByText("logs")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Show target and logs" }));
+      const row = (await within(tree).findByText("target")).closest('[role="treeitem"]')!;
+      expect(row.className).toMatch(/opacity-50/);
+      expect(within(tree).getByText("logs")).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Hide target and logs" }));
+      expect(within(tree).queryByText("target")).toBeNull();
+    });
+
+    it("shows no toggle when the project has no target/ or logs/", async () => {
+      renderStudio();
+      await screen.findByRole("tree", { name: "Project files" }, LONG);
+      expect(screen.queryByRole("button", { name: /target and logs/ })).toBeNull();
+    });
+  });
+
   describe("save conflict (409 file_changed)", () => {
     const path = "models/staging/stg_orders.sql";
     const conflict = async () => {
@@ -566,6 +645,24 @@ describe("dbt Studio: go to definition and previews", () => {
       expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
       expect(screen.queryByRole("link", { name: "Open project settings" })).toBeNull();
       expect(screen.getByText(/dbt:manage permission to change the Default branch/)).toBeTruthy();
+    }, 15000);
+  });
+
+  describe("a failed session with another reason", () => {
+    it("shows the backend's detailed error in a monospace block, and Try again", async () => {
+      const detail = "clone failed:\nfatal: repository 'https://example.com/x.git/' not found";
+      renderStudio({ sessionStates: ["failed"], sessionError: detail });
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      const pre = screen.getByTestId("dbt-session-failed-detail");
+      expect(pre.tagName).toBe("PRE");
+      expect(pre.textContent).toContain("repository 'https://example.com/x.git/' not found");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    }, 15000);
+
+    it("keeps a short message when the backend gave no detail", async () => {
+      renderStudio({ sessionStates: ["failed"], sessionError: "" });
+      expect(await screen.findByTestId("dbt-session-failed", undefined, { timeout: 9000 })).toBeTruthy();
+      expect(screen.getByTestId("dbt-session-failed-detail").textContent).toBe("No reason was reported.");
     }, 15000);
   });
 

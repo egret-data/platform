@@ -18,6 +18,14 @@ export interface FakeOptions {
   /** Session states handed out by successive GETs of the session, then `ready`. */
   sessionStates?: string[];
   defaultBranch?: string;
+  /** The branch the session starts on (default: the default branch). */
+  branch?: string;
+  /** The `error` a `failed` session reports (default: a clone failure). */
+  sessionError?: string;
+  /** Extra files in the working tree and in the last commit, on top of the shop project. */
+  extraFiles?: Record<string, string>;
+  /** Raw git stderr the push fails with until a test clears `server.pushError`. */
+  pushError?: string;
   /** Workspace permissions of the signed-in user (default: all three dbt ones). */
   permissions?: string[];
   /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
@@ -103,6 +111,8 @@ export class FakeDbtServer {
   afterRestart: { branch: string; files?: Record<string, string> } | null = null;
   defaultBranch: string;
   ahead = 0;
+  /** When set, `POST /session/git/push` fails with this raw git stderr (no error code). */
+  pushError: string | null = null;
   sessionStates: string[];
   sessionError: string | null = null;
   /**
@@ -157,8 +167,15 @@ export class FakeDbtServer {
 
   constructor(opts: FakeOptions = {}) {
     this.defaultBranch = opts.defaultBranch ?? "main";
-    this.branch = this.defaultBranch;
+    this.branch = opts.branch ?? this.defaultBranch;
+    this.branches.add(this.defaultBranch);
     this.branches.add(this.branch);
+    this.pushError = opts.pushError ?? null;
+    this.sessionError = opts.sessionError ?? null;
+    for (const [k, v] of Object.entries(opts.extraFiles ?? {})) {
+      this.files.set(k, v);
+      this.committed.set(k, v);
+    }
     this.sessionStates = opts.sessionStates ?? [];
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
     this.features = opts.features ?? ["sql_lab", "dbt"];
@@ -677,6 +694,7 @@ export class FakeDbtServer {
       return { status: 200, body: { status: this.statusDto(), sha: "def5678", message: b.message } };
     }
     if (rel === "/session/git/push") {
+      if (this.pushError) return { status: 500, body: { error: this.pushError } };
       this.ahead = 0;
       return { status: 200, body: { status: this.statusDto() } };
     }

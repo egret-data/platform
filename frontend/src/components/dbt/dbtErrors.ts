@@ -158,3 +158,19 @@ export function sessionWarning(warning: string | null | undefined): { code: stri
   const m = /^(default_branch_pending)\b[:\s-]*(.*)$/s.exec(w);
   return m ? { code: m[1], detail: m[2].trim() } : { code: null, detail: w };
 }
+
+/**
+ * A push that failed after the commit went through. The server relays git's
+ * stderr untouched, so say what it usually means: no (or the wrong) git
+ * credential on the project. The raw text stays available as `detail`.
+ */
+export function pushFailure(error: unknown): { message: string; detail: string | null } {
+  const kind = dbtErrorKind(error);
+  if (kind !== "other") return { message: dbtErrorMessage(error, "The push failed."), detail: null };
+  const raw = error instanceof Error ? error.message.trim() : "";
+  return {
+    message:
+      "Your changes are committed, but pushing them to the remote failed. This usually means the project has no git credential, or the one attached cannot write to this repository. Attach a git credential with write access in the project settings, then try again.",
+    detail: raw || null,
+  };
+}
