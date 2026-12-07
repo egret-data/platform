@@ -193,6 +193,7 @@ function StepLog({ ws, projectId, runId, step }: { ws: string; projectId: string
 
 function Artifacts({ ws, projectId, run }: { ws: string; projectId: string; run: DbtRunDto }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const has = (n: string) => run.artifacts.some((a) => a.name === n);
 
   /** Fetched with the session's credentials and saved as a file: a plain link would carry no CSRF header. */
   async function download(name: string) {
@@ -214,7 +215,21 @@ function Artifacts({ ws, projectId, run }: { ws: string; projectId: string; run:
 
   return (
     <section aria-label="Artifacts" className="mt-6 space-y-2">
-      <h2 className="text-sm font-semibold">Artifacts</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">Artifacts</h2>
+        <span className="flex gap-2">
+          {has("run_results.json") ? (
+            <Button asChild variant="outline" size="sm">
+              <Link to="results">View results</Link>
+            </Button>
+          ) : null}
+          {has("manifest.json") && has("catalog.json") ? (
+            <Button asChild variant="outline" size="sm">
+              <Link to="docs">View docs</Link>
+            </Button>
+          ) : null}
+        </span>
+      </div>
       <ul className="divide-y rounded-md border">
         {run.artifacts.map((a) => (
           <li key={a.name} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">

@@ -126,6 +126,8 @@ export class FakeDbtServer {
   jobs: Record<string, any>[] = [];
   /** P3 job runs, newest first. A test seeds them, or "Run now" adds one (`queued`). */
   runs: Record<string, any>[] = [];
+  /** Body of each run artifact by name; the default is a stub. */
+  artifactBodies: Record<string, unknown> = {};
   /** Log lines of a run step, by `"<run>/<step>"`; a step with none answers with a short default log. */
   runLogs = new Map<string, string[]>();
   /** Like `failNext`, but the route keeps failing. */
@@ -495,7 +497,7 @@ export class FakeDbtServer {
       }
       if (rm[4] !== undefined) {
         return r.artifacts.some((a: { name: string }) => a.name === rm[4])
-          ? { status: 200, text: JSON.stringify({ artifact: rm[4] }) }
+          ? { status: 200, text: JSON.stringify(this.artifactBodies[rm[4]!] ?? { artifact: rm[4] }) }
           : err(404, "not_found", "artifact not found");
       }
       return { status: 200, body: r };

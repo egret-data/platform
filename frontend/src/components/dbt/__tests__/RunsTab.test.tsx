@@ -343,3 +343,71 @@ describe("Run history (UX gaps)", () => {
     expect(within(rows[1]!).getByText("hourly")).toBeTruthy();
   });
 });
+
+describe("Docs and results viewers", () => {
+  const manifest = {
+    nodes: {
+      "model.shop.orders": {
+        resource_type: "model", name: "orders", package_name: "shop", description: "One row per <b>order</b>",
+        original_file_path: "models/orders.sql", schema: "analytics", config: { materialized: "table" }, tags: ["daily"],
+        depends_on: { nodes: ["source.shop.raw.orders_raw"] }, columns: { id: { description: "Order id" } },
+      },
+      "test.shop.not_null": { resource_type: "test", name: "not_null" },
+    },
+    sources: { "source.shop.raw.orders_raw": { resource_type: "source", name: "orders_raw", source_name: "raw", description: "", columns: {} } },
+  };
+  const catalog = { nodes: { "model.shop.orders": { columns: { id: { type: "BIGINT", index: 1 }, total: { type: "NUMERIC", index: 2 } } } }, sources: {} };
+  const results = {
+    elapsed_time: 4.2,
+    results: [
+      { unique_id: "model.shop.orders", status: "success", execution_time: 1.5, adapter_response: { rows_affected: 42 }, message: "OK" },
+      { unique_id: "test.shop.not_null_orders_id", status: "fail", execution_time: 0.2, message: "Got 3 results" },
+    ],
+  };
+  const art = (run: Record<string, unknown>) => {
+    server.artifactBodies = { "manifest.json": manifest, "catalog.json": catalog, "run_results.json": results };
+    server.runs.push(run);
+  };
+
+  it("shows the docs of a run as text, joining the catalog types, and never as markup", async () => {
+    const user = userEvent.setup();
+    open("/runs/run00001/docs", ALL, () =>
+      art(aRun("run00001", { artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }] })),
+    );
+    expect(await screen.findByRole("heading", { name: "orders" }, LONG)).toBeTruthy();
+    expect(screen.getByText("One row per <b>order</b>")).toBeTruthy(); // literal text, not a bold tag
+    expect(screen.getByText("BIGINT")).toBeTruthy();
+    expect(screen.getByText("NUMERIC")).toBeTruthy();
+    expect(screen.queryByText("not_null")).toBeNull(); // tests are not in the index
+    await user.click(screen.getByRole("button", { name: "raw.orders_raw" }));
+    expect(await screen.findByRole("heading", { name: "raw.orders_raw" })).toBeTruthy();
+  });
+
+  it("opens the newest successful run that generated docs from the project docs link", async () => {
+    open("/docs", ALL, () => {
+      art(aRun("run00002", { artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }] }));
+      server.runs.push(aRun("run00003", { status: "error" }));
+    });
+    expect(await screen.findByRole("heading", { name: "orders" }, LONG)).toBeTruthy();
+    expect(screen.getByText(/From run run00002/)).toBeTruthy();
+  });
+
+  it("says so when no run has docs", async () => {
+    open("/docs", ALL, () => server.runs.push(aRun("run00001")));
+    expect(await screen.findByText("No docs yet", undefined, LONG)).toBeTruthy();
+  });
+
+  it("lists run_results as a table with the failing node first", async () => {
+    open("/runs/run00001/results", ALL, () => art(aRun("run00001", { artifacts: [{ name: "run_results.json", size: 9 }] })));
+    const rows = await screen.findAllByRole("row", undefined, LONG);
+    expect(within(rows[1]!).getByText(/^fail$/i)).toBeTruthy();
+    expect(within(rows[1]!).getByText("Got 3 results")).toBeTruthy();
+    expect(within(rows[2]!).getByText("42")).toBeTruthy();
+  });
+
+  it("offers the viewers on the run page only for the artifacts the run has", async () => {
+    open("/runs/run00001", ALL, () => art(aRun("run00001", { artifacts: [{ name: "run_results.json", size: 9 }] })));
+    expect(await screen.findByRole("link", { name: "View results" }, LONG)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "View docs" })).toBeNull();
+  });
+});

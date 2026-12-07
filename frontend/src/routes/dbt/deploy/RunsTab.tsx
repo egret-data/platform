@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { History } from "lucide-react";
+import { BookOpen, History } from "lucide-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -108,6 +108,11 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
           ? picker("Environment", "runs-env", environment, setEnvironment, "All environments", environments.map((e) => [e.id, e.name]))
           : null}
         {picker("Status", "runs-status", status, setStatus, "All statuses", RUN_STATUSES.map((s) => [s, RUN_STATUS_LABEL[s]]))}
+        <Button asChild variant="outline" size="sm" className="ml-auto">
+          <Link to="docs">
+            <BookOpen className="mr-1 h-4 w-4" /> Project docs
+          </Link>
+        </Button>
         {filtered ? (
           <Button
             variant="ghost"
