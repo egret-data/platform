@@ -542,7 +542,7 @@ impl JobExecutor for KubernetesJobExecutor {
                         level == "error" && m.starts_with("the repository could not be checked out")
                     })
                     .map(|(_, m)| m)
-                    .last();
+                    .next_back();
                 return Err(
                     why.unwrap_or_else(|| "the repository could not be checked out".to_string())
                 );
