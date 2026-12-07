@@ -1590,4 +1590,83 @@ mod tests {
             "no secret goes to a gate that is not ready"
         );
     }
+
+    // ---- QA PoC (review of #1038): a run still in start() has no pod_ref yet -----------------
+
+    /// Delegates to `Fake`, but the checkout exec waits until released, and the pod the executor
+    /// created is listed with a creation time of two minutes ago (a slow image pull plus a big
+    /// clone: the start window is `start_timeout` 60 s plus a checkout that may take 600 s).
+    struct SlowCheckout {
+        inner: Arc<Fake>,
+        in_checkout: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Cluster for SlowCheckout {
+        async fn create_pod(&self, pod: &Pod) -> Result<(), String> {
+            self.inner.create_pod(pod).await?;
+            let mut aged = pod.clone();
+            aged.metadata.creation_timestamp =
+                Some(Time(Utc::now() - chrono::Duration::seconds(120)));
+            self.inner.listed.lock().unwrap().push(aged);
+            Ok(())
+        }
+        async fn get_pod(&self, name: &str) -> Result<Option<Pod>, String> {
+            self.inner.get_pod(name).await
+        }
+        async fn list_pods(&self, selector: &str) -> Result<Vec<Pod>, String> {
+            self.inner.list_pods(selector).await
+        }
+        async fn delete_pod(&self, name: &str) -> Result<(), String> {
+            self.inner.delete_pod(name).await
+        }
+        async fn exec(
+            &self,
+            pod: &str,
+            container: &str,
+            argv: Vec<String>,
+            stdin: Vec<u8>,
+            out: mpsc::UnboundedSender<Vec<u8>>,
+        ) -> Result<i32, String> {
+            if mode_of(&argv) == "checkout" {
+                self.in_checkout.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.exec(pod, container, argv, stdin, out).await
+        }
+    }
+
+    #[tokio::test]
+    async fn poc_the_reaper_never_lists_the_pod_of_a_run_that_is_still_starting() {
+        let f = Arc::new(Fake::default());
+        let (in_checkout, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let cluster = Arc::new(SlowCheckout {
+            inner: f.clone(),
+            in_checkout: in_checkout.clone(),
+            release: release.clone(),
+        });
+        let e = Arc::new(
+            KubernetesJobExecutor::new(cluster, f.clone(), cfg())
+                .with_timing(Duration::from_millis(5), Duration::from_millis(50)),
+        );
+        let r = run();
+        let name = job_pod_name(r.id);
+        let (e2, r2) = (e.clone(), r.clone());
+        let start = tokio::spawn(async move { e2.start(&r2, "main").await });
+        in_checkout.notified().await; // start() is mid-checkout: no pod_ref is saved yet
+                                      // `JobRunner::reap` stops every pod of `pods()` that `owned_pods()` (pod_ref IS NOT NULL)
+                                      // does not name. This run's pod_ref is NULL until start() returns.
+        let listed = e.pods().await;
+        release.notify_one();
+        let started = start.await.unwrap().unwrap();
+        assert_eq!(started.pod_ref, name);
+        assert!(
+            !listed.contains(&name),
+            "the reaper would delete the pod of a run that is still being started (listed: {listed:?})"
+        );
+    }
 }
