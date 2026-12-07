@@ -164,6 +164,26 @@ impl SubprocessDbtLauncher {
     }
 }
 
+/// The last lines of a server's stderr as `: <tail>`, secrets replaced, or nothing.
+fn stderr_tail(file: &std::path::Path, secrets: &[&str]) -> String {
+    const KEEP_BYTES: usize = 2048;
+    let Ok(raw) = std::fs::read(file) else {
+        return String::new();
+    };
+    let start = raw.len().saturating_sub(KEEP_BYTES);
+    let mut text = String::from_utf8_lossy(&raw[start..]).into_owned();
+    for s in secrets.iter().filter(|s| s.len() >= 4) {
+        text = text.replace(s, "***");
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(5)..].join(" | ");
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!(": {tail}")
+    }
+}
+
 /// Only characters that cannot climb out of `data_dir`.
 fn safe_key(k: &str) -> bool {
     !k.is_empty()
@@ -223,6 +243,12 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .lock()
             .unwrap()
             .insert(key.clone(), gchild);
+        // The server's stderr goes to a file in its own directory, so a start failure can say
+        // why (the tail, redacted) instead of only "exit status: 1".
+        let err_file = self.data_dir.join(format!("{}.err", spec.volume_key));
+        let stderr = std::fs::File::create(&err_file)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(program);
         cmd.args(args)
             .env_clear()
@@ -237,7 +263,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             .env("EGRET_GITD_MIRROR", &mirror)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -278,13 +304,17 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
             };
             if let Some(status) = exited {
                 self.children.lock().unwrap().remove(&key);
-                return Err(format!("session server exited at start ({status})"));
+                return Err(format!(
+                    "session server exited at start ({status}){}",
+                    stderr_tail(&err_file, &[&spec.bearer, &spec.git_bearer])
+                ));
             }
             if tokio::time::Instant::now() >= deadline {
                 let _ = self.stop(&pod_ref).await;
                 return Err(format!(
-                    "session server did not listen within {}s",
-                    self.start_timeout.as_secs()
+                    "session server did not listen within {}s{}",
+                    self.start_timeout.as_secs(),
+                    stderr_tail(&err_file, &[&spec.bearer, &spec.git_bearer])
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -483,6 +513,47 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!alive(child), "the group kill reached the grandchild");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// L3: when the server dies at start, the redacted tail of its stderr is in the error, not
+    /// only "exit status: 1".
+    #[tokio::test]
+    async fn a_server_that_dies_at_start_reports_its_stderr_without_secrets() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("python3 missing; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("egret-dbt-l-{}", Uuid::new_v4().simple()));
+        let script = "import os,socket,sys,time\n\
+            if os.environ.get('EGRET_DBT_ROLE')=='gitd':\n\
+            \x20s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()\n\
+            \x20open(os.environ['EGRET_GITD_PORT_FILE'],'w').write(str(s.getsockname()[1]))\n\
+            \x20time.sleep(300)\n\
+            sys.stderr.write('noise\\nError: invalid value for --profiles-dir token='+os.environ['EGRET_DBT_TOKEN']+'\\n')\n\
+            sys.exit(1)";
+        let l = SubprocessDbtLauncher::new(
+            vec!["python3".into(), "-c".into(), script.into()],
+            dir.clone(),
+            Duration::from_secs(20),
+        );
+        let spec = LaunchSpec {
+            session_id: Uuid::new_v4(),
+            volume_key: "k".into(),
+            bearer: "tok-secret-123".into(),
+            git_bearer: "git-456".into(),
+        };
+        let err = l.launch(&spec).await.expect_err("the server exits");
+        assert!(err.contains("exited at start"), "{err}");
+        assert!(err.contains("invalid value for --profiles-dir"), "{err}");
+        assert!(
+            !err.contains("tok-secret-123"),
+            "the bearer is redacted: {err}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
