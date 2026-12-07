@@ -186,13 +186,14 @@ describe("GrantDialog — initialScope (the object page's Grant access)", () => 
     });
   });
 
-  test("the dbt / Build level grants read, write, create and manage", async () => {
+  test("the dbt / Build level grants read, write, create and build", async () => {
     const user = userEvent.setup();
     renderDialog({ initialScope: OBJECT_SCOPE });
+    expect(screen.getByRole("checkbox", { name: "Build" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Manage" })).not.toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "dbt / Build" }));
-    for (const name of ["Read", "Write", "Create", "Manage"]) {
+    for (const name of ["Read", "Write", "Create", "Build"]) {
       expect(screen.getByRole("checkbox", { name })).toBeChecked();
     }
 
@@ -203,7 +204,7 @@ describe("GrantDialog — initialScope (the object page's Grant access)", () => 
     await user.click(create);
     await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
     expect(createMutateAsync).toHaveBeenCalledWith({
-      data: expect.objectContaining({ actions: ["read", "write", "create", "manage"] }),
+      data: expect.objectContaining({ actions: ["read", "write", "create", "build"] }),
     });
   });
 

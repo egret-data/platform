@@ -254,9 +254,10 @@ describe("principal page: header", () => {
     serve({ "users/u-ana": { status: 200, body: ANA } });
     const first = open("/governance/people/users/u-ana?grant=build", me(["policy:read", "policy:update"]));
     const dialog = await screen.findByRole("dialog");
-    for (const name of ["Read", "Write", "Create", "Manage"]) {
+    for (const name of ["Read", "Write", "Create", "Build"]) {
       expect(within(dialog).getByRole("checkbox", { name })).toBeChecked();
     }
+    expect(within(dialog).getByRole("checkbox", { name: "Manage" })).not.toBeChecked();
     first.unmount();
     serve({ "users/u-ana": { status: 200, body: ANA } });
     open("/governance/people/users/u-ana?grant=1", me(["policy:read", "policy:update"]));

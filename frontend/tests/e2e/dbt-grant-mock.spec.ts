@@ -109,7 +109,7 @@ test.describe("dbt environments: Grant access to the run-as account", () => {
         await page.goto("/governance/people/users/by-name/svc_dbt_acme_prod?grant=build");
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByRole("checkbox", { name: "Create" })).toBeChecked();
-        await expect(dialog.getByRole("checkbox", { name: "Manage" })).toBeChecked();
+        await expect(dialog.getByRole("checkbox", { name: "Build" })).toBeChecked();
         await expect(dialog.getByText("svc_dbt_acme_prod")).toBeVisible();
         await page.screenshot({ path: `${SHOTS}/grant-build-${theme}-${vp.name}.png` });
       });

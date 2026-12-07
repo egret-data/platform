@@ -32,16 +32,17 @@ import { formatActions, formatScope } from "./permFormat";
 const EMPTY_SCOPE: Scope = { catalog_id: "" };
 const EMPTY_PRINCIPALS: PrincipalSet = { include: [], exclude: [] };
 
-/** The actions a grant offers. Create and Manage are kept so a grant that has them shows them. */
+/** The actions a grant offers. Create, Build and Manage are kept so a grant that has them shows them. */
 const ACTION_CHOICES: { action: Action; label: string }[] = [
   { action: "read", label: "Read" },
   { action: "write", label: "Write" },
   { action: "create", label: "Create" },
+  { action: "build", label: "Build" },
   { action: "manage", label: "Manage" },
 ];
 
-/** The "dbt / Build" level: Trino select, insert, delete, create, drop, alter, grant, revoke. */
-export const DBT_BUILD_ACTIONS: Action[] = ["read", "write", "create", "manage"];
+/** The "dbt / Build" level: Trino select, insert, delete, create, drop, alter. No grant or revoke (that is Manage). */
+export const DBT_BUILD_ACTIONS: Action[] = ["read", "write", "create", "build"];
 
 function bodyOf(effect: Effect, actions: Action[], scope: Scope, principals: PrincipalSet): NewGrant {
   return { effect, actions, scope, principals };
@@ -263,7 +264,7 @@ function GrantForm({
                   type="button"
                   variant="outline"
                   size="sm"
-                  title="Read, Write, Create and Manage: what a dbt run-as service account needs to build models"
+                  title="Read, Write, Create and Build (drop, alter; no grant or revoke): what a dbt run-as service account needs to build models"
                   onClick={() => setActions([...DBT_BUILD_ACTIONS])}
                 >
                   dbt / Build
