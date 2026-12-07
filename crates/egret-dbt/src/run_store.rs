@@ -764,13 +764,15 @@ impl RunRepo {
     }
 
     /// The manifest an environment defers to: the newest `success` run of any of its jobs that
-    /// kept a (valid) `manifest.json`. Scoped to the workspace and project of the route; an
+    /// kept a (valid) `manifest.json`, when the environment is the project's *production* one
+    /// (a staging run is never deferral state). Scoped to the workspace and project of the route; an
     /// environment of another project or workspace is `None`, like one with no state.
     pub async fn env_state(&self, ws: Uuid, project: Uuid, env: Uuid) -> Result<Option<StateRow>> {
         sqlx::query_as(
             "SELECT r.id AS run_id, COALESCE(r.finished_at, r.queued_at) AS at, r.git_sha, a.size \
              FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
              JOIN dbt.projects p ON p.id = r.project_id \
+             JOIN dbt.environments e ON e.id = r.environment_id AND e.deployment_type = 'production' \
              WHERE r.environment_id = $3 AND r.project_id = $2 AND p.workspace_id = $1 AND r.status = 'success' \
              ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1",
         )
