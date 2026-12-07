@@ -1,0 +1,302 @@
+"""One job run in an ephemeral pod (#1034): `python -m egret_dbt_server.job <mode>`.
+
+egret runs these with `kubectl exec`-style calls into a pod that only sleeps; the request is JSON on
+stdin, never argv (argv is visible to every process of the pod), and the engine token only ever
+exists on that stdin and in the environment of the one dbt process (as `DBT_ENV_SECRET_*`, which
+dbt allows in profiles.yml only and scrubs from its logs). It is never written to a file, a pod
+spec or a Secret, and every output line is redacted.
+
+Modes (stdin -> stdout):
+  checkout   {repo_url, git_ref, default_branch, subdirectory, env}
+             (subdirectory and env are kept in WORK/env.json, 0600, for the later steps)  -> `SHA <40 hex>`
+  step       {command, engine, timeout_s}  -> JSON log lines `{"level","message"}`; exit = dbt's
+  artifact   <name> in argv[2]  -> the file's bytes (exit 3: absent or refused)
+  put-state  the manifest bytes -> the directory to pass as `--state`
+
+The checkout and the staged deferral state live under WORK (an emptyDir), side by side: a project
+cannot ship its own state over the staged one.
+"""
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from . import invocations, profile
+
+WORK = os.environ.get("EGRET_JOB_WORK", "/work")
+MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
+MAX_STATE_BYTES = 200 * 1024 * 1024
+ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json")
+# The step vocabulary of `deploy_validate::step`; checked again here, the pod is the last line.
+COMMANDS = ("build", "run", "test", "seed", "snapshot", "compile")
+SELECTABLE = COMMANDS
+FLAGS_NO_VALUE = ("--full-refresh", "--fail-fast", "--store-failures", "--defer")
+FLAGS_VALUE = ("--select", "--exclude", "--threads", "--state")
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+_ENV_DENY_PREFIX = ("DBT_", "LD_", "PYTHON", "GIT_", "EGRET_", "SSL_", "REQUESTS_")
+_ENV_DENY = {"PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "NO_PROXY", "HTTP_PROXY",
+             "HTTPS_PROXY", "SHELL", "USER", "IFS", "BASH_ENV", "ENV", "PWD"}
+_SELECTOR = re.compile(r"^[A-Za-z0-9_.:+@*/,\-]{1,500}$")
+_REF = re.compile(r"^[A-Za-z0-9_./\-]{1,255}$")
+
+
+class Refused(Exception):
+    pass
+
+
+def repo_dir():
+    return os.path.join(WORK, "repo")
+
+
+def state_dir():
+    return os.path.join(WORK, "state")
+
+
+def env_file():
+    return os.path.join(WORK, "env.json")
+
+
+def env_ok(name, value):
+    return (isinstance(name, str) and isinstance(value, str) and bool(_ENV_NAME.match(name))
+            and not name.startswith(_ENV_DENY_PREFIX) and name not in _ENV_DENY
+            and len(value) <= 4096 and "\n" not in value and "\r" not in value and "\0" not in value)
+
+
+def project_dir(subdirectory):
+    sub = (subdirectory or "").strip("/")
+    if sub and (".." in sub.split("/") or not re.match(r"^[A-Za-z0-9_./\-]+$", sub)):
+        raise Refused("bad subdirectory")
+    return os.path.join(repo_dir(), sub) if sub else repo_dir()
+
+
+def build_args(command, state):
+    """The dbt arguments of a step, or Refused. Only what `deploy_validate::step` allows, plus the
+    `--defer --state <state>` egret itself appends (and only with the staged directory)."""
+    toks = command.split()
+    if toks[:2] == ["source", "freshness"]:
+        cmd, rest = ["source", "freshness"], toks[2:]
+    elif toks and toks[0] in COMMANDS:
+        cmd, rest = [toks[0]], toks[1:]
+    else:
+        raise Refused("a step must start with build, run, test, seed, snapshot, compile or "
+                      "source freshness")
+    out = list(cmd)
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        if t in FLAGS_NO_VALUE:
+            out.append(t)
+            i += 1
+        elif t in ("--select", "--exclude"):
+            v = rest[i + 1] if i + 1 < len(rest) else ""
+            if not _SELECTOR.match(v):
+                raise Refused(f"invalid value for {t}")
+            out += [t, v]
+            i += 2
+        elif t == "--threads":
+            v = rest[i + 1] if i + 1 < len(rest) else ""
+            if not v.isdigit() or not 1 <= int(v) <= 16:
+                raise Refused("--threads must be from 1 to 16")
+            out += [t, v]
+            i += 2
+        elif t == "--state":
+            v = rest[i + 1] if i + 1 < len(rest) else ""
+            if v != state:  # only the directory egret staged
+                raise Refused("--state must be the staged deferral state")
+            out += [t, v]
+            i += 2
+        else:
+            raise Refused(f"flag or argument {t!r} is not allowed in a job step")
+    return out
+
+
+def _git(args, cwd=None, env_extra=None):
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:http",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"})
+    env.update(env_extra or {})
+    r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+                        *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
+    if r.returncode != 0:
+        raise Refused("the repository could not be checked out")
+    return r.stdout.decode("utf-8", "replace").strip()
+
+
+def checkout(req):
+    url = req.get("repo_url")
+    ref = req.get("git_ref") or req.get("default_branch") or ""
+    if not isinstance(url, str) or not url or url.startswith("-") or "\n" in url:
+        raise Refused("bad repository url")
+    if not _REF.match(ref) or ref.startswith("-"):
+        raise Refused("bad git ref")
+    project_dir(req.get("subdirectory"))  # validates
+    os.makedirs(WORK, exist_ok=True)
+    _git(["clone", "--quiet", "--no-recurse-submodules", "--", url, repo_dir()])
+    _git(["checkout", "--quiet", ref, "--"], cwd=repo_dir())
+    sha = _git(["rev-parse", "HEAD"], cwd=repo_dir())
+    env = {k: v for k, v in (req.get("env") or {}).items() if env_ok(k, v)}
+    fd = os.open(env_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"subdirectory": req.get("subdirectory") or "", "env": env}, f)
+    print("SHA " + sha, flush=True)
+
+
+def _meta():
+    try:
+        with open(env_file()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {"subdirectory": "", "env": {}}
+    env = {k: v for k, v in (d.get("env") or {}).items() if env_ok(k, v)}
+    return {"subdirectory": d.get("subdirectory") or "", "env": env}
+
+
+def _emit(level, message):
+    sys.stdout.write(json.dumps({"level": level, "message": message[:8192]}) + "\n")
+    sys.stdout.flush()
+
+
+def step(req):
+    engine = profile.parse_engine(req.get("engine"))
+    token = engine["token"]
+    sdir = state_dir()
+    args = build_args(req.get("command") or "", sdir)
+    timeout = req.get("timeout_s")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise Refused("bad timeout")
+    meta = _meta()
+    proj = project_dir(meta["subdirectory"])
+    if not os.path.isdir(proj):
+        raise Refused("no checkout")
+    try:
+        from .runner import ensure_overrides
+        ensure_overrides(proj, repo_dir())
+    except Exception:
+        pass
+    with profile.ProfileDir(WORK, engine, threads=4) as pd:
+        argv = invocations.dbt_command() + args + [
+            "--profiles-dir", pd.path, "--project-dir", proj, "--log-format", "json",
+            "--no-use-colors"]
+        env = invocations.child_env({**meta["env"], **pd.env})
+        proc = subprocess.Popen(argv, cwd=proj, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        timed_out = threading.Event()
+
+        def kill_group():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        def watchdog():
+            if not done.wait(timeout):
+                timed_out.set()
+                kill_group()
+
+        done = threading.Event()
+        threading.Thread(target=watchdog, daemon=True).start()
+        signal.signal(signal.SIGTERM, lambda *a: (kill_group(), sys.exit(143)))
+        for raw in iter(proc.stdout.readline, b""):
+            line = raw.decode("utf-8", "replace")
+            if invocations.is_noise(line):
+                continue
+            level, msg = invocations.parse_line(line)
+            _emit(level, profile.redact(msg, token))
+        code = proc.wait()
+        done.set()
+        kill_group()  # anything dbt left running dies with the step
+    if timed_out.is_set():
+        _emit("error", "the step timed out")
+        return 124
+    return code
+
+
+def artifact(name):
+    if name not in ARTIFACT_NAMES:
+        return 3
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        root = os.open(project_dir(_meta()["subdirectory"]),
+                       flags | os.O_DIRECTORY)
+        try:
+            target = os.open("target", flags | os.O_DIRECTORY, dir_fd=root)  # a link is refused
+            try:
+                fd = os.open(name, flags, dir_fd=target)
+            finally:
+                os.close(target)
+        finally:
+            os.close(root)
+    except (OSError, Refused):
+        return 3
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_ARTIFACT_BYTES:
+            return 3
+        data = b""
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(MAX_ARTIFACT_BYTES + 1)
+        if len(data) > MAX_ARTIFACT_BYTES:
+            return 3
+    finally:
+        os.close(fd)
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+def put_state(data):
+    if len(data) > MAX_STATE_BYTES:
+        raise Refused("state too large")
+    d = state_dir()
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o444)
+        os.replace(tmp, os.path.join(d, "manifest.json"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    print(d, flush=True)
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    try:
+        if mode == "put-state":
+            put_state(sys.stdin.buffer.read(MAX_STATE_BYTES + 1))
+            return 0
+        if mode == "artifact":
+            return artifact(argv[2] if len(argv) > 2 else "")
+        req = json.loads(sys.stdin.buffer.read(16 * 1024 * 1024) or b"{}")
+        if mode == "checkout":
+            checkout(req)
+            return 0
+        if mode == "step":
+            return step(req)
+        raise Refused("unknown mode")
+    except Refused as e:
+        _emit("error", str(e))
+        return 2
+    except profile.ApiError as e:
+        _emit("error", "invalid request: " + str(getattr(e, "message", e)))
+        return 2
+    except (ValueError, subprocess.TimeoutExpired):
+        _emit("error", "invalid request")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

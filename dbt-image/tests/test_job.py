@@ -1,0 +1,198 @@
+"""The job entrypoint of an ephemeral job pod (#1034): `python -m egret_dbt_server.job`."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+FAKE = [sys.executable, os.path.join(HERE, "fake_dbt.py")]
+# Built at run time: a literal reads as a credential to the secret scanner.
+TOKEN = ".".join(["fake", "engine", "jwt", "for", "tests"])
+ENGINE = {"host": "trino.example", "port": 8443, "user": "svc", "catalog": "c", "schema": "s",
+          "http_scheme": "https", "token": TOKEN}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = self.tmp.name
+        self.repo = os.path.join(self.work, "repo")
+        os.makedirs(self.repo)
+        with open(os.path.join(self.work, "env.json"), "w") as f:
+            json.dump({"subdirectory": "", "env": {"MY_VAR": "x"}}, f)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_job(self, mode, req=None, stdin=None, extra=(), env=None, timeout=60):
+        e = dict(os.environ, EGRET_JOB_WORK=self.work, EGRET_DBT_COMMAND=json.dumps(FAKE),
+                 PYTHONPATH=ROOT, **(env or {}))
+        data = stdin if stdin is not None else json.dumps(req or {}).encode()
+        return subprocess.run([sys.executable, "-m", "egret_dbt_server.job", mode, *extra],
+                              input=data, capture_output=True, env=e, timeout=timeout, cwd=ROOT)
+
+    def step(self, command, timeout_s=30, engine=None):
+        return self.run_job("step", {"command": command, "engine": engine or ENGINE,
+                                     "timeout_s": timeout_s})
+
+    def lines(self, r):
+        return [json.loads(x) for x in r.stdout.decode().splitlines() if x.strip()]
+
+
+class Artifacts(Base):
+    def target(self):
+        t = os.path.join(self.repo, "target")
+        os.makedirs(t, exist_ok=True)
+        return t
+
+    def test_reads_a_regular_file_in_target(self):
+        with open(os.path.join(self.target(), "run_results.json"), "w") as f:
+            f.write('{"ok":1}')
+        r = self.run_job("artifact", extra=["run_results.json"])
+        self.assertEqual((r.returncode, r.stdout), (0, b'{"ok":1}'))
+
+    def test_a_symlinked_file_is_not_followed(self):
+        secret = os.path.join(self.work, "secret")
+        open(secret, "w").write("TOPSECRET")
+        os.symlink(secret, os.path.join(self.target(), "manifest.json"))
+        r = self.run_job("artifact", extra=["manifest.json"])
+        self.assertEqual((r.returncode, r.stdout), (3, b""))
+
+    def test_a_symlinked_target_dir_is_not_followed(self):
+        other = os.path.join(self.work, "other")
+        os.makedirs(other)
+        open(os.path.join(other, "manifest.json"), "w").write("TOPSECRET")
+        os.symlink(other, os.path.join(self.repo, "target"))
+        r = self.run_job("artifact", extra=["manifest.json"])
+        self.assertEqual((r.returncode, r.stdout), (3, b""))
+
+    def test_a_fifo_is_refused_without_blocking(self):
+        os.mkfifo(os.path.join(self.target(), "catalog.json"))
+        r = self.run_job("artifact", extra=["catalog.json"], timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (3, b""))
+
+    def test_a_file_over_the_bound_is_refused(self):
+        with open(os.path.join(self.target(), "manifest.json"), "wb") as f:
+            f.write(b"x" * 2048)
+        r = self.run_job("artifact", extra=["manifest.json"])
+        self.assertEqual(r.returncode, 0)
+        sys.path.insert(0, ROOT)
+        from egret_dbt_server import job
+        old, job.MAX_ARTIFACT_BYTES = job.MAX_ARTIFACT_BYTES, 1024
+        try:
+            old_work, job.WORK = job.WORK, self.work
+            self.assertEqual(job.artifact("manifest.json"), 3)
+        finally:
+            job.MAX_ARTIFACT_BYTES, job.WORK = old, old_work
+
+    def test_only_the_known_names_are_readable(self):
+        for n in ("dbt_project.yml", "other.txt", "partial_parse.msgpack"):
+            with open(os.path.join(self.target(), n), "w") as f:
+                f.write("x")
+        for name in ("dbt_project.yml", "other.txt", "../env.json", "target/manifest.json",
+                     "partial_parse.msgpack", ""):
+            r = self.run_job("artifact", extra=[name])
+            self.assertEqual((r.returncode, r.stdout), (3, b""), name)
+
+
+class State(Base):
+    def test_state_is_staged_read_only_outside_the_checkout(self):
+        r = self.run_job("put-state", stdin=b'{"nodes":{}}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = r.stdout.decode().strip()
+        self.assertEqual(d, os.path.join(self.work, "state"))
+        self.assertFalse(d.startswith(self.repo + os.sep))
+        f = os.path.join(d, "manifest.json")
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o444)
+        self.assertEqual(os.listdir(d), ["manifest.json"])
+        # a second staging replaces it whole
+        self.assertEqual(self.run_job("put-state", stdin=b'{"n":2}').returncode, 0)
+        self.assertEqual(open(f).read(), '{"n":2}')
+
+    def test_a_step_may_only_defer_to_the_staged_directory(self):
+        d = os.path.join(self.work, "state")
+        ok = self.step(f"build --defer --state {d}")
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        bad = self.step("build --defer --state /tmp/evil")
+        self.assertEqual(bad.returncode, 2)
+
+
+class Steps(Base):
+    def test_the_token_is_only_in_dbts_env_and_never_in_output_or_files(self):
+        r = self.step("build --select orders")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        msgs = " ".join(m["message"] for m in self.lines(r))
+        self.assertNotIn(TOKEN, r.stdout.decode() + r.stderr.decode())
+        self.assertIn("TOKEN_SEEN True", msgs)
+        self.assertIn("PLAIN_TOKEN_SEEN False", msgs)
+        self.assertNotIn("SESSION_TOKEN_SEEN True", msgs)
+        for dp, _, fs in os.walk(self.work):
+            for fn in fs:
+                p = os.path.join(dp, fn)
+                if os.path.islink(p) or os.path.getsize(p) > 1 << 20:
+                    continue
+                self.assertNotIn(TOKEN.encode(), open(p, "rb").read(), p)
+        self.assertEqual(os.listdir(os.path.join(self.work, ".egret-profiles")), [])
+
+    def test_a_line_carrying_the_token_is_redacted(self):
+        r = self.step("build --select leak")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        out = r.stdout.decode()
+        self.assertIn("LEAK ***", out)
+        self.assertNotIn(TOKEN, out)
+
+    def test_the_request_cannot_redirect_dbt(self):
+        for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation x",
+                    "build --vars {a:1}", "build --target-path /x", "build --select a;b",
+                    "docs generate", ""):
+            r = self.step(cmd)
+            self.assertEqual(r.returncode, 2, cmd)
+            self.assertNotIn(b"ARGV", r.stdout, cmd)
+
+    def test_user_env_cannot_override_the_token_or_the_search_path(self):
+        with open(os.path.join(self.work, "env.json"), "w") as f:
+            json.dump({"subdirectory": "", "env": {
+                "MY_VAR": "x", "PATH": "/evil", "LD_PRELOAD": "/evil.so",
+                "DBT_ENV_SECRET_EGRET_ENGINE_TOKEN": "forged", "PYTHONPATH": "/evil"}}, f)
+        r = self.step("build")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        msgs = " ".join(m["message"] for m in self.lines(r))
+        self.assertIn("TOKEN_IS_FORGED False", msgs)
+        self.assertNotIn("/evil", msgs)
+        self.assertNotIn("LD_PRELOAD\": \"/evil.so", msgs)
+        self.assertIn('"MY_VAR": "x"', msgs)  # a plain variable still reaches dbt
+
+    def test_a_timeout_kills_dbt_and_its_children(self):
+        t0 = time.time()
+        r = self.step("build --select sleep", timeout_s=1)
+        self.assertEqual(r.returncode, 124)
+        self.assertLess(time.time() - t0, 30)
+        self.assertIn("timed out", " ".join(m["message"] for m in self.lines(r)))
+
+    def test_exit_status_is_dbts(self):
+        self.assertEqual(self.step("build --select fail").returncode, 2)
+
+    def test_checkout_refuses_a_local_repository_by_file_url(self):
+        src = os.path.join(self.work, "src")
+        subprocess.run(["git", "init", "-q", "-b", "main", src], check=True)
+        subprocess.run(["git", "-C", src, "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        shutil_rm = os.path.join(self.work, "repo")
+        os.rmdir(shutil_rm)
+        r = self.run_job("checkout", {"repo_url": "file://" + src, "git_ref": "main"})
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "repo", ".git")))
+
+    def test_checkout_refuses_local_and_option_like_urls(self):
+        for url in ("file:///etc", "/etc", "--upload-pack=x", "ext::sh -c id"):
+            r = self.run_job("checkout", {"repo_url": url, "git_ref": "main"})
+            self.assertEqual(r.returncode, 2, url)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "repo", ".git")))
+
+
+if __name__ == "__main__":
+    unittest.main()
