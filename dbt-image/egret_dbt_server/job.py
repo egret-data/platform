@@ -30,6 +30,7 @@ import time
 from . import gitd_client, gitops, invocations, profile
 
 WORK = os.environ.get("EGRET_JOB_WORK", "/work")
+GIT_TIMEOUT = 600  # the local clone from the gate's mirror
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
 MAX_STATE_BYTES = 200 * 1024 * 1024
 ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json")
@@ -133,8 +134,9 @@ def _git(args, cwd=None, local=False, safe_dir=None):
 
     The mirror belongs to the gate's uid and this process is another one, so git refuses it as
     "dubious ownership". `safe_dir` (the mirror, exactly) is trusted through a one-line global
-    config for that one command: `*`, `-c safe.directory` and GIT_CONFIG_COUNT do not work with
-    GIT_CONFIG_GLOBAL set, and the global config is otherwise /dev/null."""
+    config for that one command. (`directory = *` would work too, with git 2.47; the exact path is
+    deliberate, it trusts nothing but the mirror. `-c safe.directory` and GIT_CONFIG_COUNT have no
+    effect: git reads safe.directory from the global config only, and that is /dev/null here.)"""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file" if local else "https",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"})
@@ -148,7 +150,9 @@ def _git(args, cwd=None, local=False, safe_dir=None):
         r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null",
                             "-c", "protocol.file.allow=" + ("always" if local else "never"),
                             *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"the repository could not be checked out: git timed out after {GIT_TIMEOUT}s")
     finally:
         if cfg:
             os.unlink(cfg)
@@ -178,7 +182,10 @@ def checkout(req):
         resp = gitd_client.call(grant, "clone", {"branch": default, "tags": True})
         mirror = gitops.Git._mirror_path(resp)
     except profile.ApiError as e:
-        raise Refused(str(getattr(e, "message", e)))
+        msg = str(getattr(e, "message", e))
+        if getattr(e, "code", "") == "git_timeout":
+            msg = "the repository could not be checked out: " + msg
+        raise Refused(msg)
     _git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", "--no-recurse-submodules", "--",
           mirror, repo_dir()], local=True, safe_dir=os.path.realpath(mirror))
     # Every branch and tag of the remote is in the mirror. A branch wins over a tag of the same

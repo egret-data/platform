@@ -125,7 +125,7 @@ class Git:
                 except ProcessLookupError:
                     pass
                 p.communicate()
-                raise ApiError(504, "git_timeout", "git timed out")
+                raise ApiError(504, "git_timeout", f"git timed out after {TIMEOUT_LOCAL}s")
             if check and p.returncode not in ok_codes:
                 msg = err.decode("utf-8", "replace").strip()
                 lines = [ln for ln in msg.splitlines() if ln.strip()]
