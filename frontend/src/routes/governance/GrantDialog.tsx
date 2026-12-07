@@ -32,6 +32,17 @@ import { formatActions, formatScope } from "./permFormat";
 const EMPTY_SCOPE: Scope = { catalog_id: "" };
 const EMPTY_PRINCIPALS: PrincipalSet = { include: [], exclude: [] };
 
+/** The actions a grant offers. Create and Manage are kept so a grant that has them shows them. */
+const ACTION_CHOICES: { action: Action; label: string }[] = [
+  { action: "read", label: "Read" },
+  { action: "write", label: "Write" },
+  { action: "create", label: "Create" },
+  { action: "manage", label: "Manage" },
+];
+
+/** The "dbt / Build" level: Trino select, insert, delete, create, drop, alter, grant, revoke. */
+const DBT_BUILD_ACTIONS: Action[] = ["read", "write", "create", "manage"];
+
 function bodyOf(effect: Effect, actions: Action[], scope: Scope, principals: PrincipalSet): NewGrant {
   return { effect, actions, scope, principals };
 }
@@ -231,21 +242,25 @@ function GrantForm({
 
             <div className="flex-1 space-y-1.5">
               <Label>Actions</Label>
-              <div className="flex h-9 items-center gap-4">
-                <label className="flex items-center gap-1.5 text-sm">
-                  <Checkbox
-                    checked={actions.includes("read")}
-                    onCheckedChange={(v) => toggleAction("read", v === true)}
-                  />
-                  Read
-                </label>
-                <label className="flex items-center gap-1.5 text-sm">
-                  <Checkbox
-                    checked={actions.includes("write")}
-                    onCheckedChange={(v) => toggleAction("write", v === true)}
-                  />
-                  Write
-                </label>
+              <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1">
+                {ACTION_CHOICES.map(({ action, label }) => (
+                  <label key={action} className="flex items-center gap-1.5 text-sm">
+                    <Checkbox
+                      checked={actions.includes(action)}
+                      onCheckedChange={(v) => toggleAction(action, v === true)}
+                    />
+                    {label}
+                  </label>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  title="Read, Write, Create and Manage: what a dbt run-as service account needs to build models"
+                  onClick={() => setActions([...DBT_BUILD_ACTIONS])}
+                >
+                  dbt / Build
+                </Button>
               </div>
             </div>
           </div>

@@ -110,7 +110,7 @@ function answers(over: Record<string, Answer> = {}): Record<string, Answer> {
     ]),
     "/policies?service=lake-tr": ok([policy(1, "compiler")]),
     "/policies?service=lake-sr": ok([]),
-    "/principals?q=etl&kind=group": ok([{ kind: "group", name: "etl", label: "etl" }]),
+    "/principals?q=etl&kind=group&include_service_accounts=true": ok([{ kind: "group", name: "etl", label: "etl" }]),
     ...over,
   };
 }

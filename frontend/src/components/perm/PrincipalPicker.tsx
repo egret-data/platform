@@ -287,33 +287,6 @@ function PrincipalListEditor({
   );
 }
 
-/**
- * A suggestion row: a `list_principals` row, or a service account from the People list.
- * `list_principals` searches humans only, so an account such as the `svc_dbt_<ws>_<env>` one
- * every dbt environment runs as would never be offered without this second read.
- */
-type PickerPrincipal = Principal & { serviceAccount?: boolean };
-
-/**
- * The service accounts matching `q`, from `GET /perm/people?includeServiceAccounts=true` (same
- * `policy:read`). Their stored engine username is the `ref`, exactly as for a user. A failed
- * read adds nothing: the human results above still stand.
- */
-async function serviceAccountRows(q: string, already: Principal[]): Promise<PickerPrincipal[]> {
-  try {
-    // FE-DATA-2 exception: the term is the field's debounced text, read at fetch time.
-    const res = await permListPeople({ kind: "user", q, includeServiceAccounts: true, limit: 50 });
-    if (res.status !== 200) return [];
-    const seen = new Set(already.map((p) => p.username ?? p.name));
-    return res.data.items
-      // Only accounts with a username can be granted; allocating one stays with the principals list.
-      .filter((row) => row.serviceAccount && !!row.username && !seen.has(row.username))
-      .map((row) => ({ kind: "user", name: row.label, label: row.label, username: row.username, serviceAccount: true }));
-  } catch {
-    return [];
-  }
-}
-
 /** What the field says under itself after an allocation: the stored name, or the refusal (FE-FORM-4). */
 type AllocationNotice =
   | { kind: "stored"; label: string; username: string }
@@ -413,13 +386,16 @@ function PrincipalSearchField({
 
   const suggestions = useQuery({
     queryKey: ["perm-principals", kind, sent],
-    queryFn: async (): Promise<PickerPrincipal[]> => {
+    queryFn: async (): Promise<Principal[]> => {
       // No `kind` asks for users and groups (`list_principals`).
-      const res = await policyAdminListPrincipals(kind === "any" ? { q: sent } : { q: sent, kind });
-      const rows: PickerPrincipal[] = res.status === 200 ? res.data : [];
+      // Service accounts (the dbt run-as `svc_dbt_<ws>_<env>`) are asked for: a grant may name one.
+      const res = await policyAdminListPrincipals(
+        kind === "any" ? { q: sent, include_service_accounts: true } : { q: sent, kind, include_service_accounts: true },
+      );
+      const rows: Principal[] = res.status === 200 ? res.data : [];
       // Only the kinds a human may pick: never anything else the server may add.
       const people = kind === "any" ? rows.filter((p) => p.kind === "user" || p.kind === "group") : rows;
-      return kind === "group" ? people : [...people, ...(await serviceAccountRows(sent, people))];
+      return people;
     },
     enabled,
     retry: false,
@@ -525,7 +501,7 @@ function PrincipalSearchField({
                 const added = isAdded(rowKind, ref);
                 const stored = added ? `added, stored as ${ref}` : rowKind === "user" ? `stored as ${ref}` : null;
                 // With every kind listed, each row says which kind it is.
-                const kindText = principal.serviceAccount ? "Service account" : kind === "any" ? (rowKind === "group" ? "Group" : "User") : null;
+                const kindText = principal.service_account ? "Service account" : kind === "any" ? (rowKind === "group" ? "Group" : "User") : null;
                 return (
                   <li
                     key={`${rowKind}:${principal.name}`}

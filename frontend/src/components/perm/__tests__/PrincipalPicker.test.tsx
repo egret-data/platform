@@ -25,7 +25,7 @@ import { PrincipalPicker } from "@/components/perm/PrincipalPicker";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 const USERS: Principal[] = [
-  { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
+  { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe", service_account: false },
 ];
 
 function mockPrincipals(rows: Principal[] = USERS) {
@@ -79,7 +79,7 @@ function renderPicker(
   return { onChange, invalidate };
 }
 
-const BRAND_NEW: Principal = { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null };
+const BRAND_NEW: Principal = { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null, service_account: false };
 
 function personRow(key: string, detail: string, username: string | null = null): PersonRow {
   return { kind: "user", key, label: "Brand New", detail, username, serviceAccount: false };
@@ -93,15 +93,6 @@ function mockPeople(rows: PersonRow[]) {
   } as Awaited<ReturnType<typeof permListPeople>>);
 }
 
-const DBT_SA: PersonRow = {
-  kind: "user",
-  key: "sa-1",
-  label: "svc_dbt_default_prod",
-  detail: "service account",
-  username: "svc_dbt_default_prod",
-  serviceAccount: true,
-};
-
 describe("PrincipalPicker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -110,39 +101,23 @@ describe("PrincipalPicker", () => {
     mockPeople([]);
   });
 
-  test("a user search also offers service accounts, and a pick stores the account's username", async () => {
+  test("a search asks for service accounts, and a pick stores the account's username", async () => {
     const user = userEvent.setup();
-    mockPeople([DBT_SA, { ...DBT_SA, key: "u-human", label: "Not a service account", serviceAccount: false, username: "human" }]);
+    mockPrincipals([
+      { kind: "user", name: "svc_dbt_default_prod", label: "svc_dbt_default_prod", username: "svc_dbt_default_prod", service_account: true },
+      ...USERS,
+    ]);
     const { onChange } = renderPicker();
 
     await user.type(screen.getByRole("combobox", { name: "Include user search" }), "svc_dbt");
     const option = await screen.findByRole("option", { name: /svc_dbt_default_prod/ });
     expect(within(option).getByText(/Service account/)).toBeInTheDocument();
-    // Only service accounts are taken from the People list; humans come from the principals list.
-    expect(screen.queryByRole("option", { name: /Not a service account/ })).not.toBeInTheDocument();
-    expect(permListPeople).toHaveBeenCalledWith(expect.objectContaining({ kind: "user", includeServiceAccounts: true }));
+    expect(policyAdminListPrincipals).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "user", include_service_accounts: true }),
+    );
 
     await user.click(option);
     expect(onChange).toHaveBeenCalledWith({ include: [{ kind: "user", ref: "svc_dbt_default_prod" }], exclude: [] });
-  });
-
-  test("a group search does not read service accounts", async () => {
-    const user = userEvent.setup();
-    mockPeople([DBT_SA]);
-    renderPicker();
-    await user.click(screen.getByRole("combobox", { name: "Include kind" }));
-    await user.click(await screen.findByRole("option", { name: "group" }));
-    await user.click(screen.getByRole("combobox", { name: "Include group search" }));
-    await waitFor(() => expect(policyAdminListPrincipals).toHaveBeenCalled());
-    expect(permListPeople).not.toHaveBeenCalled();
-  });
-
-  test("when the service account read fails, the human results still show", async () => {
-    const user = userEvent.setup();
-    vi.mocked(permListPeople).mockRejectedValue(new ApiError(500, "boom"));
-    renderPicker();
-    await user.click(screen.getByRole("combobox", { name: "Include user search" }));
-    expect(await screen.findByRole("option", { name: /Alice Doe/ })).toBeInTheDocument();
   });
 
   test("the kind picker never offers workspace_members", async () => {
@@ -192,8 +167,8 @@ describe("PrincipalPicker", () => {
   test("exempt mode renders no Exclude section and no kind switch: one field searches users and groups", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "group", name: "data-team", label: "data-team", username: null },
+      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe", service_account: false },
+      { kind: "group", name: "data-team", label: "data-team", username: null, service_account: false },
     ]);
     const { onChange } = renderPicker({ exempt: true }, { stateful: true });
 
@@ -208,7 +183,7 @@ describe("PrincipalPicker", () => {
     expect(within(listbox).getByRole("option", { name: /^data-team\s*Group$/ })).toBeInTheDocument();
     expect(within(listbox).getByRole("option", { name: /^Alice Doe\s*User · stored as alice-doe$/ })).toBeInTheDocument();
     // Asked without a kind: the server answers users and groups.
-    await waitFor(() => expect(vi.mocked(policyAdminListPrincipals).mock.calls.map((c) => c[0])).toContainEqual({ q: "a" }));
+    await waitFor(() => expect(vi.mocked(policyAdminListPrincipals).mock.calls.map((c) => c[0])).toContainEqual({ q: "a", include_service_accounts: true }));
     expect(vi.mocked(policyAdminListPrincipals).mock.calls.every((c) => !("kind" in (c[0] ?? {})))).toBe(true);
 
     await user.click(within(listbox).getByRole("option", { name: /^data-team/ }));
@@ -230,8 +205,8 @@ describe("PrincipalPicker", () => {
   test("exempt mode empties the search after a pick and keeps focus in it, by pointer and by keyboard", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "group", name: "data-team", label: "data-team", username: null },
+      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe", service_account: false },
+      { kind: "group", name: "data-team", label: "data-team", username: null, service_account: false },
     ]);
     renderPicker({ exempt: true }, { stateful: true });
     const field = screen.getByRole("combobox", { name: "Exempt search" });
@@ -256,7 +231,7 @@ describe("PrincipalPicker", () => {
   // "current members" line, hiding the very sentence that explains the choice.
   test("exempt mode lists the suggestions after the group help line, not over it", async () => {
     const user = userEvent.setup();
-    mockPrincipals([{ kind: "group", name: "analysts", label: "analysts", username: null }]);
+    mockPrincipals([{ kind: "group", name: "analysts", label: "analysts", username: null, service_account: false }]);
     renderPicker({ exempt: true });
 
     await user.click(screen.getByRole("combobox", { name: "Exempt search" }));
@@ -316,6 +291,7 @@ describe("PrincipalPicker", () => {
         name: "alice.doe@second.example.com",
         label: "Alice Doe (Marketing)",
         username: "alice-doe-2",
+        service_account: false,
       },
     ]);
     const { onChange } = renderPicker();
@@ -337,7 +313,7 @@ describe("PrincipalPicker", () => {
   test("a user with no allocated username is shown but cannot be selected", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null },
+      { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null, service_account: false },
     ]);
     const { onChange } = renderPicker();
 
@@ -355,9 +331,9 @@ describe("PrincipalPicker", () => {
   test("picks several users in a row without leaving the field, and Escape closes the list", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "user", name: "bob.roe@example.com", label: "Bob Roe", username: "bob-roe" },
-      { kind: "user", name: "carol.poe@example.com", label: "Carol Poe", username: "carol-poe" },
+      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe", service_account: false },
+      { kind: "user", name: "bob.roe@example.com", label: "Bob Roe", username: "bob-roe", service_account: false },
+      { kind: "user", name: "carol.poe@example.com", label: "Carol Poe", username: "carol-poe", service_account: false },
     ]);
     const { onChange } = renderPicker({}, { stateful: true });
     const field = screen.getByRole("combobox", { name: "Include user search" });
