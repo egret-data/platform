@@ -57,9 +57,19 @@ pub async fn remove_job(flows: &Option<Arc<dyn JobFlowPort>>, ws: Uuid, job: Uui
 /// One replica at a time (an advisory lock; a replica that does not get it does nothing this
 /// pass), and one job's failure is logged and skipped: it never stops the others.
 pub async fn reconcile(runner: &JobRunner, flows: &dyn JobFlowPort) -> Result<usize> {
-    let Some(_lock) = runner.repo.try_reconcile_lock().await? else {
+    let Some(lock) = runner.repo.try_reconcile_lock().await? else {
         return Ok(0);
     };
+    let out = reconcile_locked(runner, flows).await;
+    // Give the lock back now: dropping the transaction only queues a rollback for the
+    // connection's next use, and the next pass (of this replica or another) must find it free.
+    if let Err(e) = lock.rollback().await {
+        tracing::warn!(error = %e, "dbt job schedules: the reconcile lock could not be released");
+    }
+    out
+}
+
+async fn reconcile_locked(runner: &JobRunner, flows: &dyn JobFlowPort) -> Result<usize> {
     let jobs = runner.repo.scheduled_jobs().await?;
     let mut touched = 0;
     for (workspace, job, cron, timezone, enabled, by) in &jobs {
@@ -130,6 +140,11 @@ impl DbtJobPort for ScheduledJobs {
         // a flow anyone wrote, or the hidden flow of another job, runs no job of this one.
         if !repo.is_job_flow_execution(ws, job, execution).await? {
             return Err(egret_core::Error::Forbidden);
+        }
+        // With no executor (`dbt.job_executor = none`) a queued run would wait for ever and hold
+        // its slot against the overlap check and the workspace's cap: record nothing.
+        if !self.runner.enabled() {
+            return Ok(ScheduledStart::NotRunnable("no job executor".into()));
         }
         let Some(project) = repo.runnable_job(ws, job).await? else {
             return Ok(ScheduledStart::NotRunnable(

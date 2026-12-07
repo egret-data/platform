@@ -320,3 +320,53 @@ impl JobExecutor for ProcessJobExecutor {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    /// Staging goes through a temp file of its own per call: concurrent calls (two session
+    /// commands, a retry) never collide on a shared name, each succeeds, `manifest.json` is
+    /// always one whole manifest, read-only, and no temp file is left. (With one fixed temp
+    /// name, `create_new` makes all but one of the callers fail.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_put_state_calls_use_temp_files_of_their_own() {
+        let root = std::env::temp_dir().join(format!("egret-put-state-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod)).unwrap();
+        let exec = Arc::new(ProcessJobExecutor::new(root.clone(), "dbt"));
+        let manifests: Vec<Vec<u8>> = (0..16)
+            .map(|i| format!(r#"{{"n":{i}}}"#).into_bytes())
+            .collect();
+        let calls: Vec<_> = manifests
+            .iter()
+            .cloned()
+            .map(|m| {
+                let (exec, pod) = (exec.clone(), pod.clone());
+                tokio::spawn(async move { exec.put_state(&pod, &m).await })
+            })
+            .collect();
+        for call in calls {
+            call.await
+                .unwrap()
+                .expect("a concurrent staging call failed");
+        }
+        let dir = root.join(&pod).join("state");
+        let file = dir.join("manifest.json");
+        let body = std::fs::read(&file).unwrap();
+        assert!(manifests.contains(&body), "a torn manifest: {body:?}");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("manifest.json")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
