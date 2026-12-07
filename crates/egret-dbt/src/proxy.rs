@@ -274,6 +274,16 @@ impl Target {
         if (200..300).contains(&status) {
             return Ok(v);
         }
+        // No manifest yet (nothing compiled in this session) is the normal state of a fresh
+        // Studio session, not an error: the editor asks for the index as soon as it opens. An
+        // empty index lets the client treat it as "no suggestions" without a failed request in
+        // the browser console.
+        if path == "/manifest/index"
+            && status == 404
+            && v.get("code").and_then(Value::as_str) == Some("manifest_not_found")
+        {
+            return Ok(json!({"nodes": [], "macros": []}));
+        }
         Err(map_error(
             path,
             status,

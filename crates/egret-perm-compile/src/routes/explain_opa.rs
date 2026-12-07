@@ -154,7 +154,7 @@ fn accesses_for(action: Action) -> &'static [(&'static str, DataPrivilege)] {
         // the capability matrix lowers browse/create/manage on OPA, and
         // `opa_profile` explains that as a NotEnforced line. NO accesses, so
         // an explain of one never answers as a read or a write.
-        Action::Browse | Action::Create | Action::Manage => &[],
+        Action::Browse | Action::Create | Action::Build | Action::Manage => &[],
     }
 }
 

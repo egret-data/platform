@@ -1443,7 +1443,7 @@ async fn manifest_lineage(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/session/manifest/index",
     summary = "Get dbt manifest index",
-    description = "Models, sources, macros and columns for editor autocomplete.",
+    description = "Models, sources, macros and columns for editor autocomplete. A session where nothing has been compiled yet answers 200 with empty `nodes` and `macros`, not an error.",
     tag = "dbt",
     params(
         WorkspacePath,

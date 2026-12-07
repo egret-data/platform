@@ -651,6 +651,7 @@ fn statement_for_audience(
             Action::Read => Privilege::Read,
             Action::Write => Privilege::Write,
             Action::Create => Privilege::Create,
+            Action::Build => Privilege::Build,
             Action::Manage => Privilege::Manage,
         };
         if !privileges.contains(&p) {

@@ -108,6 +108,7 @@ pub(crate) fn read_write_accesses(
             // direct or implied browse names no access type.
             Privilege::Browse => continue,
             Privilege::Create => Action::Create,
+            Privilege::Build => Action::Build,
             Privilege::Manage => Action::Manage,
             Privilege::CreateMaterializedView => {
                 return Err(CompileError::Db(format!(

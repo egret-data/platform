@@ -120,6 +120,8 @@ pub enum Privilege {
     Browse,
     Create,
     Manage,
+    // Appended after Manage so the derived `Ord` of the others is unchanged.
+    Build,
 }
 
 /// What a statement does to its audience on its target.

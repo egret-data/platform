@@ -480,7 +480,18 @@ async fn manifest_routes_forward_the_selection() {
         404,
         json!({"error": "no manifest", "code": "manifest_not_found"}),
     );
-    let (s, _) = r.pcall(&r.dev, "GET", "/manifest/index", "").await;
+    // Nothing compiled yet is the normal state of a fresh session: an empty index, not a 404 the
+    // browser logs as a failed request on every editor open.
+    let (s, v) = r.pcall(&r.dev, "GET", "/manifest/index", "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"nodes": [], "macros": []}));
+    // The same pod code on another route stays a 404: lineage has nothing to show without one.
+    pod.reply(
+        "GET /manifest/lineage",
+        404,
+        json!({"error": "no manifest", "code": "manifest_not_found"}),
+    );
+    let (s, _) = r.pcall(&r.dev, "GET", "/manifest/lineage", "").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
