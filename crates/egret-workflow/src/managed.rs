@@ -31,6 +31,41 @@ pub fn is_reserved_namespace(namespace: &str) -> bool {
 /// What `workflow.flows.managed_by` holds for them.
 pub const MANAGED_BY: &str = "dbt";
 
+/// Refuse what only egret's own flow of a dbt job may contain, in a flow a person writes.
+///
+/// * `io.egret.dbt.RunJob` starts a run of any job of the workspace as the job's run-as
+///   principal and checks no permission of its own, so a flow that holds it must be one egret
+///   made for the job (`is_hidden`). Anywhere else it would let `workflow:manage` stand in for
+///   `dbt:job:run`.
+/// * A `Subflow` aimed at `egret.dbt` (or below) names the same hidden flows through the back
+///   door. A target that only a template spells out is refused when it runs
+///   (`worker::subflow`), where it is rendered.
+///
+/// `Err` carries the message of a `400`, as any other refused task does.
+pub fn refuse_managed_only_tasks(
+    flow: &crate::models::Flow,
+    is_hidden: bool,
+) -> std::result::Result<(), String> {
+    for (path, task) in crate::spec::path::every_task(flow) {
+        if task.r#type == crate::worker::handlers::dbt_run_job::TYPE_ID && !is_hidden {
+            return Err(format!(
+                "task '{path}' has type {}, which only the flow egret creates for a dbt job schedule \
+                 may use: flow_system_managed",
+                task.r#type
+            ));
+        }
+        if let crate::models::TaskKind::Subflow(s) = &task.kind {
+            if s.namespace.as_deref().is_some_and(is_reserved_namespace) {
+                return Err(format!(
+                    "task '{path}' starts a flow in the namespace `{NAMESPACE}`, which is egret's \
+                     own: flow_system_managed"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The flow id of a job.
 pub fn flow_id(job: Uuid) -> String {
     format!("job-{job}")

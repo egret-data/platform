@@ -4622,6 +4622,40 @@ async fn a_subflow_child_is_linked_by_the_trigger_columns_and_never_by_parent_ex
 /// prose, so the divergence is a thing a reader can see and a change to it
 /// fails a test. `the_only_unresolvable_subflow_target_in_the_corpus_is_skipped`
 /// is why no golden entry can tell.
+/// **A flow egret manages is no `Subflow` target**, whatever spelling of its namespace a template
+/// rendered to: it resolves as a miss, so a flow of anyone's own cannot run the hidden flow of a
+/// dbt job (and the job with it) through the back door.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_subflow_cannot_target_a_flow_egret_manages(pool: sqlx::PgPool) {
+    egret_test_db::assert_database_url_is_exported();
+    let db = Db { pool: pool.clone() };
+    let (ws, user) = common::seed_workspace(&db).await;
+    let child = file_flow(&db, ws, user, "id: child\nnamespace: t\ntasks: []\n").await;
+    sqlx::query("UPDATE workflow.flows SET managed_by = 'dbt' WHERE id = $1")
+        .bind(child)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let source = subflow_parent("parent", "child", "");
+    let parent = start_execution(&pool, ws, None, &source, serde_json::json!({}))
+        .await
+        .expect("start execution");
+    settle_everything(
+        &pool,
+        &Handlers::with_core_tasks(egret_workflow::storage::current()),
+    )
+    .await;
+    assert_eq!(
+        children_by_trigger(&pool, parent).await.len(),
+        0,
+        "a managed flow was started as a subflow"
+    );
+    assert_eq!(
+        run_message(&pool, parent, "sub").await,
+        Some("unable to find flow 't'.'child'".to_string())
+    );
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_subflow_target_that_does_not_resolve_fails_the_run_and_creates_no_child(
     pool: sqlx::PgPool,

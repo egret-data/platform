@@ -157,7 +157,12 @@ struct Fake {
 
 #[async_trait]
 impl DbtJobPort for Fake {
-    async fn start_scheduled(&self, _: Uuid, _: Uuid) -> egret_core::Result<ScheduledStart> {
+    async fn start_scheduled(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+    ) -> egret_core::Result<ScheduledStart> {
         Ok(self.start.clone())
     }
     async fn progress(&self, _: Uuid, _: Uuid) -> egret_core::Result<RunProgress> {

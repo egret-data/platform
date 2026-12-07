@@ -347,6 +347,12 @@ pub async fn publish_gated(
         return Err(Error::InvalidInput(crate::spec::describe(&report.errors)));
     }
 
+    // Step 3-dbt: a task only egret's own flow of a dbt job may hold. A draft stored before the
+    // check existed is caught here too.
+    let is_hidden = draft.managed_by.as_deref() == Some(crate::managed::MANAGED_BY)
+        && crate::managed::is_reserved_namespace(&draft.namespace);
+    crate::managed::refuse_managed_only_tasks(&parsed, is_hidden).map_err(Error::InvalidInput)?;
+
     // Step 3a (spec D10, user decision 2026-10-28 on final review I1):
     // `egret.sql` runs as the flow's creator, so only the creator publishes a
     // flow that contains one.

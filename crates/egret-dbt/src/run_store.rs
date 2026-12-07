@@ -389,6 +389,29 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// Whether `execution` is an execution of the hidden flow of `job` in this workspace:
+    /// `egret.dbt` / `job-<job>`, managed by dbt. The workflow engine owns the tables; this is
+    /// the one read of them dbt makes, to know who is asking for a run.
+    pub async fn is_job_flow_execution(
+        &self,
+        ws: Uuid,
+        job: Uuid,
+        execution: Uuid,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workflow.executions e \
+               JOIN workflow.flows f ON f.id = e.flow_id AND f.workspace_id = e.workspace_id \
+              WHERE e.id = $1 AND e.workspace_id = $2 \
+                AND f.namespace = 'egret.dbt' AND f.flow_id = $3 AND f.managed_by = 'dbt')",
+        )
+        .bind(execution)
+        .bind(ws)
+        .bind(format!("job-{job}"))
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// A run's status and error, scoped to the workspace.
     pub async fn progress_of(
         &self,

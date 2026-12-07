@@ -604,6 +604,10 @@ fn parse_draft(source: &str) -> EgretResult<(String, String, serde_json::Value)>
             flow.namespace
         )));
     }
+    // A person's flow is never egret's hidden flow (its namespace is refused above), so a task
+    // only that flow may hold is refused whatever the entry point: create, update, replace and
+    // import all come through here.
+    crate::managed::refuse_managed_only_tasks(&flow, false).map_err(Error::InvalidInput)?;
     let plan = serde_json::to_value(&flow)
         .map_err(|e| Error::Internal(anyhow::anyhow!("serializing parsed flow: {e}")))?;
     Ok((flow.namespace.clone(), flow.id.clone(), plan))

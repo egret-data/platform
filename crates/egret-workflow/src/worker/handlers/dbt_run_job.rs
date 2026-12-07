@@ -86,7 +86,7 @@ impl TaskHandler for RunJob {
             )));
         };
         let ws = task.workspace_id;
-        let run = match port.start_scheduled(ws, job).await {
+        let run = match port.start_scheduled(ws, job, task.execution_id).await {
             Ok(ScheduledStart::Queued(run)) => run,
             Ok(ScheduledStart::OverlapSkipped(run)) => {
                 return Ok(Outcome::succeeded_with(serde_json::json!({

@@ -37,8 +37,16 @@ pub enum RunProgress {
 /// Workflow -> dbt.
 #[async_trait]
 pub trait DbtJobPort: Send + Sync {
-    /// Record a run of `job` triggered by its schedule.
-    async fn start_scheduled(&self, workspace: Uuid, job: Uuid) -> Result<ScheduledStart>;
+    /// Record a run of `job` triggered by its schedule, for `execution` of the workflow engine.
+    ///
+    /// Only the hidden flow of `job` (`egret.dbt` / `job-<job>`, managed by dbt) may start it:
+    /// any other execution is refused, so no flow of anyone's own can run a job.
+    async fn start_scheduled(
+        &self,
+        workspace: Uuid,
+        job: Uuid,
+        execution: Uuid,
+    ) -> Result<ScheduledStart>;
     async fn progress(&self, workspace: Uuid, run: Uuid) -> Result<RunProgress>;
     /// Cancel a run (a no-op when it already ended).
     async fn cancel(&self, workspace: Uuid, run: Uuid) -> Result<()>;
@@ -94,8 +102,13 @@ impl<T: ?Sized> Late<T> {
 
 #[async_trait]
 impl DbtJobPort for Late<dyn DbtJobPort> {
-    async fn start_scheduled(&self, workspace: Uuid, job: Uuid) -> Result<ScheduledStart> {
-        self.get()?.start_scheduled(workspace, job).await
+    async fn start_scheduled(
+        &self,
+        workspace: Uuid,
+        job: Uuid,
+        execution: Uuid,
+    ) -> Result<ScheduledStart> {
+        self.get()?.start_scheduled(workspace, job, execution).await
     }
     async fn progress(&self, workspace: Uuid, run: Uuid) -> Result<RunProgress> {
         self.get()?.progress(workspace, run).await

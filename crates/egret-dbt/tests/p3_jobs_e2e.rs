@@ -1767,7 +1767,11 @@ async fn case_05_overlap_skip_marks_new_run_and_leaves_old_untouched() {
 
     let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
     let start = port
-        .start_scheduled(c.fx.ws.0, job.parse().unwrap())
+        .start_scheduled(
+            c.fx.ws.0,
+            job.parse().unwrap(),
+            flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await,
+        )
         .await
         .unwrap();
     let skipped = match start {
@@ -1902,7 +1906,11 @@ async fn case_21_job_survives_creator_leaving_workspace() {
     );
     let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
     let run = match port
-        .start_scheduled(c.fx.ws.0, id.parse().unwrap())
+        .start_scheduled(
+            c.fx.ws.0,
+            id.parse().unwrap(),
+            flow_execution(&c, "egret.dbt", &format!("job-{id}"), Some("dbt")).await,
+        )
         .await
         .unwrap()
     {
@@ -2018,4 +2026,73 @@ async fn runnable_job_is_none_for_a_disabled_job() {
         repo.runnable_job(c.fx.ws.0, jid).await.unwrap().is_none(),
         "a switched-off job is not started by its schedule"
     );
+}
+
+// ============================ #1029 review 2: who may start a scheduled run ============================
+
+/// An execution of a flow in this workspace, as the workflow engine would record it.
+async fn flow_execution(c: &E2e, namespace: &str, flow_id: &str, managed_by: Option<&str>) -> Uuid {
+    let flow: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
+         VALUES ($1, $2, $3, 'x', '{}', $4) RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(namespace)
+    .bind(flow_id)
+    .bind(managed_by)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO workflow.executions (workspace_id, flow_id, namespace, flow_key, source, state, history) \
+         VALUES ($1, $2, $3, $4, 'x', 'CREATED', '[]') RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(flow)
+    .bind(namespace)
+    .bind(flow_id)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+async fn runs_of(c: &E2e, job: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE job_id = $1")
+        .bind(job.parse::<Uuid>().unwrap())
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_scheduled_run_starts_only_from_the_hidden_flow_of_that_job() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let other = c.job(&env, "k", json!(["build"]), "skip").await;
+    let port = egret_dbt::ScheduledJobs::new(replica(&c, Duration::from_secs(60)));
+    let ws = c.fx.ws.0;
+    let j: Uuid = job.parse().unwrap();
+
+    // A flow a person wrote (not managed), the hidden flow of ANOTHER job, and a flow that only
+    // looks like the hidden one (same name, not managed by dbt): none may start `job`.
+    let foreign = [
+        flow_execution(&c, "team.a", "mine", None).await,
+        flow_execution(&c, "egret.dbt", &format!("job-{other}"), Some("dbt")).await,
+        flow_execution(&c, "egret.dbt", &format!("job-{job}x"), None).await,
+    ];
+    for ex in foreign {
+        assert!(
+            port.start_scheduled(ws, j, ex).await.is_err(),
+            "execution {ex} started a run of a job it does not own"
+        );
+    }
+    assert_eq!(runs_of(&c, &job).await, 0, "a refused start recorded a run");
+
+    let own = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    assert!(matches!(
+        port.start_scheduled(ws, j, own).await.unwrap(),
+        egret_dbt_api::ports::ScheduledStart::Queued(_)
+    ));
+    assert_eq!(runs_of(&c, &job).await, 1);
 }

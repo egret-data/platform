@@ -119,8 +119,18 @@ impl ScheduledJobs {
 
 #[async_trait]
 impl DbtJobPort for ScheduledJobs {
-    async fn start_scheduled(&self, ws: Uuid, job: Uuid) -> Result<ScheduledStart> {
+    async fn start_scheduled(
+        &self,
+        ws: Uuid,
+        job: Uuid,
+        execution: Uuid,
+    ) -> Result<ScheduledStart> {
         let repo = &self.runner.repo;
+        // The task that asks is the one egret put in this job's hidden flow, and nothing else:
+        // a flow anyone wrote, or the hidden flow of another job, runs no job of this one.
+        if !repo.is_job_flow_execution(ws, job, execution).await? {
+            return Err(egret_core::Error::Forbidden);
+        }
         let Some(project) = repo.runnable_job(ws, job).await? else {
             return Ok(ScheduledStart::NotRunnable(
                 "the job is gone or disabled".into(),
