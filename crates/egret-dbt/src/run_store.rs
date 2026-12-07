@@ -484,6 +484,22 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// The run-as service account of a run's environment, created now if the environment
+    /// predates the account (it is made with the environment since #1046). It starts with no
+    /// rights; the actor on record is whoever created the environment.
+    pub async fn ensure_run_as_account(&self, plan: &RunPlanRow) -> Result<()> {
+        let by: Option<Uuid> =
+            sqlx::query_scalar("SELECT created_by FROM dbt.environments WHERE id = $1")
+                .bind(plan.environment_id)
+                .fetch_one(&self.db.pool)
+                .await
+                .map_err(internal)?;
+        let Some(by) = by else { return Ok(()) };
+        crate::deploy_store::DeployRepo::new(self.db.clone())
+            .ensure_run_as_account(plan.workspace_id, &plan.run_as_principal, by)
+            .await
+    }
+
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
