@@ -32,10 +32,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use egret_dbt::RunPlanRow;
+use egret_dbt::{GitGrants, RunPlanRow};
 use egret_dbt::{JobExecutor, LogLine, Started, StepEnd, ARTIFACT_NAMES, MAX_ARTIFACT_BYTES};
 use k8s_openapi::api::core::v1::{
-    Container, LocalObjectReference, Pod, PodSpec, ResourceRequirements,
+    Container, ExecAction, LocalObjectReference, Pod, PodSpec, Probe, ResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -46,7 +46,7 @@ use tokio::sync::mpsc;
 
 use crate::dbt_pod_k8s::{
     container_security, empty_dir, instance_label, mount, plain, pod_security, K8sDbtConfig,
-    APP_LABEL,
+    APP_LABEL, GITD_UID,
 };
 
 pub const JOB_PREFIX: &str = "dbt-j-";
@@ -58,6 +58,18 @@ const ANN_PRINCIPAL: &str = "egret.io/run-as-principal";
 const WORK_DIR: &str = "/work";
 /// What `job.py put-state` answers, and what `--state` gets.
 const STATE_DIR: &str = "/work/state";
+/// The `gate` container: the repository credential and the engine token live there and nowhere
+/// else (own uid, own mounts; see `dbt-image/egret_dbt_server/job_gate.py`).
+const GATE: &str = "gate";
+const DBT: &str = "dbt";
+const GATE_RUN_DIR: &str = "/run/egret-gitd";
+const GATE_MIRROR_DIR: &str = "/run/egret-mirror";
+const GATE_CTL_DIR: &str = "/run/egret-gate-ctl";
+/// Where dbt reaches the engine: the gate's proxy, on the pod's loopback, over plain http.
+const PROXY_HOST: &str = "127.0.0.1";
+const PROXY_PORT: u16 = 8089;
+/// The gate's control listener (loopback only, bearer token in a gate-private file).
+const CTL_PORT: &str = "8081";
 /// A pod younger than this is never listed by `pods()` (its `pod_ref` may not be saved yet).
 const ORPHAN_AFTER: Duration = Duration::from_secs(60);
 /// Added to the run's timeout for the pod's own `activeDeadlineSeconds` backstop (start, checkout).
@@ -93,29 +105,81 @@ fn job_labels(run: &RunPlanRow, instance: &str) -> BTreeMap<String, String> {
 /// The job pod. Pure (unit-tested without a cluster). No Secret, no PVC, no ports, no service
 /// account token; one container as uid 1000 that only sleeps.
 pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
+    let resources = || ResourceRequirements {
+        requests: Some(BTreeMap::from([
+            ("cpu".to_string(), Quantity(cfg.cpu_request.clone())),
+            ("memory".to_string(), Quantity(cfg.mem_request.clone())),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_string(), Quantity(cfg.cpu_limit.clone())),
+            ("memory".to_string(), Quantity(cfg.mem_limit.clone())),
+        ])),
+        claims: None,
+    };
     let container = Container {
-        name: "dbt".to_string(),
+        name: DBT.to_string(),
         image: Some(cfg.image.clone()),
         image_pull_policy: Some(cfg.image_pull_policy.clone()),
         // Keeps the image's tini ENTRYPOINT; replaces its CMD (the session server).
         args: Some(["sleep", "infinity"].map(str::to_string).to_vec()),
-        env: Some(vec![plain("EGRET_JOB_WORK", WORK_DIR)]),
-        resources: Some(ResourceRequirements {
-            requests: Some(BTreeMap::from([
-                ("cpu".to_string(), Quantity(cfg.cpu_request.clone())),
-                ("memory".to_string(), Quantity(cfg.mem_request.clone())),
-            ])),
-            limits: Some(BTreeMap::from([
-                ("cpu".to_string(), Quantity(cfg.cpu_limit.clone())),
-                ("memory".to_string(), Quantity(cfg.mem_limit.clone())),
-            ])),
-            claims: None,
-        }),
+        env: Some(vec![
+            plain("EGRET_JOB_WORK", WORK_DIR),
+            plain("EGRET_GITD_SOCKET", &format!("{GATE_RUN_DIR}/gitd.sock")),
+            plain("EGRET_GITD_MIRROR", GATE_MIRROR_DIR),
+        ]),
+        resources: Some(resources()),
         security_context: Some(container_security(None)),
         volume_mounts: Some(vec![
             mount("work", WORK_DIR, false),
             mount("home", "/home/egret", false),
             mount("tmp", "/tmp", false),
+            // The gate's socket (group 1000 only) and its mirrors, read-only: dbt clones from them.
+            mount("gate-run", GATE_RUN_DIR, false),
+            mount("gate-mirror", GATE_MIRROR_DIR, true),
+        ]),
+        ..Default::default()
+    };
+    // Credential and token holder: same image, its own uid. Nothing secret is given to it at
+    // start (no env var, no Secret): egret hands it the credential and, per step, the token by
+    // exec on stdin. It mounts neither /work nor dbt's home or tmp.
+    let gate = Container {
+        name: GATE.to_string(),
+        image: Some(cfg.image.clone()),
+        image_pull_policy: Some(cfg.image_pull_policy.clone()),
+        args: Some(
+            ["python", "-m", "egret_dbt_server.job_gate", "serve"]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        env: Some(vec![
+            plain("EGRET_GITD_PORT", CTL_PORT),
+            plain("EGRET_ENGINE_PROXY_PORT", &PROXY_PORT.to_string()),
+            plain("EGRET_GITD_SOCKET", &format!("{GATE_RUN_DIR}/gitd.sock")),
+            plain("EGRET_GITD_MIRROR", GATE_MIRROR_DIR),
+            plain("EGRET_GATE_CTL", GATE_CTL_DIR),
+            plain("EGRET_GATE_WORK", "/tmp"),
+        ]),
+        resources: Some(resources()),
+        readiness_probe: Some(Probe {
+            exec: Some(ExecAction {
+                command: Some(
+                    ["python", "-m", "egret_dbt_server.job_gate", "ctl", "ping"]
+                        .map(str::to_string)
+                        .to_vec(),
+                ),
+            }),
+            initial_delay_seconds: Some(1),
+            period_seconds: Some(2),
+            timeout_seconds: Some(5),
+            failure_threshold: Some(15),
+            ..Default::default()
+        }),
+        security_context: Some(container_security(Some(GITD_UID))),
+        volume_mounts: Some(vec![
+            mount("gate-tmp", "/tmp", false),
+            mount("gate-run", GATE_RUN_DIR, false),
+            mount("gate-mirror", GATE_MIRROR_DIR, false),
+            mount("gate-ctl", GATE_CTL_DIR, false),
         ]),
         ..Default::default()
     };
@@ -142,11 +206,16 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Pod {
                 .as_ref()
                 .map(|n| vec![LocalObjectReference { name: n.clone() }]),
             security_context: Some(pod_security()),
-            containers: vec![container],
+            containers: vec![container, gate],
             volumes: Some(vec![
                 empty_dir("work", "4Gi"),
                 empty_dir("home", "256Mi"),
                 empty_dir("tmp", "1Gi"),
+                empty_dir("gate-tmp", "512Mi"),
+                empty_dir("gate-run", "1Mi"),
+                empty_dir("gate-mirror", "2Gi"),
+                // Only the gate mounts it: the control token its own `ctl` reads.
+                empty_dir("gate-ctl", "1Mi"),
             ]),
             ..Default::default()
         }),
@@ -198,9 +267,12 @@ pub trait Cluster: Send + Sync {
     async fn delete_pod(&self, name: &str) -> Result<(), String>;
     /// Run `argv` in the pod with `stdin`; stdout and stderr chunks go to `out`. Returns the exit
     /// code.
+    ///
+    /// `container` is `dbt` (the job's own commands) or `gate` (hands over secrets; see `GATE`).
     async fn exec(
         &self,
         pod: &str,
+        container: &str,
         argv: Vec<String>,
         stdin: Vec<u8>,
         out: mpsc::UnboundedSender<Vec<u8>>,
@@ -209,6 +281,7 @@ pub trait Cluster: Send + Sync {
 
 pub struct KubernetesJobExecutor {
     cluster: Arc<dyn Cluster>,
+    grants: Arc<dyn GitGrants>,
     cfg: K8sDbtConfig,
     cancelled: Mutex<HashSet<String>>,
     poll: Duration,
@@ -239,6 +312,36 @@ fn parse_log(line: &str) -> LogLine {
     ("info".to_string(), cut(line))
 }
 
+/// The engine connection split for the two containers: what the gate needs to reach the engine
+/// (with the token and the trust settings), and what dbt gets (the gate's local proxy, no token).
+/// `None` when the connection lacks a token or a host.
+fn split_engine(engine: &Value) -> Option<(Value, Value)> {
+    let o = engine.as_object()?;
+    o.get("token")?.as_str().filter(|t| !t.is_empty())?;
+    o.get("host")?.as_str()?;
+    o.get("port")?.as_u64()?;
+    let to_gate: Value = o
+        .iter()
+        .filter(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "host" | "port" | "http_scheme" | "token" | "tls_cert" | "verify"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let mut to_dbt: serde_json::Map<String, Value> = o
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "token" | "tls_cert" | "verify"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    to_dbt.insert("host".into(), json!(PROXY_HOST));
+    to_dbt.insert("port".into(), json!(PROXY_PORT));
+    to_dbt.insert("http_scheme".into(), json!("http"));
+    Some((to_gate, Value::Object(to_dbt)))
+}
+
 fn cut(s: &str) -> String {
     let mut end = s.len().min(MAX_LOG_LINE);
     while !s.is_char_boundary(end) {
@@ -248,9 +351,10 @@ fn cut(s: &str) -> String {
 }
 
 impl KubernetesJobExecutor {
-    pub fn new(cluster: Arc<dyn Cluster>, cfg: K8sDbtConfig) -> Self {
+    pub fn new(cluster: Arc<dyn Cluster>, grants: Arc<dyn GitGrants>, cfg: K8sDbtConfig) -> Self {
         Self {
             cluster,
+            grants,
             cfg,
             cancelled: Default::default(),
             poll: Duration::from_secs(1),
@@ -276,8 +380,16 @@ impl KubernetesJobExecutor {
             match self.cluster.get_pod(name).await? {
                 Some(p) => {
                     let phase = p.status.as_ref().and_then(|s| s.phase.as_deref());
+                    // Ready, not just Running: the gate's probe passes once it can take a secret.
+                    let ready = p
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.conditions.as_ref())
+                        .is_some_and(|c| {
+                            c.iter().any(|c| c.type_ == "Ready" && c.status == "True")
+                        });
                     match phase {
-                        Some("Running") => return Ok(()),
+                        Some("Running") if ready => return Ok(()),
                         Some("Failed" | "Succeeded") => {
                             return Err("the job pod stopped before it started".into())
                         }
@@ -293,10 +405,27 @@ impl KubernetesJobExecutor {
         }
     }
 
+    /// One control call inside the gate (`job_gate ctl <what>`), the body on stdin. Returns the
+    /// gate's answer when it succeeded; the error never carries the body.
+    async fn gate(&self, pod: &str, what: &str, body: Vec<u8>) -> Result<Value, String> {
+        let argv = ["python", "-m", "egret_dbt_server.job_gate", "ctl", what]
+            .map(str::to_string)
+            .to_vec();
+        let (code, out, _) = self
+            .exec_collect(pod, GATE, argv, body, 4096)
+            .await
+            .map_err(|_| "the job pod could not be reached".to_string())?;
+        if code != 0 {
+            return Err("the job pod's gate refused the request".into());
+        }
+        serde_json::from_slice(&out).map_err(|_| "the job pod's gate answered badly".to_string())
+    }
+
     /// An exec whose whole output is collected, at most `max` bytes (`overflow` when more).
     async fn exec_collect(
         &self,
         pod: &str,
+        container: &str,
         argv: Vec<String>,
         stdin: Vec<u8>,
         max: usize,
@@ -315,7 +444,7 @@ impl KubernetesJobExecutor {
             }
             (buf, over)
         });
-        let code = self.cluster.exec(pod, argv, stdin, tx).await;
+        let code = self.cluster.exec(pod, container, argv, stdin, tx).await;
         let (buf, over) = collect.await.map_err(|_| "exec output lost".to_string())?;
         Ok((code?, buf, over))
     }
@@ -332,8 +461,18 @@ impl JobExecutor for KubernetesJobExecutor {
             .map_err(|_| "the job pod could not be created".to_string())?;
         let r = async {
             self.wait_running(&name).await?;
+            // The credential (if the project has one) goes to the gate on stdin; dbt's container
+            // gets the opaque handle only.
+            let body = self.grants.grant(run).await?;
+            let handle = self
+                .gate(&name, "grant", body.to_string().into_bytes())
+                .await?
+                .get("grant")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| "the job pod's gate sent no grant".to_string())?;
             let req = json!({
-                "repo_url": run.repo_url,
+                "grant": handle,
                 "git_ref": git_ref,
                 "default_branch": run.default_branch,
                 "subdirectory": run.subdirectory,
@@ -342,6 +481,7 @@ impl JobExecutor for KubernetesJobExecutor {
             let (code, out, _) = self
                 .exec_collect(
                     &name,
+                    DBT,
                     job_argv("checkout", &[]),
                     req.to_string().into_bytes(),
                     64 * 1024,
@@ -384,10 +524,21 @@ impl JobExecutor for KubernetesJobExecutor {
         if !is_job_ref(pod_ref) {
             return StepEnd::Failed("unknown run".into());
         }
-        // The token is in this body and nowhere else we control: stdin of the exec.
+        // The token goes to the gate (its own uid), on stdin, and dbt is pointed at the gate's
+        // proxy without one: nothing dbt's uid can read holds it.
+        let Some((to_gate, to_dbt)) = split_engine(engine) else {
+            return StepEnd::Failed("the engine connection is incomplete".into());
+        };
+        if self
+            .gate(pod_ref, "engine", to_gate.to_string().into_bytes())
+            .await
+            .is_err()
+        {
+            return StepEnd::Failed("the engine proxy could not be configured".into());
+        }
         let stdin = json!({
             "command": command,
-            "engine": engine,
+            "engine": to_dbt,
             "timeout_s": timeout.as_secs().max(1),
         })
         .to_string()
@@ -413,7 +564,9 @@ impl JobExecutor for KubernetesJobExecutor {
                 let _ = logs.send(parse_log(&String::from_utf8_lossy(&pending)));
             }
         });
-        let exec = self.cluster.exec(pod_ref, job_argv("step", &[]), stdin, tx);
+        let exec = self
+            .cluster
+            .exec(pod_ref, DBT, job_argv("step", &[]), stdin, tx);
         let end = tokio::select! {
             r = exec => match r {
                 Ok(0) => StepEnd::Success,
@@ -425,6 +578,8 @@ impl JobExecutor for KubernetesJobExecutor {
             _ = tokio::time::sleep(timeout + self.grace) => StepEnd::TimedOut,
         };
         let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+        // The token does not outlive the step (the pod may be gone: the error is not interesting).
+        let _ = self.gate(pod_ref, "clear", Vec::new()).await;
         match end {
             _ if self.was_cancelled(pod_ref) => StepEnd::Cancelled,
             StepEnd::TimedOut => {
@@ -442,7 +597,7 @@ impl JobExecutor for KubernetesJobExecutor {
         }
         let max = MAX_ARTIFACT_BYTES as usize;
         let (code, bytes, over) = self
-            .exec_collect(pod_ref, job_argv("artifact", &[name]), Vec::new(), max)
+            .exec_collect(pod_ref, DBT, job_argv("artifact", &[name]), Vec::new(), max)
             .await
             .ok()?;
         (code == 0 && !over).then_some(bytes)
@@ -456,7 +611,13 @@ impl JobExecutor for KubernetesJobExecutor {
             return Err("the deferral state is too large".into());
         }
         let (code, out, _) = self
-            .exec_collect(pod_ref, job_argv("put-state", &[]), manifest.to_vec(), 4096)
+            .exec_collect(
+                pod_ref,
+                DBT,
+                job_argv("put-state", &[]),
+                manifest.to_vec(),
+                4096,
+            )
             .await
             .map_err(|_| "the deferral state could not be staged".to_string())?;
         let dir = String::from_utf8_lossy(&out).trim().to_string();
@@ -560,12 +721,13 @@ impl Cluster for KubeCluster {
     async fn exec(
         &self,
         pod: &str,
+        container: &str,
         argv: Vec<String>,
         stdin: Vec<u8>,
         out: mpsc::UnboundedSender<Vec<u8>>,
     ) -> Result<i32, String> {
         let ap = AttachParams::default()
-            .container("dbt")
+            .container(container)
             .stdin(true)
             .stdout(true)
             .stderr(true);
@@ -645,6 +807,27 @@ mod tests {
         replies: Mutex<HashMap<String, (i32, Vec<u8>)>>,
         hang_step: AtomicBool,
         phase: Mutex<Option<String>>,
+        /// the grant body egret asks the gate to register
+        grant_error: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl GitGrants for Fake {
+        async fn grant(&self, run: &RunPlanRow) -> Result<Value, String> {
+            if let Some(e) = self.grant_error.lock().unwrap().clone() {
+                return Err(e);
+            }
+            Ok(
+                json!({"url": run.repo_url, "default_branch": run.default_branch,
+                      "credential": {"kind":"basic","username":"u","password":grant_secret()},
+                      "pin": {"ip":"203.0.113.9","host":"git.example","port":443,"ssh":false}}),
+            )
+        }
+    }
+
+    /// Built at run time: a literal here reads as a credential to the secret scanner.
+    fn grant_secret() -> String {
+        ["fake", "git", "pat", "for", "tests"].join("-")
     }
 
     impl Fake {
@@ -662,9 +845,17 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|e| e.1.get(3).map(String::as_str) == Some(mode))
+                .filter(|e| mode_of(&e.1) == mode)
                 .cloned()
                 .collect()
+        }
+    }
+
+    /// `step`, `checkout`... for the job's own execs; `ctl:grant`, `ctl:engine`... for the gate's.
+    fn mode_of(argv: &[String]) -> String {
+        match argv.get(3).map(String::as_str) {
+            Some("ctl") => format!("ctl:{}", argv.get(4).cloned().unwrap_or_default()),
+            other => other.unwrap_or_default().to_string(),
         }
     }
 
@@ -696,6 +887,11 @@ mod tests {
                 .map(|mut p| {
                     p.status = Some(PodStatus {
                         phase: Some(phase),
+                        conditions: Some(vec![k8s_openapi::api::core::v1::PodCondition {
+                            type_: "Ready".into(),
+                            status: "True".into(),
+                            ..Default::default()
+                        }]),
                         ..Default::default()
                     });
                     p
@@ -713,11 +909,18 @@ mod tests {
         async fn exec(
             &self,
             pod: &str,
+            container: &str,
             argv: Vec<String>,
             stdin: Vec<u8>,
             out: mpsc::UnboundedSender<Vec<u8>>,
         ) -> Result<i32, String> {
-            let mode = argv.get(3).cloned().unwrap_or_default();
+            let mode = mode_of(&argv);
+            // A gate call only goes to the gate; a job command only to dbt.
+            assert_eq!(
+                mode.starts_with("ctl:"),
+                container == GATE,
+                "{mode} in {container}"
+            );
             self.execs
                 .lock()
                 .unwrap()
@@ -738,6 +941,8 @@ mod tests {
                     b"{\"level\":\"info\",\"message\":\"1 of 1 OK\"}\nplain line\n".to_vec(),
                 ),
                 "put-state" => (0, format!("{STATE_DIR}\n").into_bytes()),
+                "ctl:grant" => (0, b"{\"grant\":\"h-1\"}\n".to_vec()),
+                "ctl:engine" | "ctl:clear" => (0, b"{\"ok\":true}\n".to_vec()),
                 _ => (3, Vec::new()),
             };
             let (code, bytes) = self
@@ -797,7 +1002,7 @@ mod tests {
     }
 
     fn exec(f: &Arc<Fake>) -> KubernetesJobExecutor {
-        KubernetesJobExecutor::new(f.clone(), cfg())
+        KubernetesJobExecutor::new(f.clone(), f.clone(), cfg())
             .with_timing(Duration::from_millis(5), Duration::from_millis(50))
     }
 
@@ -876,7 +1081,10 @@ mod tests {
         assert_eq!(co.0, job_pod_name(a.id));
         let body: Value = serde_json::from_slice(&co.2).unwrap();
         assert_eq!(body["git_ref"], "main");
-        assert_eq!(body["repo_url"], "https://git.example/r.git");
+        // an opaque handle, never the url or a credential: dbt's uid is not given either
+        assert_eq!(body["grant"], "h-1");
+        assert!(body.get("repo_url").is_none() && body.get("credential").is_none());
+        assert!(!String::from_utf8_lossy(&co.2).contains(&grant_secret()));
     }
 
     #[tokio::test]
@@ -935,8 +1143,22 @@ mod tests {
         }
         let step = &f.execs_of("step")[0];
         let body: Value = serde_json::from_slice(&step.2).unwrap();
-        assert_eq!(body["engine"]["token"], fake_token().as_str());
         assert_eq!(body["command"], "build");
+        // dbt's request has no token and points at the gate's proxy on localhost
+        assert!(body["engine"].get("token").is_none());
+        assert_eq!(body["engine"]["host"], "127.0.0.1");
+        assert_eq!(body["engine"]["port"], 8089);
+        assert_eq!(body["engine"]["http_scheme"], "http");
+        // the token reached the gate only
+        let to_gate = &f.execs_of("ctl:engine")[0];
+        let g: Value = serde_json::from_slice(&to_gate.2).unwrap();
+        assert_eq!(g["token"], fake_token().as_str());
+        assert_eq!(g["host"], "t");
+        assert_eq!(
+            f.execs_of("ctl:clear").len(),
+            1,
+            "cleared when the step ends"
+        );
         // and the pod grants nothing: no service-account token, hardened, non-root
         let spec = f.created.lock().unwrap()[0].spec.clone().unwrap();
         assert_eq!(spec.automount_service_account_token, Some(false));
@@ -1160,5 +1382,212 @@ mod tests {
         e.cancel(&pod).await;
         assert_eq!(step.await.unwrap(), StepEnd::Cancelled);
         assert_eq!(f.deleted(), vec![pod]);
+    }
+
+    // ---- the guards of the job pod: the dbt uid never holds a secret --------------------------
+
+    /// Every place a secret could travel, for one start and one step.
+    async fn one_run(f: &Arc<Fake>) {
+        let e = exec(f);
+        let s = e.start(&run(), "main").await.unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert_eq!(
+            e.run_step(
+                &s.pod_ref,
+                0,
+                "build",
+                &engine(),
+                Duration::from_secs(30),
+                tx
+            )
+            .await,
+            StepEnd::Success
+        );
+    }
+
+    #[tokio::test]
+    async fn the_dbt_container_is_never_handed_the_engine_token_or_the_git_credential() {
+        let f = Arc::new(Fake::default());
+        one_run(&f).await;
+        // every exec that runs in the dbt container: none carries either secret
+        for (_, argv, stdin) in f.execs.lock().unwrap().iter() {
+            let text = String::from_utf8_lossy(stdin).to_string() + &argv.join(" ");
+            if mode_of(argv).starts_with("ctl:") {
+                continue; // the gate's own execs
+            }
+            assert!(
+                !text.contains(&fake_token()),
+                "token in a dbt exec: {argv:?}"
+            );
+            assert!(
+                !text.contains(&grant_secret()),
+                "credential in a dbt exec: {argv:?}"
+            );
+        }
+        // the gate is the only one that gets them, and only on stdin
+        let grant = String::from_utf8_lossy(&f.execs_of("ctl:grant")[0].2).to_string();
+        assert!(grant.contains(&grant_secret()));
+        let spec_json = serde_json::to_string(&f.created.lock().unwrap().clone()).unwrap();
+        for secret in [fake_token(), grant_secret()] {
+            assert!(!spec_json.contains(&secret), "secret in the pod spec");
+        }
+        for (_, argv, _) in f.execs.lock().unwrap().iter() {
+            assert!(!argv.join(" ").contains(&grant_secret()));
+        }
+    }
+
+    #[test]
+    fn the_gate_has_its_own_uid_and_mounts_and_no_secret_at_start() {
+        let pod = build_job_pod(&run(), &cfg());
+        let cs = pod.spec.unwrap().containers;
+        let names: Vec<&str> = cs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["dbt", "gate"]);
+        let (dbt, gate) = (&cs[0], &cs[1]);
+        let uid = |c: &Container| c.security_context.as_ref().unwrap().run_as_user;
+        assert_eq!(uid(gate), Some(GITD_UID));
+        assert_ne!(uid(dbt), uid(gate), "dbt and the gate must not share a uid");
+        let mounts = |c: &Container| -> Vec<(String, bool)> {
+            c.volume_mounts
+                .iter()
+                .flatten()
+                .map(|m| (m.name.clone(), m.read_only.unwrap_or(false)))
+                .collect()
+        };
+        let (dm, gm) = (mounts(dbt), mounts(gate));
+        // the gate's private volumes are not dbt's, and dbt's work volume is not the gate's
+        for private in ["gate-ctl", "gate-tmp"] {
+            assert!(gm.iter().any(|m| m.0 == private));
+            assert!(!dm.iter().any(|m| m.0 == private), "dbt mounts {private}");
+        }
+        for dbt_only in ["work", "home", "tmp"] {
+            assert!(
+                !gm.iter().any(|m| m.0 == dbt_only),
+                "gate mounts {dbt_only}"
+            );
+        }
+        // the mirror: gate writes, dbt only reads
+        assert!(gm.contains(&("gate-mirror".into(), false)));
+        assert!(dm.contains(&("gate-mirror".into(), true)));
+        // nothing secret at start: no Secret reference, no credential-looking env
+        assert!(gate.env.iter().flatten().all(|e| e.value_from.is_none()));
+        assert!(gate.ports.is_none() && dbt.ports.is_none());
+        assert!(gate.readiness_probe.as_ref().unwrap().exec.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_engine_token_is_cleared_from_the_gate_when_the_step_ends() {
+        let f = Arc::new(Fake::default());
+        one_run(&f).await;
+        let order: Vec<String> = f
+            .execs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| mode_of(&e.1))
+            .collect();
+        let at = |m: &str| order.iter().position(|x| x == m).unwrap();
+        assert!(at("ctl:engine") < at("step") && at("step") < at("ctl:clear"));
+    }
+
+    #[tokio::test]
+    async fn a_step_does_not_run_when_the_gate_cannot_take_the_engine() {
+        let f = Arc::new(Fake::default());
+        let e = exec(&f);
+        let s = e.start(&run(), "main").await.unwrap();
+        f.reply("ctl:engine", 4, b"{\"code\":\"refused\"}");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let end = e
+            .run_step(
+                &s.pod_ref,
+                0,
+                "build",
+                &engine(),
+                Duration::from_secs(30),
+                tx,
+            )
+            .await;
+        assert!(matches!(end, StepEnd::Failed(_)));
+        assert!(
+            f.execs_of("step").is_empty(),
+            "dbt must not run without the proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_engine_without_a_token_is_refused_before_anything_runs() {
+        let f = Arc::new(Fake::default());
+        let e = exec(&f);
+        let s = e.start(&run(), "main").await.unwrap();
+        let mut eng = engine();
+        eng.as_object_mut().unwrap().remove("token");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let end = e
+            .run_step(&s.pod_ref, 0, "build", &eng, Duration::from_secs(30), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Failed(_)));
+        assert!(f.execs_of("step").is_empty() && f.execs_of("ctl:engine").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_repository_is_refused_never_starts_and_says_nothing_secret() {
+        let f = Arc::new(Fake::default());
+        *f.grant_error.lock().unwrap() = Some("the repository host is not allowed".into());
+        let r = run();
+        let err = exec(&f).start(&r, "main").await.unwrap_err();
+        assert_eq!(err, "the repository host is not allowed");
+        assert!(f.execs_of("checkout").is_empty() && f.execs_of("ctl:grant").is_empty());
+        assert_eq!(
+            f.deleted(),
+            vec![job_pod_name(r.id)],
+            "the pod goes with the run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pod_whose_gate_is_not_ready_is_not_started_on() {
+        let f = Arc::new(Fake::default());
+        *f.phase.lock().unwrap() = Some("Running".into());
+        f.created.lock().unwrap().clear();
+        // a pod that is Running but whose Ready condition is False (the gate's probe failing)
+        struct NotReady(Arc<Fake>);
+        #[async_trait]
+        impl Cluster for NotReady {
+            async fn create_pod(&self, p: &Pod) -> Result<(), String> {
+                self.0.create_pod(p).await
+            }
+            async fn get_pod(&self, n: &str) -> Result<Option<Pod>, String> {
+                let mut p = self.0.get_pod(n).await?;
+                if let Some(pod) = p.as_mut() {
+                    for c in pod.status.as_mut().unwrap().conditions.as_mut().unwrap() {
+                        c.status = "False".into();
+                    }
+                }
+                Ok(p)
+            }
+            async fn list_pods(&self, s: &str) -> Result<Vec<Pod>, String> {
+                self.0.list_pods(s).await
+            }
+            async fn delete_pod(&self, n: &str) -> Result<(), String> {
+                self.0.delete_pod(n).await
+            }
+            async fn exec(
+                &self,
+                pod: &str,
+                container: &str,
+                argv: Vec<String>,
+                stdin: Vec<u8>,
+                out: mpsc::UnboundedSender<Vec<u8>>,
+            ) -> Result<i32, String> {
+                self.0.exec(pod, container, argv, stdin, out).await
+            }
+        }
+        let mut e = KubernetesJobExecutor::new(Arc::new(NotReady(f.clone())), f.clone(), cfg())
+            .with_timing(Duration::from_millis(5), Duration::from_millis(50));
+        e.cfg.start_timeout = Duration::from_millis(40);
+        assert!(e.start(&run(), "main").await.is_err());
+        assert!(
+            f.execs.lock().unwrap().is_empty(),
+            "no secret goes to a gate that is not ready"
+        );
     }
 }

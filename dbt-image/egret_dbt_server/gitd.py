@@ -143,8 +143,11 @@ class Grant:
 
 
 class Gitd:
-    def __init__(self, workspace, token, protocols=None, mirror_root=None):
+    def __init__(self, workspace, token, protocols=None, mirror_root=None, ops=None):
         self.workspace = os.path.realpath(workspace)
+        # The operations this sidecar will run: all four in a session pod; a job pod's only
+        # clones and fetches, so a step that holds the handle can never push.
+        self.ops = frozenset(ops) if ops else frozenset(("clone", "fetch", "push", "ls_remote"))
         self.token = token
         self.protocols = protocols or os.environ.get("EGRET_DBT_GIT_PROTOCOLS", "https:ssh")
         self.grants = {}
@@ -219,7 +222,7 @@ class Gitd:
             "push": self._push,
             "ls_remote": self._ls_remote,
         }.get(name)
-        if fn is None:
+        if fn is None or name not in self.ops:
             raise ApiError(400, "invalid_input", "unknown operation")
         return fn(g, p)
 
@@ -543,11 +546,15 @@ class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
         return req, ("unix", 0)
 
 
-def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None):
-    """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both."""
-    app = Gitd(workspace, token, protocols, mirror_root)
+def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None,
+          ops=None, extra_routes=None):
+    """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both.
+
+    `extra_routes` are more token-protected TCP routes (the job pod's engine proxy)."""
+    app = Gitd(workspace, token, protocols, mirror_root, ops)
     # Egret registers grants (token required); the dbt server runs operations (handle required).
-    tcp = ThreadingHTTPServer((host, port), _handler(app, {("POST", "/grants"): app.register}, token))
+    routes = {("POST", "/grants"): app.register, **(extra_routes or {})}
+    tcp = ThreadingHTTPServer((host, port), _handler(app, routes, token))
     tcp.daemon_threads = True
     old = os.umask(0o007)  # the socket is reachable by the group (1000) only
     try:

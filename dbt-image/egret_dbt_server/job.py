@@ -7,7 +7,7 @@ dbt allows in profiles.yml only and scrubs from its logs). It is never written t
 spec or a Secret, and every output line is redacted.
 
 Modes (stdin -> stdout):
-  checkout   {repo_url, git_ref, default_branch, subdirectory, env}
+  checkout   {grant, git_ref, default_branch, subdirectory, env}
              (subdirectory and env are kept in WORK/env.json, 0600, for the later steps)  -> `SHA <40 hex>`
   step       {command, engine, timeout_s}  -> JSON log lines `{"level","message"}`; exit = dbt's
   artifact   <name> in argv[2]  -> the file's bytes (exit 3: absent or refused)
@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 
-from . import invocations, profile
+from . import gitd_client, gitops, invocations, profile
 
 WORK = os.environ.get("EGRET_JOB_WORK", "/work")
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
@@ -116,12 +116,14 @@ def build_args(command, state):
     return out
 
 
-def _git(args, cwd=None, env_extra=None):
+def _git(args, cwd=None, local=False):
+    """git as this uid with no credential and no network: `local` allows the file transport for the
+    one clone from the gate's read-only mirror (a `file:` url in a project can never reach it)."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
-    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https:http",
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file" if local else "https",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"})
-    env.update(env_extra or {})
-    r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+    r = subprocess.run(["git", "-c", "core.hooksPath=/dev/null",
+                        "-c", "protocol.file.allow=" + ("always" if local else "never"),
                         *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
     if r.returncode != 0:
@@ -130,16 +132,38 @@ def _git(args, cwd=None, env_extra=None):
 
 
 def checkout(req):
-    url = req.get("repo_url")
-    ref = req.get("git_ref") or req.get("default_branch") or ""
-    if not isinstance(url, str) or not url or url.startswith("-") or "\n" in url:
-        raise Refused("bad repository url")
+    """Clone through the pod's gate: it holds the repository credential (if any), clones into its
+    mirror, and this process clones from that mirror. The request carries only the opaque grant."""
+    grant = req.get("grant")
+    default = req.get("default_branch") or ""
+    ref = req.get("git_ref") or default
+    if not isinstance(grant, str) or not grant:
+        raise Refused("the request carries no git grant")
+    try:
+        gitops.check_branch(default)
+    except profile.ApiError:
+        raise Refused("bad default branch")
     if not _REF.match(ref) or ref.startswith("-"):
         raise Refused("bad git ref")
     project_dir(req.get("subdirectory"))  # validates
     os.makedirs(WORK, exist_ok=True)
-    _git(["clone", "--quiet", "--no-recurse-submodules", "--", url, repo_dir()])
-    _git(["checkout", "--quiet", ref, "--"], cwd=repo_dir())
+    try:
+        resp = gitd_client.call(grant, "clone", {"branch": default})
+        mirror = gitops.Git._mirror_path(resp)
+    except profile.ApiError as e:
+        raise Refused(str(getattr(e, "message", e)))
+    _git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", "--no-recurse-submodules", "--",
+          mirror, repo_dir()], local=True)
+    # Every branch of the remote is in the mirror, no tags; a sha must be reachable from one.
+    target = ref
+    try:
+        _git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + ref + "^{commit}"],
+             cwd=repo_dir())
+        target = "refs/remotes/origin/" + ref
+    except Refused:
+        pass
+    _git(["checkout", "--quiet", "--detach", target, "--"], cwd=repo_dir())
+    _git(["remote", "remove", "origin"], cwd=repo_dir())  # the mirror path is not the project's
     sha = _git(["rev-parse", "HEAD"], cwd=repo_dir())
     env = {k: v for k, v in (req.get("env") or {}).items() if env_ok(k, v)}
     fd = os.open(env_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -164,8 +188,9 @@ def _emit(level, message):
 
 
 def step(req):
-    engine = profile.parse_engine(req.get("engine"))
-    token = engine["token"]
+    # The token is never here: dbt talks to the pod's engine proxy, which adds it.
+    engine = profile.parse_engine(req.get("engine"), need_token=False)
+    token = None
     sdir = state_dir()
     args = build_args(req.get("command") or "", sdir)
     timeout = req.get("timeout_s")

@@ -365,8 +365,17 @@ pub(crate) async fn credential(
     ws: Uuid,
     secret: Uuid,
 ) -> Result<Option<GitCredential>, String> {
-    let t = st
-        .secrets
+    credential_from(&st.secrets, ws, secret).await
+}
+
+/// The workspace git credential of a project (#1018), from the workspace secret store alone (the
+/// job pod's grant source has no `DbtState`).
+pub(crate) async fn credential_from(
+    secrets: &egret_secrets::WorkspaceSecretStore,
+    ws: Uuid,
+    secret: Uuid,
+) -> Result<Option<GitCredential>, String> {
+    let t = secrets
         .resolve_typed(Some(ws), secret)
         .await
         .map_err(|_| "the git credential secret cannot be read".to_string())?;

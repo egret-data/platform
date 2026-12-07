@@ -32,6 +32,7 @@ use tracing_subscriber::EnvFilter;
 /// The runner of dbt job runs: `None` leaves them at 501; `process` is dev/demo only.
 async fn dbt_job_executor(
     dbt: &egret_config::DbtConfig,
+    grants: std::sync::Arc<dyn egret_dbt::GitGrants>,
 ) -> Option<std::sync::Arc<dyn egret_dbt::JobExecutor>> {
     match dbt.job_executor.as_str() {
         "kubernetes" => {
@@ -45,6 +46,7 @@ async fn dbt_job_executor(
                         client,
                         dbt.pod.namespace.clone(),
                     )),
+                    grants,
                     crate::dbt_pod_k8s::K8sDbtConfig::from_dbt(dbt),
                 ),
             ))
@@ -67,15 +69,30 @@ async fn dbt_job_executor(
 mod dbt_job_executor_tests {
     use super::dbt_job_executor;
 
+    struct NoGrants;
+    #[async_trait::async_trait]
+    impl egret_dbt::GitGrants for NoGrants {
+        async fn grant(&self, _: &egret_dbt::RunPlanRow) -> Result<serde_json::Value, String> {
+            Err("no grants in this test".into())
+        }
+    }
+
     #[tokio::test]
     async fn none_leaves_runs_unrunnable_and_process_gives_a_runner() {
         let mut d = egret_config::DbtConfig::default();
         assert!(
-            dbt_job_executor(&d).await.is_none(),
+            dbt_job_executor(&d, std::sync::Arc::new(NoGrants))
+                .await
+                .is_none(),
             "default: no runner (501)"
         );
         d.job_executor = "process".into();
-        assert!(dbt_job_executor(&d).await.is_some(), "process: a runner");
+        assert!(
+            dbt_job_executor(&d, std::sync::Arc::new(NoGrants))
+                .await
+                .is_some(),
+            "process: a runner"
+        );
     }
 }
 
@@ -4131,7 +4148,19 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // runs dbt as a child process; `kubernetes` runs one ephemeral pod per run.
         jobs: egret_dbt::JobRunner::new(
             egret_dbt::RunRepo::new(db.clone()),
-            dbt_job_executor(&config.dbt).await,
+            dbt_job_executor(
+                &config.dbt,
+                // The job pod's checkout: same vetting and credential as a session's clone.
+                std::sync::Arc::new(egret_dbt::RepoGrants {
+                    projects: egret_dbt::ProjectRepo::new(db.clone()),
+                    secrets: workspace_secrets.clone(),
+                    egress_policy: egret_egress::SsrfPolicy {
+                        allow_hosts: config.automation.webhook_allow_hosts.clone(),
+                    },
+                    resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+                }),
+            )
+            .await,
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),

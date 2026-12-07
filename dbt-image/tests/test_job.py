@@ -12,8 +12,9 @@ ROOT = os.path.dirname(HERE)
 FAKE = [sys.executable, os.path.join(HERE, "fake_dbt.py")]
 # Built at run time: a literal reads as a credential to the secret scanner.
 TOKEN = ".".join(["fake", "engine", "jwt", "for", "tests"])
-ENGINE = {"host": "trino.example", "port": 8443, "user": "svc", "catalog": "c", "schema": "s",
-          "http_scheme": "https", "token": TOKEN}
+# What dbt gets in a job pod: the pod's engine proxy on localhost, and no token (the proxy adds it).
+ENGINE = {"host": "127.0.0.1", "port": 8089, "user": "svc", "catalog": "c", "schema": "s",
+          "http_scheme": "http"}
 
 
 class Base(unittest.TestCase):
@@ -122,12 +123,11 @@ class State(Base):
 
 
 class Steps(Base):
-    def test_the_token_is_only_in_dbts_env_and_never_in_output_or_files(self):
+    def test_dbt_gets_no_token_in_env_files_or_output(self):
         r = self.step("build --select orders")
         self.assertEqual(r.returncode, 0, r.stdout)
         msgs = " ".join(m["message"] for m in self.lines(r))
-        self.assertNotIn(TOKEN, r.stdout.decode() + r.stderr.decode())
-        self.assertIn("TOKEN_SEEN True", msgs)
+        self.assertIn("TOKEN_SEEN False", msgs)
         self.assertIn("PLAIN_TOKEN_SEEN False", msgs)
         self.assertNotIn("SESSION_TOKEN_SEEN True", msgs)
         for dp, _, fs in os.walk(self.work):
@@ -135,15 +135,22 @@ class Steps(Base):
                 p = os.path.join(dp, fn)
                 if os.path.islink(p) or os.path.getsize(p) > 1 << 20:
                     continue
-                self.assertNotIn(TOKEN.encode(), open(p, "rb").read(), p)
+                self.assertNotIn(b"jwt_token", open(p, "rb").read(), p)
         self.assertEqual(os.listdir(os.path.join(self.work, ".egret-profiles")), [])
 
-    def test_a_line_carrying_the_token_is_redacted(self):
-        r = self.step("build --select leak")
+    def test_a_request_that_carries_a_token_is_refused(self):
+        # the pod never takes the token through dbt's side: a stale caller fails loudly
+        r = self.step("build", engine={**ENGINE, "token": TOKEN})
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(TOKEN, r.stdout.decode() + r.stderr.decode())
+
+    def test_the_profile_uses_no_auth_to_the_local_proxy(self):
+        r = self.step("build --select profile")
         self.assertEqual(r.returncode, 0, r.stdout)
-        out = r.stdout.decode()
-        self.assertIn("LEAK ***", out)
-        self.assertNotIn(TOKEN, out)
+        msgs = " ".join(m["message"] for m in self.lines(r))
+        self.assertIn('"method": "none"', msgs)
+        self.assertIn('"host": "127.0.0.1"', msgs)
+        self.assertNotIn("jwt", msgs)
 
     def test_the_request_cannot_redirect_dbt(self):
         for cmd in ("build --profiles-dir /x", "build --project-dir /x", "run-operation x",
@@ -175,23 +182,6 @@ class Steps(Base):
 
     def test_exit_status_is_dbts(self):
         self.assertEqual(self.step("build --select fail").returncode, 2)
-
-    def test_checkout_refuses_a_local_repository_by_file_url(self):
-        src = os.path.join(self.work, "src")
-        subprocess.run(["git", "init", "-q", "-b", "main", src], check=True)
-        subprocess.run(["git", "-C", src, "-c", "user.name=t", "-c", "user.email=t@t",
-                        "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-        shutil_rm = os.path.join(self.work, "repo")
-        os.rmdir(shutil_rm)
-        r = self.run_job("checkout", {"repo_url": "file://" + src, "git_ref": "main"})
-        self.assertEqual(r.returncode, 2, r.stdout)
-        self.assertFalse(os.path.exists(os.path.join(self.work, "repo", ".git")))
-
-    def test_checkout_refuses_local_and_option_like_urls(self):
-        for url in ("file:///etc", "/etc", "--upload-pack=x", "ext::sh -c id"):
-            r = self.run_job("checkout", {"repo_url": url, "git_ref": "main"})
-            self.assertEqual(r.returncode, 2, url)
-        self.assertFalse(os.path.exists(os.path.join(self.work, "repo", ".git")))
 
 
 if __name__ == "__main__":

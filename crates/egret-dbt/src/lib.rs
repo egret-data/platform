@@ -13,6 +13,7 @@ mod deploy_validate;
 mod engine;
 mod error;
 mod git;
+mod git_grants;
 mod invocation_store;
 mod job_flows;
 mod job_runner;
@@ -34,6 +35,7 @@ mod validate;
 
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
+pub use git_grants::{GitGrants, RepoGrants};
 pub use invocation_store::{Finish, InvocationRepo};
 pub use job_flows::{reconcile, remove_job, spawn_reconciler, sync_job, ScheduledJobs};
 pub use job_runner::{
