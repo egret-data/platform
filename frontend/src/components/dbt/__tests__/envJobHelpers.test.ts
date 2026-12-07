@@ -31,6 +31,11 @@ describe("job steps", () => {
     expect(stepProblem("builder")).toMatch(/Use one of/);
     expect(stepProblem("source")).toMatch(/Use one of/);
   });
+  it("points a docs step at the Generate docs switch instead of the command list", () => {
+    // QA typed `docs generate` as step 3 of a job (e2e2 shot 37); the server refuses it, as docs come from the switch.
+    for (const s of ["docs generate", "docs serve"]) expect(stepProblem(s)).toMatch(/Generate docs after the run/);
+    expect(stepsProblem(["seed", "build", "docs generate"])).toMatch(/^Step 3: .*Generate docs after the run/);
+  });
   it("needs 1 to 20 steps and names the bad one", () => {
     expect(stepsProblem([])).toMatch(/at least one/);
     expect(stepsProblem(Array(21).fill("build"))).toMatch(/at most 20/);

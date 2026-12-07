@@ -239,6 +239,24 @@ describe("principal page: header", () => {
     expect(within(header).getByText("Active")).toBeInTheDocument();
   });
 
+  it("?grant=1 opens Grant access on this user, and closing it drops the parameter", async () => {
+    serve({ "users/u-ana": { status: 200, body: ANA } });
+    open("/governance/people/users/u-ana?grant=1", me(["policy:read", "policy:update"]));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("New grant")).toBeInTheDocument();
+    expect(within(dialog).getByText("ana")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(where()).toBe("/governance/people/users/u-ana");
+  });
+
+  it("without ?grant=1 the dialog stays closed", async () => {
+    serve({ "users/u-ana": { status: 200, body: ANA } });
+    open("/governance/people/users/u-ana");
+    await screen.findByRole("heading", { name: /Ana Silva/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("a user with no username says so and how one is allocated", async () => {
     serve({ "users/u-bo": { status: 200, body: { ...ANA, id: "u-bo", name: "Bo", username: null, status: "disabled" } } });
     open("/governance/people/users/u-bo");

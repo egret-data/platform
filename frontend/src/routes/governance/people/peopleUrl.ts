@@ -5,7 +5,7 @@ import { decodeSegment, encodeSegment } from "@/routes/governance/data/objectPat
  * Where a principal's People page lives (spec P1):
  * `/governance/people/users/:userId`, `/groups/:name`, `/roles/:name`, and
  * `/users/by-name/:username`, which `ByNameRedirect` resolves to the id and
- * replaces. `?tab=` selects the page's tab.
+ * replaces. `?tab=` selects the page's tab; `?grant=1` opens its Grant access dialog.
  *
  * Statically importable, outside the lazy area's bundle guard (as
  * `data/objectPath.ts` is): pages outside the area link into it through here.
@@ -24,14 +24,17 @@ export type PrincipalLink =
 export const PEOPLE_BASE = "/governance/people";
 
 /** The URL of `p`'s page, on `tab` when given. */
-export function principalUrl(p: PrincipalLink, tab?: string): string {
+export function principalUrl(p: PrincipalLink, tab?: string, grant = false): string {
   let path: string;
   if (p.kind === "user") {
     path = "userId" in p ? `users/${encodeSegment(p.userId)}` : `users/by-name/${encodeSegment(p.username)}`;
   } else {
     path = `${p.kind === "group" ? "groups" : "roles"}/${encodeSegment(p.name)}`;
   }
-  const query = tab ? `?${new URLSearchParams({ tab }).toString()}` : "";
+  const params = new URLSearchParams(tab ? { tab } : {});
+  // `grant=1` opens the page's Grant access dialog on arrival (the dbt environment's link).
+  if (grant) params.set("grant", "1");
+  const query = params.size > 0 ? `?${params.toString()}` : "";
   return `${PEOPLE_BASE}/${path}${query}`;
 }
 

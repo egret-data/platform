@@ -41,7 +41,7 @@ export default function ByNameRedirect() {
   }
   const rows = found.data.data.items;
   const row = rows.find((r) => r.username === username);
-  if (row) return <Navigate to={principalUrl({ kind: "user", userId: row.key }, search.get("tab") ?? undefined)} replace />;
+  if (row) return <Navigate to={principalUrl({ kind: "user", userId: row.key }, search.get("tab") ?? undefined, search.get("grant") === "1")} replace />;
   const near = rows.find((r) => !!r.username);
   return (
     <PageContainer className="space-y-4">

@@ -93,10 +93,56 @@ function mockPeople(rows: PersonRow[]) {
   } as Awaited<ReturnType<typeof permListPeople>>);
 }
 
+const DBT_SA: PersonRow = {
+  kind: "user",
+  key: "sa-1",
+  label: "svc_dbt_default_prod",
+  detail: "service account",
+  username: "svc_dbt_default_prod",
+  serviceAccount: true,
+};
+
 describe("PrincipalPicker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrincipals();
+    // Default: no service accounts. A test that wants some calls `mockPeople`.
+    mockPeople([]);
+  });
+
+  test("a user search also offers service accounts, and a pick stores the account's username", async () => {
+    const user = userEvent.setup();
+    mockPeople([DBT_SA, { ...DBT_SA, key: "u-human", label: "Not a service account", serviceAccount: false, username: "human" }]);
+    const { onChange } = renderPicker();
+
+    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "svc_dbt");
+    const option = await screen.findByRole("option", { name: /svc_dbt_default_prod/ });
+    expect(within(option).getByText(/Service account/)).toBeInTheDocument();
+    // Only service accounts are taken from the People list; humans come from the principals list.
+    expect(screen.queryByRole("option", { name: /Not a service account/ })).not.toBeInTheDocument();
+    expect(permListPeople).toHaveBeenCalledWith(expect.objectContaining({ kind: "user", includeServiceAccounts: true }));
+
+    await user.click(option);
+    expect(onChange).toHaveBeenCalledWith({ include: [{ kind: "user", ref: "svc_dbt_default_prod" }], exclude: [] });
+  });
+
+  test("a group search does not read service accounts", async () => {
+    const user = userEvent.setup();
+    mockPeople([DBT_SA]);
+    renderPicker();
+    await user.click(screen.getByRole("combobox", { name: "Include kind" }));
+    await user.click(await screen.findByRole("option", { name: "group" }));
+    await user.click(screen.getByRole("combobox", { name: "Include group search" }));
+    await waitFor(() => expect(policyAdminListPrincipals).toHaveBeenCalled());
+    expect(permListPeople).not.toHaveBeenCalled();
+  });
+
+  test("when the service account read fails, the human results still show", async () => {
+    const user = userEvent.setup();
+    vi.mocked(permListPeople).mockRejectedValue(new ApiError(500, "boom"));
+    renderPicker();
+    await user.click(screen.getByRole("combobox", { name: "Include user search" }));
+    expect(await screen.findByRole("option", { name: /Alice Doe/ })).toBeInTheDocument();
   });
 
   test("the kind picker never offers workspace_members", async () => {

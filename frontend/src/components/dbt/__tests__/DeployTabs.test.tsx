@@ -5,6 +5,8 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
+import { AuthContext } from "@/auth/useAuth";
+import type { Me } from "@/api/hooks";
 import { RequireFeature } from "@/components/explore/RequireFeature";
 
 vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
@@ -82,12 +84,14 @@ function seedJob(over: Record<string, unknown> = {}) {
   return job;
 }
 
-function open(tab: string, permissions = ALL, seed?: () => void) {
-  server = new FakeDbtServer({ permissions });
+function open(tab: string, permissions = ALL, seed?: () => void, platform: { roles?: string[]; permissions?: string[] } = {}) {
+  server = new FakeDbtServer({ permissions, platformRoles: platform.roles, platformPermissions: platform.permissions });
   seed?.();
   server.installFetch((name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const me = { user_id: "u1", email: "u1@example.com", platform_roles: platform.roles ?? [], permissions: platform.permissions ?? [] } as unknown as Me;
   return render(
+    <AuthContext.Provider value={{ me, isLoading: false }}>
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Toaster />
@@ -104,7 +108,8 @@ function open(tab: string, permissions = ALL, seed?: () => void) {
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+    </AuthContext.Provider>,
   );
 }
 const sent = (method: string, suffix: string) => server.calls.filter((c) => c.method === method && c.path.endsWith(suffix));
@@ -169,11 +174,30 @@ describe("Environments tab", () => {
     expect(await screen.findByText(/already has a production environment/, undefined, LONG)).toBeTruthy();
   });
 
+  it("links the run-as account to its Grant access dialog, only for who may write policy", async () => {
+    open("environments", ALL, () => seedEnv(), { permissions: ["policy:read", "policy:update"] });
+    const link = await screen.findByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG);
+    expect(screen.getByText("svc_dbt_acme_prod")).toBeTruthy();
+    expect(link.getAttribute("href")).toBe("/governance/people/users/by-name/svc_dbt_acme_prod?grant=1");
+    cleanup();
+
+    // `platform_admin` carries no permission list of its own and passes both gates.
+    open("environments", ALL, () => seedEnv(), { roles: ["platform_admin"] });
+    expect(await screen.findByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG)).toBeTruthy();
+    cleanup();
+
+    // Read without write: no link, and the row says why.
+    open("environments", ALL, () => seedEnv(), { permissions: ["policy:read"] });
+    expect(await screen.findByText("svc_dbt_acme_prod", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Grant access/ })).toBeNull();
+    expect(screen.getByText(/needs policy:update/)).toBeTruthy();
+  });
+
   it("offers Run as only with dbt:environment:set_run_as, and sends it only when changed", async () => {
     open("environments", ALL.filter((p) => p !== "dbt:environment:set_run_as"), () => seedEnv());
     await userEvent.click(await screen.findByRole("button", { name: "Edit prod" }, LONG));
     expect(screen.queryByRole("textbox", { name: "Run as" })).toBeNull();
-    expect(screen.getByText("svc_dbt_acme_prod")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByText("svc_dbt_acme_prod")).toBeTruthy();
     expect(screen.getByText(/needs the dbt:environment:set_run_as permission/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(sent("PATCH", "/environments/env1")).toHaveLength(1), LONG);
@@ -322,6 +346,22 @@ describe("Jobs tab", () => {
     await userEvent.clear(steps);
     await userEvent.type(steps, "dbt build");
     expect(screen.getAllByText(/without the leading dbt/).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(sent("POST", "/jobs")).toHaveLength(0);
+  });
+
+  it("explains a docs generate step and does not send it", async () => {
+    open("jobs", ALL, withEnv);
+    const btn = await screen.findByRole("button", { name: /Job/ }, LONG);
+    await vi.waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false), LONG);
+    await userEvent.click(btn);
+    await userEvent.type(screen.getByLabelText("Name"), "docs-step");
+    await userEvent.click(screen.getByRole("combobox", { name: "Environment" }));
+    await userEvent.click(screen.getByRole("option", { name: /prod/ }));
+    const steps = screen.getByLabelText("Steps");
+    await userEvent.clear(steps);
+    await userEvent.type(steps, "seed{enter}build{enter}docs generate");
+    expect(screen.getAllByText(/Step 3: .*Generate docs after the run/).length).toBeGreaterThan(0);
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     expect(sent("POST", "/jobs")).toHaveLength(0);
   });

@@ -78,6 +78,22 @@ export default function PrincipalPage({ kind }: { kind: PageKind }) {
   // in include; the Permissions tab's Edit opens it on a grant.
   const [grantDialog, setGrantDialog] = useState<{ existing: GrantView | null } | null>(null);
   const include = principal ? includeOf(principal) : null;
+  // `?grant=1` (a dbt environment's "Grant access" link) opens the dialog on arrival, once the
+  // principal is known; closing it drops the parameter so a reload does not reopen it.
+  const [search, setSearch] = useSearchParams();
+  const openFromLink = search.get("grant") === "1" && !!include && grantDialog === null;
+  const dialogOpen = grantDialog !== null || openFromLink;
+  const closeDialog = () => {
+    setGrantDialog(null);
+    setSearch(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("grant");
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   let body: ReactNode;
   if (state.status === "missing") body = <Missing kind={kind} name={key} />;
@@ -96,9 +112,9 @@ export default function PrincipalPage({ kind }: { kind: PageKind }) {
       />
       {body}
       <GrantDialog
-        open={grantDialog !== null}
+        open={dialogOpen}
         onOpenChange={(open) => {
-          if (!open) setGrantDialog(null);
+          if (!open) closeDialog();
         }}
         existing={grantDialog?.existing ?? null}
         initialPrincipals={include ?? undefined}

@@ -39,6 +39,16 @@ function roundTrip(p: PrincipalLink, tab?: string): { link: PrincipalLink; tab: 
 }
 
 describe("principalUrl", () => {
+  it("adds grant=1 beside the tab only when asked", () => {
+    expect(principalUrl({ kind: "user", username: "svc_dbt_a_b" }, undefined, true)).toBe(
+      "/governance/people/users/by-name/svc_dbt_a_b?grant=1",
+    );
+    expect(principalUrl({ kind: "user", userId: "u-1" }, "grants", true)).toBe(
+      "/governance/people/users/u-1?tab=grants&grant=1",
+    );
+    expect(principalUrl({ kind: "user", username: "ana" })).not.toContain("grant");
+  });
+
   it("builds each kind's URL", () => {
     expect(principalUrl({ kind: "user", userId: "u-1" })).toBe("/governance/people/users/u-1");
     expect(principalUrl({ kind: "user", username: "ana" })).toBe("/governance/people/users/by-name/ana");
