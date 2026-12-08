@@ -4267,6 +4267,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         }),
         public_url: config.automation.public_url.clone(),
+        hooks: egret_dbt::Hooks::new(config.dbt.webhooks_enabled),
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),
         )),

@@ -352,12 +352,19 @@ fn mount(
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
+        hooks: egret_dbt::Hooks::new(true),
     };
     // Mounted as production mounts it: under `/api`, behind the CSRF layer.
     let router = axum::Router::new()
         .nest("/api", dbt_router())
         .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-        .with_state(st.clone());
+        .with_state(st.clone())
+        // The webhook is anonymous and outside the CSRF layer, as in egret-server.
+        .merge(
+            axum::Router::new()
+                .nest("/api", egret_dbt::dbt_webhook_router())
+                .with_state(st.clone()),
+        );
     (router, manager, st)
 }
 
@@ -493,6 +500,37 @@ impl Fixture {
             self.ws.0,
         )
         .0
+    }
+
+    /// POST to the public webhook route with raw headers; no session.
+    #[allow(dead_code)]
+    pub async fn hook(
+        &self,
+        slug: &str,
+        project: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri(format!("/api/hooks/dbt/{slug}/{project}/github"));
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        let resp = self
+            .router
+            .clone()
+            .oneshot(b.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// Send through another replica's router (see `replica`).

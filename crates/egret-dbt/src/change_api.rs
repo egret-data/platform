@@ -147,10 +147,13 @@ pub fn dbt_webhook_router() -> Router<DbtState> {
     ),
 )]
 async fn github_webhook(
-    Path((_slug, _project)): Path<(String, Uuid)>,
-    _body: Bytes,
+    State(st): State<DbtState>,
+    Path((slug, project)): Path<(String, Uuid)>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> DbtResult<(StatusCode, Json<DbtWebhookAck>)> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let a = crate::webhook::handle(&st, &slug, project, &headers, &body).await?;
+    Ok((StatusCode::OK, Json(a)))
 }
 
 #[utoipa::path(

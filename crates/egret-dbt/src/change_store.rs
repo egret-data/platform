@@ -551,3 +551,106 @@ impl ChangeRepo {
         .map_err(internal)
     }
 }
+
+// ── Webhook deliveries ──────────────────────────────────────────────────────
+
+/// The key material of a project's webhook, as the public route needs it.
+pub struct HookKeys {
+    pub workspace_id: Uuid,
+    pub current: Option<Uuid>,
+    /// Still inside its overlap window.
+    pub previous: Option<Uuid>,
+}
+
+impl ChangeRepo {
+    /// The project's webhook secrets if the project belongs to workspace `slug` and has a git
+    /// host; `None` otherwise (the route answers one 404 for all of those).
+    pub async fn hook_keys(&self, slug: &str, project: Uuid) -> Result<Option<HookKeys>> {
+        type Row = (Uuid, Option<Uuid>, Option<Uuid>, Option<DateTime<Utc>>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT p.workspace_id, h.webhook_secret_id, h.webhook_secret_prev_id, \
+                        h.prev_expires_at \
+                 FROM dbt.git_hosts h JOIN dbt.projects p ON p.id = h.project_id \
+                 JOIN workspaces w ON w.id = p.workspace_id \
+                 WHERE w.slug = $1 AND h.project_id = $2",
+        )
+        .bind(slug)
+        .bind(project)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(row.map(|(workspace_id, current, prev, exp)| HookKeys {
+            workspace_id,
+            current,
+            previous: prev.filter(|_| exp.is_some_and(|e| e > Utc::now())),
+        }))
+    }
+
+    /// Claims a delivery id; `false` when it was handled before (a redelivery).
+    pub async fn claim_delivery(&self, project: Uuid, delivery: &str, event: &str) -> Result<bool> {
+        let r = sqlx::query(
+            "INSERT INTO dbt.webhook_deliveries (project_id, delivery_id, event, outcome) \
+             VALUES ($1, $2, $3, 'accepted') ON CONFLICT DO NOTHING",
+        )
+        .bind(project)
+        .bind(delivery)
+        .bind(event)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    /// Records how a claimed delivery ended, on the delivery and on the connection.
+    pub async fn finish_delivery(
+        &self,
+        project: Uuid,
+        delivery: &str,
+        outcome: &str,
+    ) -> Result<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        sqlx::query(
+            "UPDATE dbt.webhook_deliveries SET outcome = $3 WHERE project_id = $1 AND delivery_id = $2",
+        )
+        .bind(project)
+        .bind(delivery)
+        .bind(outcome)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        sqlx::query(
+            "UPDATE dbt.git_hosts SET last_delivery_at = now(), last_delivery_status = $2 \
+             WHERE project_id = $1",
+        )
+        .bind(project)
+        .bind(outcome)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)
+    }
+
+    /// Gives a claim back after a failure, so the host's retry is handled.
+    pub async fn release_delivery(&self, project: Uuid, delivery: &str) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM dbt.webhook_deliveries WHERE project_id = $1 AND delivery_id = $2",
+        )
+        .bind(project)
+        .bind(delivery)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Forgets deliveries older than 14 days.
+    pub async fn purge_deliveries(&self) -> Result<u64> {
+        let r = sqlx::query(
+            "DELETE FROM dbt.webhook_deliveries WHERE received_at < now() - interval '14 days'",
+        )
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.rows_affected())
+    }
+}

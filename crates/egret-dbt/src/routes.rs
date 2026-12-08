@@ -62,6 +62,8 @@ pub struct DbtState {
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,
     /// Public base URL of this egret (`automation.public_url`), for the webhook URL.
     pub public_url: String,
+    /// The public webhook: kill switch and rate limiter.
+    pub hooks: crate::webhook::Hooks,
 }
 
 impl FromRef<DbtState> for SessionService {

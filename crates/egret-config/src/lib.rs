@@ -680,6 +680,10 @@ pub struct DbtConfig {
     /// Lifetime of the per-invocation engine token a dbt command runs with. A command still
     /// running when it expires is stopped (a dbt run cannot refresh its token). Max 14400.
     pub engine_token_ttl_s: u64,
+    /// Kill switch of the git host webhook (`EGRET_DBT__WEBHOOKS_ENABLED`, P4.2). `false` makes
+    /// `/api/hooks/dbt/...` answer 404 for every request; change requests then catch up on the
+    /// 5-minute reconcile pass. On by default.
+    pub webhooks_enabled: bool,
     /// Job runs one workspace may have running at once; further runs wait `queued` until one
     /// ends (P3). Other workspaces are not held back. 1 to 64.
     pub max_concurrent_runs_per_workspace: usize,
@@ -999,6 +1003,7 @@ impl Default for DbtConfig {
             allow_dev_launcher: false,
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
+            webhooks_enabled: true,
             max_concurrent_runs_per_workspace: 4,
             job_executor: "none".into(),
             job_executor_dir: "data/dbt-jobs".into(),

@@ -48,7 +48,7 @@ pub fn host_error(e: GitHostError) -> ApiError<DbtHttpError> {
 }
 
 /// The project's host, opened with its token, and the `owner/name` it works on.
-async fn open_host(
+pub(crate) async fn open_host(
     st: &DbtState,
     ws: Uuid,
     project: Uuid,
@@ -574,6 +574,9 @@ pub async fn reconcile_all(st: &DbtState) {
             return;
         }
     };
+    if let Err(e) = st.changes.purge_deliveries().await {
+        tracing::warn!(error = %e, "dbt webhook: cannot purge old deliveries");
+    }
     for (ws, project) in projects {
         if let Err(e) = reconcile_project(st, ws, project).await {
             tracing::warn!(%project, error = %e, "dbt change requests: reconcile failed");
