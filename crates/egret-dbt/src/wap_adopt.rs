@@ -8,8 +8,6 @@
 
 use std::time::Duration;
 
-use egret_dbt_api::DbtWapState;
-use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -186,18 +184,6 @@ pub async fn record_adoption(
     .execute(&mut *tx)
     .await?;
     tx.commit().await
-}
-
-/// The audit detail of an adoption.
-pub fn audit_detail(
-    project: Uuid,
-    release: i32,
-    a: &WapAdopted,
-    before: DbtWapState,
-) -> serde_json::Value {
-    json!({"project_id": project, "release": release, "schema": a.schema,
-           "renamed": a.renamed, "resumed": a.resumed, "views": a.views,
-           "was_adopted": before.adopted})
 }
 
 #[cfg(test)]
