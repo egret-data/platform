@@ -50,7 +50,7 @@ describe("every P4.2 error reads as a sentence, never as its code", () => {
   const codes = [
     "git_host_not_connected", "git_host_unauthorized", "git_host_unreachable", "git_host_error", "branch_not_on_remote", "base_equals_head",
     "change_request_exists", "change_request_not_found", "change_request_merged", "ci_not_configured", "ci_in_progress", "ci_not_ready",
-    "plan_not_ready", "model_not_built", "preview_forbidden", "no_baseline_release",
+    "plan_not_ready", "model_not_built", "preview_forbidden", "preview_timeout", "preview_failed", "no_baseline_release",
   ];
   it.each(codes)("%s", (code) => {
     const e = new ApiError(422, "server text", code);
@@ -72,8 +72,14 @@ describe("every P4.2 error reads as a sentence, never as its code", () => {
     expect(isPreviewSwitchedOff(new ApiError(404, "x", "change_request_not_found"))).toBe(false);
     expect(isPreviewSwitchedOff(new ApiError(403, "x", "preview_forbidden"))).toBe(false);
   });
-  it("preview_forbidden carries the server's reason next to ours", () => {
-    expect(dbtErrorMessage(new ApiError(403, "Column email is masked for you.", "preview_forbidden"), "x")).toContain("Column email is masked for you.");
+  it("preview_forbidden means no read access to the published table, and says nothing about masks", () => {
+    const msg = dbtErrorMessage(new ApiError(403, "no read on analytics.marts.orders", "preview_forbidden"), "x");
+    expect(msg).toBe("You don't have read access to this model's published table.");
+    expect(msg).not.toMatch(/mask|row filter/i);
+  });
+  it("preview_timeout and preview_failed read as their own sentences", () => {
+    expect(dbtErrorMessage(new ApiError(504, "x", "preview_timeout"), "x")).toBe("The preview took longer than 30 seconds. Try fewer rows.");
+    expect(dbtErrorMessage(new ApiError(409, "x", "preview_failed"), "x")).toBe("The engine could not run the preview.");
   });
 });
 

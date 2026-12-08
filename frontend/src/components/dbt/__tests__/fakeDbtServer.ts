@@ -163,8 +163,8 @@ export class FakeDbtServer {
   remoteBranches = new Set<string>(["main"]);
   /** `dbt.preview_enabled`: off, the preview route answers a plain 404 (no code), like the real server. */
   previewEnabled = true;
-  /** The preview answers 403 preview_forbidden with this reason. */
-  previewForbidden: string | null = null;
+  /** The preview answers with this status and code (504 preview_timeout, 409 preview_failed), like the real server. */
+  previewFailure: { status: number; code: string; message: string } | null = null;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
   lastWebhookSecret: string | null = null;
   /** Log text of a check by `"<run>/<check>"`. */
@@ -553,7 +553,7 @@ export class FakeDbtServer {
       if (d) return d;
       const pb = b as Record<string, any>;
       if (pb.limit != null && !(Number.isInteger(pb.limit) && pb.limit >= 1 && pb.limit <= 100)) return { status: 400, body: { error: "invalid input: limit must be between 1 and 100" } };
-      if (this.previewForbidden) return err(403, "preview_forbidden", this.previewForbidden);
+      if (this.previewFailure) return err(this.previewFailure.status, this.previewFailure.code, this.previewFailure.message);
       if (!this.ciRuns.some((r) => r.change_request === n && r.status === "passed")) return err(409, "ci_not_ready", "CI has not passed yet.");
       if (!(this.plans.get(n)?.models ?? []).some((m: any) => m.name === pb.model && m.rebuild)) return err(404, "model_not_built", "The model was not built by this CI run.");
       return { status: 200, body: { columns: [{ name: "order_day", type: "date" }, { name: "orders", type: "bigint" }, { name: "revenue", type: "decimal" }], rows: [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]], truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };

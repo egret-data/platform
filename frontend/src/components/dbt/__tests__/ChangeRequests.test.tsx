@@ -168,15 +168,20 @@ describe("Change request page", () => {
     expect(await screen.findByText("10432.50")).toBeTruthy();
   });
 
-  it("states the reason of a preview_forbidden refusal (guard: the server's text is kept)", async () => {
+  it.each([
+    ["preview_forbidden", 403, "You don't have read access to this model's published table."],
+    ["preview_timeout", 504, "The preview took longer than 30 seconds. Try fewer rows."],
+    ["preview_failed", 409, "The engine could not run the preview."],
+  ])("says %s in words and keeps the tab (guard: its own message)", async (code, status, text) => {
     setup("changes/p1/12?tab=preview", ALL, (s) => {
-      s.previewForbidden = "Column customer_email is masked for you.";
+      s.previewFailure = { status, code, message: "server detail" };
     });
     await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
     const alert = await screen.findByTestId("preview-error");
-    expect(alert.textContent).toContain("a mask or row filter could apply");
-    expect(alert.textContent).toContain("Column customer_email is masked for you.");
-    expect(alert.textContent).not.toContain("preview_forbidden");
+    expect(alert.textContent).toContain(text);
+    expect(alert.textContent).not.toContain(code);
+    expect(alert.textContent).not.toMatch(/mask|row filter/i);
+    expect(screen.getByRole("tab", { name: "Preview" })).toBeTruthy();
   });
 
   it("hides the Preview tab, with no error, when the server has it switched off (guard: 404 hides the tab)", async () => {

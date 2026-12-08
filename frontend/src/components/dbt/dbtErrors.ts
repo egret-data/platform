@@ -41,6 +41,8 @@ export type DbtErrorKind =
   | "plan_not_ready"
   | "model_not_built"
   | "preview_forbidden"
+  | "preview_timeout"
+  | "preview_failed"
   | "no_baseline_release"
   | "deploy_in_progress"
   | "freeze_window"
@@ -101,6 +103,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "plan_not_ready":
     case "model_not_built":
     case "preview_forbidden":
+    case "preview_timeout":
+    case "preview_failed":
     case "no_baseline_release":
       return error.code;
   }
@@ -199,8 +203,12 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "not_pinned":
       return "This environment has no release pinned yet, so there is nothing to roll back. Deploy a release first.";
     case "preview_forbidden":
-      // The server says which column or filter is the reason; keep that sentence next to ours.
-      return ["This model cannot be previewed: a mask or row filter could apply to it, and the CI copy would not hide the masked values.", serverText(error)].filter(Boolean).join(" ");
+      // 403 means the caller cannot read the published table; masks and row filters are not the reason.
+      return "You don't have read access to this model's published table.";
+    case "preview_timeout":
+      return "The preview took longer than 30 seconds. Try fewer rows.";
+    case "preview_failed":
+      return "The engine could not run the preview.";
     case "git_host_not_connected":
       return "This project is not connected to a Git host yet, so change requests are not available. Connect it in the project's Git connection settings.";
     case "git_host_unauthorized":
