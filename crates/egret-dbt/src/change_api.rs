@@ -177,10 +177,10 @@ async fn github_webhook(
 async fn get_git_host(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtGitHostDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the git host connection").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::git_host_api::get(&st, &ctx, &ws, id).await?))
 }
 
 #[utoipa::path(
@@ -208,12 +208,14 @@ async fn get_git_host(
 async fn put_git_host(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtPutGitHostRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtGitHostDto>> {
     need_to(&st, &ctx, DBT_MANAGE, "connect the git host").await?;
-    let _ = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(
+        crate::git_host_api::put(&st, &ctx, &ws, id, req).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -238,10 +240,10 @@ async fn put_git_host(
 async fn delete_git_host(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<StatusCode> {
     need_to(&st, &ctx, DBT_MANAGE, "disconnect the git host").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    crate::git_host_api::delete(&st, &ctx, id).await
 }
 
 #[utoipa::path(
@@ -267,10 +269,12 @@ async fn delete_git_host(
 async fn rotate_webhook_secret(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtWebhookSecretDto>> {
     need_to(&st, &ctx, DBT_MANAGE, "manage the webhook secret").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::git_host_api::rotate_secret(&st, &ctx, &ws, id).await?,
+    ))
 }
 
 #[utoipa::path(

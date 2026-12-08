@@ -28,7 +28,7 @@ const SECRET_READ: &str = "secret:read";
 /// through to the fallback; a failing policy engine is an error, not a second chance.
 /// A refusal comes back as `refused` (a 403 with its own `code`), so a client need not compare
 /// URLs to tell why.
-async fn require_bind(
+pub(crate) async fn require_bind(
     st: &DbtState,
     ctx: &WorkspaceContext,
     refused: DbtHttpError,
@@ -61,7 +61,7 @@ fn same_remote(a: &str, b: &str) -> bool {
 }
 
 /// The repository host must not be internal address space (operator allow-list applies).
-async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
+pub(crate) async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
     match git::vet_remote(url, &st.egress_policy, &*st.resolver).await {
         Err(git::VetError::Blocked) => Err(ApiError::Domain(DbtHttpError::RepoHostBlocked)),
         // A name that does not resolve yet is not an attack; the probe reports it.

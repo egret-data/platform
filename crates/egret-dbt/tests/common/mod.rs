@@ -334,6 +334,9 @@ fn mount(
         )
         .for_workspace(ws),
         flows,
+        changes: egret_dbt::ChangeRepo::new(db.clone()),
+        githosts: Arc::new(FakeGitHosts),
+        public_url: "https://egret.example.test".into(),
     };
     // Mounted as production mounts it: under `/api`, behind the CSRF layer.
     let router = axum::Router::new()
@@ -734,4 +737,74 @@ static DISABLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new(
 #[allow(dead_code)]
 pub fn disable_principal(name: &str) {
     DISABLED.lock().unwrap().push(name.to_string());
+}
+
+/// A git host that answers by token: `bad-token` is refused, `down-token` is unreachable,
+/// `err-token` gets a host error, anything else is fine with the `repo` scope.
+pub struct FakeGitHosts;
+
+struct FakeHost(String);
+
+impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
+    fn open(&self, _api: Option<&str>, token: &str) -> Arc<dyn egret_dbt::githost::GitHost> {
+        Arc::new(FakeHost(token.to_string()))
+    }
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::githost::GitHost for FakeHost {
+    async fn check(
+        &self,
+        _repo: &str,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::TokenInfo> {
+        use egret_dbt::githost::GitHostError as E;
+        match self.0.as_str() {
+            "bad-token" => Err(E::Unauthorized),
+            "down-token" => Err(E::Unreachable),
+            "err-token" => Err(E::Host("500 boom".into())),
+            _ => Ok(egret_dbt::githost::TokenInfo {
+                scopes: vec!["repo".into()],
+            }),
+        }
+    }
+    async fn create_pr(
+        &self,
+        _: &str,
+        _: &egret_dbt::githost::NewPr,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        Err(egret_dbt::githost::GitHostError::Host("unused".into()))
+    }
+    async fn get_pr(
+        &self,
+        _: &str,
+        _: i32,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        Err(egret_dbt::githost::GitHostError::NotFound)
+    }
+    async fn update_pr(
+        &self,
+        _: &str,
+        _: i32,
+        _: &egret_dbt::githost::PrPatch,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        Err(egret_dbt::githost::GitHostError::NotFound)
+    }
+    async fn list_open_prs(
+        &self,
+        _: &str,
+        _: usize,
+    ) -> egret_dbt::githost::GitHostResult<Vec<egret_dbt::githost::PrInfo>> {
+        Ok(vec![])
+    }
+    async fn set_status(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: egret_dbt::githost::StatusState,
+        _: &str,
+        _: Option<&str>,
+    ) -> egret_dbt::githost::GitHostResult<()> {
+        Ok(())
+    }
 }

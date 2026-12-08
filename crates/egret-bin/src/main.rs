@@ -4259,6 +4259,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         })),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
+        changes: egret_dbt::ChangeRepo::new(db.clone()),
+        githosts: std::sync::Arc::new(egret_dbt::githost::EgressGitHosts {
+            policy: egret_egress::SsrfPolicy {
+                allow_hosts: config.automation.webhook_allow_hosts.clone(),
+            },
+            resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        }),
+        public_url: config.automation.public_url.clone(),
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),
         )),

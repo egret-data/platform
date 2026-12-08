@@ -11,10 +11,10 @@ CREATE TABLE dbt.git_hosts (
     kind                   text NOT NULL CHECK (kind IN ('github')),
     -- NULL for github.com; GitHub Enterprise passes the egress policy.
     api_base_url           text,
-    token_secret_id        uuid NOT NULL,
-    webhook_secret_id      uuid,
+    token_secret_id        uuid NOT NULL REFERENCES workspace_secrets(id) ON DELETE RESTRICT,
+    webhook_secret_id      uuid REFERENCES workspace_secrets(id) ON DELETE RESTRICT,
     -- The secret before the last rotation, valid until `prev_expires_at`.
-    webhook_secret_prev_id uuid,
+    webhook_secret_prev_id uuid REFERENCES workspace_secrets(id) ON DELETE RESTRICT,
     prev_expires_at        timestamptz,
     last_delivery_at       timestamptz,
     last_delivery_status   text CHECK (last_delivery_status IN ('accepted','duplicate','ignored','rejected')),

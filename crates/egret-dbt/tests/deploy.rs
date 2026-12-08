@@ -1191,13 +1191,14 @@ async fn p42_routes_answer_501_after_authorisation() {
             &c.admin,
             StatusCode::NOT_IMPLEMENTED,
         ),
-        ("GET", "/git-host", &c.admin, StatusCode::NOT_IMPLEMENTED),
-        ("DELETE", "/git-host", &c.admin, StatusCode::NOT_IMPLEMENTED),
+        // /git-host is real now (not connected: 404, 404, 409); see tests/git_host.rs.
+        ("GET", "/git-host", &c.admin, StatusCode::NOT_FOUND),
+        ("DELETE", "/git-host", &c.admin, StatusCode::NOT_FOUND),
         (
             "POST",
             "/git-host/webhook-secret",
             &c.admin,
-            StatusCode::NOT_IMPLEMENTED,
+            StatusCode::CONFLICT,
         ),
         ("DELETE", "/git-host", &editor, StatusCode::FORBIDDEN),
         (

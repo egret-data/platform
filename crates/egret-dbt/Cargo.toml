@@ -38,6 +38,7 @@ rand.workspace = true
 hex.workspace = true
 sha2.workspace = true
 reqwest.workspace = true
+bytes.workspace = true
 croner.workspace = true
 chrono-tz.workspace = true
 

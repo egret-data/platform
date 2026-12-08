@@ -56,6 +56,12 @@ pub struct DbtState {
     /// The hidden workflow flows of scheduled jobs; `None` when the workflow engine is not part
     /// of this process (a scheduled job is then stored and never fired).
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+    /// Git host connection, change requests and CI (P4.2).
+    pub changes: crate::change_store::ChangeRepo,
+    /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
+    pub githosts: Arc<dyn crate::githost::GitHostFactory>,
+    /// Public base URL of this egret (`automation.public_url`), for the webhook URL.
+    pub public_url: String,
 }
 
 impl FromRef<DbtState> for SessionService {

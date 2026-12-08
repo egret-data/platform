@@ -115,7 +115,7 @@ async fn mutating_routes_require_the_csrf_header() {
 
 /// Routes of dbt Studio P4.2 that only declare their contract so far (answer 501).
 fn is_p42_stub(path: &str) -> bool {
-    ["/git-host", "/change-requests", "/ci-settings"]
+    ["/change-requests", "/ci-settings"]
         .iter()
         .any(|p| path.contains(p))
 }
