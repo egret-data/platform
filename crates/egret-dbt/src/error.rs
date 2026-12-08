@@ -36,8 +36,12 @@ pub enum DbtHttpError {
     PlanNotReady,
     /// 404: the model is not in the CI run's build.
     ModelNotBuilt,
-    /// 403: masking or a row filter applies to the caller.
+    /// 403: the caller may not read the model, or masking or a row filter could apply.
     PreviewForbidden,
+    /// 504: the engine did not answer the preview in time.
+    PreviewTimeout,
+    /// 409: the engine refused or failed the preview read.
+    PreviewFailed,
     /// 409: the defer environment has no release.
     NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
@@ -124,12 +128,14 @@ impl DbtHttpError {
                 StatusCode::NOT_FOUND
             }
             Self::PreviewForbidden => StatusCode::FORBIDDEN,
+            Self::PreviewTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::GitHostNotConnected
             | Self::ChangeRequestExists
             | Self::ChangeRequestMerged
             | Self::CiNotConfigured
             | Self::CiInProgress
             | Self::CiNotReady
+            | Self::PreviewFailed
             | Self::NoBaselineRelease
             | Self::SessionNotReady
             | Self::SessionBusy
@@ -179,6 +185,8 @@ impl DbtHttpError {
             Self::PlanNotReady => codes::PLAN_NOT_READY,
             Self::ModelNotBuilt => codes::MODEL_NOT_BUILT,
             Self::PreviewForbidden => codes::PREVIEW_FORBIDDEN,
+            Self::PreviewTimeout => codes::PREVIEW_TIMEOUT,
+            Self::PreviewFailed => codes::PREVIEW_FAILED,
             Self::NoBaselineRelease => codes::NO_BASELINE_RELEASE,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionBusy => codes::SESSION_BUSY,
@@ -254,7 +262,11 @@ impl DbtHttpError {
             Self::CiNotReady => "CI has not passed on the current head yet",
             Self::PlanNotReady => "the plan is not ready: the impact check has not run",
             Self::ModelNotBuilt => "the model was not built by this CI run",
-            Self::PreviewForbidden => "the model has masked columns or row filters for you; no preview",
+            Self::PreviewForbidden => {
+                "you cannot read this model, or masks or row filters could apply; no preview"
+            }
+            Self::PreviewTimeout => "the engine did not answer the preview in time",
+            Self::PreviewFailed => "the engine could not read the model's preview",
             Self::NoBaselineRelease => "the defer environment has no release yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionBusy => "another dbt command is running in this session",
@@ -360,6 +372,8 @@ mod tests {
             (DbtHttpError::PlanNotReady, 404, "plan_not_ready"),
             (DbtHttpError::ModelNotBuilt, 404, "model_not_built"),
             (DbtHttpError::PreviewForbidden, 403, "preview_forbidden"),
+            (DbtHttpError::PreviewTimeout, 504, "preview_timeout"),
+            (DbtHttpError::PreviewFailed, 409, "preview_failed"),
             (DbtHttpError::NoBaselineRelease, 409, "no_baseline_release"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::SessionBusy, 409, "session_busy"),

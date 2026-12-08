@@ -793,7 +793,7 @@ async fn change_request_plan(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/preview",
     summary = "Preview a model's data",
-    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.",
+    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -807,8 +807,9 @@ async fn change_request_plan(
         (status = 403, description = "Missing dbt:read or dbt:ci:preview, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 403, description = "`preview_forbidden`", body = ErrorBody),
         (status = 404, description = "`change_request_not_found`, `model_not_built`, or the preview is switched off (`dbt.preview_enabled`)", body = ErrorBody),
-        (status = 409, description = "`ci_not_ready`", body = ErrorBody),
+        (status = 409, description = "`ci_not_ready`, or `preview_failed` (the engine failed the read)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 504, description = "`preview_timeout`: the engine did not answer in time", body = ErrorBody),
     ),
 )]
 async fn preview_change_request(

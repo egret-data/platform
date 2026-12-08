@@ -102,8 +102,12 @@ pub mod codes {
     pub const PLAN_NOT_READY: &str = "plan_not_ready";
     /// 404: the model is not in the CI run's build.
     pub const MODEL_NOT_BUILT: &str = "model_not_built";
-    /// 403: masking or a row filter applies to the caller.
+    /// 403: the caller may not read the model, or masking or a row filter could apply.
     pub const PREVIEW_FORBIDDEN: &str = "preview_forbidden";
+    /// 504: the engine did not answer the preview in time.
+    pub const PREVIEW_TIMEOUT: &str = "preview_timeout";
+    /// 409: the engine refused or failed the preview read.
+    pub const PREVIEW_FAILED: &str = "preview_failed";
     /// 409: the defer environment has no release.
     pub const NO_BASELINE_RELEASE: &str = "no_baseline_release";
 }

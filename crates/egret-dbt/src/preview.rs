@@ -156,6 +156,24 @@ async fn caller_can_read(
     .allowed)
 }
 
+const SELECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The engine read with a deadline: a timeout is 504 `preview_timeout`, any other engine error
+/// 409 `preview_failed` (the engine's own text is not passed on).
+async fn run_select<F>(limit: std::time::Duration, fut: F) -> DbtResult<crate::Selected>
+where
+    F: std::future::Future<Output = Result<crate::Selected, String>>,
+{
+    match tokio::time::timeout(limit, fut).await {
+        Err(_) => Err(ApiError::Domain(DbtHttpError::PreviewTimeout)),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "dbt preview read failed");
+            Err(ApiError::Domain(DbtHttpError::PreviewFailed))
+        }
+        Ok(Ok(v)) => Ok(v),
+    }
+}
+
 pub async fn preview(
     st: &DbtState,
     ctx: &WorkspaceContext,
@@ -249,8 +267,8 @@ pub async fn preview(
         req.model,
         limit + 1
     );
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
+    let out = run_select(
+        SELECT_TIMEOUT,
         sql.select(
             ws,
             p.engine_database_id,
@@ -261,9 +279,7 @@ pub async fn preview(
             limit as usize,
         ),
     )
-    .await
-    .map_err(|_| ApiError::Domain(DbtHttpError::CiNotReady))?
-    .map_err(|_| ApiError::Domain(DbtHttpError::CiNotReady))?;
+    .await?;
     let mut truncated = out.truncated;
     let mut cols = out.columns;
     if cols.len() > MAX_COLUMNS {
@@ -295,4 +311,35 @@ pub async fn preview(
         schema,
         ci_run_id: run,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn status(e: ApiError<DbtHttpError>) -> DbtHttpError {
+        match e {
+            ApiError::Domain(d) => d,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_engine_is_a_timeout_and_a_failing_one_is_a_conflict() {
+        let slow = run_select(Duration::from_millis(20), async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Err("never".to_string())
+        })
+        .await;
+        assert!(matches!(
+            status(slow.unwrap_err()),
+            DbtHttpError::PreviewTimeout
+        ));
+        let failed = run_select(Duration::from_secs(5), async { Err("boom".to_string()) }).await;
+        assert!(matches!(
+            status(failed.unwrap_err()),
+            DbtHttpError::PreviewFailed
+        ));
+    }
 }

@@ -526,3 +526,62 @@ async fn preview_needs_the_callers_own_read_on_the_published_name() {
     assert_eq!(rows.seen.lock().unwrap().len(), 1);
     let _ = admin;
 }
+
+struct Failing;
+
+#[async_trait::async_trait]
+impl EngineSql for Failing {
+    async fn drop_schema(&self, _: Uuid, _: Uuid, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn select(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: usize,
+    ) -> Result<Selected, String> {
+        Err("Access Denied: secret detail".into())
+    }
+}
+
+/// An engine failure is its own 409 (`preview_failed`), not `ci_not_ready`, and the engine's text
+/// is not echoed.
+#[tokio::test]
+async fn an_engine_failure_is_preview_failed_without_the_engines_text() {
+    let (c, admin, pid, cr, head) = seeded().await;
+    let c = Ctx {
+        fx: c.fx.with_preview(Arc::new(Failing)),
+        ..c
+    };
+    let run = add_run(&c, pid, cr, &head, "passed").await;
+    sqlx::query("UPDATE dbt.change_requests SET schema_name = 'ci_x', schema_state = 'active' WHERE id = $1")
+        .bind(cr)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let rr = json!({"results": [{"unique_id": "model.shop.orders", "status": "success"}]});
+    sqlx::query(
+        "INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ($1,'run_results.json',$2)",
+    )
+    .bind(run)
+    .bind(rr.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{pid}/change-requests/1/preview"),
+            Some(&admin),
+            true,
+            &json!({"model": "orders"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "preview_failed");
+    assert!(!b.to_string().contains("secret detail"), "{b}");
+}
