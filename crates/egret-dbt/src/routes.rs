@@ -104,7 +104,9 @@ struct FilesQuery {
 
 /// Mounted under `/api` by `egret-server`, behind the CSRF layer.
 pub fn dbt_router() -> Router<DbtState> {
-    crate::deploy_api::deploy_router().merge(project_router())
+    crate::deploy_api::deploy_router()
+        .merge(crate::release_api::release_router())
+        .merge(project_router())
 }
 
 fn project_router() -> Router<DbtState> {
@@ -1646,5 +1648,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     use utoipa::OpenApi;
     let mut api = DbtApi::openapi();
     api.merge(crate::deploy_api::DeployApi::openapi());
+    api.merge(crate::release_api::ReleaseApi::openapi());
     api
 }

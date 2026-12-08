@@ -1,0 +1,244 @@
+//! dbt Studio P4.1: releases, deployments (promote / rollback with approval), promotion policy
+//! and the Home inbox.
+//!
+//! Contract only: every route is declared with its final body and answers 501 `not_implemented`
+//! after its permission check, so the frontend can build against it. A release is immutable; a
+//! deployment pins a release to an environment. See `drafts/p4.1-api-contract.md`.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+// ── Releases ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtReleaseSource {
+    /// Created when CI on the default branch went green (P4.2).
+    Ci,
+    /// Created by hand with `POST .../releases` (P4.1).
+    Manual,
+}
+
+/// An environment that currently runs a release.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtReleaseEnvRef {
+    pub environment_id: Uuid,
+    pub name: String,
+}
+
+/// One immutable release of a project: a commit, the manifest `dbt parse` produced for it and the
+/// tooling it was built with.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtReleaseDto {
+    pub id: Uuid,
+    /// Per-project sequence number, increasing: `43` is `r43`.
+    pub number: i32,
+    /// Display label, `r<number>`.
+    pub label: String,
+    pub sha: String,
+    pub created_at: DateTime<Utc>,
+    pub created_by: Option<Uuid>,
+    pub dbt_version: String,
+    pub image_digest: Option<String>,
+    /// The manifest saved at creation. `null` while it is being produced.
+    pub manifest_artifact_id: Option<Uuid>,
+    /// Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none.
+    pub change_requests: Vec<i32>,
+    /// Environments that currently pin this release.
+    pub running_in: Vec<DbtReleaseEnvRef>,
+    pub source: DbtReleaseSource,
+}
+
+/// A release with its changelog (the detail view).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtReleaseDetailDto {
+    #[serde(flatten)]
+    pub release: DbtReleaseDto,
+    /// Commit subjects between the previous release and this one, newest first.
+    pub changelog: Vec<DbtChangelogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtChangelogEntry {
+    pub sha: String,
+    pub subject: String,
+    pub author: Option<String>,
+    pub committed_at: DateTime<Utc>,
+    pub change_request: Option<i32>,
+}
+
+/// One page of releases, newest first. Pass `next_cursor` as `cursor` for the next page.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtReleasePage {
+    pub items: Vec<DbtReleaseDto>,
+    pub next_cursor: Option<String>,
+}
+
+/// Body of `POST .../releases`: Egret checks out `sha`, runs `dbt parse` and stores the manifest.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreateReleaseRequest {
+    /// Full 40-character commit SHA.
+    pub sha: String,
+}
+
+// ── Promotion policy (part of an environment) ───────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPromotionMode {
+    /// A new release in `source_env` deploys here by itself.
+    Auto,
+    /// A person requests the deployment; approvals apply.
+    Manual,
+}
+
+/// A recurring window in which promotions are refused (rollback is still allowed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtFreezeWindow {
+    /// Standard 5-field crontab for the start of the window.
+    pub cron: String,
+    pub duration_minutes: i32,
+    /// IANA zone the crontab is evaluated in.
+    pub tz: String,
+}
+
+/// Also the body of `PATCH .../environments/{env}/promotion-policy` (needs `dbt:policy:manage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtPromotionPolicy {
+    pub mode: DbtPromotionMode,
+    /// The environment whose release this one follows; `null` for the first environment.
+    pub source_env: Option<Uuid>,
+    /// 0 to 3.
+    pub required_approvals: i32,
+    /// Always `false` in P4.1: the requester and the author of the release's commits cannot
+    /// approve. The field is returned so clients can show it; sending `true` is a 400.
+    pub allow_self_approval: bool,
+    /// Wait this long after approval before deploying.
+    pub wait_minutes: i32,
+    pub freeze_windows: Vec<DbtFreezeWindow>,
+}
+
+// ── Deployments ─────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtDeploymentStatus {
+    PendingApproval,
+    Approved,
+    Deploying,
+    Active,
+    Failed,
+    Rejected,
+    Cancelled,
+    /// A newer deployment became `active` in the same environment.
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtDeploymentKind {
+    Promote,
+    /// Back to an earlier release; skips approval.
+    Rollback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtApprovalDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentApprovalDto {
+    pub user: Uuid,
+    pub decision: DbtApprovalDecision,
+    pub reason: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
+/// The steps of a deployment, in the order they happen; later ones are `null` until they do.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentTimeline {
+    pub requested_at: DateTime<Utc>,
+    pub requested_by: Option<Uuid>,
+    pub approvals: Vec<DbtDeploymentApprovalDto>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    /// Why the deployment ended in `failed`, one line.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentDto {
+    pub id: Uuid,
+    pub environment_id: Uuid,
+    pub release_id: Uuid,
+    /// The release the environment ran before; `null` for its first deployment.
+    pub from_release_id: Option<Uuid>,
+    pub kind: DbtDeploymentKind,
+    pub status: DbtDeploymentStatus,
+    pub note: Option<String>,
+    pub required_approvals: i32,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A deployment with its timeline (the detail view).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentDetailDto {
+    #[serde(flatten)]
+    pub deployment: DbtDeploymentDto,
+    pub timeline: DbtDeploymentTimeline,
+}
+
+/// One page of deployments, newest first. Pass `next_cursor` as `cursor` for the next page.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentPage {
+    pub items: Vec<DbtDeploymentDto>,
+    pub next_cursor: Option<String>,
+}
+
+/// Body of `POST .../environments/{env}/deployments`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreateDeploymentRequest {
+    pub release_id: Uuid,
+    pub kind: DbtDeploymentKind,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRejectDeploymentRequest {
+    pub reason: String,
+}
+
+// ── Home inbox ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtInboxKind {
+    /// A deployment waiting for the caller's approval.
+    DeploymentApproval,
+    /// A failed run of a job the caller owns.
+    FailedRun,
+    /// A change request (P4.2 and later).
+    ChangeRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtInboxItem {
+    pub kind: DbtInboxKind,
+    pub title: String,
+    pub status: String,
+    /// Who the item waits on, when it waits on somebody.
+    pub waiting_on: Option<String>,
+    pub updated_at: DateTime<Utc>,
+    /// Frontend route that opens the item.
+    pub href: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtInboxPage {
+    pub items: Vec<DbtInboxItem>,
+}

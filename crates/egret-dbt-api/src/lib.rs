@@ -5,9 +5,11 @@
 
 pub mod deploy;
 pub mod ports;
+pub mod release;
 pub mod types;
 
 pub use deploy::*;
+pub use release::*;
 pub use types::*;
 
 /// Machine-readable `ErrorBody.code` values this API returns, beside the HTTP status.
@@ -51,4 +53,17 @@ pub mod codes {
     pub const NO_DEFERRAL_STATE: &str = "no_deferral_state";
     /// 422: the run-as principal is not one egret manages for this workspace.
     pub const RUN_AS_NOT_ALLOWED: &str = "run_as_not_allowed";
+    /// 409: the environment already has a deployment that is `deploying` or `pending_approval`
+    /// (one at a time per environment).
+    pub const DEPLOY_IN_PROGRESS: &str = "deploy_in_progress";
+    /// 423: the environment is inside a freeze window; a rollback is still allowed.
+    pub const FREEZE_WINDOW: &str = "freeze_window";
+    /// 403: the approver is the requester or an author of the release's commits.
+    pub const SELF_APPROVAL: &str = "self_approval";
+    /// 409: the commit already has a release.
+    pub const RELEASE_EXISTS: &str = "release_exists";
+    /// 409: the environment has no release pinned (jobs run on the branch head).
+    pub const NOT_PINNED: &str = "not_pinned";
+    /// 403: the environment's promotion policy does not allow this action.
+    pub const POLICY_FORBIDS: &str = "policy_forbids";
 }

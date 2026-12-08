@@ -113,6 +113,14 @@ async fn mutating_routes_require_the_csrf_header() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// Routes of P4.1 that answer 501 until their logic lands. Remove a route from here when it does.
+fn is_p41_stub(path: &str) -> bool {
+    path.ends_with("/dbt/inbox")
+        || path.contains("/releases")
+        || path.contains("/deployments")
+        || path.ends_with("/promotion-policy")
+}
+
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
@@ -133,6 +141,8 @@ async fn every_documented_operation_is_mounted() {
             .replace("{env}", &Uuid::new_v4().to_string())
             .replace("{job}", &Uuid::new_v4().to_string())
             .replace("{run}", &Uuid::new_v4().to_string())
+            .replace("{release}", &Uuid::new_v4().to_string())
+            .replace("{dep}", &Uuid::new_v4().to_string())
             .replace("{step}", "0")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
@@ -149,6 +159,14 @@ async fn every_documented_operation_is_mounted() {
                             && body.get("error").is_some()),
                     "{method} {path}: {status} {body}"
                 );
+            } else if is_p41_stub(path) {
+                // P4.1 (releases, deployments, promotion policy, inbox): declared, 501 after the
+                // permission check; a typed body is refused 400 for the empty probe body.
+                assert!(
+                    status == StatusCode::NOT_IMPLEMENTED
+                        || (status == StatusCode::BAD_REQUEST && body.get("error").is_some()),
+                    "{method} {path}: {status} {body}"
+                );
             } else {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
@@ -162,5 +180,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 58, "the contract declares 58 operations");
+    assert_eq!(checked, 69, "the contract declares 69 operations");
 }

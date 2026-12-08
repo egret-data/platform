@@ -127,6 +127,7 @@ struct RunRow {
     environment_id: Uuid,
     status: String,
     git_sha: Option<String>,
+    release_id: Option<Uuid>,
     triggered_kind: String,
     triggered_user: Option<Uuid>,
     queued_at: DateTime<Utc>,
@@ -138,7 +139,7 @@ struct RunRow {
 
 macro_rules! run_select {
     () => {
-        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.triggered_kind, \
+        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.release_id, r.triggered_kind, \
          r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped \
          FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id "
     };
@@ -281,6 +282,7 @@ impl RunRepo {
             environment_id: r.environment_id,
             status: parse_status(&r.status),
             git_sha: r.git_sha,
+            release_id: r.release_id,
             triggered_by: DbtTriggeredBy {
                 kind,
                 user: r.triggered_user,

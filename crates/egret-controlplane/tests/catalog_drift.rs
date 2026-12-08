@@ -87,6 +87,9 @@ const EXTRA_FILES: &[&str] = &[
     // handlers' `need(&st, &ctx, &[PERM])` helper (see `GATE_CALLS`), and `set_run_as` by an
     // `authz::require` inside the environment update.
     "../egret-dbt/src/deploy_api.rs",
+    // `dbt:release:*`, `dbt:deploy` and `dbt:policy:manage` (dbt Studio P4.1): same `need(...)`
+    // helper, in the release and deployment routes.
+    "../egret-dbt/src/release_api.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a

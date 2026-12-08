@@ -55,6 +55,10 @@ pub struct DbtEnvironmentDto {
     pub env_vars: BTreeMap<String, String>,
     pub run_as: DbtRunAs,
     pub job_count: i64,
+    /// The release the environment's jobs run on; `null` until one is deployed (jobs then run
+    /// on the branch head, `not pinned`).
+    pub release_id: Option<Uuid>,
+    pub promotion_policy: crate::release::DbtPromotionPolicy,
     /// `null` until a run has produced state (not available yet).
     pub state: Option<DbtEnvironmentState>,
     pub created_by: Option<Uuid>,
@@ -286,6 +290,9 @@ pub struct DbtRunDto {
     pub status: DbtRunStatus,
     /// Commit the run checked out.
     pub git_sha: Option<String>,
+    /// The release the run executed (pinned by its environment when it started); `null` when
+    /// the environment had none.
+    pub release_id: Option<Uuid>,
     pub triggered_by: DbtTriggeredBy,
     pub queued_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,

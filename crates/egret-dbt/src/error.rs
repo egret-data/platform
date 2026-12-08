@@ -46,6 +46,18 @@ pub enum DbtHttpError {
     NoDeferralState,
     /// 422: the run-as principal is not one egret manages for this workspace.
     RunAsNotAllowed,
+    /// 409: the environment already has an open deployment.
+    DeployInProgress,
+    /// 423: the environment is in a freeze window.
+    FreezeWindow,
+    /// 403: the approver requested the deployment or authored the release's commits.
+    SelfApproval,
+    /// 409: the commit already has a release.
+    ReleaseExists,
+    /// 409: the environment has no release pinned.
+    NotPinned,
+    /// 403: the promotion policy forbids the action.
+    PolicyForbids,
     /// 422: the first clone (or fetch) failed. Carries a fixed, redacted reason; the raw git
     /// message (host, user, path, sometimes a credential) is never shown.
     CloneFailed(&'static str),
@@ -54,7 +66,11 @@ pub enum DbtHttpError {
 impl DbtHttpError {
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => StatusCode::FORBIDDEN,
+            Self::GitSecretBindForbidden
+            | Self::GitHostChangeRequiresBind
+            | Self::SelfApproval
+            | Self::PolicyForbids => StatusCode::FORBIDDEN,
+            Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::SessionNotReady
             | Self::SessionBusy
@@ -64,6 +80,9 @@ impl DbtHttpError {
             | Self::JobIsDeferredTo
             | Self::JobOverlapSkipped
             | Self::NoDeferralState
+            | Self::DeployInProgress
+            | Self::ReleaseExists
+            | Self::NotPinned
             | Self::SecretInUse
             | Self::SecretNameTaken => StatusCode::CONFLICT,
             Self::ProtectedBranch
@@ -97,6 +116,12 @@ impl DbtHttpError {
             Self::JobOverlapSkipped => codes::JOB_OVERLAP_SKIPPED,
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
+            Self::DeployInProgress => codes::DEPLOY_IN_PROGRESS,
+            Self::FreezeWindow => codes::FREEZE_WINDOW,
+            Self::SelfApproval => codes::SELF_APPROVAL,
+            Self::ReleaseExists => codes::RELEASE_EXISTS,
+            Self::NotPinned => codes::NOT_PINNED,
+            Self::PolicyForbids => codes::POLICY_FORBIDS,
             Self::CloneFailed(_) => codes::GIT_CLONE_FAILED,
         }
     }
@@ -125,6 +150,12 @@ impl DbtHttpError {
             Self::RunAsNotAllowed => {
                 "run_as must be a principal egret manages for this workspace"
             }
+            Self::DeployInProgress => "the environment already has a deployment in progress",
+            Self::FreezeWindow => "the environment is in a freeze window",
+            Self::SelfApproval => "you cannot approve your own deployment",
+            Self::ReleaseExists => "this commit already has a release",
+            Self::NotPinned => "the environment has no release pinned",
+            Self::PolicyForbids => "the environment's promotion policy does not allow this",
             Self::CloneFailed(why) => why,
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
@@ -203,6 +234,12 @@ mod tests {
             (DbtHttpError::JobOverlapSkipped, 409, "job_overlap_skipped"),
             (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
             (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
+            (DbtHttpError::DeployInProgress, 409, "deploy_in_progress"),
+            (DbtHttpError::FreezeWindow, 423, "freeze_window"),
+            (DbtHttpError::SelfApproval, 403, "self_approval"),
+            (DbtHttpError::ReleaseExists, 409, "release_exists"),
+            (DbtHttpError::NotPinned, 409, "not_pinned"),
+            (DbtHttpError::PolicyForbids, 403, "policy_forbids"),
             (
                 DbtHttpError::CloneFailed("git clone failed"),
                 422,
