@@ -383,6 +383,31 @@ describe("Docs and results viewers", () => {
     expect(await screen.findByRole("heading", { name: "raw.orders_raw" })).toBeTruthy();
   });
 
+  it("embeds the run's index.html in a sandboxed frame without same-origin", async () => {
+    const user = userEvent.setup();
+    open("/runs/run00001/docs", ALL, () =>
+      art(
+        aRun("run00001", {
+          artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }, { name: "index.html", size: 9 }],
+        }),
+      ),
+    );
+    await screen.findByRole("heading", { name: "orders" }, LONG);
+    expect(screen.queryByTitle("dbt docs site")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "dbt docs site" }));
+    const frame = screen.getByTitle("dbt docs site") as HTMLIFrameElement;
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("src")).toMatch(/\/runs\/run00001\/artifacts\/index\.html$/);
+  });
+
+  it("offers no docs site view when the run has no index.html", async () => {
+    open("/runs/run00001/docs", ALL, () =>
+      art(aRun("run00001", { artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }] })),
+    );
+    await screen.findByRole("heading", { name: "orders" }, LONG);
+    expect(screen.queryByRole("button", { name: "dbt docs site" })).toBeNull();
+  });
+
   it("opens the newest successful run that generated docs from the project docs link", async () => {
     open("/docs", ALL, () => {
       art(aRun("run00002", { artifacts: [{ name: "manifest.json", size: 9 }, { name: "catalog.json", size: 9 }] }));

@@ -13,7 +13,7 @@ import { MASK_TYPE_LABEL, TERM } from "@/routes/governance/glossary";
  * never decides what a picker offers or refuses.
  */
 
-const ACTION_ORDER: Action[] = ["read", "write"];
+const ACTION_ORDER: Action[] = ["read", "write", "create", "build", "manage"];
 
 /** `["read","write"]` → `"read and write"`; a single action → itself. */
 export function formatActions(actions: Action[]): string {

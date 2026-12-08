@@ -142,6 +142,41 @@ describe("PrincipalPicker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrincipals();
+    // Default: no service accounts. A test that wants some calls `mockPeople`.
+    mockPeople([]);
+  });
+
+  test("a search asks for service accounts, and a pick stores the account's username", async () => {
+    const user = userEvent.setup();
+    mockPrincipals([
+      {
+        kind: "user",
+        name: "svc_dbt_default_prod",
+        label: "svc_dbt_default_prod",
+        username: "svc_dbt_default_prod",
+        service_account: true,
+      },
+      ...USERS,
+    ]);
+    const { onChange } = renderPicker();
+
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "svc_dbt",
+    );
+    const option = await screen.findByRole("option", {
+      name: /svc_dbt_default_prod/,
+    });
+    expect(within(option).getByText(/Service account/)).toBeInTheDocument();
+    expect(policyAdminListPrincipals).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "user", include_service_accounts: true }),
+    );
+
+    await user.click(option);
+    expect(onChange).toHaveBeenCalledWith({
+      include: [{ kind: "user", ref: "svc_dbt_default_prod" }],
+      exclude: [],
+    });
   });
 
   test("the kind picker never offers workspace_members", async () => {
@@ -251,7 +286,7 @@ describe("PrincipalPicker", () => {
     await waitFor(() =>
       expect(
         vi.mocked(policyAdminListPrincipals).mock.calls.map((c) => c[0]),
-      ).toContainEqual({ q: "a" }),
+      ).toContainEqual({ q: "a", include_service_accounts: true }),
     );
     expect(
       vi

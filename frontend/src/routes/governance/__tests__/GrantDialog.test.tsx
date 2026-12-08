@@ -186,6 +186,28 @@ describe("GrantDialog — initialScope (the object page's Grant access)", () => 
     });
   });
 
+  test("the dbt / Build level grants read, write, create and build", async () => {
+    const user = userEvent.setup();
+    renderDialog({ initialScope: OBJECT_SCOPE });
+    expect(screen.getByRole("checkbox", { name: "Build" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Manage" })).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "dbt / Build" }));
+    for (const name of ["Read", "Write", "Create", "Build"]) {
+      expect(screen.getByRole("checkbox", { name })).toBeChecked();
+    }
+
+    await user.click(screen.getByRole("button", { name: "set-principals" }));
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const create = await screen.findByRole("button", { name: "Create" });
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalled());
+    expect(createMutateAsync).toHaveBeenCalledWith({
+      data: expect.objectContaining({ actions: ["read", "write", "create", "build"] }),
+    });
+  });
+
   test("an existing grant keeps its own scope", () => {
     renderDialog({ existing: EXISTING, initialScope: { catalog_id: "cat-2" } });
     expect(screen.getByTestId("scope-value")).toHaveTextContent(JSON.stringify(EXISTING.scope));

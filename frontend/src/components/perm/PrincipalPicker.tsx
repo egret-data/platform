@@ -386,12 +386,16 @@ function PrincipalSearchField({
 
   const suggestions = useQuery({
     queryKey: ["perm-principals", kind, sent],
-    queryFn: async () => {
+    queryFn: async (): Promise<Principal[]> => {
       // No `kind` asks for users and groups (`list_principals`).
-      const res = await policyAdminListPrincipals(kind === "any" ? { q: sent } : { q: sent, kind });
-      const rows = res.status === 200 ? res.data : [];
+      // Service accounts (the dbt run-as `svc_dbt_<ws>_<env>`) are asked for: a grant may name one.
+      const res = await policyAdminListPrincipals(
+        kind === "any" ? { q: sent, include_service_accounts: true } : { q: sent, kind, include_service_accounts: true },
+      );
+      const rows: Principal[] = res.status === 200 ? res.data : [];
       // Only the kinds a human may pick: never anything else the server may add.
-      return kind === "any" ? rows.filter((p) => p.kind === "user" || p.kind === "group") : rows;
+      const people = kind === "any" ? rows.filter((p) => p.kind === "user" || p.kind === "group") : rows;
+      return people;
     },
     enabled,
     retry: false,
@@ -497,7 +501,7 @@ function PrincipalSearchField({
                 const added = isAdded(rowKind, ref);
                 const stored = added ? `added, stored as ${ref}` : rowKind === "user" ? `stored as ${ref}` : null;
                 // With every kind listed, each row says which kind it is.
-                const kindText = kind === "any" ? (rowKind === "group" ? "Group" : "User") : null;
+                const kindText = principal.service_account ? "Service account" : kind === "any" ? (rowKind === "group" ? "Group" : "User") : null;
                 return (
                   <li
                     key={`${rowKind}:${principal.name}`}

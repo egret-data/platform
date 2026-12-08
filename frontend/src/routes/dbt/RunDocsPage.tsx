@@ -9,7 +9,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { BookOpen } from "lucide-react";
-import { dbtListRuns } from "@/api/generated/dbt/dbt";
+import { dbtListRuns, getDbtRunArtifactUrl, useDbtGetRun } from "@/api/generated/dbt/dbt";
 import { buildDocs, DOC_KINDS, type DocNode } from "@/components/dbt/artifactModels";
 import { useRunArtifact } from "@/routes/dbt/useRunArtifact";
 
@@ -17,7 +17,8 @@ import { useRunArtifact } from "@/routes/dbt/useRunArtifact";
  * dbt docs of a run (`dbt:run:read`): models, seeds, snapshots and sources with their columns,
  * built from the run's `manifest.json` and `catalog.json`. Without `:runId` it shows the newest
  * successful run that generated docs. It draws the data itself as plain text, so no markup from
- * the artifact is ever run or embedded.
+ * the artifact is ever run or embedded. When the run also has `index.html`, a second view shows it in a
+ * sandboxed frame.
  */
 export default function RunDocsPage() {
   const { workspace: ws = "", projectId = "", runId: runParam } = useParams();
@@ -36,6 +37,12 @@ export default function RunDocsPage() {
   const runId = runParam ?? latest.data?.id;
   const manifest = useRunArtifact(ws, projectId, runId, "manifest.json");
   const catalog = useRunArtifact(ws, projectId, runId, "catalog.json");
+
+  const run = useDbtGetRun(ws, projectId, runId ?? "", { query: { enabled: !!runId, retry: false } });
+  const siteUrl =
+    runId && run.data?.status === 200 && run.data.data.artifacts.some((a) => a.name === "index.html")
+      ? getDbtRunArtifactUrl(ws, projectId, runId, "index.html")
+      : null;
 
   const loading = latest.isLoading || (!!runId && (manifest.isLoading || catalog.isLoading));
   const failed = latest.isError || manifest.isError || catalog.isError;
@@ -63,13 +70,66 @@ export default function RunDocsPage() {
           description="Turn on Generate docs after the run on a job. The docs of its newest successful run appear here."
         />
       ) : (
-        <DocsBrowser nodes={nodes} />
+        <DocsBrowser nodes={nodes} siteUrl={siteUrl} />
       )}
     </PageContainer>
   );
 }
 
-function DocsBrowser({ nodes }: { nodes: DocNode[] }) {
+function DocsBrowser({ nodes, siteUrl }: { nodes: DocNode[]; siteUrl: string | null }) {
+  const [view, setView] = useState<"browse" | "site">("browse");
+  if (siteUrl && view === "site") {
+    return (
+      <div className="space-y-2">
+        <ViewSwitch view={view} onChange={setView} />
+        <DocsSite url={siteUrl} />
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {siteUrl ? <ViewSwitch view={view} onChange={setView} /> : null}
+      <DocsList nodes={nodes} />
+    </div>
+  );
+}
+
+function ViewSwitch({ view, onChange }: { view: "browse" | "site"; onChange: (v: "browse" | "site") => void }) {
+  return (
+    <div className="flex gap-1" role="group" aria-label="Docs view">
+      {(["browse", "site"] as const).map((v) => (
+        <button
+          key={v}
+          type="button"
+          aria-pressed={view === v}
+          onClick={() => onChange(v)}
+          className={`rounded-md border px-2 py-0.5 text-xs ${view === v ? "bg-accent font-medium" : "text-muted-foreground"}`}
+        >
+          {v === "browse" ? "Browse" : "dbt docs site"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The run's own `index.html` (the page `dbt docs generate` writes). It runs scripts, so it lives in a
+ * sandboxed frame with no `allow-same-origin`: it gets an opaque origin and cannot reach the app's
+ * session. The server adds the same limit as a CSP (`sandbox allow-scripts; default-src 'none'`).
+ */
+function DocsSite({ url }: { url: string }) {
+  return (
+    <iframe
+      title="dbt docs site"
+      src={url}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      className="h-[75vh] w-full rounded-md border bg-background"
+    />
+  );
+}
+
+function DocsList({ nodes }: { nodes: DocNode[] }) {
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<string>("all");
   const [openId, setOpenId] = useState<string | null>(null);

@@ -3,7 +3,7 @@ import { usePermListPeople } from "@/api/generated/perm/perm";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TabError } from "@/routes/governance/tabParts";
-import { PEOPLE_BASE, principalParam, principalUrl } from "@/routes/governance/people/peopleUrl";
+import { grantLinkOf, PEOPLE_BASE, principalParam, principalUrl } from "@/routes/governance/people/peopleUrl";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { PageTitle } from "@/components/layout/PageTitle";
@@ -41,7 +41,7 @@ export default function ByNameRedirect() {
   }
   const rows = found.data.data.items;
   const row = rows.find((r) => r.username === username);
-  if (row) return <Navigate to={principalUrl({ kind: "user", userId: row.key }, search.get("tab") ?? undefined)} replace />;
+  if (row) return <Navigate to={principalUrl({ kind: "user", userId: row.key }, search.get("tab") ?? undefined, grantLinkOf(search))} replace />;
   const near = rows.find((r) => !!r.username);
   return (
     <PageContainer className="space-y-4">

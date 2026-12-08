@@ -28,6 +28,9 @@ export interface FakeOptions {
   pushError?: string;
   /** Workspace permissions of the signed-in user (default: all three dbt ones). */
   permissions?: string[];
+  /** Platform roles and platform permissions of the signed-in user (default: none), as `/api/auth/me` returns them. */
+  platformRoles?: string[];
+  platformPermissions?: string[];
   /** Workspace features that are switched on (default: `["sql_lab", "dbt"]`). */
   features?: string[];
   userId?: string;
@@ -144,6 +147,8 @@ export class FakeDbtServer {
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
   permissions: string[];
+  platformRoles: string[];
+  platformPermissions: string[];
   features: string[];
   userId: string;
   bindRight: boolean;
@@ -178,6 +183,8 @@ export class FakeDbtServer {
     }
     this.sessionStates = opts.sessionStates ?? [];
     this.permissions = opts.permissions ?? ["dbt:read", "dbt:manage", "dbt:develop"];
+    this.platformRoles = opts.platformRoles ?? [];
+    this.platformPermissions = opts.platformPermissions ?? [];
     this.features = opts.features ?? ["sql_lab", "dbt"];
     this.userId = opts.userId ?? "u1";
     this.bindRight = opts.bindRight ?? true;
@@ -539,7 +546,7 @@ export class FakeDbtServer {
       return { status: 200, body: [{ id: "w1", slug: WS, name: "Acme", features: this.features, permissions: this.permissions }] };
     }
     if (path === "/api/auth/me") {
-      return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: [], permissions: [] } };
+      return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: this.platformRoles, permissions: this.platformPermissions } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {

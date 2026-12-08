@@ -500,6 +500,18 @@ describe("ByNameRedirect", () => {
     expect([asked.get("kind"), asked.get("username")]).toEqual(["user", "ana"]);
   });
 
+  it("keeps grant=1 so a Grant access link still opens the dialog", async () => {
+    serve((q) => page(q.get("username") === "ana" ? [USERS[0]] : []));
+    open("/governance/people/users/by-name/ana?grant=1");
+    await waitFor(() => expect(where()).toBe("/governance/people/users/u-ana?grant=1"));
+  });
+
+  it("keeps grant=build too", async () => {
+    serve((q) => page(q.get("username") === "ana" ? [USERS[0]] : []));
+    open("/governance/people/users/by-name/ana?grant=build");
+    await waitFor(() => expect(where()).toBe("/governance/people/users/u-ana?grant=build"));
+  });
+
   // Final review I2: the route matches citext; engines compare byte for byte, so `Ana` is not ana.
   it("does not open a user whose username matches only case-insensitively, and says why", async () => {
     serve((q) => page(q.get("username")?.toLowerCase() === "ana" ? [USERS[0]] : []));

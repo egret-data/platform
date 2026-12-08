@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +17,8 @@ import {
   useDbtListEnvironments,
 } from "@/api/generated/dbt/dbt";
 import type { DbtEnvironmentDto } from "@/api/generated/model";
+import { useAuth } from "@/auth/useAuth";
+import { principalUrl } from "@/routes/governance/people/peopleUrl";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
@@ -25,6 +28,10 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
   const can = useWorkspacePermission();
   const canManage = can("dbt:environment:manage");
   const canSetRunAs = can("dbt:environment:set_run_as");
+  // The grant is a platform write (`policy:update`) on a page that needs `policy:read`; `platform_admin` passes both.
+  const { me } = useAuth();
+  const canGrant =
+    !!me && (me.platform_roles.includes("platform_admin") || (me.permissions.includes("policy:read") && me.permissions.includes("policy:update")));
   const qc = useQueryClient();
   const { data: envelope, isLoading, isError, error } = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
   const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
@@ -62,7 +69,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
         error={dbtErrorKind(error) === "not_implemented" ? new Error("Environments are not available on this server yet.") : error}
         errorText="Could not load environments."
         hasData={envs.length > 0}
-        skeletonCols={6}
+        skeletonCols={7}
         empty={
           <EmptyState
             icon={Layers}
@@ -84,6 +91,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                 <TableHead>Type</TableHead>
                 <TableHead>Git ref</TableHead>
                 <TableHead>Target</TableHead>
+                <TableHead>Runs as</TableHead>
                 <TableHead>Jobs</TableHead>
                 <TableHead>State</TableHead>
                 {canManage ? <TableHead className="w-24" /> : null}
@@ -99,6 +107,22 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   <TableCell className="font-mono text-xs">{e.git_ref ?? "default branch"}</TableCell>
                   <TableCell className="font-mono text-xs">
                     {e.target_catalog}.{e.target_schema}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-col items-start gap-0.5">
+                      <span className="break-all font-mono text-xs">{e.run_as.principal}</span>
+                      {canGrant ? (
+                        <Link
+                          to={principalUrl({ kind: "user", username: e.run_as.principal }, undefined, "build")}
+                          aria-label={`Grant access to ${e.run_as.principal}`}
+                          className="text-xs text-primary hover:underline"
+                        >
+                          Grant access
+                        </Link>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Data access needs policy:update</span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell>{e.job_count}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">

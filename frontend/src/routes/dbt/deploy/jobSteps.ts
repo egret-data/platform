@@ -9,6 +9,8 @@ export function stepProblem(step: string): string | null {
   const s = step.trim();
   if (!s) return "Empty step.";
   if (/^dbt\s/i.test(s)) return "Write the command without the leading dbt, for example build --select tag:daily.";
+  // Docs are a switch on the job, not a step: the server refuses `docs generate` here.
+  if (/^docs(\s|$)/i.test(s)) return "Remove this step and turn on Generate docs after the run instead.";
   const ok = STEP_COMMANDS.some((c) => s === c || s.startsWith(`${c} `));
   return ok ? null : `Use one of: ${STEP_COMMANDS.join(", ")}.`;
 }
