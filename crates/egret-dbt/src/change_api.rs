@@ -143,6 +143,7 @@ pub fn dbt_webhook_router() -> Router<DbtState> {
         (status = 200, description = "Handled", body = DbtWebhookAck),
         (status = 202, description = "Accepted; CI queued", body = DbtWebhookAck),
         (status = 404, description = "Unknown project, webhook not configured or bad signature", body = ErrorBody),
+        (status = 429, description = "Too many deliveries for this project (rate limit); the host retries", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
@@ -160,7 +161,7 @@ async fn github_webhook(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Get the git host connection",
-    description = "The project's git host connection. Neither the token nor the webhook secret is returned.",
+    description = "The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -188,7 +189,7 @@ async fn get_git_host(
     put,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Connect the git host",
-    description = "Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.",
+    description = "Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -223,7 +224,7 @@ async fn put_git_host(
     delete,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Disconnect the git host",
-    description = "Open change requests are kept and stop syncing (`sync.state = disconnected`).",
+    description = "Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -251,7 +252,7 @@ async fn delete_git_host(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host/webhook-secret",
     summary = "Create or rotate the webhook secret",
-    description = "Returns the secret once. Calling it again rotates it; the previous secret stays valid for 10 minutes.",
+    description = "Needs `dbt:manage`. Returns the secret once. Calling it again rotates it; the previous secret stays valid for 10 minutes.",
     tag = "dbt",
     params(
         WorkspacePath,

@@ -159,6 +159,11 @@ export type dbtGithubWebhookResponse404 = {
   status: 404
 }
 
+export type dbtGithubWebhookResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtGithubWebhookResponse501 = {
   data: ErrorBody
   status: 501
@@ -167,7 +172,7 @@ export type dbtGithubWebhookResponse501 = {
 export type dbtGithubWebhookResponseSuccess = (dbtGithubWebhookResponse200 | dbtGithubWebhookResponse202) & {
   headers: Headers;
 };
-export type dbtGithubWebhookResponseError = (dbtGithubWebhookResponse404 | dbtGithubWebhookResponse501) & {
+export type dbtGithubWebhookResponseError = (dbtGithubWebhookResponse404 | dbtGithubWebhookResponse429 | dbtGithubWebhookResponse501) & {
   headers: Headers;
 };
 
@@ -5550,7 +5555,7 @@ export const getDbtGetGitHostUrl = (workspace: string,
 }
 
 /**
- * The project's git host connection. Neither the token nor the webhook secret is returned.
+ * The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.
  * @summary Get the git host connection
  */
 export const dbtGetGitHost = async (workspace: string,
@@ -5708,7 +5713,7 @@ export const getDbtPutGitHostUrl = (workspace: string,
 }
 
 /**
- * Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.
+ * Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.
  * @summary Connect the git host
  */
 export const dbtPutGitHost = async (workspace: string,
@@ -5821,7 +5826,7 @@ export const getDbtDeleteGitHostUrl = (workspace: string,
 }
 
 /**
- * Open change requests are kept and stop syncing (`sync.state = disconnected`).
+ * Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).
  * @summary Disconnect the git host
  */
 export const dbtDeleteGitHost = async (workspace: string,
@@ -5938,7 +5943,7 @@ export const getDbtRotateWebhookSecretUrl = (workspace: string,
 }
 
 /**
- * Returns the secret once. Calling it again rotates it; the previous secret stays valid for 10 minutes.
+ * Needs `dbt:manage`. Returns the secret once. Calling it again rotates it; the previous secret stays valid for 10 minutes.
  * @summary Create or rotate the webhook secret
  */
 export const dbtRotateWebhookSecret = async (workspace: string,
