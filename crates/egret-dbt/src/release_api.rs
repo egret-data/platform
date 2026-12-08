@@ -319,6 +319,12 @@ async fn create_release(
         .create_release(ws, id, ctx.principal.user_id.0, &new)
         .await?;
     emit(&st, &ctx, [ev]);
+    // The baseline manifest is prepared off the request; a failure only leaves it to the first
+    // change request run that needs it.
+    if let Some(hook) = st.release_hook.get().cloned() {
+        let (release, project) = (dto.id, id);
+        tokio::spawn(async move { hook.release_created(project, release).await });
+    }
     Ok((StatusCode::CREATED, Json(dto)))
 }
 

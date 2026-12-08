@@ -4266,6 +4266,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
+        release_hook: Default::default(),
         engine_sql: Some(std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
             dbt_tokens_ci.clone(),
@@ -4319,6 +4320,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 audit_sink.clone(),
                 std::time::Duration::from_secs(30 * 60),
             ));
+            let _ = d.release_hook.set(runner.clone());
             let cleaner = egret_dbt::CiCleaner::new(
                 db.clone(),
                 std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(

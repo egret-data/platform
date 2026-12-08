@@ -618,3 +618,43 @@ async fn opening_a_change_request_and_pushing_to_it_queue_ci_by_themselves() {
         1
     );
 }
+
+/// The hook's compile: the manifest of a release is kept (and linked) when it can be compiled,
+/// and nothing is kept when the compile fails (the first run that needs it compiles it then).
+#[tokio::test]
+async fn compile_release_keeps_the_manifest_or_leaves_it_to_the_first_run() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    let rel: Uuid = sqlx::query_scalar("SELECT id FROM dbt.releases WHERE project_id = $1")
+        .bind(pid)
+        .fetch_one(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(r.runner.compile_release(pid, rel).await);
+    let (kept, linked): (i64, Option<Uuid>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dbt.release_manifests WHERE release_id = $1), manifest_artifact_id \
+           FROM dbt.releases WHERE id = $1",
+    )
+    .bind(rel)
+    .fetch_one(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 1);
+    assert!(linked.is_some());
+
+    let f = rig(&[("a", "2")], Some(&[("a", "1")]), false, &["parse"], false).await;
+    let fpid = Uuid::parse_str(&f.c.pid).unwrap();
+    let frel: Uuid = sqlx::query_scalar("SELECT id FROM dbt.releases WHERE project_id = $1")
+        .bind(fpid)
+        .fetch_one(&f.c.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(!f.runner.compile_release(fpid, frel).await);
+    let none: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.release_manifests WHERE release_id = $1")
+            .bind(frel)
+            .fetch_one(&f.c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(none, 0);
+}

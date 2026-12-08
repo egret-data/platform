@@ -65,6 +65,8 @@ pub struct DbtState {
     /// `dbt.preview_enabled`: data preview of a CI schema, off by default.
     pub preview_enabled: bool,
     /// Reads rows of a CI schema for the preview; `None` keeps the preview unavailable.
+    /// Set once at start-up by the process that runs CI (`None` elsewhere).
+    pub release_hook: Arc<std::sync::OnceLock<Arc<dyn crate::ReleaseHook>>>,
     pub engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
     /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,

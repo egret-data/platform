@@ -419,6 +419,52 @@ impl CiRunner {
         .await;
     }
 
+    /// Compiles and keeps the manifest of a release just made, so a change request deferring to
+    /// it finds its baseline ready. `false` when it could not (no CI environment, the compile
+    /// failed): the first run that needs it then compiles it, as before.
+    pub async fn compile_release(&self, project: Uuid, release: Uuid) -> bool {
+        let cached: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM dbt.release_manifests WHERE release_id = $1")
+                .bind(release)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten();
+        if cached.is_some() {
+            return true;
+        }
+        let l: Option<Loaded> = sqlx::query_as(
+            "SELECT $3::uuid AS id, p.id AS project_id, $3::uuid AS cr_id, 0 AS cr_number, \
+                    rel.sha AS head_sha, 'ci_' || substr(replace(p.id::text,'-',''),1,8) || '_0' AS schema_name, \
+                    p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
+                    e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
+                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release \
+               FROM dbt.releases rel JOIN dbt.projects p ON p.id = rel.project_id \
+               JOIN dbt.ci_settings s ON s.project_id = p.id \
+               JOIN dbt.environments e ON e.id = s.environment_id \
+              WHERE rel.id = $1 AND p.id = $2",
+        )
+        .bind(release)
+        .bind(project)
+        .bind(Uuid::nil())
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(l) = l else {
+            return false;
+        };
+        let plan = self.plan_row(&l, Uuid::new_v4());
+        let deadline = Instant::now() + self.timeout;
+        match self.compile(&l, &plan, &l.head_sha, deadline).await {
+            Some(m) => {
+                self.cache_manifest(project, release, &m).await;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The baseline release, its commit and its manifest (compiled now when it has none).
     async fn baseline(
         &self,
@@ -894,4 +940,11 @@ fn redact_cap(s: &str) -> String {
         end -= 1;
     }
     format!("{}\n… (log truncated)", &s[..end])
+}
+
+#[async_trait::async_trait]
+impl crate::ReleaseHook for CiRunner {
+    async fn release_created(&self, project: Uuid, release: Uuid) {
+        let _ = self.compile_release(project, release).await;
+    }
 }

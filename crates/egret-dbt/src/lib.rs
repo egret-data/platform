@@ -21,6 +21,13 @@ mod deploy_store;
 mod deploy_validate;
 mod engine;
 mod engine_sql;
+
+/// Called after a release is made, off the request: it can prepare things (the baseline
+/// manifest) and never decides whether the release exists.
+#[async_trait::async_trait]
+pub trait ReleaseHook: Send + Sync {
+    async fn release_created(&self, project: uuid::Uuid, release: uuid::Uuid);
+}
 mod error;
 mod git;
 mod git_grants;

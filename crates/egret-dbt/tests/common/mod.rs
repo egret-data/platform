@@ -368,6 +368,7 @@ fn mount(
         ci_stale_days: 14,
         preview_enabled: false,
         engine_sql: None,
+        release_hook: Default::default(),
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
