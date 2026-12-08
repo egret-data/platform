@@ -52,6 +52,11 @@ CREATE TABLE dbt.change_requests (
     schema_name    text,
     schema_state   text NOT NULL DEFAULT 'none' CHECK (schema_state IN ('none','active','dropped','drop_failed')),
     sync_state     text NOT NULL DEFAULT 'ok' CHECK (sync_state IN ('ok','stale','disconnected')),
+    -- The CI schema was dropped because the change request idled past `stale_days`.
+    ci_stale       boolean NOT NULL DEFAULT false,
+    -- Dropping the CI schema failed this many times; the next try is not before `drop_next_at`.
+    drop_attempts  integer NOT NULL DEFAULT 0,
+    drop_next_at   timestamptz,
     last_synced_at timestamptz,
     created_by     uuid REFERENCES users(id) ON DELETE SET NULL,
     created_at     timestamptz NOT NULL DEFAULT now(),
@@ -93,6 +98,12 @@ CREATE TABLE dbt.ci_runs (
     baseline_release_id uuid,
     status_publish      text NOT NULL DEFAULT 'pending' CHECK (status_publish IN ('ok','failed','pending')),
     error               text,
+    -- Cancel asked for; the runner that drives the run stops it at its next step.
+    cancel_requested    boolean NOT NULL DEFAULT false,
+    -- The replica driving the run and its last heartbeat (a dead driver is reaped).
+    claimed_by          text,
+    heartbeat_at        timestamptz,
+    pod_ref             text,
     queued_at           timestamptz NOT NULL DEFAULT now(),
     started_at          timestamptz,
     finished_at         timestamptz,
@@ -114,8 +125,18 @@ CREATE TABLE dbt.ci_checks (
     counts      jsonb,
     -- The stored log (a `dbt.job_run_artifacts`-style blob); NULL when the check has none.
     log_artifact_id uuid,
+    -- The check's log, redacted and capped.
+    log         text,
     started_at  timestamptz,
     finished_at timestamptz,
+    PRIMARY KEY (run_id, name)
+);
+
+-- What a CI run kept: `manifest.json`, `run_results.json`, `plan.json`.
+CREATE TABLE dbt.ci_artifacts (
+    run_id  uuid NOT NULL REFERENCES dbt.ci_runs(id) ON DELETE CASCADE,
+    name    text NOT NULL CHECK (name IN ('manifest.json','run_results.json','plan.json')),
+    content bytea NOT NULL,
     PRIMARY KEY (run_id, name)
 );
 
