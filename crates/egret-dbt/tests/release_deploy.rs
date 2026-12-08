@@ -380,6 +380,55 @@ async fn releases_and_deployments_need_their_permissions() {
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
 
+#[tokio::test]
+async fn a_refusal_says_which_permission_is_missing() {
+    let c = setup().await;
+    let rel = c.release('a').await;
+    let env = c.env("staging", "staging").await;
+    let viewer = c.fx.member("dbt_release_reader").await;
+    // Without even dbt:read, that is what the message asks for.
+    let nobody = c.fx.member("ws_viewer").await;
+    let (s, b) =
+        c.fx.send_json("GET", "/inbox", Some(&nobody), true, "{}")
+            .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(b["error"].as_str().unwrap().contains("dbt:read"), "{b}");
+    let refused = |s: StatusCode, b: &Value, perm: &str| {
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+        let msg = b["error"].as_str().unwrap();
+        assert!(msg.starts_with("You need ") && msg.contains(perm), "{b}");
+        assert_ne!(msg, "forbidden");
+        assert!(b.get("code").is_none() || b["code"].is_null(), "{b}");
+    };
+    let (s, b) = c
+        .call("POST", "/releases", &viewer, json!({"sha": sha('b')}))
+        .await;
+    refused(s, &b, "dbt:release:create");
+    let (s, b) = c.deploy(&id(&env), &rel, "promote", &viewer).await;
+    refused(s, &b, "dbt:deploy");
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &format!("/environments/{}/promotion-policy", id(&env)),
+            &viewer,
+            pol("manual", 0),
+        )
+        .await;
+    refused(s, &b, "dbt:policy:manage");
+    let dep = "00000000-0000-0000-0000-000000000001";
+    for action in ["approve", "reject"] {
+        let (s, b) = c.act(dep, action, &viewer).await;
+        refused(s, &b, "dbt:deploy");
+    }
+    // Cancelling someone else's deployment: the rule is spelled out.
+    let requester = c.fx.member("dbt_deployer").await;
+    let other = c.fx.member("dbt_deployer").await;
+    let (_, d) = c.deploy(&id(&env), &rel, "promote", &requester).await;
+    let (s, b) = c.act(&id(&d), "cancel", &other).await;
+    refused(s, &b, "dbt:policy:manage");
+    assert!(b["error"].as_str().unwrap().contains("requested"), "{b}");
+}
+
 // ── promotion policy ────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1317,6 +1366,42 @@ async fn deployment_list_filters_and_pages() {
     }
 }
 
+/// The routes of the frontend's `dbt/*` area that an inbox link may point at (`DbtRoutes.tsx`).
+const FRONTEND_DBT_ROUTES: &[&str] = &[
+    "deploy/:projectId/deployments/:depId",
+    ":projectId/runs/:runId",
+];
+
+/// `href` must be `/explore/{slug}/dbt/<path>` with `<path>` matching exactly one frontend route.
+/// When `DbtRoutes.tsx` already declares the deploy routes, the table above must be in it too, so
+/// the test proves the href against the real route file once the UI is on this branch.
+fn assert_frontend_route(href: &str, slug: &str) {
+    let rest = href
+        .strip_prefix(&format!("/explore/{slug}/dbt/"))
+        .unwrap_or_else(|| panic!("{href} is not under /explore/{slug}/dbt/"));
+    let segs: Vec<&str> = rest.split('/').collect();
+    let matches = |route: &str| {
+        let r: Vec<&str> = route.split('/').collect();
+        r.len() == segs.len()
+            && r.iter()
+                .zip(&segs)
+                .all(|(a, b)| a.starts_with(':') || a == b)
+    };
+    let hits: Vec<_> = FRONTEND_DBT_ROUTES.iter().filter(|r| matches(r)).collect();
+    assert_eq!(hits.len(), 1, "{href} matches {hits:?}");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontend/src/routes/dbt/DbtRoutes.tsx");
+    if let Ok(src) = std::fs::read_to_string(file) {
+        if src.contains("deploy/:projectId") {
+            assert!(
+                src.contains(&format!("path=\"{}\"", hits[0])),
+                "DbtRoutes.tsx has no route {}",
+                hits[0]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn inbox_lists_what_needs_the_caller() {
     let c = setup().await;
@@ -1345,7 +1430,17 @@ async fn inbox_lists_what_needs_the_caller() {
     assert_eq!(list[0]["kind"], "deployment_approval");
     assert_eq!(list[0]["status"], "pending_approval");
     assert_eq!(list[0]["waiting_on"], "0/1 approvals");
-    assert!(list[0]["href"].as_str().unwrap().contains(&id(&d)));
+    let href = list[0]["href"].as_str().unwrap();
+    assert_eq!(
+        href,
+        format!(
+            "/explore/{}/dbt/deploy/{}/deployments/{}",
+            c.fx.slug,
+            c.project,
+            id(&d)
+        )
+    );
+    assert_frontend_route(href, &c.fx.slug);
     let (_, theirs) = get(&c.admin).await;
     assert!(items(&theirs).is_empty(), "{theirs}");
     // A viewer without the deploy right is not asked to approve.
@@ -1399,6 +1494,14 @@ async fn inbox_lists_what_needs_the_caller() {
     assert!(runs
         .iter()
         .all(|r| r["title"].as_str().unwrap().contains("nightly")));
+    for r in &runs {
+        let href = r["href"].as_str().unwrap();
+        assert!(
+            href.starts_with(&format!("/explore/{}/dbt/{}/runs/", c.fx.slug, c.project)),
+            "{href}"
+        );
+        assert_frontend_route(href, &c.fx.slug);
+    }
     let (_, other) = get(&approver).await;
     assert!(
         items(&other).iter().all(|i| i["kind"] != "failed_run"),

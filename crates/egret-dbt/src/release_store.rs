@@ -33,6 +33,17 @@ fn core(e: Error) -> ApiError<DbtHttpError> {
     ApiError::from(e)
 }
 
+/// Where the frontend shows a deployment (`DeploymentPage`, route `deploy/:projectId/deployments/:depId`
+/// under `dbt/*`). The inbox hrefs must match the routes in `frontend/src/routes/dbt/DbtRoutes.tsx`.
+pub(crate) fn deployment_href(ws_slug: &str, project: Uuid, dep: Uuid) -> String {
+    format!("/explore/{ws_slug}/dbt/deploy/{project}/deployments/{dep}")
+}
+
+/// Where the frontend shows a run (`RunPage`, route `:projectId/runs/:runId`).
+pub(crate) fn run_href(ws_slug: &str, project: Uuid, run: Uuid) -> String {
+    format!("/explore/{ws_slug}/dbt/{project}/runs/{run}")
+}
+
 fn domain(e: DbtHttpError) -> ApiError<DbtHttpError> {
     ApiError::Domain(e)
 }
@@ -831,7 +842,9 @@ impl ReleaseRepo {
         lock_project(&mut tx, ws, project).await?;
         let d = open_deployment(&mut tx, project, dep).await?;
         if d.requested_by != Some(user) && !policy_manager {
-            return Err(core(Error::Forbidden));
+            return Err(ApiError::Domain(DbtHttpError::MissingPermission(
+                "You need dbt:policy:manage to cancel a deployment someone else requested".into(),
+            )));
         }
         if !matches!(d.status.as_str(), "pending_approval" | "approved") {
             return Err(core(Error::Conflict(
@@ -1070,7 +1083,7 @@ impl ReleaseRepo {
                     status: "pending_approval".into(),
                     waiting_on: Some(format!("{got}/{required} approvals")),
                     updated_at: at,
-                    href: format!("/explore/{ws_slug}/dbt/{project}/deployments/{id}"),
+                    href: deployment_href(ws_slug, project, id),
                 },
             )
             .collect())
@@ -1105,7 +1118,7 @@ impl ReleaseRepo {
                 status,
                 waiting_on: None,
                 updated_at: at,
-                href: format!("/explore/{ws_slug}/dbt/{project}/runs/{run}"),
+                href: run_href(ws_slug, project, run),
             })
             .collect())
     }

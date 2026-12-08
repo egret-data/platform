@@ -23,7 +23,7 @@ use egret_core::WorkspaceContext;
 use crate::deploy_api::need;
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
-use crate::{DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_RELEASE_CREATE, DBT_RELEASE_READ};
+use crate::{DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ};
 
 fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
@@ -33,6 +33,29 @@ const REASON_REQUIRED: &str = "A reason is required to reject";
 
 fn validation(msg: &'static str) -> DbtApiError {
     ApiError::Domain(DbtHttpError::Validation(msg))
+}
+
+/// `deploy_api::need` for the release routes, with a 403 that says which permission is missing
+/// (`what` finishes "You need <permission> to ..."). The body keeps no `code`.
+async fn need_to(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    perm: &'static str,
+    what: &str,
+) -> Result<(), DbtApiError> {
+    let refuse = |p: &str, what: &str| {
+        ApiError::Domain(DbtHttpError::MissingPermission(format!(
+            "You need {p} to {what}"
+        )))
+    };
+    match need(st, ctx, &[]).await {
+        Err(ApiError::Auth(egret_core::Error::Forbidden)) => return Err(refuse(DBT_READ, what)),
+        other => other?,
+    }
+    match egret_core::authz::require(&*st.pdp, ctx, perm).await {
+        Err(egret_core::Error::Forbidden) => Err(refuse(perm, what)),
+        other => Ok(other?),
+    }
 }
 
 fn bad(msg: &str) -> DbtApiError {
@@ -183,7 +206,7 @@ async fn list_releases(
     Path((_ws, id)): Path<(String, Uuid)>,
     Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtReleasePage>> {
-    need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, "list releases").await?;
     let cursor = match q.cursor.as_deref() {
         None => None,
         Some(c) => Some(c.parse::<i32>().map_err(|_| bad("invalid cursor"))?),
@@ -224,7 +247,7 @@ async fn create_release(
     Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtCreateReleaseRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtReleaseDto>)> {
-    need(&st, &ctx, &[DBT_RELEASE_CREATE]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_CREATE, "create releases").await?;
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
     let sha = req.sha.trim().to_ascii_lowercase();
@@ -324,7 +347,7 @@ async fn get_release(
     WsContext(ctx): WsContext,
     Path((_ws, id, release)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtReleaseDetailDto>> {
-    need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read releases").await?;
     Ok(Json(
         repo(&st)
             .get_release(ctx.workspace_id.0, id, release)
@@ -360,7 +383,7 @@ async fn update_promotion_policy(
     Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtPromotionPolicy>, JsonRejection>,
 ) -> DbtResult<Json<DbtEnvironmentDto>> {
-    need(&st, &ctx, &[DBT_POLICY_MANAGE]).await?;
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "change a promotion policy").await?;
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
     let notes = repo(&st).update_policy(ws, id, env, &req).await?;
@@ -401,7 +424,7 @@ async fn list_deployments(
     Path((_ws, id)): Path<(String, Uuid)>,
     RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtDeploymentPage>> {
-    need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, "list deployments").await?;
     let ws = ctx.workspace_id.0;
     let mut env = None;
     let mut statuses = Vec::new();
@@ -463,7 +486,7 @@ async fn get_deployment(
     WsContext(ctx): WsContext,
     Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
-    need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read deployments").await?;
     settle(&st, &ctx, id).await;
     Ok(Json(
         repo(&st)
@@ -501,7 +524,7 @@ async fn create_deployment(
     Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtCreateDeploymentRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtDeploymentDetailDto>)> {
-    need(&st, &ctx, &[DBT_DEPLOY]).await?;
+    need_to(&st, &ctx, DBT_DEPLOY, "request deployments").await?;
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
     settle(&st, &ctx, id).await;
@@ -546,7 +569,7 @@ async fn approve_deployment(
     WsContext(ctx): WsContext,
     Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
-    need(&st, &ctx, &[DBT_DEPLOY]).await?;
+    need_to(&st, &ctx, DBT_DEPLOY, "approve deployments").await?;
     let ws = ctx.workspace_id.0;
     let releases = repo(&st);
     let out = releases
@@ -588,7 +611,7 @@ async fn reject_deployment(
     Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtRejectDeploymentRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
-    need(&st, &ctx, &[DBT_DEPLOY]).await?;
+    need_to(&st, &ctx, DBT_DEPLOY, "reject deployments").await?;
     // Whatever is wrong with the body, the caller is told what to add, not what serde saw.
     let Json(req) = body.map_err(|_| validation(REASON_REQUIRED))?;
     let reason = req.reason.trim();
@@ -638,12 +661,18 @@ async fn cancel_deployment(
     Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     // The requester (who holds `dbt:deploy`) or whoever manages the promotion policy.
-    need(&st, &ctx, &[]).await?;
+    need_to(&st, &ctx, DBT_READ, "cancel deployments").await?;
     let manager = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
         .await
         .is_ok();
     if !manager {
-        need(&st, &ctx, &[DBT_DEPLOY]).await?;
+        need_to(
+            &st,
+            &ctx,
+            DBT_DEPLOY,
+            "cancel deployments, unless you hold dbt:policy:manage",
+        )
+        .await?;
     }
     let ws = ctx.workspace_id.0;
     let releases = repo(&st);
@@ -678,7 +707,7 @@ async fn inbox(
     WsContext(ctx): WsContext,
     Path(slug): Path<String>,
 ) -> DbtResult<Json<DbtInboxPage>> {
-    need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read the inbox").await?;
     let ws = ctx.workspace_id.0;
     let user = ctx.principal.user_id.0;
     let releases = repo(&st);

@@ -58,6 +58,9 @@ pub enum DbtHttpError {
     SelfApprovalAuthor,
     /// 400: a value is missing or out of range; the text says what to fix.
     Validation(&'static str),
+    /// 403: the caller lacks a permission; the message names it. Like a plain policy refusal it
+    /// carries no `code` in the body.
+    MissingPermission(String),
     /// 409: the commit already has a release.
     ReleaseExists,
     /// 409: the environment has no release pinned.
@@ -79,7 +82,8 @@ impl DbtHttpError {
             | Self::GitHostChangeRequiresBind
             | Self::SelfApproval
             | Self::SelfApprovalAuthor
-            | Self::PolicyForbids => StatusCode::FORBIDDEN,
+            | Self::PolicyForbids
+            | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
@@ -133,6 +137,8 @@ impl DbtHttpError {
             Self::FreezeWindow => codes::FREEZE_WINDOW,
             Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
             Self::Validation(_) => codes::VALIDATION,
+            // Not sent: see `body_code`.
+            Self::MissingPermission(_) => "forbidden",
             Self::ReleaseExists => codes::RELEASE_EXISTS,
             Self::NotPinned => codes::NOT_PINNED,
             Self::PolicyForbids => codes::POLICY_FORBIDS,
@@ -152,7 +158,16 @@ impl DbtHttpError {
                 format!("Commit {sha7} is not on the default branch {branch}")
             }
             Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
+            Self::MissingPermission(msg) => msg.clone(),
             other => other.fixed_message().to_string(),
+        }
+    }
+
+    /// The `code` the body carries: none for a missing permission, as for any policy refusal.
+    fn body_code(&self) -> Option<&'static str> {
+        match self {
+            Self::MissingPermission(_) => None,
+            other => Some(other.code()),
         }
     }
 
@@ -194,6 +209,7 @@ impl DbtHttpError {
             Self::PolicyForbids => "the environment's promotion policy does not allow this",
             Self::CommitNotOnDefaultBranch { .. }
             | Self::Validation(_)
+            | Self::MissingPermission(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
@@ -208,7 +224,7 @@ impl IntoResponse for DbtHttpError {
             self.status(),
             Json(ErrorBody {
                 error: self.message(),
-                code: Some(self.code().to_string()),
+                code: self.body_code().map(str::to_string),
             }),
         )
             .into_response()
@@ -277,6 +293,11 @@ mod tests {
             (DbtHttpError::SelfApproval, 403, "self_approval"),
             (DbtHttpError::SelfApprovalAuthor, 403, "self_approval"),
             (DbtHttpError::Validation("x"), 400, "validation"),
+            (
+                DbtHttpError::MissingPermission("x".into()),
+                403,
+                "forbidden",
+            ),
             (
                 DbtHttpError::DeployWaiting(chrono::Utc::now()),
                 409,
