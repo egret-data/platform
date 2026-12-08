@@ -35,7 +35,9 @@ fn parses_captured_service_policies_fixture() {
     assert_eq!(set.service_name, "trino_prod");
     assert_eq!(set.service_id, Some(1));
     assert_eq!(set.policy_version, Some(5));
-    assert_eq!(set.policies.len(), 3);
+    // 3 original policies + `p-build`, `egret-user-system-metadata`, `p-schema-read` and
+    // `p-schema-read-information-schema` (the Build, baseline and information_schema anchors).
+    assert_eq!(set.policies.len(), 7);
     assert!(
         set.unmodelled.is_empty(),
         "captured fixture carries no envelope-level unmodelled constructs: {:?}",
@@ -116,9 +118,15 @@ fn parses_captured_service_policies_fixture() {
         rowfilter.unmodelled
     );
 
-    // I3: the fold-up sees nothing extra here either (nothing unmodelled
-    // exists anywhere in this fixture, at either level).
-    assert!(set.all_unmodelled().is_empty());
+    // I3: the fold-up sees exactly one construct: the `{USER}` marker of the
+    // `egret-user-system-metadata` baseline policy (policyItems[0]). Nothing
+    // else is unmodelled anywhere in this fixture, at either level.
+    let un = set.all_unmodelled();
+    assert_eq!(un.len(), 1, "{un:?}");
+    assert!(
+        matches!(un[0], Unmodelled::UserExpressionMarker { user, .. } if user == "{USER}"),
+        "{un:?}"
+    );
 }
 
 #[test]

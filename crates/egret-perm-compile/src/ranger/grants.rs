@@ -191,6 +191,11 @@ pub(crate) const WILDCARD: &str = "*";
 /// access resource's `excludesSupported: true`.
 pub(crate) const INFORMATION_SCHEMA: &str = "information_schema";
 
+/// Name suffix of the policy a schema-scoped read grant compiles for the catalog's own
+/// `information_schema` (`egret_perm_ir::lower::grants::implied_information_schema`):
+/// `perm-grant-{grant_id}-information-schema`. [`crate::attribution`] attributes it to the grant.
+pub(crate) const GRANT_INFORMATION_SCHEMA_SUFFIX: &str = "-information-schema";
+
 /// Which Ranger policy type a `resources` map is being rendered for. The
 /// three do not share one resource hierarchy: an ACCESS policy is matched
 /// against the full `catalog/schema/table/column` chain the service-def's
@@ -455,7 +460,12 @@ pub(crate) fn render_grant(
     };
 
     Ok(AccessPolicyInput {
-        name: format!("{COMPILER_GRANT_PREFIX}{grant_id}"),
+        name: match s.derivation {
+            statement::Derivation::ImpliedInformationSchema => {
+                format!("{COMPILER_GRANT_PREFIX}{grant_id}{GRANT_INFORMATION_SCHEMA_SUFFIX}")
+            }
+            _ => format!("{COMPILER_GRANT_PREFIX}{grant_id}"),
+        },
         service: service.to_string(),
         is_enabled: true,
         resources: scope_to_resources(&scope, &path.catalog, e, PolicyTarget::Access),
