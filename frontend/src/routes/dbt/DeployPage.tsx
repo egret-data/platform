@@ -26,7 +26,9 @@ import {
   DEPLOYMENT_STATUS_TONE,
   RUNNING_HEAD,
   latestByEnvironment,
+  personName,
   policySummary,
+  statusDetail,
   releaseLabel,
 } from "@/routes/dbt/deploy/deployStatus";
 
@@ -67,10 +69,8 @@ export default function DeployPage() {
   const envs = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
   const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const deployments = useMemo(() => (depQuery.data?.status === 200 ? depQuery.data.data.items : []), [depQuery.data]);
-  const latest = useMemo(
-    () => latestByEnvironment(latestQuery.data?.status === 200 ? latestQuery.data.data.items : []),
-    [latestQuery.data],
-  );
+  const latestAll = useMemo(() => (latestQuery.data?.status === 200 ? latestQuery.data.data.items : []), [latestQuery.data]);
+  const latest = useMemo(() => latestByEnvironment(latestAll), [latestAll]);
   const envName = (id: string) => envs.find((e) => e.id === id)?.name ?? id.slice(0, 8);
   const dep = (id: string) => `${projectId}/deployments/${id}`;
 
@@ -144,7 +144,7 @@ export default function DeployPage() {
                       <TableHead>Release</TableHead>
                       <TableHead>Latest deployment</TableHead>
                       <TableHead>Policy</TableHead>
-                      {canDeploy ? <TableHead className="w-32" /> : null}
+                      {canDeploy ? <TableHead className="w-px whitespace-nowrap"><span className="sr-only">Actions</span></TableHead> : null}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -165,25 +165,27 @@ export default function DeployPage() {
                               </span>
                             )}
                           </TableCell>
-                          <TableCell className="text-sm">
+                          <TableCell className="text-sm whitespace-normal">
                             {last ? (
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 <Link to={dep(last.id)} className="underline-offset-2 hover:underline">
                                   <StatusBadge tone={DEPLOYMENT_STATUS_TONE[last.status]}>{DEPLOYMENT_STATUS_LABEL[last.status]}</StatusBadge>
                                 </Link>
                                 <RelativeTime iso={last.updated_at} />
+                                {statusDetail(last) ? <span className="basis-full text-muted-foreground">{statusDetail(last)}</span> : null}
                               </span>
                             ) : (
                               <span className="text-muted-foreground">None yet</span>
                             )}
                           </TableCell>
-                          <TableCell className="text-sm">{policySummary(e.promotion_policy, envs)}</TableCell>
+                          <TableCell className="text-sm whitespace-normal">{policySummary(e.promotion_policy, envs)}</TableCell>
                           {canDeploy ? (
-                            <TableCell>
+                            <TableCell className="whitespace-nowrap">
                               <div className="flex justify-end">
                                 <Button
                                   variant="ghost"
                                   size="sm"
+                                  className="shrink-0"
                                   disabled={!e.release_id}
                                   title={e.release_id ? undefined : "No release is pinned, so there is nothing to roll back."}
                                   aria-label={`Roll back ${e.name}`}
@@ -326,6 +328,7 @@ export default function DeployPage() {
                     <TableRow>
                       <TableHead>Deployment</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead>Requested by</TableHead>
                       <TableHead>Updated</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -344,7 +347,9 @@ export default function DeployPage() {
                         </TableCell>
                         <TableCell>
                           <StatusBadge tone={DEPLOYMENT_STATUS_TONE[d.status]}>{DEPLOYMENT_STATUS_LABEL[d.status]}</StatusBadge>
+                          {statusDetail(d) ? <p className="mt-1 text-xs text-muted-foreground">{statusDetail(d)}</p> : null}
                         </TableCell>
+                        <TableCell className="text-sm">{d.requested_by ? personName(d.requested_by) : "—"}</TableCell>
                         <TableCell className="text-sm">
                           <RelativeTime iso={d.updated_at} />
                         </TableCell>
@@ -367,6 +372,7 @@ export default function DeployPage() {
           environments={envs}
           initialEnv={dialog.env}
           initialRelease={dialog.release}
+          deployments={latestAll}
           onClose={() => setDialog(null)}
         />
       ) : null}

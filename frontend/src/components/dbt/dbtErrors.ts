@@ -32,6 +32,8 @@ export type DbtErrorKind =
   | "release_exists"
   | "not_pinned"
   | "policy_forbids"
+  | "commit_not_on_default_branch"
+  | "validation"
   | "forbidden"
   | "not_found"
   | "other";
@@ -66,6 +68,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "release_exists":
     case "not_pinned":
     case "policy_forbids":
+    case "commit_not_on_default_branch":
+    case "validation":
       return error.code;
   }
   if (error.status === 403) return "forbidden";
@@ -73,6 +77,18 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
   // A 501 with no code is still "not built yet".
   if (error.status === 501) return "not_implemented";
   return "other";
+}
+
+/** The server's own sentence, unless it is empty. */
+function serverText(error: unknown): string | null {
+  return error instanceof Error && error.message.trim() ? error.message.trim() : null;
+}
+
+/** A bare "forbidden" says nothing; a sentence the server wrote is kept. */
+function forbiddenText(error: unknown): string {
+  const text = serverText(error);
+  if (text && !/^(forbidden|403|access denied|permission denied)\.?$/i.test(text)) return text;
+  return "You are not allowed to do this. You may lack the permission, or the rules do not let you act on a deployment you requested or whose commits you wrote. Ask someone else, or a workspace admin.";
 }
 
 /** What to tell the user, in words that say what to do (FE-COPY-2). */
@@ -119,7 +135,12 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "no_deferral_state":
       return "There is no successful production run yet, so there is no state to defer to. Run a production job first.";
     case "deploy_in_progress":
-      return "This environment already has a deployment waiting for approval or running. Approve, reject or cancel it, or wait for it to finish, then deploy again.";
+      // The server names the blocking deployment and, for an approved one, when it goes live.
+      return serverText(error) ?? "This environment already has a deployment waiting for approval or running. Approve, reject or cancel it, or wait for it to finish, then deploy again.";
+    case "commit_not_on_default_branch":
+      return "This commit is not on the project's default branch, so it cannot become a release. Merge it into the default branch first, or choose a commit that is already there.";
+    case "validation":
+      return serverText(error) ?? "Some of the input is not valid. Check the form and try again.";
     case "freeze_window":
       return "This environment is in a freeze window, so releases cannot be promoted right now. Wait for the window to end, or roll back to an earlier release instead.";
     case "self_approval":
@@ -130,6 +151,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This commit already has a release. Open the existing release instead.";
     case "not_pinned":
       return "This environment has no release pinned yet, so there is nothing to roll back. Deploy a release first.";
+    case "forbidden":
+      return forbiddenText(error);
     default:
       return (error instanceof Error && error.message) || fallback;
   }

@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Circle, Clock, Play, XCircle, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, Circle, Clock, Layers, Play, XCircle, type LucideIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -34,11 +34,11 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import {
   DEPLOYMENT_STATUS_LABEL,
   DEPLOYMENT_STATUS_TONE,
-  canCancel,
-  canDecide,
+  activatesText,
   approvalsMissing,
   commitUrl,
   isOpenDeployment,
+  personName,
   policyLines,
   releaseLabel,
   shortUser,
@@ -49,13 +49,14 @@ type Step = { icon: LucideIcon; title: string; detail?: string; at?: string };
 /** The deployment's story, oldest first: requested, each decision, started, then how it ended. */
 export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
   const t = d.timeline;
-  const steps: Step[] = [
-    { icon: Clock, title: t.requested_by ? `Requested by ${shortUser(t.requested_by)}` : "Requested", detail: d.note ?? undefined, at: t.requested_at },
-  ];
+  const requester = d.requested_by ? personName(d.requested_by) : t.requested_by ? shortUser(t.requested_by) : null;
+  const steps: Step[] = [{ icon: Clock, title: requester ? `Requested by ${requester}` : "Requested", detail: d.note ?? undefined, at: t.requested_at }];
+  // A rejection also arrives as its own event with the actor and reason; show it once.
   for (const a of t.approvals) {
+    if (a.decision === "reject" && t.rejected) continue;
     steps.push({
       icon: a.decision === "approve" ? CheckCircle2 : XCircle,
-      title: `${a.decision === "approve" ? "Approved" : "Rejected"} by ${shortUser(a.user)}`,
+      title: `${a.decision === "approve" ? "Approved" : "Rejected"} by ${personName({ display_name: a.display_name }, a.user)}`,
       detail: a.reason ?? undefined,
       at: a.at,
     });
@@ -64,11 +65,21 @@ export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
     const missing = approvalsMissing(d.required_approvals, t.approvals);
     steps.push({ icon: Circle, title: `Waiting for ${missing} more ${missing === 1 ? "approval" : "approvals"}` });
   }
+  if (d.status === "approved" && d.activates_at) steps.push({ icon: Clock, title: activatesText(d.activates_at) });
   if (t.started_at) steps.push({ icon: Play, title: "Deploy started", at: t.started_at });
-  if (t.finished_at) {
+  if (t.rejected) {
+    steps.push({ icon: XCircle, title: t.rejected.actor ? `Rejected by ${personName(t.rejected.actor)}` : "Rejected", detail: t.rejected.reason ?? undefined, at: t.rejected.at });
+  }
+  if (t.cancelled) {
+    steps.push({ icon: Ban, title: t.cancelled.actor ? `Cancelled by ${personName(t.cancelled.actor)}` : "Cancelled", detail: t.cancelled.reason ?? undefined, at: t.cancelled.at });
+  }
+  if (t.superseded_at) steps.push({ icon: Layers, title: "Superseded by a newer deployment", at: t.superseded_at });
+  // `finished_at` tells the same story for these three, so only a deployment without the event falls back to it.
+  const told = (d.status === "cancelled" && t.cancelled) || (d.status === "rejected" && t.rejected) || (d.status === "superseded" && t.superseded_at);
+  if (t.finished_at && !told) {
     steps.push({
       icon: d.status === "failed" ? AlertTriangle : CheckCircle2,
-      title: d.status === "failed" ? "Deploy failed" : d.status === "cancelled" ? "Cancelled" : "Finished",
+      title: d.status === "failed" ? "Deploy failed" : d.status === "cancelled" ? "Cancelled" : d.status === "rejected" ? "Rejected" : d.status === "superseded" ? "Superseded" : "Finished",
       detail: t.error ?? undefined,
       at: t.finished_at,
     });
@@ -80,7 +91,6 @@ export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
 export default function DeploymentPage() {
   const { workspace: ws = "", projectId = "", depId = "" } = useParams();
   const can = useWorkspacePermission();
-  const canAct = can("dbt:deploy");
   const qc = useQueryClient();
   const query = useDbtGetDeployment(ws, projectId, depId, { query: { retry: false, refetchInterval: (q) => (q.state.data?.status === 200 && isOpenDeployment(q.state.data.data.status) ? 5000 : false) } });
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
@@ -171,7 +181,13 @@ export default function DeploymentPage() {
   const steps = timelineSteps(dep);
   const approvals = dep.timeline.approvals;
   const missing = approvalsMissing(dep.required_approvals, approvals);
-  const rejection = approvals.find((a) => a.decision === "reject");
+  const rejection = dep.timeline.rejected ?? null;
+  const rejectionApproval = approvals.find((a) => a.decision === "reject");
+  const rejector = rejection?.actor ? personName(rejection.actor) : rejectionApproval ? personName({ display_name: rejectionApproval.display_name }, rejectionApproval.user) : null;
+  const rejectionReason = rejection?.reason ?? rejectionApproval?.reason ?? null;
+  const cancelledBy = dep.timeline.cancelled;
+  const requesterName = dep.requested_by ? personName(dep.requested_by) : dep.timeline.requested_by ? shortUser(dep.timeline.requested_by) : null;
+  const cantDecide = dep.status === "pending_approval" && !dep.viewer_can.approve && !dep.viewer_can.reject;
   const commit = (r: typeof toRel) => {
     if (!r) return null;
     const url = commitUrl(repoUrl, r.sha);
@@ -194,26 +210,26 @@ export default function DeploymentPage() {
         status={<StatusBadge tone={DEPLOYMENT_STATUS_TONE[dep.status]}>{DEPLOYMENT_STATUS_LABEL[dep.status]}</StatusBadge>}
         description={<span className="font-mono text-xs">{move}</span>}
         actions={
-          canAct ? (
+          dep.viewer_can.approve || dep.viewer_can.reject || dep.viewer_can.cancel ? (
             <>
-              {canCancel(dep.status) ? (
+              {dep.viewer_can.cancel ? (
                 <Button variant="ghost" size="sm" onClick={() => setCancelling(true)}>
                   Cancel deployment
                 </Button>
               ) : null}
-              {canDecide(dep.status) ? (
-                <>
-                  <Button variant="outline" size="sm" onClick={() => setRejecting(true)}>
-                    Reject
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={approve.isPending}
-                    onClick={() => void run(() => approve.mutateAsync({ workspace: ws, id: projectId, dep: depId }), "Deployment approved", "Could not approve the deployment.")}
-                  >
-                    Approve
-                  </Button>
-                </>
+              {dep.viewer_can.reject ? (
+                <Button variant="outline" size="sm" onClick={() => setRejecting(true)}>
+                  Reject
+                </Button>
+              ) : null}
+              {dep.viewer_can.approve ? (
+                <Button
+                  size="sm"
+                  disabled={approve.isPending}
+                  onClick={() => void run(() => approve.mutateAsync({ workspace: ws, id: projectId, dep: depId }), "Deployment approved", "Could not approve the deployment.")}
+                >
+                  Approve
+                </Button>
               ) : null}
             </>
           ) : null
@@ -227,15 +243,31 @@ export default function DeploymentPage() {
       {dep.status === "rejected" ? (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>
-            Rejected{rejection ? ` by ${shortUser(rejection.user)}` : ""}
-            {rejection?.reason ? `: ${rejection.reason}` : "."}
+            Rejected{rejector ? ` by ${rejector}` : ""}
+            {rejectionReason ? `: ${rejectionReason}` : "."}
           </AlertDescription>
         </Alert>
       ) : null}
       {dep.status === "cancelled" ? (
         <Alert className="mb-4">
-          <AlertDescription>This deployment was cancelled before it started. The environment still runs {envs.length ? releaseLabel(releases, env?.release_id) : "its previous release"}.</AlertDescription>
+          <AlertDescription>
+            This deployment was cancelled{cancelledBy?.actor ? ` by ${personName(cancelledBy.actor)}` : ""}
+            {cancelledBy?.reason ? ` (${cancelledBy.reason})` : ""} before it started. The environment still runs{" "}
+            {envs.length ? releaseLabel(releases, env?.release_id) : "its previous release"}.
+          </AlertDescription>
         </Alert>
+      ) : null}
+      {dep.status === "approved" && dep.activates_at ? (
+        <Alert className="mb-4">
+          <AlertDescription>
+            {activatesText(dep.activates_at)}. {dep.viewer_can.cancel ? "Cancel the deployment to stop it." : "Only its requester or a policy manager can stop it."}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {cantDecide ? (
+        <p className="mb-4 text-sm text-muted-foreground">
+          You cannot approve or reject this deployment. Approvers must have the dbt:deploy permission and cannot be its requester or have written commits in the release.
+        </p>
       ) : null}
       {dep.status === "failed" && dep.timeline.error ? (
         <Alert variant="destructive" className="mb-4">
@@ -262,6 +294,18 @@ export default function DeploymentPage() {
             </dd>
             <dt className="text-muted-foreground">Environment</dt>
             <dd>{envName}</dd>
+            {requesterName ? (
+              <>
+                <dt className="text-muted-foreground">Requested by</dt>
+                <dd>{requesterName}</dd>
+              </>
+            ) : null}
+            {dep.status === "approved" && dep.activates_at ? (
+              <>
+                <dt className="text-muted-foreground">Goes live</dt>
+                <dd>{activatesText(dep.activates_at)}</dd>
+              </>
+            ) : null}
             {dep.note ? (
               <>
                 <dt className="text-muted-foreground">Note</dt>
@@ -314,7 +358,7 @@ export default function DeploymentPage() {
                   )}
                   <div className="min-w-0">
                     <p className="font-medium">
-                      {a.decision === "approve" ? "Approved" : "Rejected"} by {shortUser(a.user)}
+                      {a.decision === "approve" ? "Approved" : "Rejected"} by {personName({ display_name: a.display_name }, a.user)}
                       <span className="ml-2 font-normal text-muted-foreground">
                         <RelativeTime iso={a.at} />
                       </span>
@@ -365,7 +409,10 @@ export default function DeploymentPage() {
           <form onSubmit={onReject} className="space-y-4" noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="reject-reason">Reason</Label>
-              <Textarea id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
+              <Textarea id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} required aria-describedby="reject-reason-help" />
+              <p id="reject-reason-help" className="text-xs text-muted-foreground">
+                Required. Say why, so the requester knows what to change.
+              </p>
             </div>
             {error ? (
               <Alert variant="destructive" role="alert">

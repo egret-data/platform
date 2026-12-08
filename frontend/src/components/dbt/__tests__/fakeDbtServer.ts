@@ -311,6 +311,18 @@ export class FakeDbtServer {
     };
   }
 
+  /** What the real server adds to a deployment: `viewer_can` follows the permission and the state unless a test pins it. */
+  private asSeen(d: Record<string, any>): Record<string, any> {
+    const deployer = this.permissions.includes("dbt:deploy");
+    const waiting = d.status === "pending_approval";
+    return {
+      requested_by: null,
+      activates_at: null,
+      ...d,
+      viewer_can: d.viewer_can ?? { approve: deployer && waiting, reject: deployer && waiting, cancel: deployer && (waiting || d.status === "approved") },
+    };
+  }
+
   /** The P4.1 routes: releases, deployments, promotion policy. `null` when `rel` is none of them. */
   private release(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
@@ -335,7 +347,7 @@ export class FakeDbtServer {
       const envFilter = query.get("environment");
       const statuses = query.getAll("status");
       const items = this.deployments.filter((d) => (!envFilter || d.environment_id === envFilter) && (statuses.length === 0 || statuses.includes(d.status)));
-      return { status: 200, body: { items, next_cursor: null } };
+      return { status: 200, body: { items: items.map((d) => this.asSeen(d)), next_cursor: null } };
     }
     const dm = /^\/deployments\/([^/]+)(?:\/(approve|reject|cancel))?$/.exec(rel);
     if (dm) {
@@ -343,7 +355,7 @@ export class FakeDbtServer {
       if (method === "GET") {
         const denied = need("dbt:release:read");
         if (denied) return denied;
-        return dep ? { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [], ...(dep.timeline ?? {}) }, ...dep } } : err(404, "not_found", "deployment not found");
+        return dep ? { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [], ...(dep.timeline ?? {}) }, ...this.asSeen(dep) } } : err(404, "not_found", "deployment not found");
       }
       const denied = need("dbt:deploy");
       if (denied) return denied;
@@ -351,7 +363,7 @@ export class FakeDbtServer {
       if (dm[2] === "approve") dep.status = "approved";
       if (dm[2] === "reject") dep.status = "rejected";
       if (dm[2] === "cancel") dep.status = "cancelled";
-      return { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [] }, ...dep } };
+      return { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [] }, ...this.asSeen(dep) } };
     }
     const cm = /^\/environments\/([^/]+)\/deployments$/.exec(rel);
     if (cm && method === "POST") {
@@ -359,7 +371,7 @@ export class FakeDbtServer {
       if (denied) return denied;
       const dep = { id: `dep${this.deployments.length + 1}`, environment_id: cm[1], release_id: b.release_id, from_release_id: null, kind: b.kind, status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z" };
       this.deployments.unshift(dep);
-      return { status: 201, body: { ...dep, timeline: { requested_at: dep.updated_at, approvals: [] } } };
+      return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
     }
     const pm = /^\/environments\/([^/]+)\/promotion-policy$/.exec(rel);
     if (pm && method === "PATCH") {

@@ -17,7 +17,7 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { timelineSteps } from "@/routes/dbt/DeploymentPage";
 import { freezeProblem } from "@/routes/dbt/deploy/PromotionPolicyDialog";
 import { shaProblem } from "@/routes/dbt/deploy/CreateReleaseDialog";
-import { commitUrl, policyLines } from "@/routes/dbt/deploy/deployStatus";
+import { DEPLOYMENT_STATUSES, DEPLOYMENT_STATUS_LABEL, commitUrl, personName, policyLines, statusLabel } from "@/routes/dbt/deploy/deployStatus";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
@@ -108,7 +108,6 @@ describe("dbt deploy error messages", () => {
   const api = (status: number, code: string) => new ApiError(status, "raw server text", code);
 
   it.each([
-    ["deploy_in_progress", 409, /waiting for approval or running/],
     ["freeze_window", 423, /freeze window/],
     ["self_approval", 403, /cannot approve/],
     ["policy_forbids", 403, /promotion policy/],
@@ -117,6 +116,30 @@ describe("dbt deploy error messages", () => {
     const msg = dbtErrorMessage(api(status, code), "fallback");
     expect(msg).toMatch(text);
     expect(msg).not.toBe("raw server text");
+  });
+
+  it("shows the server's own sentence for deploy_in_progress, and a fixed one when it sent none", () => {
+    const named = "prod already has r3 approved; it activates at 15:30 unless you cancel it";
+    expect(dbtErrorMessage(new ApiError(409, named, "deploy_in_progress"), "fallback")).toBe(named);
+    expect(dbtErrorMessage(new ApiError(409, "", "deploy_in_progress"), "fallback")).toMatch(/waiting for approval or running/);
+  });
+
+  it("explains a commit that is not on the default branch in words", () => {
+    const e = new ApiError(422, "raw", "commit_not_on_default_branch");
+    expect(dbtErrorKind(e)).toBe("commit_not_on_default_branch");
+    expect(dbtErrorMessage(e, "fallback")).toMatch(/not on the project's default branch/);
+    expect(dbtErrorKind(new ApiError(404, "gone", "commit_not_found"))).toBe("not_found");
+  });
+
+  it("turns a bare forbidden into a sentence, and keeps one the server wrote", () => {
+    expect(dbtErrorMessage(new ApiError(403, "forbidden"), "fallback")).toMatch(/not allowed to do this/);
+    expect(dbtErrorMessage(new ApiError(403, "Forbidden"), "fallback")).toMatch(/not allowed to do this/);
+    expect(dbtErrorMessage(new ApiError(403, "you need dbt:deploy"), "fallback")).toBe("you need dbt:deploy");
+  });
+
+  it("passes the server's validation sentence on", () => {
+    expect(dbtErrorMessage(new ApiError(400, "reason is required", "validation"), "fallback")).toBe("reason is required");
+    expect(dbtErrorMessage(new ApiError(400, "", "validation"), "fallback")).toMatch(/not valid/);
   });
 
   it("keeps policy_forbids apart from a plain 403", () => {
@@ -233,7 +256,7 @@ describe("Deploy page", () => {
 
   it("shows the server's refusal in words and keeps the dialog open", async () => {
     open("deploy", DEPLOYER, seed);
-    server.failNext.set("POST /environments/env2/deployments", { status: 409, body: { error: "busy", code: "deploy_in_progress" } });
+    server.failNext.set("POST /environments/env2/deployments", { status: 409, body: { error: "staging already has a deployment; r3 is waiting for approval or running", code: "deploy_in_progress" } });
     await userEvent.click(await screen.findByRole("button", { name: /Deploy release/ }, LONG));
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Environment" }));
@@ -548,5 +571,222 @@ describe("Environments tab and runs show the release", () => {
     });
     expect(await screen.findByText(/r2 abcdef0/, undefined, LONG)).toBeTruthy();
     expect(screen.getByText("Running HEAD")).toBeTruthy();
+  });
+});
+
+// ---- QA fixes on the real backend (#1048 contract) ----
+
+const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000 + 20_000).toISOString();
+const ADA = { id: "aaaaaaaa-1111", display_name: "Ada Lovelace" };
+const GRACE = { id: "bbbbbbbb-2222", display_name: "Grace Hopper" };
+const none = { approve: false, reject: false, cancel: false };
+
+describe("buttons follow viewer_can", () => {
+  const at = `deploy/${PROJECT}/deployments/dep1`;
+  const seed = (viewer: Record<string, boolean>, status = "pending_approval") => (s: FakeDbtServer) => {
+    s.environments.push(env());
+    s.releases.push(release(2), release(1));
+    s.deployments.push(deployment("dep1", { status, viewer_can: viewer }));
+  };
+
+  it("shows only what the server allows, even to someone with dbt:deploy", async () => {
+    open(at, DEPLOYER, seed({ approve: false, reject: true, cancel: true }));
+    await screen.findByRole("button", { name: "Reject" }, LONG);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel deployment" })).toBeTruthy();
+  });
+
+  it("offers Approve alone when that is all it allows", async () => {
+    open(at, DEPLOYER, seed({ approve: true, reject: false, cancel: false }));
+    await screen.findByRole("button", { name: "Approve" }, LONG);
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel deployment" })).toBeNull();
+  });
+
+  it("explains why there is nothing to press while it waits", async () => {
+    open(at, DEPLOYER, seed(none));
+    expect(await screen.findByText(/You cannot approve or reject this deployment/, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("does not infer rights from dbt:deploy when the reader may not act", async () => {
+    open(at, READ, seed({ approve: true, reject: true, cancel: true }));
+    expect(await screen.findByRole("button", { name: "Approve" }, LONG)).toBeTruthy();
+  });
+
+  it("says a bare 403 in words", async () => {
+    open(at, DEPLOYER, seed({ approve: true, reject: true, cancel: true }));
+    server.failNext.set("POST /deployments/dep1/approve", { status: 403, body: { error: "forbidden" } });
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }, LONG));
+    expect(await screen.findByText(/not allowed to do this/, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText(/^forbidden$/i)).toBeNull();
+  });
+});
+
+describe("an approved deployment says when it goes live", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1" }));
+    s.releases.push(release(2), release(1));
+    s.deployments.push(deployment("dep1", { status: "approved", activates_at: soon(23), required_approvals: 1, viewer_can: { approve: false, reject: false, cancel: true } }));
+  };
+
+  it("shows the local time and the wait on the detail page, and can cancel", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, DEPLOYER, seed);
+    expect(await screen.findByText(/Activates at .* \(in 23 minutes\)\. Cancel the deployment to stop it/, undefined, LONG)).toBeTruthy();
+    expect(screen.getByText(/^Goes live$/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel deployment" })).toBeTruthy();
+  });
+
+  it("shows it in the Deployments list and beside the environment", async () => {
+    open("deploy", DEPLOYER, seed);
+    const rows = await screen.findAllByText(/Activates at .* \(in 23 minutes\)/, undefined, LONG);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("warns a rollback that waiting deployments are cancelled", async () => {
+    open("deploy", DEPLOYER, seed);
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/cancels the deployment still waiting for prod: r2 \(approved\)/)).toBeTruthy();
+  });
+
+  it("does not warn when nothing waits", async () => {
+    open("deploy", DEPLOYER, (s) => {
+      seed(s);
+      s.deployments[0].status = "active";
+      s.deployments[0].activates_at = null;
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/cancels the/)).toBeNull();
+  });
+});
+
+describe("My work uses readable statuses", () => {
+  it("never shows a raw status code", async () => {
+    open("home", READ, (s) => {
+      s.inbox.push(
+        { kind: "deployment_approval", title: "Deploy r2 to prod", status: "pending_approval", waiting_on: "you", updated_at: "2026-12-06T07:00:00Z", href: "/explore/acme/dbt/deploy/p1/deployments/d1" },
+        { kind: "deployment_approval", title: "Deploy r3 to prod", status: "approved", updated_at: "2026-12-06T07:00:00Z", href: "/explore/acme/dbt/deploy/p1/deployments/d2" },
+      );
+    });
+    expect(await screen.findByText("Waiting for approval", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(screen.queryByText(/pending_approval/)).toBeNull();
+  });
+
+  it("uses one label function for every status, and humanizes one it does not know", () => {
+    for (const k of DEPLOYMENT_STATUSES) expect(statusLabel(k)).toBe(DEPLOYMENT_STATUS_LABEL[k]);
+    expect(statusLabel("needs_review")).toBe("Needs review");
+  });
+});
+
+describe("people are named, not shown as ids", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env());
+    s.releases.push(release(2), release(1));
+    s.deployments.push(
+      deployment("dep1", {
+        requested_by: ADA,
+        timeline: {
+          requested_at: "2026-12-06T07:00:00Z",
+          requested_by: ADA.id,
+          approvals: [{ user: GRACE.id, display_name: GRACE.display_name, decision: "approve", at: "2026-12-06T07:05:00Z" }],
+        },
+      }),
+    );
+  };
+
+  it("names the requester and the approver on the detail page", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, seed);
+    expect((await screen.findAllByText(/Requested by Ada Lovelace/, undefined, LONG)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Approved by Grace Hopper/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/aaaaaaaa|bbbbbbbb/)).toBeNull();
+  });
+
+  it("adds a Requested by column to the Deployments list", async () => {
+    open("deploy", READ, seed);
+    expect(await screen.findByRole("columnheader", { name: "Requested by" }, LONG)).toBeTruthy();
+    expect(screen.getByText("Ada Lovelace")).toBeTruthy();
+  });
+
+  it("falls back to a short id only when the server sent no name", () => {
+    expect(personName(null, "cccccccc-3333")).toBe("cccccccc");
+    expect(personName({ display_name: " " }, "cccccccc-3333")).toBe("cccccccc");
+    expect(personName(ADA)).toBe("Ada Lovelace");
+  });
+});
+
+describe("the timeline tells how it ended", () => {
+  const base = (status: string, timeline: Record<string, unknown>) =>
+    ({ ...deployment("d1", { status, requested_by: ADA }), timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], ...timeline } }) as never;
+
+  it("shows a cancellation with who and why", () => {
+    const steps = timelineSteps(base("cancelled", { finished_at: "2026-12-06T07:30:00Z", cancelled: { actor: GRACE, reason: "Cancelled by rollback to r1", at: "2026-12-06T07:30:00Z" } }));
+    expect(steps.map((s) => s.title)).toEqual(["Requested by Ada Lovelace", "Cancelled by Grace Hopper"]);
+    expect(steps.at(-1)?.detail).toBe("Cancelled by rollback to r1");
+  });
+
+  it("shows a cancellation by the system without an actor", () => {
+    const steps = timelineSteps(base("cancelled", { cancelled: { actor: null, reason: "Cancelled by rollback to r1", at: "2026-12-06T07:30:00Z" } }));
+    expect(steps.at(-1)).toMatchObject({ title: "Cancelled", detail: "Cancelled by rollback to r1" });
+  });
+
+  it("shows a rejection once, with actor and reason", () => {
+    const steps = timelineSteps(
+      base("rejected", {
+        approvals: [{ user: GRACE.id, display_name: GRACE.display_name, decision: "reject", reason: "Wait for the audit", at: "2026-12-06T07:10:00Z" }],
+        rejected: { actor: GRACE, reason: "Wait for the audit", at: "2026-12-06T07:10:00Z" },
+      }),
+    );
+    expect(steps.map((s) => s.title)).toEqual(["Requested by Ada Lovelace", "Rejected by Grace Hopper"]);
+    expect(steps.at(-1)?.detail).toBe("Wait for the audit");
+  });
+
+  it("shows when a newer deployment took over", () => {
+    const steps = timelineSteps(base("superseded", { superseded_at: "2026-12-06T08:00:00Z", finished_at: "2026-12-06T08:00:00Z" }));
+    expect(steps.at(-1)).toMatchObject({ title: "Superseded by a newer deployment" });
+    expect(steps.filter((s) => /Finished|Superseded$/.test(s.title))).toHaveLength(0);
+  });
+
+  it("renders the cancelled event on the page", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, (s) => {
+      s.environments.push(env());
+      s.releases.push(release(2), release(1));
+      s.deployments.push(deployment("dep1", { status: "cancelled", viewer_can: none, timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], cancelled: { actor: GRACE, reason: "Cancelled by rollback to r1", at: "2026-12-06T07:30:00Z" } } }));
+    });
+    expect((await screen.findAllByText(/Cancelled by Grace Hopper/, undefined, LONG)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Cancelled by rollback to r1/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("a reject needs its reason up front", () => {
+  it("marks the reason required and sends nothing without it", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, DEPLOYER, (s) => {
+      s.environments.push(env());
+      s.releases.push(release(2), release(1));
+      s.deployments.push(deployment("dep1"));
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Reject" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText("Reason") as HTMLTextAreaElement).required).toBe(true);
+    expect(within(dialog).getByText(/Required\./)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "   ");
+    expect(within(dialog).getByRole("button", { name: "Reject" }).hasAttribute("disabled")).toBe(true);
+    expect(sent("POST", "/deployments/dep1/reject")).toHaveLength(0);
+  });
+
+  it("shows a server validation refusal beside the form", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, DEPLOYER, (s) => {
+      s.environments.push(env());
+      s.releases.push(release(2), release(1));
+      s.deployments.push(deployment("dep1"));
+    });
+    server.failNext.set("POST /deployments/dep1/reject", { status: 400, body: { error: "a reason is required to reject", code: "validation" } });
+    await userEvent.click(await screen.findByRole("button", { name: "Reject" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "No");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    expect(await within(dialog).findByText("a reason is required to reject", undefined, LONG)).toBeTruthy();
   });
 });

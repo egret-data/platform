@@ -14,7 +14,7 @@ import { useDbtInbox } from "@/api/generated/dbt/dbt";
 import type { DbtInboxItem, DbtInboxKind } from "@/api/generated/model";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
-import { INBOX_KIND_LABEL } from "@/routes/dbt/deploy/deployStatus";
+import { INBOX_KIND_LABEL, statusLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const ALL = "all";
 const KINDS = Object.keys(INBOX_KIND_LABEL) as DbtInboxKind[];
@@ -120,7 +120,7 @@ export default function DbtHome() {
                   <TableCell>
                     <Badge variant="outline">{INBOX_KIND_LABEL[i.kind]}</Badge>
                   </TableCell>
-                  <TableCell className="text-sm">{i.status}</TableCell>
+                  <TableCell className="text-sm">{statusLabel(i.status)}</TableCell>
                   <TableCell className="text-sm">{i.waiting_on ?? "—"}</TableCell>
                   <TableCell className="text-sm">
                     <RelativeTime iso={i.updated_at} />

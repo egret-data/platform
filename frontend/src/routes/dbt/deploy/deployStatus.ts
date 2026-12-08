@@ -6,6 +6,7 @@ import type {
   DbtPromotionPolicy,
   DbtReleaseDto,
 } from "@/api/generated/model";
+import dayjs from "dayjs";
 import type { StatusTone } from "@/components/ui/status-badge";
 
 export const DEPLOYMENT_STATUS_LABEL: Record<DbtDeploymentStatus, string> = {
@@ -35,11 +36,8 @@ export const DEPLOYMENT_STATUSES = Object.keys(DEPLOYMENT_STATUS_LABEL) as DbtDe
 /** A deployment that still blocks the next one (the server allows one per environment). */
 export const isOpenDeployment = (s: DbtDeploymentStatus) => s === "pending_approval" || s === "approved" || s === "deploying";
 
-/** Approve and Reject are offered only while the deployment waits for a decision. */
-export const canDecide = (s: DbtDeploymentStatus) => s === "pending_approval";
-
-/** Cancel is offered until the deployment starts. */
-export const canCancel = (s: DbtDeploymentStatus) => s === "pending_approval" || s === "approved";
+// Approve, Reject and Cancel are offered by the deployment's own `viewer_can`: the server knows the
+// permission, self-approval and authorship rules, so the client never works them out again.
 
 export const INBOX_KIND_LABEL: Record<DbtInboxKind, string> = {
   deployment_approval: "Deployment approval",
@@ -95,8 +93,36 @@ export function commitUrl(repoUrl: string | null | undefined, sha: string): stri
   return `${url.origin}${url.pathname.replace(/\/$/, "")}/${path}/${sha}`;
 }
 
-/** Approvers are known by id only: the first eight characters, enough to tell them apart. */
+/** An id cut to its first eight characters: only a fallback for something the page cannot name. */
 export const shortUser = (id: string) => id.slice(0, 8);
+
+/** A person by name; the short id only when the server sent no name. */
+export const personName = (ref: { display_name?: string | null } | null | undefined, id?: string | null) =>
+  ref?.display_name?.trim() || (id ? shortUser(id) : "someone");
+
+/** "Waiting for approval", never `pending_approval`; a status we do not know is humanized, not hidden. */
+export function statusLabel(status: string): string {
+  const known = (DEPLOYMENT_STATUS_LABEL as Record<string, string>)[status];
+  if (known) return known;
+  const words = status.replace(/_/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
+}
+
+/** `Activates at Dec 8, 15:30 (in 23 minutes)`; a time already past reads "Activates any moment now". */
+export function activatesText(iso: string, now: number = Date.now()): string {
+  const at = dayjs(iso);
+  if (at.valueOf() <= now) return "Activates any moment now";
+  return `Activates at ${at.format("MMM D, HH:mm")} (${at.from(dayjs(now))})`;
+}
+
+/** Status for a list cell: an approved deployment says when it goes live. */
+export function statusDetail(d: Pick<DbtDeploymentDto, "status" | "activates_at">): string | null {
+  return d.status === "approved" && d.activates_at ? activatesText(d.activates_at) : null;
+}
+
+/** Deployments of one environment that a rollback would cancel. */
+export const waitingDeployments = (deployments: readonly DbtDeploymentDto[], envId: string) =>
+  deployments.filter((d) => d.environment_id === envId && (d.status === "pending_approval" || d.status === "approved"));
 
 /** The approvals still missing, never below zero. */
 export const approvalsMissing = (required: number, decisions: readonly { decision: string }[]) =>

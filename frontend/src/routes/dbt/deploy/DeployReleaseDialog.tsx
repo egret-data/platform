@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getDbtListDeploymentsQueryKey, getDbtListEnvironmentsQueryKey, useDbtCreateDeployment } from "@/api/generated/dbt/dbt";
-import type { DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
+import type { DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { releaseLabel, statusLabel, waitingDeployments } from "@/routes/dbt/deploy/deployStatus";
 
 /**
  * Deploy a release to an environment (`kind: promote`), or put an earlier one back (`rollback`).
@@ -25,6 +26,7 @@ export function DeployReleaseDialog({
   environments,
   initialEnv,
   initialRelease,
+  deployments = [],
   onClose,
 }: {
   ws: string;
@@ -34,6 +36,8 @@ export function DeployReleaseDialog({
   environments: readonly DbtEnvironmentDto[];
   initialEnv?: string;
   initialRelease?: string;
+  /** Recent deployments, newest first: a rollback cancels the ones of this environment that still wait. */
+  deployments?: readonly DbtDeploymentDto[];
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -50,6 +54,7 @@ export function DeployReleaseDialog({
   const pinned = env?.release_id ?? null;
   const choices = releases.filter((r) => r.id !== pinned);
   const ready = envId !== "" && releaseId !== "";
+  const waiting = rollback ? waitingDeployments(deployments, envId) : [];
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -123,6 +128,14 @@ export function DeployReleaseDialog({
             <p className="text-sm text-muted-foreground">
               {env.name} needs {needs} {needs === 1 ? "approval" : "approvals"} before the release goes live.
             </p>
+          ) : null}
+          {waiting.length > 0 ? (
+            <Alert role="note">
+              <AlertDescription>
+                Rolling back cancels the {waiting.length === 1 ? "deployment" : `${waiting.length} deployments`} still waiting for {env?.name ?? "this environment"}:{" "}
+                {waiting.map((d) => `${releaseLabel(releases, d.release_id)} (${statusLabel(d.status).toLowerCase()})`).join(", ")}. They will not go live.
+              </AlertDescription>
+            </Alert>
           ) : null}
           {error ? (
             <Alert variant="destructive" role="alert">
