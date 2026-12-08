@@ -15,6 +15,7 @@ use egret_workspace::context::WsContext;
 use uuid::Uuid;
 
 use crate::git::InspectError;
+use crate::release_store::Viewer;
 use crate::release_store::{AuditNote, NewRelease, ReleaseRepo};
 use axum::http::StatusCode;
 use egret_core::WorkspaceContext;
@@ -28,8 +29,28 @@ fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
+const REASON_REQUIRED: &str = "A reason is required to reject";
+
+fn validation(msg: &'static str) -> DbtApiError {
+    ApiError::Domain(DbtHttpError::Validation(msg))
+}
+
 fn bad(msg: &str) -> DbtApiError {
     egret_core::Error::InvalidInput(msg.into()).into()
+}
+
+/// What the caller may do with deployments, for the `viewer_can` of every one they read.
+async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
+    let allowed = |perm| async move {
+        egret_core::authz::require(&*st.pdp, ctx, perm)
+            .await
+            .is_ok()
+    };
+    Viewer {
+        user: ctx.principal.user_id.0,
+        deploy: allowed(DBT_DEPLOY).await,
+        manage: allowed(DBT_POLICY_MANAGE).await,
+    }
 }
 
 fn repo(st: &DbtState) -> ReleaseRepo {
@@ -191,7 +212,7 @@ async fn list_releases(
         (status = 403, description = "Missing dbt:read or dbt:release:create, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "Invalid `sha`", body = ErrorBody),
         (status = 409, description = "The commit already has a release (`release_exists`)", body = ErrorBody),
-        (status = 422, description = "The commit is not in the repository, or `dbt parse` failed", body = ErrorBody),
+        (status = 422, description = "`commit_not_on_default_branch`: the commit is not on the default branch, or the repository does not have it (\"Commit <sha7> is not on the default branch <branch>\")", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
@@ -236,9 +257,11 @@ async fn create_release(
         )
         .await
         .map_err(|e| match e {
-            InspectError::NotFound => ApiError::Domain(DbtHttpError::CommitNotFound),
             InspectError::NotOnDefaultBranch => {
-                ApiError::Domain(DbtHttpError::CommitNotOnDefaultBranch)
+                ApiError::Domain(DbtHttpError::CommitNotOnDefaultBranch {
+                    sha7: sha.chars().take(7).collect(),
+                    branch: project.default_branch.clone(),
+                })
             }
             InspectError::Failed(why) => {
                 tracing::warn!(error = %why, "release commit could not be read");
@@ -402,7 +425,15 @@ async fn list_deployments(
     settle(&st, &ctx, id).await;
     Ok(Json(
         releases
-            .list_deployments(ws, id, env, &statuses, page_limit(limit), cursor)
+            .list_deployments(
+                ws,
+                id,
+                env,
+                &statuses,
+                page_limit(limit),
+                cursor,
+                viewer(&st, &ctx).await,
+            )
             .await?,
     ))
 }
@@ -436,7 +467,7 @@ async fn get_deployment(
     settle(&st, &ctx, id).await;
     Ok(Json(
         repo(&st)
-            .get_deployment(ctx.workspace_id.0, id, dep)
+            .get_deployment(ctx.workspace_id.0, id, dep, viewer(&st, &ctx).await)
             .await?,
     ))
 }
@@ -445,7 +476,7 @@ async fn get_deployment(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/deployments",
     summary = "Deploy a release to an environment",
-    description = "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`). A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
+    description = "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`): a promotion behind a `pending_approval` or `approved` one is refused, and the message of an `approved` one says when it activates and that it must be cancelled first. A rollback instead cancels such waiting deployments (reason `Cancelled by rollback to r<N>`) and goes ahead; only a `deploying` one refuses it. A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -457,7 +488,7 @@ async fn get_deployment(
         (status = 201, description = "Created", body = DbtDeploymentDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "The environment already has a deployment `deploying` or `pending_approval` (`deploy_in_progress`)", body = ErrorBody),
+        (status = 409, description = "The environment already has a deployment `deploying`, `pending_approval` or `approved` and waiting (`deploy_in_progress`); a rollback is refused only for `deploying`", body = ErrorBody),
         (status = 423, description = "The environment is in a freeze window (`freeze_window`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -481,7 +512,11 @@ async fn create_deployment(
     emit(&st, &ctx, out.notes);
     Ok((
         StatusCode::CREATED,
-        Json(releases.get_deployment(ws, id, out.deployment).await?),
+        Json(
+            releases
+                .get_deployment(ws, id, out.deployment, viewer(&st, &ctx).await)
+                .await?,
+        ),
     ))
 }
 
@@ -489,7 +524,7 @@ async fn create_deployment(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/approve",
     summary = "Approve a dbt deployment",
-    description = "403 `self_approval` when the caller requested the deployment or authored a commit of the release.",
+    description = "403 `self_approval` when the caller requested the deployment, or authored a commit of the release (\"You authored a commit in this release, so you cannot approve it\").",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -518,13 +553,18 @@ async fn approve_deployment(
         .approve(ws, id, dep, ctx.principal.user_id.0)
         .await?;
     emit(&st, &ctx, out.notes);
-    Ok(Json(releases.get_deployment(ws, id, dep).await?))
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/reject",
     summary = "Reject a dbt deployment",
+    description = "A `reason` is required: without one the answer is 400 `validation` (\"A reason is required to reject\"). 403 `self_approval` as for approving.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -549,10 +589,14 @@ async fn reject_deployment(
     body: Result<Json<DbtRejectDeploymentRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need(&st, &ctx, &[DBT_DEPLOY]).await?;
-    let Json(req) = body.map_err(body_error)?;
+    // Whatever is wrong with the body, the caller is told what to add, not what serde saw.
+    let Json(req) = body.map_err(|_| validation(REASON_REQUIRED))?;
     let reason = req.reason.trim();
-    if reason.is_empty() || reason.len() > 1000 {
-        return Err(bad("reason must be 1 to 1000 characters"));
+    if reason.is_empty() {
+        return Err(validation(REASON_REQUIRED));
+    }
+    if reason.chars().count() > 1000 {
+        return Err(validation("The reason must be at most 1000 characters"));
     }
     let ws = ctx.workspace_id.0;
     let releases = repo(&st);
@@ -560,14 +604,18 @@ async fn reject_deployment(
         .reject(ws, id, dep, ctx.principal.user_id.0, reason)
         .await?;
     emit(&st, &ctx, out.notes);
-    Ok(Json(releases.get_deployment(ws, id, dep).await?))
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/cancel",
     summary = "Cancel a dbt deployment",
-    description = "Only the requester, and only while the deployment is `pending_approval`.",
+    description = "While the deployment is `pending_approval` or `approved` (waiting for its `wait_minutes`), not once it is `deploying`. Allowed for the requester and for whoever holds `dbt:policy:manage`. A rollback cancels the deployments waiting in its environment the same way.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -578,7 +626,7 @@ async fn reject_deployment(
         (status = 200, description = "OK", body = DbtDeploymentDetailDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "The deployment is not `pending_approval`", body = ErrorBody),
+        (status = 409, description = "The deployment has already started, finished or been decided: it is not `pending_approval` or `approved`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
@@ -603,7 +651,11 @@ async fn cancel_deployment(
         .cancel(ws, id, dep, ctx.principal.user_id.0, manager)
         .await?;
     emit(&st, &ctx, out.notes);
-    Ok(Json(releases.get_deployment(ws, id, dep).await?))
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -675,6 +727,9 @@ async fn inbox(
         DbtDeploymentKind,
         DbtApprovalDecision,
         DbtDeploymentApprovalDto,
+        DbtUserRef,
+        DbtDeploymentViewerCan,
+        DbtDeploymentEvent,
         DbtDeploymentTimeline,
         DbtDeploymentDto,
         DbtDeploymentDetailDto,

@@ -385,9 +385,9 @@ pub const LOG_CAP: usize = 50;
 
 #[derive(Debug)]
 pub enum InspectError {
-    /// The repository has no such commit.
-    NotFound,
-    /// The commit exists but is not on the project's default branch.
+    /// The commit is not on the project's default branch, or the repository does not have it.
+    /// The clone is `--single-branch`, so a commit that only lives on another branch is simply
+    /// absent: the two cases cannot be told apart, and callers do not try to.
     NotOnDefaultBranch,
     Failed(String),
 }
@@ -488,18 +488,16 @@ pub async fn inspect_with(
         };
         let sv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let spec = format!("{sha}^{{commit}}");
-        if !local(sv(&["cat-file", "-e", &spec]))
+        // Absent from the single-branch clone, or present but not an ancestor of its tip.
+        let on_branch = local(sv(&["cat-file", "-e", &spec]))
             .await?
             .status
             .success()
-        {
-            return Err(InspectError::NotFound);
-        }
-        if !local(sv(&["merge-base", "--is-ancestor", sha, "HEAD"]))
-            .await?
-            .status
-            .success()
-        {
+            && local(sv(&["merge-base", "--is-ancestor", sha, "HEAD"]))
+                .await?
+                .status
+                .success();
+        if !on_branch {
             return Err(InspectError::NotOnDefaultBranch);
         }
         let fmt = "--format=%H%x1f%ae%x1f%an%x1f%cI%x1f%s%x1e";
@@ -794,7 +792,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Release creation reads the commit from a real clone: on the branch, off it, unknown.
+    /// Release creation reads the commit from a real clone: on the branch, off it, unknown. The
+    /// remote is a `file://` URL, so the clone goes through the transport a real remote uses and
+    /// `--single-branch` fetches only the default branch (a plain path would be copied wholesale
+    /// by git's local-clone shortcut, which no remote does).
+    #[doc(hidden)]
     #[tokio::test]
     async fn inspects_commits_against_the_default_branch() {
         let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
@@ -818,7 +820,7 @@ mod tests {
         sh(&["checkout", "-q", "-b", "side"]);
         sh(&["commit", "-q", "--allow-empty", "-m", "side only"]);
         let side = sh(&["rev-parse", "HEAD"]);
-        let url = dir.to_str().unwrap();
+        let url = &format!("file://{}", dir.to_str().unwrap());
         let go = |sha: String, since: Option<String>| async move {
             inspect_with(url, "trunk", None, "file", None, &sha, since.as_deref()).await
         };
@@ -828,14 +830,44 @@ mod tests {
         assert_eq!(r.log.len(), 2);
         let r = go(c2.clone(), Some(c1.clone())).await.expect("since");
         assert_eq!(r.log.len(), 1);
+        // The side branch is not even fetched; an unknown commit is just as absent. One error.
         assert!(matches!(
-            go(side, None).await,
+            go(side.clone(), None).await,
             Err(InspectError::NotOnDefaultBranch)
         ));
         assert!(matches!(
             go("0".repeat(40), None).await,
-            Err(InspectError::NotFound)
+            Err(InspectError::NotOnDefaultBranch)
         ));
+        // Proof that it is the clone, not the check, that hides the side commit.
+        let probe = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
+        let cloned = std::process::Command::new("git")
+            .args([
+                "clone",
+                "-q",
+                "--bare",
+                "--single-branch",
+                "--branch",
+                "trunk",
+            ])
+            .arg(url)
+            .arg(&probe)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .output()
+            .unwrap();
+        assert!(cloned.status.success());
+        let has_side = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&probe)
+            .args(["cat-file", "-e", &format!("{side}^{{commit}}")])
+            .output()
+            .unwrap();
+        assert!(
+            !has_side.status.success(),
+            "a single-branch clone must not carry the side branch"
+        );
+        let _ = std::fs::remove_dir_all(probe);
         assert_eq!(
             change_requests(&["first (#7)", "second #9 and #7", "no number #", "x#12y"]),
             vec![7, 9, 12]

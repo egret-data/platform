@@ -53,8 +53,8 @@ pub mod codes {
     pub const NO_DEFERRAL_STATE: &str = "no_deferral_state";
     /// 422: the run-as principal is not one egret manages for this workspace.
     pub const RUN_AS_NOT_ALLOWED: &str = "run_as_not_allowed";
-    /// 409: the environment already has a deployment that is `deploying` or `pending_approval`
-    /// (one at a time per environment).
+    /// 409: the environment already has a deployment that is `deploying`, `pending_approval` or
+    /// `approved` and waiting (one at a time per environment).
     pub const DEPLOY_IN_PROGRESS: &str = "deploy_in_progress";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";
@@ -64,9 +64,11 @@ pub mod codes {
     pub const RELEASE_EXISTS: &str = "release_exists";
     /// 409: the environment has no release pinned (jobs run on the branch head).
     pub const NOT_PINNED: &str = "not_pinned";
-    /// 422: the repository has no such commit.
-    pub const COMMIT_NOT_FOUND: &str = "commit_not_found";
-    /// 422: the commit is not on the project's default branch.
+    /// 400: the request is well formed but a value is missing or out of range; the message says
+    /// what to fix.
+    pub const VALIDATION: &str = "validation";
+    /// 422: the commit is not on the project's default branch, or the repository does not have it
+    /// (a single-branch clone cannot tell the two apart).
     pub const COMMIT_NOT_ON_DEFAULT_BRANCH: &str = "commit_not_on_default_branch";
     /// 403: the environment's promotion policy does not allow this action.
     pub const POLICY_FORBIDS: &str = "policy_forbids";

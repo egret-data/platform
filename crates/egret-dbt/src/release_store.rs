@@ -278,33 +278,110 @@ struct DeploymentRow {
     finished_at: Option<DateTime<Utc>>,
     error: Option<String>,
     updated_at: DateTime<Utc>,
+    activate_at: Option<DateTime<Utc>>,
+    requested_by_name: Option<String>,
+    cancelled_by: Option<Uuid>,
+    cancelled_by_name: Option<String>,
+    cancel_reason: Option<String>,
+    superseded_at: Option<DateTime<Utc>>,
+    /// Lower-cased author of the release's commit, and the environment's policy: what the
+    /// approval rules read.
+    commit_author: Option<String>,
+    policy: Value,
 }
 
 macro_rules! deployment_select {
     () => {
         "SELECT d.id, d.environment_id, d.release_id, d.from_release_id, d.kind, d.status, \
          d.note, d.required_approvals, d.requested_by, d.requested_at, d.started_at, \
-         d.finished_at, d.error, d.updated_at \
-         FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id"
+         d.finished_at, d.error, d.updated_at, d.activate_at, d.cancelled_by, d.cancel_reason, \
+         d.superseded_at, \
+         COALESCE(NULLIF(ru.name, ''), ru.email::text) AS requested_by_name, \
+         COALESCE(NULLIF(cu.name, ''), cu.email::text) AS cancelled_by_name, \
+         lower(r.commit_author) AS commit_author, e.promotion_policy AS policy \
+         FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
+         JOIN dbt.releases r ON r.id = d.release_id \
+         JOIN dbt.environments e ON e.id = d.environment_id \
+         LEFT JOIN users ru ON ru.id = d.requested_by \
+         LEFT JOIN users cu ON cu.id = d.cancelled_by"
     };
 }
 
-impl From<&DeploymentRow> for DbtDeploymentDto {
-    fn from(r: &DeploymentRow) -> Self {
+/// The caller of a read: what the rules for approving, rejecting and cancelling need to know.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewer {
+    pub user: Uuid,
+    /// Holds `dbt:deploy`.
+    pub deploy: bool,
+    /// Holds `dbt:policy:manage`.
+    pub manage: bool,
+}
+
+/// Why `user` may not approve or reject a deployment (they would be judging their own work).
+fn self_approval(
+    policy: &DbtPromotionPolicy,
+    requested_by: Option<Uuid>,
+    commit_author: Option<&str>,
+    user: Uuid,
+    email: Option<&str>,
+) -> Option<DbtHttpError> {
+    if policy.allow_self_approval {
+        return None;
+    }
+    if requested_by == Some(user) {
+        return Some(DbtHttpError::SelfApproval);
+    }
+    match (commit_author, email) {
+        (Some(a), Some(e)) if a.eq_ignore_ascii_case(e) => Some(DbtHttpError::SelfApprovalAuthor),
+        _ => None,
+    }
+}
+
+impl DeploymentRow {
+    fn viewer_can(&self, v: Viewer, email: Option<&str>, decided: bool) -> DbtDeploymentViewerCan {
+        let pending = self.status == "pending_approval";
+        let eligible = pending
+            && v.deploy
+            && self_approval(
+                &parse_policy(self.policy.clone()),
+                self.requested_by,
+                self.commit_author.as_deref(),
+                v.user,
+                email,
+            )
+            .is_none();
+        let open = pending || self.status == "approved";
+        DbtDeploymentViewerCan {
+            approve: eligible && !decided,
+            reject: eligible,
+            cancel: open && ((v.deploy && self.requested_by == Some(v.user)) || v.manage),
+        }
+    }
+
+    fn dto(&self, viewer_can: DbtDeploymentViewerCan) -> DbtDeploymentDto {
+        let status = status_of(&self.status);
         DbtDeploymentDto {
-            id: r.id,
-            environment_id: r.environment_id,
-            release_id: r.release_id,
-            from_release_id: r.from_release_id,
-            kind: if r.kind == "rollback" {
+            id: self.id,
+            environment_id: self.environment_id,
+            release_id: self.release_id,
+            from_release_id: self.from_release_id,
+            kind: if self.kind == "rollback" {
                 DbtDeploymentKind::Rollback
             } else {
                 DbtDeploymentKind::Promote
             },
-            status: status_of(&r.status),
-            note: r.note.clone(),
-            required_approvals: r.required_approvals,
-            updated_at: r.updated_at,
+            status,
+            note: self.note.clone(),
+            required_approvals: self.required_approvals,
+            requested_by: self.requested_by.map(|id| DbtUserRef {
+                id,
+                display_name: self.requested_by_name.clone().unwrap_or_default(),
+            }),
+            activates_at: self
+                .activate_at
+                .filter(|_| status == DbtDeploymentStatus::Approved),
+            viewer_can,
+            updated_at: self.updated_at,
         }
     }
 }
@@ -334,6 +411,37 @@ pub struct NewRelease {
     pub image_digest: Option<String>,
     pub change_requests: Vec<i32>,
     pub changelog: Vec<DbtChangelogEntry>,
+}
+
+/// (user, display name, decision, reason, when)
+type ApprovalRow = (Uuid, String, String, Option<String>, DateTime<Utc>);
+
+/// `row`s as `viewer` sees them.
+async fn dtos_for(
+    db: &Db,
+    rows: &[DeploymentRow],
+    viewer: Viewer,
+) -> DbtResult<Vec<DbtDeploymentDto>> {
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
+            .bind(viewer.user)
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(internal)?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let decided: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT deployment_id FROM dbt.deployment_approvals \
+         WHERE user_id = $1 AND deployment_id = ANY($2)",
+    )
+    .bind(viewer.user)
+    .bind(&ids)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(internal)?;
+    Ok(rows
+        .iter()
+        .map(|r| r.dto(r.viewer_can(viewer, email.as_deref(), decided.contains(&r.id))))
+        .collect())
 }
 
 #[derive(Clone)]
@@ -709,6 +817,8 @@ impl ReleaseRepo {
         })
     }
 
+    /// Cancels a deployment that has not started: `pending_approval`, or `approved` and waiting
+    /// for its delay. The requester may, and so may whoever manages the promotion policy.
     pub async fn cancel(
         &self,
         ws: Uuid,
@@ -723,28 +833,17 @@ impl ReleaseRepo {
         if d.requested_by != Some(user) && !policy_manager {
             return Err(core(Error::Forbidden));
         }
-        if d.status != "pending_approval" {
+        if !matches!(d.status.as_str(), "pending_approval" | "approved") {
             return Err(core(Error::Conflict(
-                "only a deployment waiting for approval can be cancelled".into(),
+                "only a deployment that has not started can be cancelled".into(),
             )));
         }
-        sqlx::query(
-            "UPDATE dbt.deployments SET status = 'cancelled', finished_at = now(), \
-             updated_at = now() WHERE id = $1",
-        )
-        .bind(dep)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+        let mut notes = Vec::new();
+        cancel_in(&mut tx, project, dep, &d, user, None, &mut notes).await?;
         tx.commit().await.map_err(internal)?;
         Ok(Outcome {
             deployment: dep,
-            notes: vec![note(
-                "dbt_deployment:cancel",
-                dep,
-                json!({"project_id": project, "environment_id": d.environment_id,
-                       "release_id": d.release_id}),
-            )],
+            notes,
         })
     }
 
@@ -802,6 +901,7 @@ impl ReleaseRepo {
         ws: Uuid,
         project: Uuid,
         id: Uuid,
+        viewer: Viewer,
     ) -> DbtResult<DbtDeploymentDetailDto> {
         let row: Option<DeploymentRow> = sqlx::query_as(concat!(
             deployment_select!(),
@@ -814,39 +914,71 @@ impl ReleaseRepo {
         .await
         .map_err(internal)?;
         let row = row.ok_or_else(|| core(Error::NotFound("dbt deployment".into())))?;
-        let approvals: Vec<(Uuid, String, Option<String>, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT user_id, decision, reason, created_at FROM dbt.deployment_approvals \
-             WHERE deployment_id = $1 ORDER BY created_at, user_id",
+        let approvals: Vec<ApprovalRow> = sqlx::query_as(
+            "SELECT a.user_id, COALESCE(NULLIF(u.name, ''), u.email::text), a.decision, \
+                 a.reason, a.created_at \
+                 FROM dbt.deployment_approvals a JOIN users u ON u.id = a.user_id \
+                 WHERE a.deployment_id = $1 ORDER BY a.created_at, a.user_id",
         )
         .bind(id)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;
+        let rejected = approvals
+            .iter()
+            .find(|a| a.2 == "reject")
+            .filter(|_| row.status == "rejected")
+            .map(|(user, name, _, reason, at)| DbtDeploymentEvent {
+                actor: Some(DbtUserRef {
+                    id: *user,
+                    display_name: name.clone(),
+                }),
+                reason: reason.clone(),
+                at: *at,
+            });
+        let cancelled = (row.status == "cancelled").then(|| DbtDeploymentEvent {
+            actor: row.cancelled_by.map(|id| DbtUserRef {
+                id,
+                display_name: row.cancelled_by_name.clone().unwrap_or_default(),
+            }),
+            reason: row.cancel_reason.clone(),
+            at: row.finished_at.unwrap_or(row.updated_at),
+        });
+        let deployment = dtos_for(&self.db, std::slice::from_ref(&row), viewer)
+            .await?
+            .remove(0);
         Ok(DbtDeploymentDetailDto {
-            deployment: (&row).into(),
+            deployment,
             timeline: DbtDeploymentTimeline {
                 requested_at: row.requested_at,
                 requested_by: row.requested_by,
                 approvals: approvals
                     .into_iter()
-                    .map(|(user, d, reason, at)| DbtDeploymentApprovalDto {
-                        user,
-                        decision: if d == "reject" {
-                            DbtApprovalDecision::Reject
-                        } else {
-                            DbtApprovalDecision::Approve
+                    .map(
+                        |(user, display_name, d, reason, at)| DbtDeploymentApprovalDto {
+                            user,
+                            display_name,
+                            decision: if d == "reject" {
+                                DbtApprovalDecision::Reject
+                            } else {
+                                DbtApprovalDecision::Approve
+                            },
+                            reason,
+                            at,
                         },
-                        reason,
-                        at,
-                    })
+                    )
                     .collect(),
                 started_at: row.started_at,
                 finished_at: row.finished_at,
                 error: row.error,
+                superseded_at: row.superseded_at,
+                cancelled,
+                rejected,
             },
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_deployments(
         &self,
         ws: Uuid,
@@ -855,6 +987,7 @@ impl ReleaseRepo {
         statuses: &[DbtDeploymentStatus],
         limit: i64,
         cursor: Option<(DateTime<Utc>, Uuid)>,
+        viewer: Viewer,
     ) -> DbtResult<DbtDeploymentPage> {
         let st: Vec<&str> = statuses.iter().map(|s| status_str(*s)).collect();
         let (c_at, c_id) = cursor.unzip();
@@ -885,7 +1018,7 @@ impl ReleaseRepo {
             None
         };
         Ok(DbtDeploymentPage {
-            items: rows.iter().map(Into::into).collect(),
+            items: dtos_for(&self.db, &rows, viewer).await?,
             next_cursor,
         })
     }
@@ -1065,23 +1198,22 @@ struct OpenDeployment {
 /// Approving and rejecting are for someone who could approve: neither the requester nor the
 /// author of the release's commits (`self_approval`), unless the policy allows it.
 async fn ensure_eligible(tx: &mut Tx<'_>, d: &OpenDeployment, user: Uuid) -> DbtResult<()> {
-    if d.policy.allow_self_approval {
-        return Ok(());
-    }
     let email: Option<String> =
         sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
             .bind(user)
             .fetch_optional(&mut **tx)
             .await
             .map_err(internal)?;
-    let authored = match (&d.commit_author, &email) {
-        (Some(a), Some(e)) => a.eq_ignore_ascii_case(e),
-        _ => false,
-    };
-    if d.requested_by == Some(user) || authored {
-        return Err(domain(DbtHttpError::SelfApproval));
+    match self_approval(
+        &d.policy,
+        d.requested_by,
+        d.commit_author.as_deref(),
+        user,
+        email.as_deref(),
+    ) {
+        Some(e) => Err(domain(e)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The deployment, locked, with what the approval rules read.
@@ -1118,6 +1250,36 @@ async fn open_deployment(tx: &mut Tx<'_>, project: Uuid, dep: Uuid) -> DbtResult
     })
 }
 
+/// Marks `dep` (already read with [`open_deployment`]) cancelled by `by`.
+async fn cancel_in(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    dep: Uuid,
+    d: &OpenDeployment,
+    by: Uuid,
+    reason: Option<&str>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'cancelled', finished_at = now(), \
+         updated_at = now(), activate_at = NULL, cancelled_by = $2, cancel_reason = $3 \
+         WHERE id = $1",
+    )
+    .bind(dep)
+    .bind(by)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    notes.push(note(
+        "dbt_deployment:cancel",
+        dep,
+        json!({"project_id": project, "environment_id": d.environment_id,
+               "release_id": d.release_id, "reason": reason}),
+    ));
+    Ok(())
+}
+
 /// Creates a deployment request after the checks of the state machine. Returns it and, when no
 /// approval or wait stands in the way, the handle to activate it.
 #[allow(clippy::too_many_arguments)]
@@ -1142,16 +1304,26 @@ async fn insert_request(
     if !found {
         return Err(core(Error::NotFound("dbt release".into())));
     }
-    let open: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM dbt.deployments WHERE environment_id = $1 \
-         AND status IN ('pending_approval','approved','deploying'))",
+    let open: Vec<(Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, status, activate_at FROM dbt.deployments WHERE environment_id = $1 \
+         AND status IN ('pending_approval','approved','deploying') FOR UPDATE",
     )
     .bind(env.id)
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    if open {
+    // A deployment that is running cannot be taken back. One that is still waiting (for an
+    // approval, or for its delay) blocks a promotion, which says so; a rollback replaces it.
+    if open.iter().any(|(_, st, _)| st == "deploying") {
         return Err(domain(DbtHttpError::DeployInProgress));
+    }
+    if kind == DbtDeploymentKind::Promote {
+        if let Some((_, st, at)) = open.first() {
+            return Err(domain(match (st.as_str(), at) {
+                ("approved", Some(at)) => DbtHttpError::DeployWaiting(*at),
+                _ => DbtHttpError::DeployInProgress,
+            }));
+        }
     }
     if env.release_id == Some(release) {
         return Err(core(Error::Conflict(
@@ -1177,6 +1349,19 @@ async fn insert_request(
             return Err(core(Error::InvalidInput(
                 "a rollback needs a release the environment has run before".into(),
             )));
+        }
+    }
+    if !promote && !open.is_empty() {
+        let number: i32 = sqlx::query_scalar("SELECT number FROM dbt.releases WHERE id = $1")
+            .bind(release)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?;
+        let by = by.ok_or_else(|| domain(DbtHttpError::DeployInProgress))?;
+        let reason = format!("Cancelled by rollback to r{number}");
+        for (id, _, _) in &open {
+            let d = open_deployment(tx, project, *id).await?;
+            cancel_in(tx, project, *id, &d, by, Some(&reason), notes).await?;
         }
     }
     let required = if promote {
@@ -1255,8 +1440,8 @@ async fn activate(
     .await
     .map_err(internal)?;
     sqlx::query(
-        "UPDATE dbt.deployments SET status = 'superseded', updated_at = now() \
-         WHERE environment_id = $1 AND status = 'active'",
+        "UPDATE dbt.deployments SET status = 'superseded', updated_at = now(), \
+         superseded_at = now() WHERE environment_id = $1 AND status = 'active'",
     )
     .bind(env)
     .execute(&mut **tx)

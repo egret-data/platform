@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtDeploymentApprovalDto } from './dbtDeploymentApprovalDto';
+import type { DbtDeploymentEvent } from './dbtDeploymentEvent';
 
 /**
  * The steps of a deployment, in the order they happen; later ones are `null` until they do.
@@ -24,4 +25,11 @@ export interface DbtDeploymentTimeline {
      * @nullable
      */
   error?: string | null;
+  /**
+     * When a newer deployment took over (status `superseded`).
+     * @nullable
+     */
+  superseded_at?: string | null;
+  cancelled?: null | DbtDeploymentEvent;
+  rejected?: null | DbtDeploymentEvent;
 }

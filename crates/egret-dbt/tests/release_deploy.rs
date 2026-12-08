@@ -231,7 +231,10 @@ async fn release_create_get_list_and_errors() {
         .await;
     assert_eq!(
         (s, b["code"].as_str()),
-        (StatusCode::UNPROCESSABLE_ENTITY, Some("commit_not_found"))
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("commit_not_on_default_branch")
+        )
     );
     let (s, _) = c
         .call("POST", "/releases", &c.admin, json!({"sha": sha('d')}))
@@ -1086,14 +1089,19 @@ async fn the_wait_starts_when_the_last_approval_lands() {
         (StatusCode::OK, Some("approved")),
         "{d}"
     );
-    // Approved but not yet running; the cancel is no longer open to the requester.
-    let (s, _) = c.act(&id(&d), "cancel", &c.admin).await;
-    assert_eq!(s, StatusCode::CONFLICT);
+    // Approved but not yet running: it can still be cancelled, and says when it activates.
+    assert_eq!(d["viewer_can"]["cancel"], true);
+    assert!(d["activates_at"].is_string(), "{d}");
     // The maintenance entry point settles it too.
-    sqlx::query("UPDATE dbt.deployments SET activate_at = now() - interval '1 second'")
-        .execute(&c.fx.db.pool)
-        .await
-        .unwrap();
+    // Only this test's deployment: the table is shared with every test running beside it.
+    sqlx::query(
+        "UPDATE dbt.deployments SET activate_at = now() - interval '1 second' \
+         WHERE id = $1::uuid",
+    )
+    .bind(id(&d))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
     let repo = egret_dbt::ReleaseRepo::new(c.fx.db.clone());
     let done = repo.settle_due(Some(c.fx.ws.0), None).await.unwrap();
     assert!(done
@@ -1397,4 +1405,379 @@ async fn inbox_lists_what_needs_the_caller() {
         "{other}"
     );
     assert!(items(&mine).iter().all(|i| i["kind"] != "change_request"));
+}
+
+impl Ctx {
+    /// A deployment as `who` sees it; the list row must agree with the detail.
+    async fn view(&self, who: &User, dep: String) -> Value {
+        let (s, d) = self
+            .call("GET", &format!("/deployments/{dep}"), who, json!({}))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{d}");
+        let (s, l) = self.call("GET", "/deployments", who, json!({})).await;
+        assert_eq!(s, StatusCode::OK, "{l}");
+        let row = l["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == json!(dep))
+            .unwrap()
+            .clone();
+        assert_eq!(row["viewer_can"], d["viewer_can"]);
+        assert_eq!(row["requested_by"], d["requested_by"]);
+        assert_eq!(row["activates_at"], d["activates_at"]);
+        d
+    }
+}
+
+// ── review fixes (QA e2e on #1048) ──────────────────────────────────────────
+
+/// A `wait_minutes` environment with one release waiting (`approved`) to activate.
+async fn waiting_deployment(c: &Ctx, env: &str, rel: &str, who: &User) -> String {
+    let mut p = pol("manual", 0);
+    p["wait_minutes"] = json!(30);
+    assert_eq!(c.policy(env, p).await.0, StatusCode::OK);
+    let (s, d) = c.deploy(env, rel, "promote", who).await;
+    assert_eq!(
+        (s, d["status"].as_str()),
+        (StatusCode::CREATED, Some("approved")),
+        "{d}"
+    );
+    id(&d)
+}
+
+#[tokio::test]
+async fn an_approved_deployment_waiting_for_its_delay_can_be_cancelled() {
+    let c = setup().await;
+    let env = id(&c.env("staging", "staging").await);
+    let (r1, r2) = (c.release('a').await, c.release('b').await);
+    let requester = c.fx.member("dbt_deployer").await;
+    let other = c.fx.member("dbt_deployer").await;
+    let dep = waiting_deployment(&c, &env, &r1, &requester).await;
+    // Not just anyone: the same rule as for `pending_approval`.
+    let (s, _) = c.act(&dep, "cancel", &other).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(c.dep(&dep).await["status"], "approved");
+    let (s, d) = c.act(&dep, "cancel", &requester).await;
+    assert_eq!(
+        (s, d["status"].as_str()),
+        (StatusCode::OK, Some("cancelled")),
+        "{d}"
+    );
+    // It never activates, and the environment is free again.
+    assert!(c.get_env(&env).await["release_id"].is_null());
+    let (s, d) = c.deploy(&env, &r2, "promote", &requester).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    // A deployment that is already live cannot be cancelled.
+    let (s, _) = c.act(&dep, "cancel", &requester).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_rollback_cancels_the_deployment_waiting_in_the_environment() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let approver = c.fx.member("ws_admin").await;
+    let (r1, r2, r3) = (
+        c.release('a').await,
+        c.release('b').await,
+        c.release('c').await,
+    );
+    for r in [&r1, &r2] {
+        let (_, d) = c.deploy(&prod, r, "promote", &c.admin).await;
+        c.act(&id(&d), "approve", &approver).await;
+    }
+    // Pending approval: the rollback takes its place.
+    let (_, pending) = c.deploy(&prod, &r3, "promote", &c.admin).await;
+    let pending = id(&pending);
+    actions(&c.fx).await;
+    let (s, d) = c.deploy(&prod, &r1, "rollback", &approver).await;
+    assert_eq!(
+        (s, d["status"].as_str()),
+        (StatusCode::CREATED, Some("active")),
+        "{d}"
+    );
+    assert_eq!(c.get_env(&prod).await["release_id"], json!(r1));
+    let old = c.dep(&pending).await;
+    assert_eq!(old["status"], "cancelled");
+    assert_eq!(
+        old["timeline"]["cancelled"]["reason"],
+        "Cancelled by rollback to r1"
+    );
+    assert_eq!(
+        old["timeline"]["cancelled"]["actor"]["id"],
+        json!(approver.id)
+    );
+    assert!(actions(&c.fx)
+        .await
+        .contains(&"dbt_deployment:cancel".to_string()));
+
+    // Approved and waiting for its delay: the same.
+    let mut p = pol("manual", 0);
+    p["wait_minutes"] = json!(30);
+    assert_eq!(c.policy(&prod, p).await.0, StatusCode::OK);
+    let (_, waiting) = c.deploy(&prod, &r3, "promote", &c.admin).await;
+    assert_eq!(waiting["status"], "approved");
+    let (s, d) = c.deploy(&prod, &r2, "rollback", &c.admin).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(c.dep(&id(&waiting)).await["status"], "cancelled");
+    assert_eq!(c.get_env(&prod).await["release_id"], json!(r2));
+}
+
+#[tokio::test]
+async fn a_rollback_is_refused_only_while_something_is_deploying() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let approver = c.fx.member("ws_admin").await;
+    let (r1, r2, r3) = (
+        c.release('a').await,
+        c.release('b').await,
+        c.release('c').await,
+    );
+    for r in [&r1, &r2] {
+        let (_, d) = c.deploy(&prod, r, "promote", &c.admin).await;
+        c.act(&id(&d), "approve", &approver).await;
+    }
+    let (_, d) = c.deploy(&prod, &r3, "promote", &c.admin).await;
+    // Activation is synchronous, so `deploying` is only ever seen by setting it by hand.
+    sqlx::query("UPDATE dbt.deployments SET status = 'deploying' WHERE id = $1::uuid")
+        .bind(id(&d))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = c.deploy(&prod, &r1, "rollback", &c.admin).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("deploy_in_progress"))
+    );
+    assert_eq!(c.dep(&id(&d)).await["status"], "deploying");
+    // A deployment that is already running is not cancellable either.
+    let (s, _) = c.act(&id(&d), "cancel", &c.admin).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_promotion_behind_a_waiting_deployment_says_when_it_activates() {
+    let c = setup().await;
+    let env = id(&c.env("staging", "staging").await);
+    let (r1, r2) = (c.release('a').await, c.release('b').await);
+    let dep = waiting_deployment(&c, &env, &r1, &c.admin).await;
+    let (s, b) = c.deploy(&env, &r2, "promote", &c.admin).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("deploy_in_progress"))
+    );
+    let at = c.dep(&dep).await["activates_at"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let msg = b["error"].as_str().unwrap();
+    assert!(msg.contains("activate"), "{msg}");
+    assert!(msg.contains("cancel"), "{msg}");
+    // The moment in the message is the one the deployment reports.
+    let at = chrono::DateTime::parse_from_rfc3339(&at).unwrap();
+    assert!(
+        msg.contains(&at.format("%Y-%m-%d %H:%M UTC").to_string()),
+        "{msg} / {at}"
+    );
+    // A deployment waiting for approval keeps the plain message.
+    let prod = id(&c.env("prod", "production").await);
+    c.deploy(&prod, &r1, "promote", &c.admin).await;
+    let (_, b) = c.deploy(&prod, &r2, "promote", &c.admin).await;
+    assert!(!b["error"].as_str().unwrap().contains("activate"), "{b}");
+}
+
+#[tokio::test]
+async fn deployments_report_who_requested_them_when_they_activate_and_what_the_viewer_can_do() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let staging = id(&c.env("staging", "staging").await);
+    let r1 = c.release('a').await;
+    let requester = c.fx.member("dbt_deployer").await;
+    let approver = c.fx.member("dbt_deployer").await;
+    let viewer = c.fx.member("dbt_release_reader").await;
+    let manager = c.fx.member("dbt_policy_manager").await;
+    let (_, d) = c.deploy(&prod, &r1, "promote", &requester).await;
+    let dep = id(&d);
+    let d = c.view(&requester, dep.clone()).await;
+    assert_eq!(d["requested_by"]["id"], json!(requester.id));
+    assert_eq!(d["requested_by"]["display_name"], "U");
+    assert!(d["activates_at"].is_null());
+    // The requester may cancel but not approve or reject; another deployer may decide.
+    assert_eq!(
+        d["viewer_can"],
+        json!({"approve": false, "reject": false, "cancel": true})
+    );
+    let d = c.view(&approver, dep.clone()).await;
+    assert_eq!(
+        d["viewer_can"],
+        json!({"approve": true, "reject": true, "cancel": false})
+    );
+    // A viewer can do nothing; a policy manager without `dbt:deploy` can only cancel.
+    let d = c.view(&viewer, dep.clone()).await;
+    assert_eq!(
+        d["viewer_can"],
+        json!({"approve": false, "reject": false, "cancel": false})
+    );
+    let d = c.view(&manager, dep.clone()).await;
+    assert_eq!(
+        d["viewer_can"],
+        json!({"approve": false, "reject": false, "cancel": true})
+    );
+    // Someone who already approved cannot approve again.
+    let two = c.fx.member("dbt_deployer").await;
+    let mut p = pol("manual", 2);
+    p["wait_minutes"] = json!(0);
+    let (s, _) = c.policy(&staging, p).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, d2) = c.deploy(&staging, &r1, "promote", &requester).await;
+    c.act(&id(&d2), "approve", &two).await;
+    let d2 = c.view(&two, id(&d2)).await;
+    assert_eq!(d2["viewer_can"]["approve"], false);
+    assert_eq!(d2["timeline"]["approvals"][0]["display_name"], "U");
+
+    // Approved and waiting: `activates_at` is the last approval plus the wait.
+    let r2 = c.release('b').await;
+    let env = id(&c.env("qa", "staging").await);
+    let waiting = waiting_deployment(&c, &env, &r2, &requester).await;
+    let w = c.view(&requester, waiting).await;
+    let at = chrono::DateTime::parse_from_rfc3339(w["activates_at"].as_str().unwrap()).unwrap();
+    let want = chrono::Utc::now() + chrono::Duration::minutes(30);
+    assert!(
+        (at.with_timezone(&chrono::Utc) - want).num_seconds().abs() < 120,
+        "{at}"
+    );
+    assert_eq!(w["viewer_can"]["cancel"], true);
+    assert_eq!(w["viewer_can"]["approve"], false);
+    // Once settled the field is gone again and nothing can be done.
+    let done = c.dep(&dep).await;
+    assert!(done["activates_at"].is_null());
+    let (_, ok) = c.act(&dep, "approve", &approver).await;
+    assert_eq!(ok["status"], "active");
+    let ok = c.view(&requester, dep).await;
+    assert!(ok["activates_at"].is_null());
+    assert_eq!(
+        ok["viewer_can"],
+        json!({"approve": false, "reject": false, "cancel": false})
+    );
+}
+
+#[tokio::test]
+async fn the_timeline_records_superseded_cancelled_and_rejected_with_actor_and_reason() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let (r1, r2) = (c.release('a').await, c.release('b').await);
+    let approver = c.fx.member("dbt_deployer").await;
+    let requester = c.fx.member("dbt_deployer").await;
+    // Rejected, with who and why.
+    let (_, d) = c.deploy(&prod, &r1, "promote", &requester).await;
+    let (s, d) = c.act(&id(&d), "reject", &approver).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["timeline"]["rejected"]["reason"], "not now");
+    assert_eq!(d["timeline"]["rejected"]["actor"]["id"], json!(approver.id));
+    assert_eq!(d["timeline"]["rejected"]["actor"]["display_name"], "U");
+    assert!(d["timeline"]["rejected"]["at"].is_string());
+    assert!(d["timeline"]["cancelled"].is_null() && d["timeline"]["superseded_at"].is_null());
+    // Cancelled, with who (no reason typed).
+    let (_, d) = c.deploy(&prod, &r1, "promote", &requester).await;
+    let (_, d) = c.act(&id(&d), "cancel", &requester).await;
+    assert_eq!(
+        d["timeline"]["cancelled"]["actor"]["id"],
+        json!(requester.id)
+    );
+    assert!(d["timeline"]["cancelled"]["reason"].is_null());
+    assert!(d["timeline"]["cancelled"]["at"].is_string());
+    assert!(d["timeline"]["rejected"].is_null());
+    // Superseded: when the next release took over.
+    let (_, first) = c.deploy(&prod, &r1, "promote", &requester).await;
+    c.act(&id(&first), "approve", &approver).await;
+    assert!(c.dep(&id(&first)).await["timeline"]["superseded_at"].is_null());
+    let (_, second) = c.deploy(&prod, &r2, "promote", &requester).await;
+    c.act(&id(&second), "approve", &approver).await;
+    let first = c.dep(&id(&first)).await;
+    assert_eq!(first["status"], "superseded");
+    assert!(first["timeline"]["superseded_at"].is_string(), "{first}");
+}
+
+#[tokio::test]
+async fn approving_your_own_commit_says_so() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let author = c.fx.member("ws_admin").await;
+    set_author(&sha('a'), &author.email);
+    let r1 = c.release('a').await;
+    let (_, d) = c.deploy(&prod, &r1, "promote", &c.admin).await;
+    let (s, b) = c.act(&id(&d), "approve", &author).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("self_approval"))
+    );
+    assert_eq!(
+        b["error"],
+        "You authored a commit in this release, so you cannot approve it"
+    );
+    // The requester keeps the generic message.
+    let (_, b) = c.act(&id(&d), "approve", &c.admin).await;
+    assert_eq!(b["code"], "self_approval");
+    assert_ne!(
+        b["error"],
+        "You authored a commit in this release, so you cannot approve it"
+    );
+    // viewer_can follows the same rule for the author.
+    let (_, seen) = c
+        .call(
+            "GET",
+            &format!("/deployments/{}", id(&d)),
+            &author,
+            json!({}),
+        )
+        .await;
+    assert_eq!(seen["viewer_can"]["approve"], false);
+}
+
+#[tokio::test]
+async fn a_sha_that_is_not_on_the_default_branch_is_one_error_with_the_branch_in_it() {
+    let c = setup().await;
+    for ch in ['e', 'f'] {
+        let (s, b) = c
+            .call("POST", "/releases", &c.admin, json!({"sha": sha(ch)}))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["code"], "commit_not_on_default_branch");
+        assert_eq!(
+            b["error"],
+            format!(
+                "Commit {} is not on the default branch main",
+                ch.to_string().repeat(7)
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejecting_without_a_reason_is_a_plain_validation_error() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let r1 = c.release('a').await;
+    let other = c.fx.member("ws_admin").await;
+    let (_, d) = c.deploy(&prod, &r1, "promote", &c.admin).await;
+    let path = format!("/deployments/{}/reject", id(&d));
+    for body in [
+        json!({}),
+        json!({"reason": ""}),
+        json!({"reason": "   "}),
+        json!({"reason": null}),
+    ] {
+        let (s, b) = c.call("POST", &path, &other, body.clone()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {b}");
+        assert_eq!(b["code"], "validation", "{body}: {b}");
+        assert_eq!(b["error"], "A reason is required to reject", "{body}");
+    }
+    // Not even a malformed body shows serde's text.
+    let (s, b) =
+        c.fx.send_json("POST", &c.p(&path), Some(&other), true, "{not json")
+            .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(!b["error"].as_str().unwrap().contains("expected"), "{b}");
+    assert_eq!(c.dep(&id(&d)).await["status"], "pending_approval");
 }

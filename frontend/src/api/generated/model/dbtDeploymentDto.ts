@@ -7,6 +7,8 @@
  */
 import type { DbtDeploymentKind } from './dbtDeploymentKind';
 import type { DbtDeploymentStatus } from './dbtDeploymentStatus';
+import type { DbtDeploymentViewerCan } from './dbtDeploymentViewerCan';
+import type { DbtUserRef } from './dbtUserRef';
 
 export interface DbtDeploymentDto {
   id: string;
@@ -22,5 +24,13 @@ export interface DbtDeploymentDto {
   /** @nullable */
   note?: string | null;
   required_approvals: number;
+  requested_by?: null | DbtUserRef;
+  /**
+     * When an `approved` deployment goes live by itself (the last approval plus the policy's
+     * `wait_minutes`); `null` in every other status. Cancel it to stop it.
+     * @nullable
+     */
+  activates_at?: string | null;
+  viewer_can: DbtDeploymentViewerCan;
   updated_at: string;
 }

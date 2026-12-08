@@ -35939,7 +35939,7 @@
           "dbt"
         ],
         "summary": "Approve a dbt deployment",
-        "description": "403 `self_approval` when the caller requested the deployment or authored a commit of the release.",
+        "description": "403 `self_approval` when the caller requested the deployment, or authored a commit of the release (\"You authored a commit in this release, so you cannot approve it\").",
         "operationId": "approve_deployment",
         "parameters": [
           {
@@ -36070,7 +36070,7 @@
           "dbt"
         ],
         "summary": "Cancel a dbt deployment",
-        "description": "Only the requester, and only while the deployment is `pending_approval`.",
+        "description": "While the deployment is `pending_approval` or `approved` (waiting for its `wait_minutes`), not once it is `deploying`. Allowed for the requester and for whoever holds `dbt:policy:manage`. A rollback cancels the deployments waiting in its environment the same way.",
         "operationId": "cancel_deployment",
         "parameters": [
           {
@@ -36153,7 +36153,7 @@
             }
           },
           "409": {
-            "description": "The deployment is not `pending_approval`",
+            "description": "The deployment has already started, finished or been decided: it is not `pending_approval` or `approved`",
             "content": {
               "application/json": {
                 "schema": {
@@ -36201,6 +36201,7 @@
           "dbt"
         ],
         "summary": "Reject a dbt deployment",
+        "description": "A `reason` is required: without one the answer is 400 `validation` (\"A reason is required to reject\"). 403 `self_approval` as for approving.",
         "operationId": "reject_deployment",
         "parameters": [
           {
@@ -36947,7 +36948,7 @@
           "dbt"
         ],
         "summary": "Deploy a release to an environment",
-        "description": "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`). A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
+        "description": "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`): a promotion behind a `pending_approval` or `approved` one is refused, and the message of an `approved` one says when it activates and that it must be cancelled first. A rollback instead cancels such waiting deployments (reason `Cancelled by rollback to r<N>`) and goes ahead; only a `deploying` one refuses it. A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
         "operationId": "create_deployment",
         "parameters": [
           {
@@ -37040,7 +37041,7 @@
             }
           },
           "409": {
-            "description": "The environment already has a deployment `deploying` or `pending_approval` (`deploy_in_progress`)",
+            "description": "The environment already has a deployment `deploying`, `pending_approval` or `approved` and waiting (`deploy_in_progress`); a rollback is refused only for `deploying`",
             "content": {
               "application/json": {
                 "schema": {
@@ -38586,7 +38587,7 @@
             }
           },
           "422": {
-            "description": "The commit is not in the repository, or `dbt parse` failed",
+            "description": "`commit_not_on_default_branch`: the commit is not on the default branch, or the repository does not have it (\"Commit <sha7> is not on the default branch <branch>\")",
             "content": {
               "application/json": {
                 "schema": {
@@ -70288,6 +70289,7 @@
         "type": "object",
         "required": [
           "user",
+          "display_name",
           "decision",
           "at"
         ],
@@ -70295,6 +70297,9 @@
           "user": {
             "type": "string",
             "format": "uuid"
+          },
+          "display_name": {
+            "type": "string"
           },
           "decision": {
             "$ref": "#/components/schemas/DbtApprovalDecision"
@@ -70339,6 +70344,7 @@
           "kind",
           "status",
           "required_approvals",
+          "viewer_can",
           "updated_at"
         ],
         "properties": {
@@ -70378,7 +70384,59 @@
             "type": "integer",
             "format": "int32"
           },
+          "requested_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "`null` for an automatic promotion, or when the requester no longer exists."
+              }
+            ]
+          },
+          "activates_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an `approved` deployment goes live by itself (the last approval plus the policy's\n`wait_minutes`); `null` in every other status. Cancel it to stop it."
+          },
+          "viewer_can": {
+            "$ref": "#/components/schemas/DbtDeploymentViewerCan"
+          },
           "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtDeploymentEvent": {
+        "type": "object",
+        "description": "A step that ended a deployment early: who did it, why (when a reason was given) and when.",
+        "required": [
+          "at"
+        ],
+        "properties": {
+          "actor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "`null` when the user no longer exists."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
             "type": "string",
             "format": "date-time"
           }
@@ -70470,6 +70528,36 @@
               "null"
             ],
             "description": "Why the deployment ended in `failed`, one line."
+          },
+          "superseded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a newer deployment took over (status `superseded`)."
+          },
+          "cancelled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentEvent",
+                "description": "Who cancelled it, and why: a rollback that took its place says\n`Cancelled by rollback to r<N>`. Set when the status is `cancelled`."
+              }
+            ]
+          },
+          "rejected": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentEvent",
+                "description": "Who rejected it and the reason they gave. Set when the status is `rejected`."
+              }
+            ]
           }
         }
       },
@@ -70479,6 +70567,27 @@
           "staging",
           "production"
         ]
+      },
+      "DbtDeploymentViewerCan": {
+        "type": "object",
+        "description": "What the caller may do with a deployment right now, by the rules the server enforces:\npermission, self-approval, authorship of the release's commits and the deployment's state.",
+        "required": [
+          "approve",
+          "reject",
+          "cancel"
+        ],
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "reject": {
+            "type": "boolean"
+          },
+          "cancel": {
+            "type": "boolean",
+            "description": "While `pending_approval` or `approved` (not yet `deploying`): the requester, or whoever\nholds `dbt:policy:manage`."
+          }
+        }
       },
       "DbtEnvironmentDto": {
         "type": "object",
@@ -72144,7 +72253,8 @@
         ],
         "properties": {
           "reason": {
-            "type": "string"
+            "type": "string",
+            "description": "Required: 1 to 1000 characters (400 `validation` otherwise)."
           }
         }
       },
@@ -73057,6 +73167,24 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtUserRef": {
+        "type": "object",
+        "description": "A person, as the deployment screens name them.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The user's name, or their email when they have none."
           }
         }
       },

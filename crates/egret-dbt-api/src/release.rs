@@ -151,9 +151,38 @@ pub enum DbtApprovalDecision {
     Reject,
 }
 
+/// A person, as the deployment screens name them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtUserRef {
+    pub id: Uuid,
+    /// The user's name, or their email when they have none.
+    pub display_name: String,
+}
+
+/// What the caller may do with a deployment right now, by the rules the server enforces:
+/// permission, self-approval, authorship of the release's commits and the deployment's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentViewerCan {
+    pub approve: bool,
+    pub reject: bool,
+    /// While `pending_approval` or `approved` (not yet `deploying`): the requester, or whoever
+    /// holds `dbt:policy:manage`.
+    pub cancel: bool,
+}
+
+/// A step that ended a deployment early: who did it, why (when a reason was given) and when.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentEvent {
+    /// `null` when the user no longer exists.
+    pub actor: Option<DbtUserRef>,
+    pub reason: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtDeploymentApprovalDto {
     pub user: Uuid,
+    pub display_name: String,
     pub decision: DbtApprovalDecision,
     pub reason: Option<String>,
     pub at: DateTime<Utc>,
@@ -169,6 +198,13 @@ pub struct DbtDeploymentTimeline {
     pub finished_at: Option<DateTime<Utc>>,
     /// Why the deployment ended in `failed`, one line.
     pub error: Option<String>,
+    /// When a newer deployment took over (status `superseded`).
+    pub superseded_at: Option<DateTime<Utc>>,
+    /// Who cancelled it, and why: a rollback that took its place says
+    /// `Cancelled by rollback to r<N>`. Set when the status is `cancelled`.
+    pub cancelled: Option<DbtDeploymentEvent>,
+    /// Who rejected it and the reason they gave. Set when the status is `rejected`.
+    pub rejected: Option<DbtDeploymentEvent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -182,6 +218,12 @@ pub struct DbtDeploymentDto {
     pub status: DbtDeploymentStatus,
     pub note: Option<String>,
     pub required_approvals: i32,
+    /// `null` for an automatic promotion, or when the requester no longer exists.
+    pub requested_by: Option<DbtUserRef>,
+    /// When an `approved` deployment goes live by itself (the last approval plus the policy's
+    /// `wait_minutes`); `null` in every other status. Cancel it to stop it.
+    pub activates_at: Option<DateTime<Utc>>,
+    pub viewer_can: DbtDeploymentViewerCan,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -210,6 +252,9 @@ pub struct DbtCreateDeploymentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtRejectDeploymentRequest {
+    /// Required: 1 to 1000 characters (400 `validation` otherwise).
+    #[serde(default)]
+    #[schema(required = true)]
     pub reason: String,
 }
 

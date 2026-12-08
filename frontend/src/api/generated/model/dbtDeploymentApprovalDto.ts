@@ -9,6 +9,7 @@ import type { DbtApprovalDecision } from './dbtApprovalDecision';
 
 export interface DbtDeploymentApprovalDto {
   user: string;
+  display_name: string;
   decision: DbtApprovalDecision;
   /** @nullable */
   reason?: string | null;

@@ -64,8 +64,8 @@ pub fn set_author(sha: &str, email: &str) {
         .insert(sha.into(), email.into());
 }
 
-/// Commit inspector stand-in: a sha of all `e` is not on the default branch, all `f` is not in
-/// the repository, all `d` cannot be read; every other sha is a commit `fix: thing (#7)` after a
+/// Commit inspector stand-in: a sha of all `e` or all `f` is not on the default branch (as a real
+/// single-branch clone reports both), all `d` cannot be read; every other sha is a commit `fix: thing (#7)` after a
 /// commit `chore: earlier (#12)`.
 pub struct FakeCommits;
 
@@ -85,8 +85,9 @@ impl egret_dbt::CommitInspector for FakeCommits {
         if all('e') {
             return Err(egret_dbt::InspectError::NotOnDefaultBranch);
         }
+        // A single-branch clone cannot tell "not on the branch" from "not in the repository".
         if all('f') {
-            return Err(egret_dbt::InspectError::NotFound);
+            return Err(egret_dbt::InspectError::NotOnDefaultBranch);
         }
         if all('d') {
             return Err(egret_dbt::InspectError::Failed("boom".into()));
@@ -196,6 +197,11 @@ async fn seed_roles(db: &Db) {
     roles.push((
         "dbt_deployer".into(),
         vec!["dbt:read", "dbt:release:read", "dbt:deploy"],
+    ));
+    // Reads releases and deployments, changes nothing.
+    roles.push((
+        "dbt_release_reader".into(),
+        vec!["dbt:read", "dbt:release:read"],
     ));
     roles.push((
         "dbt_policy_manager".into(),

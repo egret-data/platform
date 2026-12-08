@@ -1642,7 +1642,7 @@ export const getDbtApproveDeploymentUrl = (workspace: string,
 }
 
 /**
- * 403 `self_approval` when the caller requested the deployment or authored a commit of the release.
+ * 403 `self_approval` when the caller requested the deployment, or authored a commit of the release ("You authored a commit in this release, so you cannot approve it").
  * @summary Approve a dbt deployment
  */
 export const dbtApproveDeployment = async (workspace: string,
@@ -1761,7 +1761,7 @@ export const getDbtCancelDeploymentUrl = (workspace: string,
 }
 
 /**
- * Only the requester, and only while the deployment is `pending_approval`.
+ * While the deployment is `pending_approval` or `approved` (waiting for its `wait_minutes`), not once it is `deploying`. Allowed for the requester and for whoever holds `dbt:policy:manage`. A rollback cancels the deployments waiting in its environment the same way.
  * @summary Cancel a dbt deployment
  */
 export const dbtCancelDeployment = async (workspace: string,
@@ -1880,6 +1880,7 @@ export const getDbtRejectDeploymentUrl = (workspace: string,
 }
 
 /**
+ * A `reason` is required: without one the answer is 400 `validation` ("A reason is required to reject"). 403 `self_approval` as for approving.
  * @summary Reject a dbt deployment
  */
 export const dbtRejectDeployment = async (workspace: string,
@@ -2655,7 +2656,7 @@ export const getDbtCreateDeploymentUrl = (workspace: string,
 }
 
 /**
- * Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`). A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.
+ * Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`): a promotion behind a `pending_approval` or `approved` one is refused, and the message of an `approved` one says when it activates and that it must be cancelled first. A rollback instead cancels such waiting deployments (reason `Cancelled by rollback to r<N>`) and goes ahead; only a `deploying` one refuses it. A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.
  * @summary Deploy a release to an environment
  */
 export const dbtCreateDeployment = async (workspace: string,

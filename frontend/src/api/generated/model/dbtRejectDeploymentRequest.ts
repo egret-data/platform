@@ -7,5 +7,6 @@
  */
 
 export interface DbtRejectDeploymentRequest {
+  /** Required: 1 to 1000 characters (400 `validation` otherwise). */
   reason: string;
 }
