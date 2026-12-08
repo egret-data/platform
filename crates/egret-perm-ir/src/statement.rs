@@ -161,6 +161,13 @@ pub enum Derivation {
     WholeTable,
     /// The matrix's materialized-view guard of a withhold.
     MaterializedViewGuard,
+    /// A schema-scoped read grant implies a read of the catalog's own
+    /// `information_schema`: dbt (and every client that lists what exists) selects from
+    /// `information_schema.schemata`/`tables`/`columns`, and the engine refuses that
+    /// select to an account with no right on the schema `information_schema`. The engine
+    /// itself filters the ROWS by the user's rights on the listed objects, so this reveals
+    /// no other schema.
+    ImpliedInformationSchema,
 }
 
 /// One neutral statement: who, on what, does what, and where it came from.

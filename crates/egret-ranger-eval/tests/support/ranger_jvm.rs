@@ -73,15 +73,15 @@ pub fn ask_ranger_json(payload: Vec<Value>, ranger_version: &str, tag: &str) -> 
         + &String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "mvn failed at ranger {ranger_version} (this run also executes the six hand-written \
+        "mvn failed at ranger {ranger_version} (this run also executes the seven hand-written \
          anchor tests, so a failure here may be one of those):\n{log}"
     );
     // A green exit is not evidence the anchors ran; see this function's docs.
     assert!(
         log.lines().any(|l| l.contains("EgretRangerEnforcementTest")
-            && l.contains("Tests run: 6, Failures: 0, Errors: 0, Skipped: 0")),
-        "mvn exited 0 at ranger {ranger_version} but no line said `Tests run: 6, Failures: 0, \
-         Errors: 0, Skipped: 0 ... in EgretRangerEnforcementTest`. The six hand-written anchors \
+            && l.contains("Tests run: 7, Failures: 0, Errors: 0, Skipped: 0")),
+        "mvn exited 0 at ranger {ranger_version} but no line said `Tests run: 7, Failures: 0, \
+         Errors: 0, Skipped: 0 ... in EgretRangerEnforcementTest`. The seven hand-written anchors \
          did NOT run, so this harness is asserting agreement and nothing else — check \
          `tests/ranger/pom.xml`'s surefire <includes>.\n{log}"
     );

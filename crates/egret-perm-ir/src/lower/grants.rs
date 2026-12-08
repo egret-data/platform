@@ -443,8 +443,10 @@ pub fn lower_grants(ep: &EpInput, grants: &[Grant], dir: &Directory) -> LowerRes
                     ));
                 }
                 let implied = implied_browse(&s);
+                let info_schema = implied_information_schema(&s);
                 out.statements.push(s);
                 out.statements.extend(implied);
+                out.statements.extend(info_schema);
             }
             Err(CompileError::UnexpandedPrincipalKind { kind }) => {
                 let reason = format!(
@@ -598,6 +600,62 @@ pub fn implied_browse(s: &Statement) -> Vec<Statement> {
             }
         })
         .collect()
+}
+
+/// The schema every catalog carries for its own metadata.
+const INFORMATION_SCHEMA: &str = "information_schema";
+
+/// A READ allow scoped to one named schema implies a read of the catalog's own
+/// `information_schema`: dbt-trino (and `SHOW`, JDBC metadata, every client that lists
+/// what exists) selects from `information_schema.schemata`/`tables`/`columns`, and the
+/// engine checks that select as a read of `<catalog>.information_schema.<table>.<column>`,
+/// which a schema-scoped grant does not cover (QA run 91be8825: `Access Denied: Cannot
+/// select from columns [schema_name] in table or view schemata`).
+///
+/// Nothing else leaks: the engine filters the ROWS of `information_schema` by the user's
+/// rights on each listed schema, table and column (Trino's `filterSchemas`/`filterTables`/
+/// `filterColumns`), so the account still lists only what it can already use. Proven on
+/// the real Ranger plugin (`tests/ranger`, `readOnASchemaOpensInformationSchemaButListsOnlyThatSchema`).
+///
+/// Only a READ, on the one schema, for the same audience. Nothing is implied when the
+/// grant already covers it (catalog-wide, a wildcard-run schema, `information_schema`
+/// itself), for a deny, or for a grant that cannot select (write/create/build alone).
+pub fn implied_information_schema(s: &Statement) -> Vec<Statement> {
+    let Effect::Allow { privileges } = &s.effect else {
+        return Vec::new();
+    };
+    if !privileges.contains(&Privilege::Read) {
+        return Vec::new();
+    }
+    let Target::Path(path) = &s.target else {
+        return Vec::new();
+    };
+    let Level::Named(schema) = &path.schema else {
+        return Vec::new();
+    };
+    if level_is_a_wildcard_run(schema) || schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) {
+        return Vec::new();
+    }
+    // Only a grant on the whole schema: a table- or column-scoped read does not
+    // make a client enumerate the schema, and must not widen anything.
+    if !matches!(path.table, Level::Unnamed) {
+        return Vec::new();
+    }
+    vec![Statement {
+        source: s.source.clone(),
+        audience: s.audience.clone(),
+        target: Target::Path(Path {
+            catalog_id: path.catalog_id,
+            catalog: path.catalog.clone(),
+            schema: Level::Named(INFORMATION_SCHEMA.to_string()),
+            table: Level::Unnamed,
+            column: Level::Unnamed,
+        }),
+        effect: Effect::Allow {
+            privileges: vec![Privilege::Read],
+        },
+        derivation: Derivation::ImpliedInformationSchema,
+    }]
 }
 
 /// The statement one grant lowers to, on catalog `catalog` (the
@@ -898,8 +956,10 @@ mod tests {
                 &Directory::default(),
             )
             .unwrap();
-            // The declared statement first, then browse on cat, cat.sch, cat.sch.tbl.
-            assert_eq!(out.statements.len(), 4, "{action:?}");
+            // The declared statement first, then browse on cat, cat.sch, cat.sch.tbl. A
+            // table-scoped read implies nothing on `information_schema`.
+            let want_len = 4;
+            assert_eq!(out.statements.len(), want_len, "{action:?}");
             let named = |v: &str| Level::Named(v.into());
             let want = [
                 (Level::Unnamed, Level::Unnamed),
@@ -916,6 +976,84 @@ mod tests {
                 assert_eq!(path_of(s), (&schema, &table, &Level::Unnamed));
                 assert_eq!(s.source, out.statements[0].source);
             }
+        }
+    }
+
+    fn info_schema_statements(out: &Lowered) -> Vec<&Statement> {
+        out.statements
+            .iter()
+            .filter(|s| s.derivation == Derivation::ImpliedInformationSchema)
+            .collect()
+    }
+
+    #[test]
+    fn a_schema_scoped_read_implies_read_of_the_catalogs_information_schema() {
+        let c = Uuid::from_u128(9);
+        let scope = (Some("sch"), None);
+        {
+            let out = lower_grants(
+                &ep(c),
+                &[grant_on(
+                    c,
+                    scope,
+                    vec![Action::Read, Action::Build],
+                    Effect::Allow,
+                )],
+                &Directory::default(),
+            )
+            .unwrap();
+            let implied = info_schema_statements(&out);
+            assert_eq!(implied.len(), 1, "{scope:?}");
+            let s = implied[0];
+            assert_eq!(
+                s.effect,
+                crate::statement::Effect::Allow {
+                    privileges: vec![Privilege::Read]
+                },
+                "only a read, never the grant's write/build"
+            );
+            assert_eq!(
+                path_of(s),
+                (
+                    &Level::Named("information_schema".into()),
+                    &Level::Unnamed,
+                    &Level::Unnamed
+                )
+            );
+            assert_eq!(s.source, out.statements[0].source);
+            assert_eq!(s.audience, out.statements[0].audience);
+        }
+    }
+
+    #[test]
+    fn nothing_implies_information_schema_when_the_grant_already_covers_it_or_is_not_a_read() {
+        let c = Uuid::from_u128(9);
+        let cases: Vec<(Option<&str>, Vec<Action>, Effect)> = vec![
+            (None, vec![Action::Read], Effect::Allow), // catalog-wide covers it
+            (Some("*"), vec![Action::Read], Effect::Allow), // a wildcard run covers it
+            (
+                Some("information_schema"),
+                vec![Action::Read],
+                Effect::Allow,
+            ),
+            (Some("sch"), vec![Action::Read], Effect::Deny), // a deny implies nothing
+            (
+                Some("sch"),
+                vec![Action::Write, Action::Create, Action::Build],
+                Effect::Allow,
+            ),
+        ];
+        for (schema, actions, effect) in cases {
+            let out = lower_grants(
+                &ep(c),
+                &[grant_on(c, (schema, None), actions.clone(), effect)],
+                &Directory::default(),
+            )
+            .unwrap();
+            assert!(
+                info_schema_statements(&out).is_empty(),
+                "{schema:?} {actions:?} {effect:?}"
+            );
         }
     }
 
@@ -1094,8 +1232,12 @@ mod tests {
                 .iter()
                 .filter_map(|s| strip_unenforced(&e, s))
                 .collect();
-            assert_eq!(kept.len(), 1);
+            // The declared read, and the read of `information_schema` it implies (the
+            // browse statements are stripped).
+            assert_eq!(kept.len(), 2);
             assert_eq!(privs(&kept[0]), [Privilege::Read]);
+            assert_eq!(kept[1].derivation, Derivation::ImpliedInformationSchema);
+            assert_eq!(privs(&kept[1]), [Privilege::Read]);
         }
         // An owner-shaped statement (all five) on OPA keeps read+write only.
         let c = Uuid::from_u128(9);

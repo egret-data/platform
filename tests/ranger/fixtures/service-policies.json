@@ -852,6 +852,113 @@
           "delegateAdmin": false
         }
       ]
+    },
+    {
+      "id": 6,
+      "name": "p-schema-read",
+      "isEnabled": true,
+      "service": "trino_prod",
+      "serviceType": "trino",
+      "policyType": 0,
+      "resources": {
+        "catalog": {
+          "values": [
+            "lake"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "schema": {
+          "values": [
+            "s1"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "table": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "column": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        }
+      },
+      "policyItems": [
+        {
+          "accesses": [
+            {
+              "type": "select",
+              "isAllowed": true
+            }
+          ],
+          "users": [
+            "erin",
+            "frank"
+          ],
+          "groups": [],
+          "delegateAdmin": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "p-schema-read-information-schema",
+      "isEnabled": true,
+      "service": "trino_prod",
+      "serviceType": "trino",
+      "policyType": 0,
+      "resources": {
+        "catalog": {
+          "values": [
+            "lake"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "schema": {
+          "values": [
+            "information_schema"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "table": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        },
+        "column": {
+          "values": [
+            "*"
+          ],
+          "isExcludes": false,
+          "isRecursive": false
+        }
+      },
+      "policyItems": [
+        {
+          "accesses": [
+            {
+              "type": "select",
+              "isAllowed": true
+            }
+          ],
+          "users": [
+            "erin"
+          ],
+          "groups": [],
+          "delegateAdmin": false
+        }
+      ]
     }
   ]
 }

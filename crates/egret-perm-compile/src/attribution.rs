@@ -96,6 +96,11 @@ const UUID_DISPLAY_LEN: usize = 36;
 /// module doc for the four live categories that legitimately return `None`.
 pub fn attribute_policy_name(name: &str) -> Option<PolicyAttribution> {
     if let Some(rest) = name.strip_prefix(COMPILER_GRANT_PREFIX) {
+        // `perm-grant-{uuid}` or, for the implied read of the catalog's `information_schema`,
+        // `perm-grant-{uuid}-information-schema`.
+        let rest = rest
+            .strip_suffix(crate::ranger::grants::GRANT_INFORMATION_SCHEMA_SUFFIX)
+            .unwrap_or(rest);
         return parse_bare_uuid(rest).map(PolicyAttribution::Grant);
     }
     if let Some(rest) = name.strip_prefix(COMPILER_RULE_PREFIX) {
@@ -176,5 +181,22 @@ mod tests {
         );
         assert_eq!(attribute_policy_name(&format!("perm-engine-{id}-x")), None);
         assert_eq!(attribute_policy_name("perm-engine-not-a-uuid"), None);
+    }
+
+    /// A schema-scoped read grant also compiles `perm-grant-{uuid}-information-schema`
+    /// (the implied read of the catalog's `information_schema`); it belongs to the same
+    /// grant, so deleting or explaining the grant finds both. No other suffix does.
+    #[test]
+    fn a_grants_information_schema_policy_attributes_to_the_grant() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            attribute_policy_name(&format!("perm-grant-{id}")),
+            Some(PolicyAttribution::Grant(id))
+        );
+        assert_eq!(
+            attribute_policy_name(&format!("perm-grant-{id}-information-schema")),
+            Some(PolicyAttribution::Grant(id))
+        );
+        assert_eq!(attribute_policy_name(&format!("perm-grant-{id}-x")), None);
     }
 }
