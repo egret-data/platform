@@ -11,6 +11,7 @@ mod change_api;
 mod change_store;
 mod ci;
 mod ci_api;
+mod ci_cleanup;
 mod ci_guard;
 mod ci_status;
 mod ci_store;
@@ -19,6 +20,7 @@ mod deploy_api;
 mod deploy_store;
 mod deploy_validate;
 mod engine;
+mod engine_sql;
 mod error;
 mod git;
 mod git_grants;
@@ -51,10 +53,12 @@ mod validate;
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
 pub use ci::CiRunner;
+pub use ci_cleanup::{CiCleaner, Dropped};
 pub use ci_guard::{
     ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
+pub use engine_sql::{EngineSql, TrinoEngineSql};
 
 /// Attempts before a commit status is given up.
 pub fn ci_status_max_attempts() -> i32 {
