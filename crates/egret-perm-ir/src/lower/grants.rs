@@ -989,7 +989,8 @@ mod tests {
     #[test]
     fn a_schema_scoped_read_implies_read_of_the_catalogs_information_schema() {
         let c = Uuid::from_u128(9);
-        for scope in [(Some("sch"), None)] {
+        let scope = (Some("sch"), None);
+        {
             let out = lower_grants(
                 &ep(c),
                 &[grant_on(
