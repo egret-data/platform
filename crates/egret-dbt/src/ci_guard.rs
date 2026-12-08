@@ -62,6 +62,29 @@ pub fn is_ci_schema_name(s: &str) -> bool {
         && !n.starts_with('0')
 }
 
+/// `<schema>__r<n>`: the physical schema of release `n` under write-audit-publish (spec §4.1).
+/// `<schema>` is a non-empty engine identifier (lowercase letters, digits, `_`), `n` has no
+/// leading zero, and the whole name fits in 63 characters. A `ci_*` name never matches.
+pub fn is_wap_schema_name(s: &str) -> bool {
+    let Some((base, n)) = s.rsplit_once("__r") else {
+        return false;
+    };
+    s.len() <= 63
+        && !base.is_empty()
+        && !is_ci_schema_name(s)
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && !n.starts_with('0')
+}
+
+/// The physical schema of release `number` for the published schema `schema`.
+pub fn wap_schema_name(schema: &str, number: i32) -> String {
+    format!("{schema}__r{number}")
+}
+
 /// The schema name for change request `n` of `project`.
 pub fn ci_schema_name(project: Uuid, n: i32) -> String {
     format!("ci_{}_{n}", &project.simple().to_string()[..8])
@@ -136,8 +159,11 @@ impl RangerCiGuard {
         req: &CiSchemaRequest,
         need_ranger: bool,
     ) -> Result<Option<Target>, String> {
-        if !is_ci_schema_name(&req.schema) {
-            return Err("not a CI schema name (ci_<project8>_<n>)".into());
+        if !is_ci_schema_name(&req.schema) && !is_wap_schema_name(&req.schema) {
+            return Err(
+                "not a CI schema name (ci_<project8>_<n>) or WAP schema name (<schema>__r<n>)"
+                    .into(),
+            );
         }
         let row: Option<(Uuid, Option<i64>, Option<String>, Uuid)> = sqlx::query_as(
             "SELECT d.workspace_id, e.authz_service_id, s.mechanism, e.id \
@@ -290,7 +316,8 @@ impl CiSchemaGuard for RangerCiGuard {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-        let mut created = Vec::new();
+        let prefix = if is_wap_schema_name(&req.schema) { "dbt_wap" } else { "dbt_ci" };
+        let mut created: Vec<(Uuid, String)> = Vec::new();
         if have_deny.is_none() {
             // The platform-admin role, not a list of admins: perm-* expands a role principal
             // when it compiles, and a change of who holds the role recompiles every profile
@@ -324,7 +351,7 @@ impl CiSchemaGuard for RangerCiGuard {
             )
             .await
             .map_err(|e| format!("could not record the deny: {e}"))?;
-            created.push((id, "dbt_ci:deny"));
+            created.push((id, format!("{prefix}:deny")));
         }
         if have_allow.is_none() {
             let id = create_grant_in_tx(
@@ -346,7 +373,7 @@ impl CiSchemaGuard for RangerCiGuard {
             )
             .await
             .map_err(|e| format!("could not record the grant: {e}"))?;
-            created.push((id, "dbt_ci:grant"));
+            created.push((id, format!("{prefix}:grant")));
         }
         // Always: the grants may exist already (made through another engine, or by an earlier
         // run) while an engine's compiled policy does not carry them. A recompile that changes
@@ -442,7 +469,8 @@ impl CiSchemaGuard for RangerCiGuard {
             .await
             .map_err(|e| format!("could not compile the access policy: {e}"))?;
         tx.commit().await.map_err(db)?;
-        self.emit(req, "dbt_ci:revoke", &ids, t.engine_id);
+        let prefix = if is_wap_schema_name(&req.schema) { "dbt_wap" } else { "dbt_ci" };
+        self.emit(req, &format!("{prefix}:revoke"), &ids, t.engine_id);
         Ok(true)
     }
 }
@@ -450,6 +478,21 @@ impl CiSchemaGuard for RangerCiGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wap_names_are_exact() {
+        assert_eq!(wap_schema_name("analytics", 7), "analytics__r7");
+        for ok in ["analytics__r7", "a__r1", "my_mart__r123", "a_b__r2"] {
+            assert!(is_wap_schema_name(ok), "{ok}");
+        }
+        for bad in [
+            "analytics", "analytics__r0", "analytics__r07", "analytics__r", "__r1", "analytics__rx",
+            "analytics_r1", "analytics__r1_2", "Analytics__r1", "ci_abcdef12_1", "a-b__r1", "a%__r1",
+        ] {
+            assert!(!is_wap_schema_name(bad), "{bad}");
+        }
+        assert!(!is_wap_schema_name(&format!("{}__r1", "a".repeat(61))));
+    }
 
     #[test]
     fn only_the_names_egret_makes_count() {

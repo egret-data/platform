@@ -63,7 +63,7 @@ pub use change_store::ChangeRepo;
 pub use ci::CiRunner;
 pub use ci_cleanup::{CiCleaner, Dropped};
 pub use ci_guard::{
-    ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
+    ci_schema_name, is_ci_schema_name, is_wap_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
 pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
