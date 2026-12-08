@@ -26,6 +26,7 @@ mod invocation_store;
 mod job_flows;
 mod job_runner;
 mod launcher;
+mod plan;
 mod process_exec;
 mod projects;
 mod provisioner;
