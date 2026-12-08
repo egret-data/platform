@@ -84,6 +84,104 @@ async fn actions(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The job list says what the newest run did (the UI shows "Never run" only when there is none).
+#[tokio::test]
+async fn a_job_reports_its_newest_run() {
+    let c = setup().await;
+    let (_, e) = c.env("prod", "production").await;
+    let (s, j) = c.job(&id(&e), "nightly", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    assert_eq!(j["last_run"], Value::Null, "no run yet");
+    let (job, env, proj) = (
+        id(&j),
+        id(&e),
+        j["project_id"].as_str().unwrap().to_string(),
+    );
+    let (job_u, env_u) = (
+        job.parse::<uuid::Uuid>().unwrap(),
+        env.parse::<uuid::Uuid>().unwrap(),
+    );
+    for (status, ago) in [("success", 20), ("error", 10)] {
+        sqlx::query(
+            "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+             queued_at, finished_at) VALUES ($1::uuid, $2, $3, $4, 'user', \
+             now() - make_interval(mins => $5), now() - make_interval(mins => $5))",
+        )
+        .bind(&proj)
+        .bind(job_u)
+        .bind(env_u)
+        .bind(status)
+        .bind(ago)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let (s, list) = c.call("GET", "/jobs", &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let last = &list[0]["last_run"];
+    assert_eq!(last["status"], "error", "{list}");
+    assert!(
+        last["id"].is_string() && last["finished_at"].is_string(),
+        "{last}"
+    );
+    let (s, one) = c
+        .call("GET", &format!("/jobs/{job}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(
+        (s, one["last_run"]["status"].as_str()),
+        (StatusCode::OK, Some("error")),
+        "{one}"
+    );
+}
+
+/// The run-as principal is a real workspace service account (so it is listed under Service
+/// accounts and an admin can grant it catalog rights by the ordinary flow), whose engine username
+/// is exactly the principal the runner signs for. Creating the same environment name again
+/// reuses it (its grants stay); another workspace's account of the same name is never touched.
+#[tokio::test]
+async fn an_environment_creates_its_run_as_service_account() {
+    let c = setup().await;
+    let (s, e) = c.env("prod", "production").await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let principal = e["run_as"]["principal"].as_str().unwrap().to_string();
+    let rows: Vec<(String, Option<String>, String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT sa.name, u.username::text, u.status, sa.workspace_id FROM service_accounts sa \
+         JOIN users u ON u.id = sa.user_id WHERE sa.name = $1",
+    )
+    .bind(&principal)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "one service account named {principal}");
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some(principal.as_str()),
+        "engine username"
+    );
+    assert_eq!(rows[0].2, "active");
+    assert!(rows[0].3.is_some(), "workspace scoped");
+    // Deleting the environment and creating it again must not fail or duplicate the account.
+    let eid = id(&e);
+    let (s, _) = c
+        .call(
+            "DELETE",
+            &format!("/environments/{eid}"),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert!(s.is_success(), "{s}");
+    let (s, e2) = c.env("prod", "production").await;
+    assert_eq!(s, StatusCode::CREATED, "{e2}");
+    assert_eq!(e2["run_as"]["principal"], e["run_as"]["principal"]);
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM service_accounts WHERE name = $1")
+        .bind(&principal)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
 #[tokio::test]
 async fn environment_crud_applies_defaults_derives_the_principal_and_audits() {
     let c = setup().await;
@@ -860,7 +958,18 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
         }
         for (who, u) in [("viewer", &viewer), ("editor", &editor)] {
             let (s, _) = send_as(&c.fx, m, &path, u, &body_s).await;
-            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+            // An editor sees environments, jobs and run history (as a developer does in dbt
+            // Cloud); changing or running anything stays with the admin.
+            let reads = who == "editor"
+                && matches!(
+                    *perm,
+                    "dbt:environment:read" | "dbt:job:read" | "dbt:run:read"
+                );
+            if reads {
+                assert_ne!(s, StatusCode::FORBIDDEN, "editor {m} {rest}");
+            } else {
+                assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {rest}");
+            }
         }
         // The admin is seeded every one of them.
         let (s, b) =

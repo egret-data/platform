@@ -7,7 +7,7 @@
  */
 
 export interface DbtRunArtifactDto {
-  /** `manifest.json`, `run_results.json`, `catalog.json` or `sources.json`. */
+  /** `manifest.json`, `run_results.json`, `catalog.json`, `sources.json` or `index.html`. */
   name: string;
   size: number;
 }

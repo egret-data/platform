@@ -15,4 +15,9 @@ q?: string;
  * Optional kind filter: `user` | `group`.
  */
 kind?: string;
+/**
+ * Also list service accounts (machine identities such as the dbt run-as
+ * account). Off by default: the picker is for people. A grant may name one.
+ */
+include_service_accounts?: boolean;
 };

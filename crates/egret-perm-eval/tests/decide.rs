@@ -1891,3 +1891,94 @@ fn explain_and_the_surface_refuse_the_lineage_principal_alike() {
         &object(None)
     )));
 }
+
+/// A schema-scoped read grant compiles to a read of the schema AND (`implied_information_schema`)
+/// of the catalog's `information_schema`: dbt selects from `information_schema.schemata`, which
+/// the grant alone does not cover. The implied read must not widen what is LISTED: the filters
+/// that back `SHOW SCHEMAS`/`information_schema` rows keep showing only what the user reaches.
+#[test]
+fn a_schema_scoped_read_opens_information_schema_but_lists_only_that_schema() {
+    let read = Effect::Allow {
+        privileges: vec![Privilege::Read],
+    };
+    let declared = st(
+        1,
+        who(&["ann"], &[]),
+        path("lake", Some("s1"), None, None),
+        read.clone(),
+    );
+    let implied = Statement {
+        derivation: Derivation::ImpliedInformationSchema,
+        ..st(
+            1,
+            who(&["ann"], &[]),
+            path("lake", Some("information_schema"), None, None),
+            read,
+        )
+    };
+    let schemata = cols("lake", "information_schema", "schemata", &["schema_name"]);
+
+    // Red control: the declared grant alone is the bug QA measured.
+    let alone = snap(vec![declared.clone()], vec![]);
+    assert!(
+        !allowed(&alone.decide("ann", "SelectFromColumns", &schemata)),
+        "without the implied read the select of information_schema.schemata is refused"
+    );
+
+    let s = snap(vec![declared, implied], vec![]);
+    assert!(allowed(&s.decide("ann", "SelectFromColumns", &schemata)));
+    assert!(allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("lake", "information_schema", "columns", &["column_name"])
+    )));
+    // The data of another schema, and another catalog's information_schema, stay refused.
+    assert!(!allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("lake", "s2", "t", &["a"])
+    )));
+    assert!(!allowed(&s.decide(
+        "ann",
+        "SelectFromColumns",
+        &cols("hive", "information_schema", "schemata", &["schema_name"])
+    )));
+    // Another user gets nothing from ann's grant.
+    assert!(!allowed(&s.decide("bob", "SelectFromColumns", &schemata)));
+    // No write is opened on information_schema.
+    assert!(!allowed(&s.decide(
+        "ann",
+        "InsertIntoTable",
+        &cols("lake", "information_schema", "schemata", &[])
+    )));
+
+    // What is listed: schemas and tables the user reaches, nothing of `s2`.
+    let schemas = [
+        Resource::Schema {
+            catalog: "lake".into(),
+            schema: "s1".into(),
+        },
+        Resource::Schema {
+            catalog: "lake".into(),
+            schema: "s2".into(),
+        },
+        Resource::Schema {
+            catalog: "lake".into(),
+            schema: "information_schema".into(),
+        },
+    ];
+    assert_eq!(s.filter("ann", "FilterSchemas", &schemas), vec![0, 2]);
+    let tables = [
+        cols("lake", "s1", "t", &[]),
+        cols("lake", "s2", "t", &[]),
+        cols("lake", "information_schema", "tables", &[]),
+    ];
+    assert_eq!(s.filter("ann", "FilterTables", &tables), vec![0, 2]);
+    // Columns of s2.t are not listed either.
+    let columns = [
+        cols("lake", "s1", "t", &["a"]),
+        cols("lake", "s2", "t", &["a"]),
+        cols("lake", "information_schema", "columns", &["column_name"]),
+    ];
+    assert_eq!(s.filter("ann", "FilterColumns", &columns), vec![0, 2]);
+}

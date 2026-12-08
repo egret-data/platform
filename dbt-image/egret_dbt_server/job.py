@@ -33,7 +33,12 @@ WORK = os.environ.get("EGRET_JOB_WORK", "/work")
 GIT_TIMEOUT = 600  # the local clone from the gate's mirror
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
 MAX_STATE_BYTES = 200 * 1024 * 1024
-ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json")
+ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json", "index.html")
+# The docs step egret adds for a job with `generate_docs` (a step a person writes is refused by the
+# API and never reaches the pod). It takes no argument; `--static` makes one self-contained page.
+DOCS_STEP = "docs generate"
+# `index.html` is read from dbt's `static_index.html`.
+ARTIFACT_FILES = {"index.html": "static_index.html"}
 # The step vocabulary of `deploy_validate::step`; checked again here, the pod is the last line.
 COMMANDS = ("build", "run", "test", "seed", "snapshot", "compile")
 SELECTABLE = COMMANDS
@@ -85,6 +90,8 @@ def build_args(command, state):
     """The dbt arguments of a step, or Refused. Only what `deploy_validate::step` allows, plus the
     `--defer --state <state>` egret itself appends (and only with the staged directory)."""
     toks = command.split()
+    if command.strip() == DOCS_STEP:
+        return ["docs", "generate", "--static"]
     if toks[:2] == ["source", "freshness"]:
         cmd, rest = ["source", "freshness"], toks[2:]
     elif toks and toks[0] in COMMANDS:
@@ -309,7 +316,7 @@ def artifact(name):
         project_dir(_meta()["subdirectory"])  # the shape check (no `..`, no odd characters)
         target = _open_dir_nofollow(sub + ["target"], flags)
         try:
-            fd = os.open(name, flags, dir_fd=target)
+            fd = os.open(ARTIFACT_FILES.get(name, name), flags, dir_fd=target)
         finally:
             os.close(target)
     except (OSError, Refused):

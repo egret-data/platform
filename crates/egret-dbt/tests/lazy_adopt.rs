@@ -279,3 +279,33 @@ async fn a_session_restarted_on_another_pod_is_adopted_afresh() {
     );
     assert_eq!(lb.adopts.load(Ordering::SeqCst), 2);
 }
+
+/// A request that lands while the row is still `starting` (the state flips to `ready` a moment
+/// later) is turned away, but must not drop the runtime this replica holds: with a subprocess
+/// launcher nothing can rebuild it, so every later request would be `session_not_ready`.
+#[tokio::test]
+async fn a_request_during_starting_does_not_forget_the_runtime() {
+    let (r, pod) = ready_rig_with(FakeLauncher::default()).await;
+    pod.reply("GET /git/status", 200, git_status());
+    let (s, _) = r.pcall(&r.dev, "GET", "/git/status", "").await;
+    assert_eq!(s, StatusCode::OK);
+    sqlx::query("UPDATE dbt.sessions SET state = 'starting' WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = r.pcall(&r.dev, "GET", "/git/status", "").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "session_not_ready");
+    sqlx::query("UPDATE dbt.sessions SET state = 'ready' WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = r.pcall(&r.dev, "GET", "/git/status", "").await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "the runtime survived the starting window: {b}"
+    );
+}

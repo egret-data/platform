@@ -718,14 +718,17 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     };
 
     assert_eq!(perms_of(viewed.id.0), Vec::<String>::new());
-    // dbt Studio: an editor reads and develops but does not manage; the UI gates the page on
-    // exactly these keys, so a missing one reads as 403 for everybody. (An editor also holds
-    // `workflow:read`.)
+    // dbt Studio: an editor reads and develops, and sees environments, jobs and run history
+    // (like dbt Cloud), but does not manage or run; the UI gates the page on exactly these keys,
+    // so a missing one reads as 403 for everybody. (An editor also holds `workflow:read`.)
     assert_eq!(
         perms_of(edited.id.0),
         vec![
             "dbt:develop".to_string(),
+            "dbt:environment:read".to_string(),
+            "dbt:job:read".to_string(),
             "dbt:read".to_string(),
+            "dbt:run:read".to_string(),
             "workflow:read".to_string()
         ]
     );

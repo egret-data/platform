@@ -4216,6 +4216,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             allow_hosts: config.automation.webhook_allow_hosts.clone(),
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        branches: std::sync::Arc::new(egret_dbt::GitBranchProbe),
         studio: dbt_studio.clone(),
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id()),
@@ -4245,7 +4246,17 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
         )
-        .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace),
+        .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
+        .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
+            smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                db.clone(),
+                secrets.clone(),
+            ),
+            policy: egret_egress::SsrfPolicy {
+                allow_hosts: config.automation.webhook_allow_hosts.clone(),
+            },
+            resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        })),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),

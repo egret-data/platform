@@ -2,6 +2,7 @@
 //! need their own unit/integration tests (e.g. the machine-IdP engine-token minter).
 pub mod backfill_catalog_sa;
 pub mod bootstrap;
+pub mod dbt_notify;
 pub mod engine_minter;
 pub mod identity;
 pub mod reconfigurer;

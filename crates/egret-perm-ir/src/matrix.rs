@@ -489,6 +489,15 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         kind: TRINO,
         versions: Versions::Any,
+        capability: "EnforcePrivilege(Build)",
+        key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
+        answer: Answer::Native,
+        evidence: "egret-perm actions.rs:757 engine_accesses(Build): drop/alter, no grant/revoke",
+        min_egret_image: None,
+    },
+    Entry {
+        kind: TRINO,
+        versions: Versions::Any,
         capability: "EnforcePrivilege(Browse)",
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Browse)),
         answer: Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
@@ -534,6 +543,15 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         kind: STARROCKS,
         versions: Versions::Any,
+        capability: "EnforcePrivilege(Build)",
+        key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
+        answer: Answer::Native,
+        evidence: "egret-perm actions.rs:757 engine_accesses(Build): drop/alter, no grant/revoke",
+        min_egret_image: None,
+    },
+    Entry {
+        kind: STARROCKS,
+        versions: Versions::Any,
         capability: "EnforcePrivilege(Browse)",
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Browse)),
         answer: Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
@@ -574,6 +592,15 @@ pub const ENTRIES: &[Entry] = &[
         key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Manage)),
         answer: Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
         evidence: "egret-perm-eval decide.rs:451-557 decides data privileges (read/write) only; no manage verdict exists",
+        min_egret_image: None,
+    },
+    Entry {
+        kind: OPA_TRINO,
+        versions: Versions::Any,
+        capability: "EnforcePrivilege(Build)",
+        key: Key::Fixed(|c| *c == Capability::EnforcePrivilege(Privilege::Build)),
+        answer: Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
+        evidence: "egret-perm-eval decide.rs:451-557 decides data privileges (read/write) only; no build verdict exists",
         min_egret_image: None,
     },
     Entry {
@@ -730,6 +757,10 @@ const EMBEDDED_CATALOG_PRIVILEGES: &[(Privilege, Answer)] = &[
         Privilege::Manage,
         Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
     ),
+    (
+        Privilege::Build,
+        Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
+    ),
 ];
 
 /// The embedded catalog's answer for `p`; a privilege with no row is missing,
@@ -768,6 +799,10 @@ const ICEBERG_REST_PRIVILEGES: &[(Privilege, Answer)] = &[
     ),
     (
         Privilege::Manage,
+        Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
+    ),
+    (
+        Privilege::Build,
         Answer::Missing(ReasonCode::PrivilegeNotEnforceable),
     ),
 ];
@@ -844,6 +879,7 @@ const EGRET_CEDAR_PRIVILEGES: &[(Privilege, Answer)] = &[
     (Privilege::Write, Answer::Native),
     (Privilege::Create, Answer::Native),
     (Privilege::Manage, Answer::Native),
+    (Privilege::Build, Answer::Native),
 ];
 
 const EGRET_CEDAR_EFFECTS: &[(RuleEffectKind, Answer)] = &[
@@ -903,6 +939,7 @@ fn privilege_name(p: Privilege) -> &'static str {
         Privilege::Browse => "browse",
         Privilege::Create => "create",
         Privilege::Manage => "manage",
+        Privilege::Build => "build",
     }
 }
 
@@ -1296,7 +1333,7 @@ mod tests {
     #[test]
     fn egret_cedar_enforces_every_privilege_natively() {
         use Privilege::*;
-        for p in [Browse, Read, Write, Create, Manage] {
+        for p in [Browse, Read, Write, Create, Build, Manage] {
             assert_eq!(
                 egret_cedar_support(&Capability::EnforcePrivilege(p)),
                 Support::Native,

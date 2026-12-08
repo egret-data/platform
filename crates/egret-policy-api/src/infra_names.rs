@@ -71,6 +71,12 @@ pub const SELF_IMPERSONATE_POLICY_NAME: &str = "egret-user-impersonate-self";
 /// `execute`, users `{USER}`) — Trino's `checkCanExecuteQuery`.
 pub const EXECUTE_QUERY_POLICY_NAME: &str = "egret-user-execute-query";
 
+/// Per-user baseline: each user may read Trino's `system.metadata` schema
+/// (`catalog = system`, `schema = metadata`, `select`, users `{USER}`).
+/// dbt-trino lists relations through `system.metadata.*`; Trino filters those
+/// rows by what the asker may already see, so this exposes nothing new.
+pub const SYSTEM_METADATA_POLICY_NAME: &str = "egret-user-system-metadata";
+
 /// The native monitor's allow: `egret-monitor` may `impersonate` any
 /// `trinouser`, which is how Trino's Ranger plugin authorises viewing
 /// (`checkCanViewQueryOwnedBy`) and killing (`checkCanKillQueryOwnedBy`) a
@@ -128,6 +134,7 @@ pub fn is_egret_infrastructure_policy(service_type: &str, name: &str) -> bool {
         || name == QUERY_TIMEOUT_POLICY_NAME
         || name == SELF_IMPERSONATE_POLICY_NAME
         || name == EXECUTE_QUERY_POLICY_NAME
+        || name == SYSTEM_METADATA_POLICY_NAME
         || name == MONITOR_VIEW_QUERIES_POLICY_NAME
         || is_seeded_hierarchy_name(name, ADMIN_ALL_ACCESS_NAME_PREFIX)
         || (service_type == DEFAULT_ALL_ACCESS_SERVICE_TYPE
@@ -171,6 +178,7 @@ pub fn is_ir_infra_name(service_type: &str, name: &str) -> bool {
         || name == IMPERSONATE_POLICY_NAME
         || name == SELF_IMPERSONATE_POLICY_NAME
         || name == EXECUTE_QUERY_POLICY_NAME
+        || name == SYSTEM_METADATA_POLICY_NAME
         || name == QUERY_TIMEOUT_POLICY_NAME
         || name == MONITOR_VIEW_QUERIES_POLICY_NAME
         || (service_type == QUERY_LOG_SERVICE_TYPE && is_query_log_name(name))
@@ -206,6 +214,7 @@ mod tests {
             SELF_IMPERSONATE_POLICY_NAME,
             EXECUTE_QUERY_POLICY_NAME,
             QUERY_TIMEOUT_POLICY_NAME,
+            SYSTEM_METADATA_POLICY_NAME,
             MONITOR_VIEW_QUERIES_POLICY_NAME,
         ] {
             assert!(is_ir_infra_name("starrocks", fixed), "{fixed} is IR-owned");

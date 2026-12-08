@@ -7404,7 +7404,7 @@ export const getDbtManifestIndexUrl = (workspace: string,
 }
 
 /**
- * Models, sources, macros and columns for editor autocomplete.
+ * Models, sources, macros and columns for editor autocomplete. A session where nothing has been compiled yet answers 200 with empty `nodes` and `macros`, not an error.
  * @summary Get dbt manifest index
  */
 export const dbtManifestIndex = async (workspace: string,

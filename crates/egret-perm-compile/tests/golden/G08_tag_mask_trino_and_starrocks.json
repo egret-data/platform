@@ -347,6 +347,70 @@
         "id": 3,
         "isDenyAllElse": false,
         "isEnabled": true,
+        "name": "egret-user-system-metadata",
+        "policyItems": [
+          {
+            "accesses": [
+              {
+                "isAllowed": true,
+                "type": "select"
+              },
+              {
+                "isAllowed": true,
+                "type": "use"
+              }
+            ],
+            "delegateAdmin": false,
+            "groups": [],
+            "roles": [],
+            "users": [
+              "{USER}"
+            ]
+          }
+        ],
+        "policyPriority": 0,
+        "policyType": 0,
+        "resources": {
+          "catalog": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "system"
+            ]
+          },
+          "column": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          },
+          "schema": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "metadata"
+            ]
+          },
+          "table": {
+            "isExcludes": false,
+            "isRecursive": false,
+            "values": [
+              "*"
+            ]
+          }
+        },
+        "service": "{g08.trino}",
+        "serviceType": "trino",
+        "version": 1
+      },
+      {
+        "allowExceptions": [],
+        "denyExceptions": [],
+        "denyPolicyItems": [],
+        "id": 4,
+        "isDenyAllElse": false,
+        "isEnabled": true,
         "name": "egret-monitor-view-queries",
         "policyItems": [
           {
@@ -415,7 +479,7 @@
           }
         ],
         "description": "",
-        "id": 4,
+        "id": 5,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-rule-{g08.mask}-gold_g08_cat.sales.customers",
@@ -493,7 +557,7 @@
           }
         ],
         "description": "",
-        "id": 5,
+        "id": 6,
         "isDenyAllElse": false,
         "isEnabled": true,
         "name": "perm-hidden-meta-perm-rule-{g08.mask}-gold_g08_cat.sales.orders",

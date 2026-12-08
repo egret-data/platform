@@ -161,6 +161,7 @@ pub(crate) fn effect_lines(input: &EffectInput<'_>) -> Vec<ExplainEffectLine> {
     match input.action {
         Action::Write => vec![b.access_line("can write")],
         Action::Create => vec![b.access_line("can create under")],
+        Action::Build => vec![b.access_line("can build under")],
         Action::Manage => vec![b.access_line("can manage")],
         // SP5a: browse has no engine access type (it is lowered, see
         // `egret_perm::engine_accesses`), so there is no verdict to word.
@@ -317,6 +318,7 @@ pub(crate) fn gated_privilege(action: Action) -> Option<egret_perm_ir::statement
     match action {
         Action::Browse => Some(Privilege::Browse),
         Action::Create => Some(Privilege::Create),
+        Action::Build => Some(Privilege::Build),
         Action::Manage => Some(Privilege::Manage),
         Action::Read | Action::Write => None,
     }

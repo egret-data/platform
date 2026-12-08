@@ -15703,6 +15703,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "include_service_accounts",
+            "in": "query",
+            "description": "Also list service accounts (machine identities such as the dbt run-as\naccount). Off by default: the picker is for people. A grant may name one.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -37608,7 +37617,7 @@
           {
             "name": "name",
             "in": "path",
-            "description": "`manifest.json`, `run_results.json`, `catalog.json` or `sources.json`",
+            "description": "`manifest.json`, `run_results.json`, `catalog.json`, `sources.json` or `index.html` (the docs site of a job with `generate_docs`, served sandboxed)",
             "required": true,
             "schema": {
               "type": "string"
@@ -41442,7 +41451,7 @@
           "dbt"
         ],
         "summary": "Get dbt manifest index",
-        "description": "Models, sources, macros and columns for editor autocomplete.",
+        "description": "Models, sources, macros and columns for editor autocomplete. A session where nothing has been compiled yet answers 200 with empty `nodes` and `macros`, not an error.",
         "operationId": "manifest_index",
         "parameters": [
           {
@@ -62538,6 +62547,7 @@
           "read",
           "write",
           "create",
+          "build",
           "manage"
         ]
       },
@@ -70277,7 +70287,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "`manifest.json`, `run_results.json`, `catalog.json` or `sources.json`."
+            "description": "`manifest.json`, `run_results.json`, `catalog.json`, `sources.json` or `index.html`."
           },
           "size": {
             "type": "integer",
@@ -79301,7 +79311,8 @@
         "required": [
           "kind",
           "name",
-          "label"
+          "label",
+          "service_account"
         ],
         "properties": {
           "kind": {
@@ -79321,6 +79332,10 @@
               "null"
             ],
             "description": "The user's allocated bare username (`users.username`, minted by\n[`egret_auth::users::UserRepo::ensure_username`]) — this is the value\nthe engine actually sees (SP4a D7 measured `current_user` as `admin`,\nnever `admin@egret.local`). `None` for a `group` principal, and for a\n`user` principal that has never triggered allocation. Never guess this\nby slugifying `name`/`label`: `ensure_username` lowercases, slugifies,\n*and* appends `-2`/`-3`/… on collision, which no client can reproduce."
+          },
+          "service_account": {
+            "type": "boolean",
+            "description": "True for a machine identity (`provider = 'service'`), listed only when the\nrequest sets `include_service_accounts`."
           }
         }
       },
