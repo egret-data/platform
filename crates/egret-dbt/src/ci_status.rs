@@ -32,6 +32,8 @@ pub struct StatusOutbox {
     db: Db,
     secrets: egret_secrets::WorkspaceSecretStore,
     hosts: Arc<dyn GitHostFactory>,
+    /// `automation.public_url`; empty means statuses carry no link.
+    public_url: String,
 }
 
 #[derive(FromRow)]
@@ -61,7 +63,40 @@ impl StatusOutbox {
         secrets: egret_secrets::WorkspaceSecretStore,
         hosts: Arc<dyn GitHostFactory>,
     ) -> Self {
-        Self { db, secrets, hosts }
+        Self {
+            db,
+            secrets,
+            hosts,
+            public_url: String::new(),
+        }
+    }
+
+    /// Statuses of a run link to its change request page under this base URL.
+    pub fn with_public_url(mut self, url: &str) -> Self {
+        self.public_url = url.trim().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// `<public_url>/ws/<slug>/dbt/<project>/changes/<n>`; `None` without a public URL or a run.
+    async fn target_url(&self, d: &Due) -> Option<String> {
+        if self.public_url.is_empty() {
+            return None;
+        }
+        let run = d.run_id?;
+        let (slug, n): (String, i32) = sqlx::query_as(
+            "SELECT w.slug, cr.number FROM dbt.ci_runs r \
+               JOIN dbt.change_requests cr ON cr.id = r.cr_id \
+               JOIN dbt.projects p ON p.id = r.project_id \
+               JOIN workspaces w ON w.id = p.workspace_id WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()??;
+        Some(format!(
+            "{}/ws/{slug}/dbt/{}/changes/{n}",
+            self.public_url, d.project_id
+        ))
     }
 
     /// Queues one status. Never fails the caller's work: an error is logged and dropped.
@@ -156,6 +191,7 @@ impl StatusOutbox {
             Some(crate::git::GitCredential::Basic { password, .. }) => password,
             _ => return Err("the git host token cannot be read".into()),
         };
+        let target = self.target_url(d).await;
         self.hosts
             .open(api.as_deref(), &token)
             .set_status(
@@ -164,7 +200,7 @@ impl StatusOutbox {
                 &d.context,
                 state_of(&d.state),
                 &d.description,
-                None,
+                target.as_deref(),
             )
             .await
             .map_err(|e| format!("{e:?}"))

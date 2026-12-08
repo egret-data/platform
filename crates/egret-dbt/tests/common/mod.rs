@@ -1001,8 +1001,12 @@ impl egret_dbt::githost::GitHost for FakeHost {
         context: &str,
         state: egret_dbt::githost::StatusState,
         _: &str,
-        _: Option<&str>,
+        target: Option<&str>,
     ) -> egret_dbt::githost::GitHostResult<()> {
+        TARGETS
+            .lock()
+            .unwrap()
+            .push((repo.to_string(), target.map(str::to_string)));
         if STATUS_DOWN.lock().unwrap().iter().any(|r| r == repo) {
             return Err(egret_dbt::githost::GitHostError::NotFound);
         }
@@ -1019,6 +1023,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
 /// (repo, sha, context, state) of every status the fake host accepted.
 type StatusLog = Vec<(String, String, String, String)>;
 static STATUSES: std::sync::Mutex<StatusLog> = std::sync::Mutex::new(Vec::new());
+static TARGETS: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
 static STATUS_DOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The statuses the fake host accepted for `repo`.
@@ -1030,6 +1035,18 @@ pub fn statuses(repo: &str) -> StatusLog {
         .iter()
         .filter(|s| s.0 == repo)
         .cloned()
+        .collect()
+}
+
+/// The target URL of every status the fake host was sent for `repo`.
+#[allow(dead_code)]
+pub fn targets(repo: &str) -> Vec<Option<String>> {
+    TARGETS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| t.0 == repo)
+        .map(|t| t.1.clone())
         .collect()
 }
 

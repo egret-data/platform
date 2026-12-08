@@ -4289,7 +4289,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // CI: commit statuses, the runner, the schema cleaner. They run only where an executor
         // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
         let outbox =
-            egret_dbt::StatusOutbox::new(db.clone(), workspace_secrets.clone(), d.githosts.clone());
+            egret_dbt::StatusOutbox::new(db.clone(), workspace_secrets.clone(), d.githosts.clone())
+                .with_public_url(&config.automation.public_url);
         {
             let outbox = outbox.clone();
             tokio::spawn(async move {

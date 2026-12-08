@@ -344,7 +344,8 @@ async fn rig(
         c.fx.db.clone(),
         c.fx.secrets.clone(),
         Arc::new(common::FakeGitHosts),
-    );
+    )
+    .with_public_url("https://egret.example.test/");
     let runner = CiRunner::new(
         c.fx.db.clone(),
         exec.clone(),
@@ -459,6 +460,22 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
         sent.iter()
             .all(|s| s.3 == "success" && s.2.starts_with("egret/ci/")),
         "{sent:?}"
+    );
+    // Every status links to the change request page in Egret.
+    let n: i32 = sqlx::query_scalar("SELECT number FROM dbt.change_requests WHERE project_id = $1")
+        .bind(pid)
+        .fetch_one(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    let want = format!(
+        "https://egret.example.test/ws/{}/dbt/{pid}/changes/{n}",
+        r.c.fx.slug
+    );
+    let t = common::targets(&r.c.repo);
+    assert_eq!(t.len(), 5);
+    assert!(
+        t.iter().all(|u| u.as_deref() == Some(want.as_str())),
+        "{t:?}"
     );
 }
 
