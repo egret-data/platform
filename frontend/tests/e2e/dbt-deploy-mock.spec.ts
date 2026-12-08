@@ -129,4 +129,21 @@ test.describe("dbt Deploy on the mock API", () => {
     expect(hidden).toBe(false);
     await page.screenshot({ path: `${SHOTS}/environments-768.png`, fullPage: true });
   });
+
+  for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 768]] as const) {
+    test(`Environments tab ${theme} ${width}px: Runs as and Release columns, actions reachable`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: [...DEPLOYER, "dbt:environment:manage", "dbt:policy:manage"] });
+      seed(server);
+      await mockApi(page, server);
+      await go(page, `${PROJECT}?tab=environments`, theme, width);
+      await expect(page.getByRole("columnheader", { name: "Runs as" })).toBeVisible();
+      await expect(page.getByRole("columnheader", { name: "Release" })).toBeVisible();
+      const edit = page.getByRole("button", { name: "Edit prod", exact: true });
+      await edit.scrollIntoViewIfNeeded();
+      await expect(edit).toBeVisible();
+      // The page itself never scrolls sideways; the table scrolls inside its own frame.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      await page.screenshot({ path: `${SHOTS}/environments-tab-${theme}-${width}.png`, fullPage: true });
+    });
+  }
 });
