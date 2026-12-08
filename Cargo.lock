@@ -3523,6 +3523,7 @@ dependencies = [
  "egret-workspace",
  "futures-util",
  "hex",
+ "hmac 0.12.1",
  "libc",
  "rand 0.8.7",
  "reqwest 0.12.28",

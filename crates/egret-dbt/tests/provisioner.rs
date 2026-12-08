@@ -4,7 +4,10 @@
 mod common;
 use common::Fixture;
 use egret_auth::users::UserRepo;
-use egret_dbt::{PersonalSchemaProvisioner, ProvisionRequest, RangerProvisioner};
+use egret_dbt::{
+    CiSchemaGuard, CiSchemaRequest, PersonalSchemaProvisioner, ProvisionRequest, RangerCiGuard,
+    RangerProvisioner,
+};
 use egret_policy::{DownloadKind, PolicyStore};
 use std::time::Duration;
 use uuid::Uuid;
@@ -801,4 +804,186 @@ async fn removed_user_revoke_leaves_another_users_grant_of_the_same_shape_on_the
     assert_eq!(grants_of(&w, "dbt_pair", w.user).await, 0);
     assert_eq!(grants_of(&w, "dbt_pair", other).await, 1);
     p.abort();
+}
+
+// ---- CI schema fence (spike S2): deny on exactly ci_<p8>_<n> ---------------------------------
+
+const CI: &str = "ci_abcdef12_3";
+
+async fn svc_user(w: &World) -> String {
+    let tag = Uuid::new_v4().simple().to_string();
+    let id = UserRepo::new(w.fx.db.clone())
+        .insert_local(&format!("svc-{tag}@egret.test"), "Svc", "x")
+        .await
+        .unwrap()
+        .0;
+    username(w, id).await
+}
+
+fn ci_req(w: &World, run_as: &str, schema: &str) -> CiSchemaRequest {
+    CiSchemaRequest {
+        workspace_id: w.fx.ws.0,
+        engine_database_id: w.database,
+        catalog: w.catalog.clone(),
+        schema: schema.into(),
+        run_as: run_as.into(),
+    }
+}
+
+fn guard(w: &World, wait_ms: u64) -> RangerCiGuard {
+    RangerCiGuard::new(w.fx.db.clone(), None, Duration::from_millis(wait_ms))
+        .with_poll(Duration::from_millis(50))
+}
+
+async fn catalog_id(w: &World) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+        .bind(&w.catalog)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn grant_catalog_read(w: &World, user: &str) {
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    egret_perm::store::create_grant_in_tx(
+        &mut tx,
+        &egret_perm::model::Grant {
+            id: Uuid::nil(),
+            effect: egret_perm::model::Effect::Allow,
+            actions: vec![egret_perm::model::Action::Read],
+            scope: egret_perm::model::Scope {
+                catalog_id: catalog_id(w).await,
+                schema: None,
+                table: None,
+                column: None,
+            },
+            principals: egret_perm::model::PrincipalSet {
+                include: vec![egret_perm::model::Principal {
+                    kind: egret_perm::model::PrincipalKind::User,
+                    r#ref: user.into(),
+                }],
+                exclude: Vec::new(),
+            },
+            origin: egret_perm::model::GrantOrigin::Explicit,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn can(w: &World, user: &str, schema: &str, action: egret_perm::model::Action) -> bool {
+    use egret_perm::eval::{evaluate, Subject};
+    let mut c = w.fx.db.pool.acquire().await.unwrap();
+    let all = egret_perm::store::list_grants_via(&mut c).await.unwrap();
+    let scope = egret_perm::model::Scope {
+        catalog_id: catalog_id(w).await,
+        schema: Some(schema.into()),
+        table: None,
+        column: None,
+    };
+    let subject = Subject {
+        user: user.into(),
+        groups: vec![egret_perm::PUBLIC_GROUP.into()],
+        roles: vec![],
+        workspaces: vec![],
+    };
+    evaluate(&subject, action, &scope, &all, &[], &[], &[]).allowed
+}
+
+#[tokio::test]
+async fn ci_schema_is_denied_to_a_user_with_read_on_the_whole_catalog() {
+    use egret_perm::model::Action;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let reader = username(&w, w.user).await;
+    grant_catalog_read(&w, &reader).await;
+    grant_catalog_read(&w, &svc).await; // even a catalog-wide Read does not beat the deny for others
+    assert!(can(&w, &reader, CI, Action::Read).await, "before: raw read");
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, CI))
+        .await
+        .unwrap();
+    // The reader is blocked on the CI schema, but not on a neighbouring public one.
+    assert!(!can(&w, &reader, CI, Action::Read).await, "ci_* is denied");
+    assert!(can(&w, &reader, "public_data", Action::Read).await);
+    // The CI account keeps working.
+    assert!(can(&w, &svc, CI, Action::Read).await);
+    assert!(can(&w, &svc, CI, Action::Create).await);
+    // And the deny reached the compiled Ranger policy.
+    let compiled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM policy.authz_policies \
+          WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+            AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+    )
+    .bind(w.service)
+    .bind(CI)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(compiled >= 1, "a Ranger deny policy names {CI}");
+    p.abort();
+}
+
+#[tokio::test]
+async fn ci_guard_is_idempotent_and_release_removes_it() {
+    use egret_perm::model::Action;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let reader = username(&w, w.user).await;
+    grant_catalog_read(&w, &reader).await;
+    let r = ci_req(&w, &svc, "ci_abcdef12_4");
+    guard(&w, 5000).protect(&r).await.unwrap();
+    let n = grants(&w, "ci_abcdef12_4").await;
+    guard(&w, 5000).protect(&r).await.unwrap();
+    assert_eq!(grants(&w, "ci_abcdef12_4").await, n, "no duplicates");
+    assert!(!can(&w, &reader, "ci_abcdef12_4", Action::Read).await);
+    assert!(guard(&w, 5000).release(&r).await.unwrap());
+    assert_eq!(grants(&w, "ci_abcdef12_4").await, 0);
+    assert!(can(&w, &reader, "ci_abcdef12_4", Action::Read).await);
+    assert!(
+        !guard(&w, 5000).release(&r).await.unwrap(),
+        "second release is a no-op"
+    );
+    p.abort();
+}
+
+#[tokio::test]
+async fn ci_guard_only_touches_the_exact_name_and_needs_ranger_and_a_plugin() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    for bad in [
+        "ci_*",
+        "ci_",
+        "public",
+        "ci_abcdef12",
+        "dbt_alice",
+        "ci_abcdef12_1_2",
+    ] {
+        let e = guard(&w, 300)
+            .protect(&ci_req(&w, &svc, bad))
+            .await
+            .unwrap_err();
+        assert!(e.contains("not a CI schema name"), "{bad}: {e}");
+        assert_eq!(grants(&w, bad).await, 0);
+    }
+    let e = guard(&w, 300)
+        .protect(&ci_req(&w, "nobody_here", "ci_abcdef12_5"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("run-as account"), "{e}");
+    let e = guard(&w, 300)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_6"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not loaded it yet"), "no plugin: {e}");
+    let o = world("opa", true).await;
+    let s2 = svc_user(&o).await;
+    let e = guard(&o, 300)
+        .protect(&ci_req(&o, &s2, "ci_abcdef12_7"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("Ranger"), "{e}");
 }

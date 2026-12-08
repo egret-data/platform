@@ -616,3 +616,33 @@ async fn the_incomplete_migration_count_rises_only_for_an_incomplete_ep() {
     );
     assert_eq!(migration_incomplete_count(&e).await, before + 1);
 }
+
+#[tokio::test]
+async fn masks_and_row_filters_on_ci_schemas_are_refused_with_422() {
+    let Some(e) = env().await else { return };
+    let p = profile(&e).await;
+    for schema in ["ci_abcdef12_3", "ci_*", "CI_abcdef12_3"] {
+        let mut mask = path_mask(&unique("ci mask"), &p, "email", "MASK");
+        mask["selector"]["schema"] = json!(schema);
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{schema}: {body}");
+        assert_eq!(body["code"], "ci_schema_rule_forbidden");
+        let mut filter = json!({
+            "name": unique("ci filter"),
+            "kind": { "type": "row_filter", "filter_expr": "1 = 1" },
+            "selector": { "type": "path", "catalog_id": p.catalog_id,
+                          "schema": schema, "table": "orders", "column": null },
+            "exempt": { "include": [], "exclude": [] }
+        });
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(filter.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{schema}: {body}");
+        filter["selector"]["schema"] = json!("sales");
+        filter["name"] = json!(unique("ci filter ok"));
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(filter)).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "a normal schema still works: {body}"
+        );
+    }
+}

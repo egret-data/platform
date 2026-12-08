@@ -1724,6 +1724,30 @@ async fn ensure_rule_still_covered(
 /// here for a second reason: a patch can turn a path selector into a tag
 /// selector or the other way round, so the two sets can differ by the whole
 /// installation rather than by one profile.
+/// A mask or row filter on a CI schema (`ci_*`) is refused (dbt Studio P4.2, spike S2): the CI
+/// schema is fenced by a deny, and a rule there would suggest a protection it does not give (a
+/// copy table carries no policy of its own). Anything whose schema level starts with `ci_`,
+/// wildcards included.
+fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
+    let Selector::Path(scope) = &r.selector else {
+        return Ok(());
+    };
+    let Some(schema) = scope.schema.as_deref() else {
+        return Ok(());
+    };
+    if schema.to_ascii_lowercase().starts_with("ci_") {
+        return Err(PermHttpError::Coded {
+            status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            body: serde_json::json!({
+                "error": "masks and row filters cannot be set on CI schemas (ci_*): those \
+                          schemas are denied to everyone but the CI service account",
+                "code": "ci_schema_rule_forbidden",
+            }),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) async fn write_rule(
     tx: &mut Transaction<'_, Postgres>,
     id: Option<Uuid>,
@@ -1791,6 +1815,7 @@ pub(crate) async fn write_rule(
     };
     // Same reason as the grant path: an empty affected set validates nothing.
     validate_rule_shape(&r)?;
+    refuse_rule_on_ci_schema(&r)?;
     // **The one shape that makes a table UNREADABLE instead of masked** — SP4d
     // debt Task 5. A tag-addressed MASK plus a table-level attachment of that
     // same tag makes the engine type-check the mask against every column of the
