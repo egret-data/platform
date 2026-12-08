@@ -11,6 +11,8 @@ mod change_api;
 mod change_store;
 mod ci_api;
 mod ci_guard;
+#[allow(dead_code)]
+mod ci_status;
 mod ci_store;
 mod cr_api;
 mod deploy_api;
@@ -26,6 +28,7 @@ mod invocation_store;
 mod job_flows;
 mod job_runner;
 mod launcher;
+#[allow(dead_code)] // used by the CI runner (next commit)
 mod plan;
 mod process_exec;
 mod projects;
@@ -51,6 +54,12 @@ pub use change_store::ChangeRepo;
 pub use ci_guard::{
     ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
+pub use ci_status::StatusOutbox;
+
+/// Attempts before a commit status is given up.
+pub fn ci_status_max_attempts() -> i32 {
+    ci_status::MAX_ATTEMPTS
+}
 pub use ci_store::CiRepo;
 pub use cr_api::{reconcile_all, reconcile_project, spawn_cr_reconciler};
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};

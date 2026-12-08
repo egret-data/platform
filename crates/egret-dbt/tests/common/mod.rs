@@ -982,13 +982,49 @@ impl egret_dbt::githost::GitHost for FakeHost {
     }
     async fn set_status(
         &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: egret_dbt::githost::StatusState,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: egret_dbt::githost::StatusState,
         _: &str,
         _: Option<&str>,
     ) -> egret_dbt::githost::GitHostResult<()> {
+        if STATUS_DOWN.lock().unwrap().iter().any(|r| r == repo) {
+            return Err(egret_dbt::githost::GitHostError::NotFound);
+        }
+        STATUSES.lock().unwrap().push((
+            repo.to_string(),
+            sha.to_string(),
+            context.to_string(),
+            state.as_str().to_string(),
+        ));
         Ok(())
+    }
+}
+
+/// (repo, sha, context, state) of every status the fake host accepted.
+type StatusLog = Vec<(String, String, String, String)>;
+static STATUSES: std::sync::Mutex<StatusLog> = std::sync::Mutex::new(Vec::new());
+static STATUS_DOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The statuses the fake host accepted for `repo`.
+#[allow(dead_code)]
+pub fn statuses(repo: &str) -> StatusLog {
+    STATUSES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.0 == repo)
+        .cloned()
+        .collect()
+}
+
+/// While `down`, the fake host refuses `set_status` for `repo`.
+#[allow(dead_code)]
+pub fn statuses_down(repo: &str, down: bool) {
+    let mut g = STATUS_DOWN.lock().unwrap();
+    g.retain(|r| r != repo);
+    if down {
+        g.push(repo.to_string());
     }
 }

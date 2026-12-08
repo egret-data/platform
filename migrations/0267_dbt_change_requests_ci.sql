@@ -154,6 +154,17 @@ CREATE TABLE dbt.ci_settings (
     FOREIGN KEY (defer_environment_id, project_id) REFERENCES dbt.environments (id, project_id) ON DELETE SET NULL (defer_environment_id)
 );
 
+-- The manifest compiled at a release's commit (the CI baseline; `releases.manifest_artifact_id`
+-- points at `id`). A release without one is compiled lazily by the first CI run that needs it.
+CREATE TABLE dbt.release_manifests (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id uuid NOT NULL REFERENCES dbt.projects(id) ON DELETE CASCADE,
+    release_id uuid NOT NULL,
+    content    bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (release_id)
+);
+
 -- Webhook deliveries already handled, so a redelivery is `duplicate`. Kept 14 days.
 CREATE TABLE dbt.webhook_deliveries (
     project_id  uuid NOT NULL REFERENCES dbt.projects(id) ON DELETE CASCADE,
@@ -176,7 +187,8 @@ CREATE TABLE dbt.git_status_outbox (
     description text NOT NULL DEFAULT '',
     attempts   integer NOT NULL DEFAULT 0,
     next_at    timestamptz NOT NULL DEFAULT now(),
-    sent_at    timestamptz
+    sent_at    timestamptz,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX dbt_git_status_outbox_due ON dbt.git_status_outbox (next_at) WHERE sent_at IS NULL;
 
