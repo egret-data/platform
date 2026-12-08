@@ -1285,3 +1285,21 @@ async fn wap_schema_is_denied_except_for_run_as_and_only_on_the_exact_name() {
     }
     p.abort();
 }
+
+#[tokio::test]
+async fn a_release_schema_grant_the_engine_never_loads_is_grant_not_effective() {
+    // No plugin confirms the policy version: the wait times out, and the deployment's error is
+    // the contract's `grant_not_effective`, not a free-text message.
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    let e = guard(&w, 200)
+        .protect(&ci_req(&w, &svc, "mart__r9"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.starts_with(egret_dbt::wap_deploy::GRANT_NOT_EFFECTIVE),
+        "{e}"
+    );
+    // The grant stays: the next attempt only has to wait for the plugin.
+    assert!(grants(&w, "mart__r9").await > 0);
+}

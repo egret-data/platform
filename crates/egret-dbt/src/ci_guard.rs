@@ -25,6 +25,10 @@ use egret_policy::{plugins_hold_policy_version, PolicyStore};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// What a guard's error starts with when the engine has not loaded the grant in time (the
+/// deployment then fails with `error: grant_not_effective`).
+pub const GRANT_NOT_EFFECTIVE: &str = "grant_not_effective";
+
 #[derive(Debug, Clone)]
 pub struct CiSchemaRequest {
     pub workspace_id: Uuid,
@@ -426,8 +430,8 @@ impl CiSchemaGuard for RangerCiGuard {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
-                    "the CI schema's access policy was written but the engine has not loaded it \
-                     yet (waiting on {}); the build does not start",
+                    "{GRANT_NOT_EFFECTIVE}: the CI schema's access policy was written but the \
+                     engine has not loaded it yet (waiting on {}); the build does not start",
                     waiting.join(", ")
                 ));
             }

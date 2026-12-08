@@ -21,8 +21,7 @@ use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{adopt, create_view, ident, record_adoption, Retry, WapSql, WapTarget};
 use crate::wap_gc::{collect, GcEnv};
 
-/// Prefix of the guard's error when the engine has not loaded the grant in time.
-pub const GRANT_NOT_EFFECTIVE: &str = "grant_not_effective";
+pub use crate::ci_guard::GRANT_NOT_EFFECTIVE;
 
 /// What one deployment builds and where.
 #[derive(Debug, Clone)]
