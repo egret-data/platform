@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { NavLink, useLocation, useParams } from "react-router-dom";
 import {
-  Activity, Bot, ChevronDown, ChevronRight, Compass, Database,
+  Activity, ArrowDownToLine, ArrowUpFromLine, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, FolderTree, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
   PanelLeftClose, PanelLeftOpen, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow, Zap,
+  Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow, Zap,
 } from "lucide-react";
 import {
   Tooltip,
@@ -34,6 +34,10 @@ type NavItem = {
   to?: string;
   /** Active only on its own path, not on the paths below it (an item at the app's base). */
   end?: boolean;
+  /** Paths under the app's base that belong to a sibling item: this item is not active on them. */
+  except?: readonly string[];
+  /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
+  disabledReason?: string;
 };
 type NavGroup = { heading: string; items: NavItem[] };
 
@@ -77,7 +81,21 @@ const EXPLORE_GROUPS: NavGroup[] = [
     // Its own group, like Workflows: gated by the `dbt` entitlement, and by
     // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
     // a reader without it sees the project's read-only page instead.
-    items: [{ label: "dbt Studio", icon: TerminalSquare, to: "dbt", feature: "dbt", wsPerm: "dbt:read" }],
+    // P4: the order follows the prototype. Develop is the dbt Studio that was here
+    // before; Pipelines and Runs open the Workflows screens; Changes, Sources and
+    // Destinations have no backend yet, so they are listed disabled with the reason.
+    items: [
+      { label: "Home", icon: Home, to: "dbt/home", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Develop", icon: TerminalSquare, to: "dbt", feature: "dbt", wsPerm: "dbt:read", except: ["dbt/home", "dbt/deploy", "dbt/settings"] },
+      { label: "Changes", icon: GitPullRequest, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Change requests are not available yet." },
+      { label: "Deploy", icon: Rocket, to: "dbt/deploy", feature: "dbt", wsPerm: "dbt:release:read" },
+      { label: "Pipelines", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
+      { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
+      { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
+      { label: "Runs", icon: History, to: "workflows/executions", feature: "workflows", wsPerm: "workflow:read" },
+      { label: "Catalog", icon: Table2, to: "datasets", feature: "datasets" },
+      { label: "Project settings", icon: Settings, to: "dbt/settings", feature: "dbt", wsPerm: "dbt:read" },
+    ],
   },
   {
     heading: "Manage",
@@ -195,7 +213,8 @@ interface SidebarProps {
 }
 
 export function Sidebar({ collapsed, onToggle }: SidebarProps) {
-  const app = appForPath(useLocation().pathname);
+  const pathname = useLocation().pathname;
+  const app = appForPath(pathname);
   const { workspace } = useParams();
   const { me } = useAuth();
   const isPlatformAdmin = me?.platform_roles.includes("platform_admin") ?? false;
@@ -266,13 +285,35 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
     }`;
 
-  const renderItem = ({ label, icon: Icon, to, end }: NavItem) => {
+  const renderItem = ({ label, icon: Icon, to, end, except, disabledReason }: NavItem) => {
     const path = to === "" ? base : `${base}/${to ?? slug(label)}`;
+    if (disabledReason) {
+      // Not a link: there is nothing behind it yet. Focusable, so the reason reaches the keyboard too.
+      return (
+        <Tooltip key={label}>
+          <TooltipTrigger asChild>
+            <span
+              role="link"
+              aria-disabled="true"
+              tabIndex={0}
+              className={`flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground/60 ${collapsed ? "justify-center" : ""}`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {collapsed ? <span className="sr-only">{label}</span> : label}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="right">{label}: {disabledReason}</TooltipContent>
+        </Tooltip>
+      );
+    }
+    // A sibling item owns these paths, so this one is not "current" on them.
+    const siblingOwns = (except ?? []).some((x) => pathname.includes(`${base}/${x}`));
+    const cls = (state: { isActive: boolean }) => linkClass({ isActive: state.isActive && !siblingOwns });
     if (collapsed) {
       return (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
-            <NavLink to={path} end={end} className={linkClass}>
+            <NavLink to={path} end={end} className={cls}>
               <Icon className="h-4 w-4 shrink-0" />
             </NavLink>
           </TooltipTrigger>
@@ -286,7 +327,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         key={label}
         to={path}
         end={end}
-        className={linkClass}
+        className={cls}
       >
         <Icon className="h-4 w-4 shrink-0" />
         {label}

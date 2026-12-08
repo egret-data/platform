@@ -102,9 +102,16 @@ describe("Sidebar – workspace zones", () => {
       "/explore/eng/settings",
     );
     // Workflows is a GROUP (Flows/Executions), like Data API, so there is no
-    // "Workflows" link; Pipelines was a W0 placeholder and stays gone.
+    // "Workflows" link. "Pipelines" is the dbt group's link to the flows list.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute(
+      "href",
+      "/explore/eng/workflows/flows",
+    );
+    // Items with no backend yet stay visible but disabled, never a fake page.
+    for (const label of ["Changes", "Sources", "Destinations"]) {
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-disabled", "true");
+    }
   });
 
   /**

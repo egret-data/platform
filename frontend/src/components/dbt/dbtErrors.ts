@@ -26,6 +26,12 @@ export type DbtErrorKind =
   | "run_as_not_allowed"
   | "job_overlap_skipped"
   | "no_deferral_state"
+  | "deploy_in_progress"
+  | "freeze_window"
+  | "self_approval"
+  | "release_exists"
+  | "not_pinned"
+  | "policy_forbids"
   | "forbidden"
   | "not_found"
   | "other";
@@ -54,6 +60,12 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "run_as_not_allowed":
     case "job_overlap_skipped":
     case "no_deferral_state":
+    case "deploy_in_progress":
+    case "freeze_window":
+    case "self_approval":
+    case "release_exists":
+    case "not_pinned":
+    case "policy_forbids":
       return error.code;
   }
   if (error.status === 403) return "forbidden";
@@ -106,6 +118,18 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This job already has a run in progress, and it is set to skip an overlapping run. Wait for it to finish.";
     case "no_deferral_state":
       return "There is no successful production run yet, so there is no state to defer to. Run a production job first.";
+    case "deploy_in_progress":
+      return "This environment already has a deployment waiting for approval or running. Approve, reject or cancel it, or wait for it to finish, then deploy again.";
+    case "freeze_window":
+      return "This environment is in a freeze window, so releases cannot be promoted right now. Wait for the window to end, or roll back to an earlier release instead.";
+    case "self_approval":
+      return "You requested this deployment or wrote commits in the release, so you cannot approve it. Ask another approver.";
+    case "policy_forbids":
+      return "The environment's promotion policy, or the workspace minimum behind it, does not allow this. Check the policy, or ask a workspace admin.";
+    case "release_exists":
+      return "This commit already has a release. Open the existing release instead.";
+    case "not_pinned":
+      return "This environment has no release pinned yet, so there is nothing to roll back. Deploy a release first.";
     default:
       return (error instanceof Error && error.message) || fallback;
   }

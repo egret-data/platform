@@ -53,6 +53,9 @@ export interface FakeOptions {
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
 
+/** What the server sends for an environment that never had a policy set. */
+const DEFAULT_POLICY = { mode: "manual", source_env: null, required_approvals: 0, allow_self_approval: false, wait_minutes: 0, freeze_windows: [] };
+
 const sha = (s: string) => {
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
@@ -143,6 +146,10 @@ export class FakeDbtServer {
   artifactBodies: Record<string, unknown> = {};
   /** Log lines of a run step, by `"<run>/<step>"`; a step with none answers with a short default log. */
   runLogs = new Map<string, string[]>();
+  /** P4.1 releases (newest first), deployments (newest first) and the dbt inbox; a test seeds them. */
+  releases: Record<string, any>[] = [];
+  deployments: Record<string, any>[] = [];
+  inbox: Record<string, any>[] = [];
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -304,6 +311,57 @@ export class FakeDbtServer {
     };
   }
 
+  /** The P4.1 routes: releases, deployments, promotion policy. `null` when `rel` is none of them. */
+  private release(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
+    const need = (perm: string): Reply | null =>
+      this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
+    if (rel === "/releases" && method === "GET") {
+      return need("dbt:release:read") ?? { status: 200, body: { items: this.releases, next_cursor: null } };
+    }
+    if (rel === "/deployments" && method === "GET") {
+      const denied = need("dbt:release:read");
+      if (denied) return denied;
+      const envFilter = query.get("environment");
+      const statuses = query.getAll("status");
+      const items = this.deployments.filter((d) => (!envFilter || d.environment_id === envFilter) && (statuses.length === 0 || statuses.includes(d.status)));
+      return { status: 200, body: { items, next_cursor: null } };
+    }
+    const dm = /^\/deployments\/([^/]+)(?:\/(approve|reject|cancel))?$/.exec(rel);
+    if (dm) {
+      const dep = this.deployments.find((d) => d.id === dm[1]);
+      if (method === "GET") {
+        const denied = need("dbt:release:read");
+        if (denied) return denied;
+        return dep ? { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [], ...(dep.timeline ?? {}) }, ...dep } } : err(404, "not_found", "deployment not found");
+      }
+      const denied = need("dbt:deploy");
+      if (denied) return denied;
+      if (!dep) return err(404, "not_found", "deployment not found");
+      if (dm[2] === "approve") dep.status = "approved";
+      if (dm[2] === "reject") dep.status = "rejected";
+      if (dm[2] === "cancel") dep.status = "cancelled";
+      return { status: 200, body: { timeline: { requested_at: "2026-12-06T08:00:00Z", approvals: [] }, ...dep } };
+    }
+    const cm = /^\/environments\/([^/]+)\/deployments$/.exec(rel);
+    if (cm && method === "POST") {
+      const denied = need("dbt:deploy");
+      if (denied) return denied;
+      const dep = { id: `dep${this.deployments.length + 1}`, environment_id: cm[1], release_id: b.release_id, from_release_id: null, kind: b.kind, status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z" };
+      this.deployments.unshift(dep);
+      return { status: 201, body: { ...dep, timeline: { requested_at: dep.updated_at, approvals: [] } } };
+    }
+    const pm = /^\/environments\/([^/]+)\/promotion-policy$/.exec(rel);
+    if (pm && method === "PATCH") {
+      const denied = need("dbt:policy:manage");
+      if (denied) return denied;
+      const i = this.environments.findIndex((e) => e.id === pm[1]);
+      if (i < 0) return err(404, "not_found", "environment not found");
+      this.environments[i] = { ...this.environments[i], promotion_policy: b };
+      return { status: 200, body: { release_id: null, ...this.environments[i] } };
+    }
+    return null;
+  }
+
   /** The P3 routes: environments, jobs, validate-schedule. `null` when `rel` is none of them. */
   private deploy(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
@@ -315,9 +373,10 @@ export class FakeDbtServer {
       if (method === "GET") {
         const d = need("dbt:environment:read");
         if (d) return d;
-        if (!id) return { status: 200, body: this.environments.map((e) => ({ ...e, job_count: this.jobs.filter((j) => j.environment_id === e.id).length })) };
+        const withP4 = (e: Record<string, any>) => ({ release_id: null, promotion_policy: DEFAULT_POLICY, ...e });
+        if (!id) return { status: 200, body: this.environments.map((e) => withP4({ ...e, job_count: this.jobs.filter((j) => j.environment_id === e.id).length })) };
         const e = this.environments.find((x) => x.id === id);
-        return e ? { status: 200, body: e } : err(404, "not_found", "environment not found");
+        return e ? { status: 200, body: withP4(e) } : err(404, "not_found", "environment not found");
       }
       const d = need("dbt:environment:manage");
       if (d) return d;
@@ -575,11 +634,16 @@ export class FakeDbtServer {
       this.gitSecrets = this.gitSecrets.filter((x) => x.id !== id);
       return { status: 204 };
     }
+    if (path === `/api/ws/${WS}/dbt/inbox` && method === "GET") {
+      return this.permissions.includes("dbt:read") ? { status: 200, body: { items: this.inbox } } : err(403, "forbidden", "You need the dbt:read permission.");
+    }
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
     const deploy = this.deploy(method, rel, query, b);
     if (deploy) return deploy;
+    const release = this.release(method, rel, query, b);
+    if (release) return release;
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
     if (rel === "" && method === "PATCH") {

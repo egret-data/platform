@@ -1,0 +1,367 @@
+import { useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { AlertTriangle, Rocket, Undo2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ScrollX } from "@/components/ui/scroll-cue";
+import { ListPageShell } from "@/components/explore/ListPageShell";
+import { ListStates } from "@/components/explore/ListStates";
+import { EmptyState } from "@/components/explore/EmptyState";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import { useDbtListDeployments, useDbtListEnvironments, useDbtListReleases } from "@/api/generated/dbt/dbt";
+import type { DbtDeploymentStatus, DbtListDeploymentsParams } from "@/api/generated/model";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
+import { ProjectPicker, useProjectScope } from "@/routes/dbt/deploy/useProjectScope";
+import {
+  DEPLOYMENT_STATUSES,
+  DEPLOYMENT_STATUS_LABEL,
+  DEPLOYMENT_STATUS_TONE,
+  RUNNING_HEAD,
+  latestByEnvironment,
+  policySummary,
+  releaseLabel,
+} from "@/routes/dbt/deploy/deployStatus";
+
+const ALL = "all";
+const notReady = (e: unknown, what: string) =>
+  dbtErrorKind(e) === "not_implemented" ? new Error(`${what} are not available on this server yet.`) : e;
+
+/**
+ * Deploy: what each environment runs, the releases to choose from, and the deployments that put
+ * them there. `dbt:release:read` sees it; `dbt:deploy` starts, rolls back, approves and cancels.
+ */
+export default function DeployPage() {
+  const ws = useParams().workspace!;
+  const can = useWorkspacePermission();
+  const canDeploy = can("dbt:deploy");
+  const scope = useProjectScope(ws);
+  const projectId = scope.project?.id ?? "";
+  const [params, setParams] = useSearchParams();
+  const envFilter = params.get("env") ?? ALL;
+  const statusParam = params.get("status");
+  const statusFilter = DEPLOYMENT_STATUSES.find((s) => s === statusParam) ?? ALL;
+  const [dialog, setDialog] = useState<{ kind: "promote" | "rollback"; env?: string; release?: string } | null>(null);
+
+  const have = projectId !== "";
+  const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: have && can("dbt:environment:read") } });
+  const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: have } });
+  const depParams: DbtListDeploymentsParams = {
+    limit: 50,
+    ...(envFilter !== ALL ? { environment: envFilter } : {}),
+    ...(statusFilter !== ALL ? { status: [statusFilter as DbtDeploymentStatus] } : {}),
+  };
+  const depQuery = useDbtListDeployments(ws, projectId, depParams, { query: { retry: false, enabled: have } });
+  // The newest deployment per environment comes from an unfiltered read, so a filter does not blank the table above.
+  const latestQuery = useDbtListDeployments(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: have } });
+
+  const envs = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
+  const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
+  const deployments = useMemo(() => (depQuery.data?.status === 200 ? depQuery.data.data.items : []), [depQuery.data]);
+  const latest = useMemo(
+    () => latestByEnvironment(latestQuery.data?.status === 200 ? latestQuery.data.data.items : []),
+    [latestQuery.data],
+  );
+  const envName = (id: string) => envs.find((e) => e.id === id)?.name ?? id.slice(0, 8);
+  const dep = (id: string) => `${projectId}/deployments/${id}`;
+
+  const refused = [relQuery.error, scope.error].find((e) => isForbidden(e));
+  if (refused) return <Forbidden reason={refusalReason(refused, "You need the dbt:release:read permission to see deployments.")} />;
+
+  const setFilter = (key: "env" | "status", v: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (v === ALL) next.delete(key);
+        else next.set(key, v);
+        return next;
+      },
+      { replace: true },
+    );
+
+  const noReleases = !relQuery.isLoading && releases.length === 0;
+  const deployDisabled = noReleases ? "There is no release to deploy yet." : envs.length === 0 ? "Create an environment first." : undefined;
+  const deployButton = canDeploy ? (
+    <Button size="sm" disabled={deployDisabled !== undefined} title={deployDisabled} onClick={() => setDialog({ kind: "promote" })}>
+      <Rocket className="mr-1 h-4 w-4" /> Deploy release…
+    </Button>
+  ) : null;
+
+  return (
+    <ListPageShell
+      title="Deploy"
+      description="Which release each environment runs, and how it got there."
+      toolbar={<ProjectPicker projects={scope.projects} value={projectId} onChange={scope.setProject} />}
+      action={deployButton}
+    >
+      <ListStates
+        isLoading={scope.isLoading}
+        isError={scope.isError}
+        error={notReady(scope.error, "Projects")}
+        errorText="Could not load dbt projects."
+        hasData={have}
+        skeletonCols={5}
+        empty={<EmptyState icon={Rocket} title="No dbt project yet" description="Connect a Git repository in Develop, then its releases show up here." />}
+      >
+        <div className="space-y-8">
+          <section aria-labelledby="deploy-envs" className="space-y-2">
+            <h2 id="deploy-envs" className="text-base font-semibold">
+              Environments
+            </h2>
+            <ListStates
+              isLoading={envQuery.isLoading}
+              isError={envQuery.isError}
+              error={notReady(envQuery.error, "Environments")}
+              errorText="Could not load environments."
+              hasData={envs.length > 0}
+              skeletonCols={5}
+              empty={
+                <EmptyState
+                  icon={Rocket}
+                  title="No environments yet"
+                  description={
+                    can("dbt:environment:read")
+                      ? "Create a staging or production environment in Project settings."
+                      : "You need the dbt:environment:read permission to see environments."
+                  }
+                />
+              }
+            >
+              <ScrollX>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Environment</TableHead>
+                      <TableHead>Release</TableHead>
+                      <TableHead>Latest deployment</TableHead>
+                      <TableHead>Policy</TableHead>
+                      {canDeploy ? <TableHead className="w-32" /> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {envs.map((e) => {
+                      const last = latest.get(e.id);
+                      const rollbackTo = last?.status === "active" ? (last.from_release_id ?? undefined) : undefined;
+                      return (
+                        <TableRow key={e.id}>
+                          <TableCell className="font-medium">
+                            {e.name} <Badge variant={e.deployment_type === "production" ? "default" : "secondary"}>{e.deployment_type}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            {e.release_id ? (
+                              <span className="font-mono text-xs">{releaseLabel(releases, e.release_id)}</span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-sm text-foreground">
+                                <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-sm">
+                            {last ? (
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <Link to={dep(last.id)} className="underline-offset-2 hover:underline">
+                                  <StatusBadge tone={DEPLOYMENT_STATUS_TONE[last.status]}>{DEPLOYMENT_STATUS_LABEL[last.status]}</StatusBadge>
+                                </Link>
+                                <RelativeTime iso={last.updated_at} />
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">None yet</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-sm">{policySummary(e.promotion_policy, envs)}</TableCell>
+                          {canDeploy ? (
+                            <TableCell>
+                              <div className="flex justify-end">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={!e.release_id}
+                                  title={e.release_id ? undefined : "No release is pinned, so there is nothing to roll back."}
+                                  aria-label={`Roll back ${e.name}`}
+                                  onClick={() => setDialog({ kind: "rollback", env: e.id, release: rollbackTo })}
+                                >
+                                  <Undo2 className="mr-1 h-4 w-4" /> Roll back
+                                </Button>
+                              </div>
+                            </TableCell>
+                          ) : null}
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </ScrollX>
+            </ListStates>
+          </section>
+
+          <section aria-labelledby="deploy-releases" className="space-y-2">
+            <h2 id="deploy-releases" className="text-base font-semibold">
+              Releases
+            </h2>
+            <ListStates
+              isLoading={relQuery.isLoading}
+              isError={relQuery.isError}
+              error={notReady(relQuery.error, "Releases")}
+              errorText="Could not load releases."
+              hasData={releases.length > 0}
+              skeletonCols={6}
+              empty={<EmptyState icon={Rocket} title="No releases yet" description="A release is built from a commit on the default branch, usually by CI." />}
+            >
+              <ScrollX>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Release</TableHead>
+                      <TableHead>Commit</TableHead>
+                      <TableHead>Running in</TableHead>
+                      <TableHead>Source</TableHead>
+                      <TableHead>Created</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {releases.map((r) => (
+                      <TableRow key={r.id}>
+                        <TableCell className="font-medium">{r.label}</TableCell>
+                        <TableCell className="font-mono text-xs">{r.sha.slice(0, 7)}</TableCell>
+                        <TableCell className="text-sm">{r.running_in.length > 0 ? r.running_in.map((x) => x.name).join(", ") : "—"}</TableCell>
+                        <TableCell className="text-sm">{r.source === "ci" ? "CI" : "Manual"}</TableCell>
+                        <TableCell className="text-sm">
+                          <RelativeTime iso={r.created_at} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </ScrollX>
+            </ListStates>
+          </section>
+
+          <section aria-labelledby="deploy-history" className="space-y-2">
+            <h2 id="deploy-history" className="text-base font-semibold">
+              Deployments
+            </h2>
+            <div className="flex flex-wrap items-end gap-3">
+              {envs.length > 0 ? (
+                <div className="space-y-1">
+                  <Label htmlFor="dep-env" className="text-xs text-muted-foreground">
+                    Environment
+                  </Label>
+                  <Select value={envFilter} onValueChange={(v) => v && setFilter("env", v)}>
+                    <SelectTrigger id="dep-env" className="w-44">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL}>All environments</SelectItem>
+                      {envs.map((e) => (
+                        <SelectItem key={e.id} value={e.id}>
+                          {e.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              <div className="space-y-1">
+                <Label htmlFor="dep-status" className="text-xs text-muted-foreground">
+                  Status
+                </Label>
+                <Select value={statusFilter} onValueChange={(v) => v && setFilter("status", v)}>
+                  <SelectTrigger id="dep-status" className="w-52">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All statuses</SelectItem>
+                    {DEPLOYMENT_STATUSES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {DEPLOYMENT_STATUS_LABEL[s]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {envFilter !== ALL || statusFilter !== ALL ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setParams((p) => { const n = new URLSearchParams(p); n.delete("env"); n.delete("status"); return n; }, { replace: true })}
+                >
+                  Clear filters
+                </Button>
+              ) : null}
+            </div>
+            <ListStates
+              isLoading={depQuery.isLoading}
+              isError={depQuery.isError}
+              error={notReady(depQuery.error, "Deployments")}
+              errorText="Could not load deployments."
+              hasData={deployments.length > 0}
+              skeletonCols={6}
+              empty={
+                <EmptyState
+                  icon={Rocket}
+                  title={envFilter !== ALL || statusFilter !== ALL ? "No deployment matches these filters" : "No deployments yet"}
+                  description={envFilter !== ALL || statusFilter !== ALL ? "Clear a filter to see more." : "Deploy a release to an environment to see it here."}
+                />
+              }
+            >
+              <ScrollX>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Deployment</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Environment</TableHead>
+                      <TableHead>Release</TableHead>
+                      <TableHead>Updated</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {deployments.map((d) => (
+                      <TableRow key={d.id}>
+                        <TableCell>
+                          <Link to={dep(d.id)} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open deployment ${d.id.slice(0, 8)}`}>
+                            {d.id.slice(0, 8)}
+                          </Link>{" "}
+                          <Badge variant="outline">{d.kind === "rollback" ? "Rollback" : "Promote"}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge tone={DEPLOYMENT_STATUS_TONE[d.status]}>{DEPLOYMENT_STATUS_LABEL[d.status]}</StatusBadge>
+                        </TableCell>
+                        <TableCell className="text-sm">{envName(d.environment_id)}</TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {d.from_release_id ? `${releaseLabel(releases, d.from_release_id)} → ` : ""}
+                          {releaseLabel(releases, d.release_id)}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          <RelativeTime iso={d.updated_at} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </ScrollX>
+            </ListStates>
+          </section>
+        </div>
+      </ListStates>
+      {dialog ? (
+        <DeployReleaseDialog
+          ws={ws}
+          projectId={projectId}
+          kind={dialog.kind}
+          releases={releases}
+          environments={envs}
+          initialEnv={dialog.env}
+          initialRelease={dialog.release}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+    </ListPageShell>
+  );
+}
