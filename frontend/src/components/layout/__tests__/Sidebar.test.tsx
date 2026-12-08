@@ -833,4 +833,11 @@ describe("Sidebar – dbt section lights exactly one item", () => {
     expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
     expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
   });
+
+  it("lights nothing on a dbt path no route serves", () => {
+    expect(dbtSection("/explore/eng/dbt/p1/deployments/d1", "/explore/eng")).toBeNull();
+    expect(dbtSection("/explore/eng/dbt/p1/nope", "/explore/eng")).toBeNull();
+    renderSidebar("/explore/eng/dbt/p1/deployments/d1");
+    expect(current()).toEqual([]);
+  });
 });

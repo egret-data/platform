@@ -44,7 +44,8 @@ type DbtSection = "home" | "develop" | "deploy" | "settings";
 /**
  * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
  * the project list and the Studio are Develop; Home and Deploy own their paths; the project page
- * (its Environments, Jobs and Runs tabs) and `/settings` are Project settings.
+ * (its Environments, Jobs and Runs tabs) and `/settings` are Project settings. A path no route
+ * serves (the router shows "Not found" there) lights none.
  */
 export function dbtSection(pathname: string, base: string): DbtSection | null {
   const prefix = `${base}/dbt`;
@@ -54,7 +55,9 @@ export function dbtSection(pathname: string, base: string): DbtSection | null {
   if (first === "home") return "home";
   if (first === "deploy") return "deploy";
   if (first === "settings") return "settings";
-  return second === undefined ? "settings" : "develop";
+  if (second === undefined) return "settings";
+  // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
+  return second === "runs" || second === "studio" || second === "docs" || second === "settings" ? "develop" : null;
 }
 
 type NavGroup = { heading: string; items: NavItem[] };

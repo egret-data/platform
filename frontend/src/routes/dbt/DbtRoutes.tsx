@@ -10,6 +10,7 @@ import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
 import RunPage from "@/routes/dbt/RunPage";
 import RunDocsPage from "@/routes/dbt/RunDocsPage";
 import RunResultsPage from "@/routes/dbt/RunResultsPage";
+import { NotFound } from "@/routes/NotFound";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 
@@ -45,6 +46,7 @@ export default function DbtRoutes() {
           </LazyRouteArea>
         }
       />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }

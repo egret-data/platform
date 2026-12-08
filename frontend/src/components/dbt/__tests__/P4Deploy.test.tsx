@@ -647,7 +647,18 @@ describe("an approved deployment says when it goes live", () => {
     open("deploy", DEPLOYER, seed);
     await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/cancels the deployment still waiting for prod: r2 \(approved\)/)).toBeTruthy();
+    expect(within(dialog).getByText(/Rolling back prod: 1 waiting deployment will be cancelled and will not go\s+live \(r2, approved\)/)).toBeTruthy();
+  });
+
+  it("counts several waiting deployments in the plural", async () => {
+    open("deploy", DEPLOYER, (s) => {
+      seed(s);
+      s.deployments.push(deployment("dep9", { status: "pending_approval", release_id: "rel1", viewer_can: none }));
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/2 waiting deployments will be cancelled and will not go\s+live/)).toBeTruthy();
+    expect(within(dialog).queryByText(/1 waiting deployment /)).toBeNull();
   });
 
   it("does not warn when nothing waits", async () => {
@@ -788,5 +799,31 @@ describe("a reject needs its reason up front", () => {
     await userEvent.type(within(dialog).getByLabelText("Reason"), "No");
     await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
     expect(await within(dialog).findByText("a reason is required to reject", undefined, LONG)).toBeTruthy();
+  });
+});
+
+describe("an inbox link that matches no route", () => {
+  it("shows Not found instead of a blank page", async () => {
+    open("p1/deployments/d1", READ);
+    expect(await screen.findByText("This page doesn't exist.", undefined, LONG)).toBeTruthy();
+  });
+
+  it("is what My work opens when the server sends a route that does not exist", async () => {
+    open("home", READ, (s) => {
+      s.inbox.push({ kind: "deployment_approval", title: "Deploy r2 to prod", status: "pending_approval", waiting_on: "you", updated_at: "2026-12-06T07:00:00Z", href: `/explore/${WS}/dbt/p1/deployments/d1` });
+    });
+    await userEvent.click(await screen.findByRole("link", { name: "Deploy r2 to prod" }, LONG));
+    expect(await screen.findByText("This page doesn't exist.", undefined, LONG)).toBeTruthy();
+  });
+
+  it("still opens a deployment at the route the server should send", async () => {
+    open("home", READ, (s) => {
+      s.environments.push(env());
+      s.releases.push(release(2), release(1));
+      s.deployments.push(deployment("d1"));
+      s.inbox.push({ kind: "deployment_approval", title: "Deploy r2 to prod", status: "pending_approval", waiting_on: "you", updated_at: "2026-12-06T07:00:00Z", href: `/explore/${WS}/dbt/deploy/${PROJECT}/deployments/d1` });
+    });
+    await userEvent.click(await screen.findByRole("link", { name: "Deploy r2 to prod" }, LONG));
+    expect(await screen.findByRole("heading", { name: /Deployment to prod/ }, LONG)).toBeTruthy();
   });
 });

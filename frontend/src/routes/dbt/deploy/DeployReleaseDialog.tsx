@@ -132,8 +132,8 @@ export function DeployReleaseDialog({
           {waiting.length > 0 ? (
             <Alert role="note">
               <AlertDescription>
-                Rolling back cancels the {waiting.length === 1 ? "deployment" : `${waiting.length} deployments`} still waiting for {env?.name ?? "this environment"}:{" "}
-                {waiting.map((d) => `${releaseLabel(releases, d.release_id)} (${statusLabel(d.status).toLowerCase()})`).join(", ")}. They will not go live.
+                Rolling back {env?.name ?? "this environment"}: {waiting.length} waiting {waiting.length === 1 ? "deployment" : "deployments"} will be cancelled and will not go
+                live ({waiting.map((d) => `${releaseLabel(releases, d.release_id)}, ${statusLabel(d.status).toLowerCase()}`).join("; ")}).
               </AlertDescription>
             </Alert>
           ) : null}

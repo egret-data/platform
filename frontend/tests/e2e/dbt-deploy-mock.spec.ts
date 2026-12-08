@@ -91,7 +91,7 @@ test.describe("dbt Deploy on the mock API", () => {
       await page.screenshot({ path: `${SHOTS}/deploy-${theme}.png`, fullPage: true });
 
       await page.getByRole("button", { name: "Roll back prod" }).click();
-      await expect(page.getByText(/cancels the deployment still waiting for prod/)).toBeVisible();
+      await expect(page.getByText(/1 waiting deployment will be cancelled and will not go\s+live/)).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/rollback-dialog-${theme}.png` });
 
       await go(page, `deploy/${PROJECT}/deployments/dep3`, theme);
