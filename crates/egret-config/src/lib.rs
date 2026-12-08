@@ -684,6 +684,14 @@ pub struct DbtConfig {
     /// `/api/hooks/dbt/...` answer 404 for every request; change requests then catch up on the
     /// 5-minute reconcile pass. On by default.
     pub webhooks_enabled: bool,
+    /// Data preview of a change request's CI schema (`EGRET_DBT__PREVIEW_ENABLED`, P4.2 §17.4).
+    /// Off by default: `POST .../preview` answers 403 `preview_disabled` until an operator
+    /// turns it on, and even then only for a schema the deny guard has fenced and a caller who
+    /// passes the mask check.
+    pub preview_enabled: bool,
+    /// A change request idle this many days has its CI schema dropped (`ci_stale`), 1 to 365
+    /// (`EGRET_DBT__CI_STALE_DAYS`).
+    pub ci_stale_days: u32,
     /// Job runs one workspace may have running at once; further runs wait `queued` until one
     /// ends (P3). Other workspaces are not held back. 1 to 64.
     pub max_concurrent_runs_per_workspace: usize,
@@ -904,6 +912,9 @@ impl DbtConfig {
         if self.engine_token_ttl_s == 0 || self.engine_token_ttl_s > 14_400 {
             return Err("dbt.engine_token_ttl_s must be between 1 and 14400".into());
         }
+        if !(1..=365).contains(&self.ci_stale_days) {
+            return Err("dbt.ci_stale_days must be between 1 and 365".into());
+        }
         if !(1..=64).contains(&self.max_concurrent_runs_per_workspace) {
             return Err("dbt.max_concurrent_runs_per_workspace must be between 1 and 64".into());
         }
@@ -1004,6 +1015,8 @@ impl Default for DbtConfig {
             policy_wait_secs: 90,
             engine_token_ttl_s: 3600,
             webhooks_enabled: true,
+            preview_enabled: false,
+            ci_stale_days: 14,
             max_concurrent_runs_per_workspace: 4,
             job_executor: "none".into(),
             job_executor_dir: "data/dbt-jobs".into(),
@@ -3381,6 +3394,23 @@ mod tests {
     }
 
     #[test]
+    fn dbt_p42_keys_default_and_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let d = Config::load()?.dbt;
+            assert!(d.webhooks_enabled, "webhooks are on by default");
+            assert!(!d.preview_enabled, "preview is off by default");
+            assert_eq!(d.ci_stale_days, 14);
+            jail.set_env("EGRET_DBT__WEBHOOKS_ENABLED", "false");
+            jail.set_env("EGRET_DBT__PREVIEW_ENABLED", "true");
+            jail.set_env("EGRET_DBT__CI_STALE_DAYS", "30");
+            let d = Config::load()?.dbt;
+            assert!(!d.webhooks_enabled && d.preview_enabled && d.ci_stale_days == 30);
+            Ok(())
+        });
+    }
+
+    #[test]
     fn dbt_instance_id_defaults_is_settable_and_required_for_kubernetes() {
         figment::Jail::expect_with(|jail| {
             jail.clear_env();
@@ -4836,6 +4866,11 @@ values = { allowed-images = [] }
         d.engine_token_ttl_s = 14_401;
         assert!(d.validate().unwrap_err().contains("engine_token_ttl_s"));
         d.engine_token_ttl_s = 3600;
+        d.ci_stale_days = 0;
+        assert!(d.validate().unwrap_err().contains("ci_stale_days"));
+        d.ci_stale_days = 366;
+        assert!(d.validate().is_err());
+        d.ci_stale_days = 14;
         d.max_concurrent_runs_per_workspace = 0;
         assert!(d
             .validate()
