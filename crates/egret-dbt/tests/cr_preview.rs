@@ -278,16 +278,24 @@ async fn preview_is_off_by_default_and_refused_in_order_when_on() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, b) =
-        c.fx.send_json(
-            "POST",
-            &url,
-            Some(&admin),
-            true,
-            &json!({"model": "orders", "limit": 101}).to_string(),
-        )
-        .await;
-    assert!(s.is_client_error() && s != StatusCode::NOT_FOUND, "{s} {b}");
+    // A limit outside 1..=100 is a plain 400 (the shared invalid-input error, which carries no `code`), and never reaches the engine.
+    for bad in [0, 101, 5000] {
+        let (s, b) =
+            c.fx.send_json(
+                "POST",
+                &url,
+                Some(&admin),
+                true,
+                &json!({"model": "orders", "limit": bad}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "limit {bad}: {b}");
+        assert_eq!(
+            b["error"], "invalid input: limit must be between 1 and 100",
+            "limit {bad}: {b}"
+        );
+    }
+    assert!(rows.seen.lock().unwrap().is_empty());
 
     let (s, b) =
         c.fx.send_json("POST", &url, Some(&admin), true, &body)
