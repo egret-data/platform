@@ -67,6 +67,22 @@ fn emit(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = A
     emit_all(st, ctx, notes);
 }
 
+/// Audit lines of the activation of a waited deployment: nobody requested it, so the actor is
+/// the system, whoever's read happened to settle it.
+fn emit_system(st: &DbtState, due: Vec<(Uuid, AuditNote)>) {
+    for (ws, n) in due {
+        st.audit.emit(egret_audit::AuditEvent::Mutation {
+            actor: None,
+            impersonator: None,
+            workspace_id: Some(ws),
+            action: n.action.into(),
+            resource_type: n.resource_type.into(),
+            resource_id: Some(n.id.to_string()),
+            detail: n.detail,
+        });
+    }
+}
+
 /// Activates the approved deployments of the project whose wait has elapsed (best effort: a
 /// read must not fail because of it).
 async fn settle(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) {
@@ -74,7 +90,7 @@ async fn settle(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) {
         .settle_due(Some(ctx.workspace_id.0), Some(project))
         .await
     {
-        Ok(due) => emit_all(st, ctx, due.into_iter().map(|(_, n)| n)),
+        Ok(due) => emit_system(st, due),
         Err(e) => tracing::warn!(error = ?e, "settling due deployments failed"),
     }
 }
@@ -573,11 +589,18 @@ async fn cancel_deployment(
     WsContext(ctx): WsContext,
     Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
-    need(&st, &ctx, &[DBT_DEPLOY]).await?;
+    // The requester (who holds `dbt:deploy`) or whoever manages the promotion policy.
+    need(&st, &ctx, &[]).await?;
+    let manager = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
+        .await
+        .is_ok();
+    if !manager {
+        need(&st, &ctx, &[DBT_DEPLOY]).await?;
+    }
     let ws = ctx.workspace_id.0;
     let releases = repo(&st);
     let out = releases
-        .cancel(ws, id, dep, ctx.principal.user_id.0)
+        .cancel(ws, id, dep, ctx.principal.user_id.0, manager)
         .await?;
     emit(&st, &ctx, out.notes);
     Ok(Json(releases.get_deployment(ws, id, dep).await?))
@@ -608,7 +631,7 @@ async fn inbox(
     let user = ctx.principal.user_id.0;
     let releases = repo(&st);
     if let Ok(due) = releases.settle_due(Some(ws), None).await {
-        emit_all(&st, &ctx, due.into_iter().map(|(_, n)| n));
+        emit_system(&st, due);
     }
     let mut items = Vec::new();
     if egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)

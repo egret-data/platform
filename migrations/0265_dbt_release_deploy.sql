@@ -95,6 +95,16 @@ SET promotion_policy = CASE
     ELSE '{"mode":"auto","source_env":null,"required_approvals":0,"allow_self_approval":false,"wait_minutes":0,"freeze_windows":[]}'::jsonb
 END;
 
+-- dev → staging → prod: an existing `staging` environment follows the project's `dev`.
+UPDATE dbt.environments e
+SET promotion_policy = jsonb_set(e.promotion_policy, '{source_env}', to_jsonb(s.id::text))
+FROM dbt.environments s
+WHERE s.id = (SELECT d.id FROM dbt.environments d
+              WHERE d.project_id = e.project_id AND lower(d.name) IN ('dev','development')
+              ORDER BY d.name LIMIT 1)
+  AND lower(e.name) IN ('staging','stage')
+  AND e.promotion_policy->>'mode' = 'auto';
+
 -- The release a run executed (its pinned environment's, fixed when the run starts). The commit it
 -- checked out is the existing `git_sha`.
 ALTER TABLE dbt.job_runs ADD COLUMN release_id uuid;

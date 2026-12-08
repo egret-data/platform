@@ -267,6 +267,27 @@ impl DeployRepo {
         by: Uuid,
         e: &NewEnvironment,
     ) -> std::result::Result<DbtEnvironmentDto, EnvWriteError> {
+        let mut policy = crate::release_store::default_policy(
+            &e.name,
+            e.deployment_type == DbtDeploymentType::Production,
+        );
+        let names: Vec<String> = crate::release_store::default_source_names(&e.name)
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect();
+        if policy.mode == egret_dbt_api::DbtPromotionMode::Auto && !names.is_empty() {
+            policy.source_env = sqlx::query_scalar(
+                "SELECT e.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
+                 WHERE p.workspace_id = $1 AND p.id = $2 AND lower(e.name) = ANY($3) \
+                 ORDER BY e.name LIMIT 1",
+            )
+            .bind(ws)
+            .bind(project)
+            .bind(&names)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        }
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO dbt.environments (project_id, name, deployment_type, git_ref, \
              target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by, \
@@ -285,13 +306,7 @@ impl DeployRepo {
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
         .bind(by)
-        .bind(
-            serde_json::to_value(crate::release_store::default_policy(
-                &e.name,
-                e.deployment_type == DbtDeploymentType::Production,
-            ))
-            .unwrap_or_default(),
-        )
+        .bind(serde_json::to_value(&policy).unwrap_or_default())
         .fetch_optional(&self.db.pool)
         .await
         .map_err(env_write_error)?;

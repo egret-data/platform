@@ -67,9 +67,19 @@ pub const MAX_WAIT_MINUTES: i32 = 7 * 24 * 60;
 pub const MAX_FREEZE_WINDOWS: usize = 10;
 pub const MAX_FREEZE_MINUTES: i32 = 31 * 24 * 60;
 
+/// Names of the environment a new one follows by default, in the `dev → staging → prod` order:
+/// `staging` follows `dev`. Anything else has no default source (production is manual anyway).
+pub fn default_source_names(name: &str) -> &'static [&'static str] {
+    match name.to_ascii_lowercase().as_str() {
+        "staging" | "stage" => &["dev", "development"],
+        _ => &[],
+    }
+}
+
 /// The policy a new environment starts with: production needs one approval from someone other
-/// than the requester; every other environment follows its source environment (set afterwards)
-/// without approval.
+/// than the requester; every other environment follows its source environment without approval
+/// (`source_env` is filled in by the caller when a fitting environment exists; with none, `auto`
+/// does nothing).
 pub fn default_policy(name: &str, production: bool) -> DbtPromotionPolicy {
     let prod = production || matches!(name.to_ascii_lowercase().as_str(), "prod" | "production");
     DbtPromotionPolicy {
@@ -587,21 +597,7 @@ impl ReleaseRepo {
                 "the deployment is not waiting for approval".into(),
             )));
         }
-        if !d.policy.allow_self_approval {
-            let email: Option<String> =
-                sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
-                    .bind(user)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(internal)?;
-            let authored = match (&d.commit_author, &email) {
-                (Some(a), Some(e)) => a.eq_ignore_ascii_case(e),
-                _ => false,
-            };
-            if d.requested_by == Some(user) || authored {
-                return Err(domain(DbtHttpError::SelfApproval));
-            }
-        }
+        ensure_eligible(&mut tx, &d, user).await?;
         let n = sqlx::query(
             "INSERT INTO dbt.deployment_approvals (deployment_id, user_id, decision) \
              VALUES ($1, $2, 'approve') ON CONFLICT DO NOTHING",
@@ -680,6 +676,7 @@ impl ReleaseRepo {
                 "the deployment is not waiting for approval".into(),
             )));
         }
+        ensure_eligible(&mut tx, &d, user).await?;
         sqlx::query(
             "INSERT INTO dbt.deployment_approvals (deployment_id, user_id, decision, reason) \
              VALUES ($1, $2, 'reject', $3) \
@@ -718,11 +715,12 @@ impl ReleaseRepo {
         project: Uuid,
         dep: Uuid,
         user: Uuid,
+        policy_manager: bool,
     ) -> DbtResult<Outcome> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let d = open_deployment(&mut tx, project, dep).await?;
-        if d.requested_by != Some(user) {
+        if d.requested_by != Some(user) && !policy_manager {
             return Err(core(Error::Forbidden));
         }
         if d.status != "pending_approval" {
@@ -1064,6 +1062,28 @@ struct OpenDeployment {
     policy: DbtPromotionPolicy,
 }
 
+/// Approving and rejecting are for someone who could approve: neither the requester nor the
+/// author of the release's commits (`self_approval`), unless the policy allows it.
+async fn ensure_eligible(tx: &mut Tx<'_>, d: &OpenDeployment, user: Uuid) -> DbtResult<()> {
+    if d.policy.allow_self_approval {
+        return Ok(());
+    }
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal)?;
+    let authored = match (&d.commit_author, &email) {
+        (Some(a), Some(e)) => a.eq_ignore_ascii_case(e),
+        _ => false,
+    };
+    if d.requested_by == Some(user) || authored {
+        return Err(domain(DbtHttpError::SelfApproval));
+    }
+    Ok(())
+}
+
 /// The deployment, locked, with what the approval rules read.
 async fn open_deployment(tx: &mut Tx<'_>, project: Uuid, dep: Uuid) -> DbtResult<OpenDeployment> {
     let row: Option<OpenRow> = sqlx::query_as(
@@ -1366,6 +1386,14 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn default_source_follows_dev_to_staging() {
+        assert_eq!(default_source_names("Staging"), &["dev", "development"]);
+        assert!(default_source_names("dev").is_empty());
+        assert!(default_source_names("prod").is_empty());
+        assert!(default_source_names("qa").is_empty());
     }
 
     #[test]

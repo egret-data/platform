@@ -398,6 +398,149 @@ async fn new_environments_start_with_the_default_policy() {
 }
 
 #[tokio::test]
+async fn a_new_staging_environment_follows_dev() {
+    let c = setup().await;
+    // No dev yet: auto has no source and does nothing.
+    let lonely = c.env("staging", "staging").await;
+    assert_eq!(lonely["promotion_policy"]["mode"], "auto");
+    assert!(lonely["promotion_policy"]["source_env"].is_null());
+    let (s, _) = c
+        .call(
+            "DELETE",
+            &format!("/environments/{}", id(&lonely)),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let dev = c.env("dev", "staging").await;
+    assert!(dev["promotion_policy"]["source_env"].is_null());
+    let staging = c.env("staging", "staging").await;
+    assert_eq!(staging["promotion_policy"]["mode"], "auto");
+    assert_eq!(staging["promotion_policy"]["source_env"], json!(id(&dev)));
+    // Production stays manual with no source; other names have no default source.
+    let prod = c.env("prod", "production").await;
+    assert!(prod["promotion_policy"]["source_env"].is_null());
+    let qa = c.env("qa", "staging").await;
+    assert!(qa["promotion_policy"]["source_env"].is_null());
+    // Another project's dev is never picked.
+    let other = project_in(&c.fx, &c.admin, "Other").await;
+    let (s, e) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{other}/environments"),
+            Some(&c.admin),
+            true,
+            &json!({"name": "staging", "deployment_type": "staging",
+                    "target_catalog": "analytics", "target_schema": "s"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    assert!(e["promotion_policy"]["source_env"].is_null());
+    // And it works: a release deployed to dev flows into staging.
+    let r1 = c.release('a').await;
+    let (s, d) = c.deploy(&id(&dev), &r1, "promote", &c.admin).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(c.get_env(&id(&staging)).await["release_id"], json!(r1));
+}
+
+#[tokio::test]
+async fn the_migration_backfills_existing_environments() {
+    let c = setup().await;
+    // Environments as they were before 0265: the column default, set by hand.
+    let mk = |name: &'static str, kind: &'static str, project: Uuid| {
+        let pool = c.fx.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO dbt.environments (project_id, name, deployment_type, git_ref, \
+                 target_catalog, target_schema, dbt_version, run_as_principal) \
+                 VALUES ($1, $2, $3, '', 'c', 's', '1.9', 'svc') RETURNING id",
+            )
+            .bind(project)
+            .bind(name)
+            .bind(kind)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let other = project_in(&c.fx, &c.admin, "Legacy").await;
+    let dev = mk("dev", "staging", c.project).await;
+    let staging = mk("staging", "staging", c.project).await;
+    let prod = mk("prod", "production", c.project).await;
+    let long = mk("production", "staging", c.project).await;
+    let typed = mk("live", "production", other).await;
+    let qa = mk("qa", "staging", c.project).await;
+    let lonely = mk("staging", "staging", other).await;
+    sqlx::query(
+        "UPDATE dbt.environments SET promotion_policy = \
+         '{\"mode\":\"manual\",\"source_env\":null,\"required_approvals\":0,\
+         \"allow_self_approval\":false,\"wait_minutes\":0,\"freeze_windows\":[]}'::jsonb \
+         WHERE project_id IN ($1, $2)",
+    )
+    .bind(c.project)
+    .bind(other)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    // Run the backfill statements of the migration file itself. They touch every environment of
+    // the database, so they run in a transaction that is rolled back: other tests never see it.
+    let file = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../migrations/0265_dbt_release_deploy.sql"
+    ))
+    .unwrap();
+    let from = file.find("-- Existing environments").unwrap();
+    let to = file.find("-- The release a run executed").unwrap();
+    let mut tx = c.fx.db.pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(file[from..to].to_string()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut seen = std::collections::HashMap::new();
+    for e in [dev, staging, prod, long, typed, qa, lonely] {
+        let v: Value =
+            sqlx::query_scalar("SELECT promotion_policy FROM dbt.environments WHERE id = $1")
+                .bind(e)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        seen.insert(e, v);
+    }
+    tx.rollback().await.unwrap();
+    let get = |id: Uuid| {
+        let v = seen[&id].clone();
+        async move { v }
+    };
+    for e in [prod, long, typed] {
+        let p = get(e).await;
+        assert_eq!(
+            (p["mode"].as_str(), p["required_approvals"].as_i64()),
+            (Some("manual"), Some(1)),
+            "{p}"
+        );
+        assert!(p["source_env"].is_null());
+        assert_eq!(p["allow_self_approval"], false);
+    }
+    for e in [dev, qa, lonely] {
+        let p = get(e).await;
+        assert_eq!(
+            (p["mode"].as_str(), p["required_approvals"].as_i64()),
+            (Some("auto"), Some(0)),
+            "{p}"
+        );
+        assert!(p["source_env"].is_null(), "{p}");
+    }
+    let p = get(staging).await;
+    assert_eq!(
+        (p["mode"].as_str(), p["required_approvals"].as_i64()),
+        (Some("auto"), Some(0))
+    );
+    assert_eq!(p["source_env"], json!(dev.to_string()));
+}
+
+#[tokio::test]
 async fn policy_update_validates_persists_and_audits() {
     let c = setup().await;
     let env = id(&c.env("staging", "staging").await);
@@ -616,10 +759,8 @@ async fn reject_and_cancel() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
-    // Only the requester cancels, and the environment is free again.
+    // The requester cancels, and the environment is free again.
     let dep = id(&d);
-    let (s, _) = c.act(&dep, "cancel", &other).await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, d) = c.act(&dep, "cancel", &c.admin).await;
     assert_eq!(
         (s, d["status"].as_str()),
@@ -634,6 +775,83 @@ async fn reject_and_cancel() {
     for a in ["dbt_deployment:reject", "dbt_deployment:cancel"] {
         assert!(got.contains(&a.to_string()), "{a} in {got:?}");
     }
+}
+
+#[tokio::test]
+async fn only_someone_who_could_approve_may_reject() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let author = c.fx.member("dbt_deployer").await;
+    let other = c.fx.member("dbt_deployer").await;
+    let no_deploy = c.fx.member("dbt_policy_manager").await;
+    set_author(&sha('a'), &author.email);
+    let r1 = c.release('a').await;
+    let requester = c.fx.member("dbt_deployer").await;
+    let (s, d) = c.deploy(&prod, &r1, "promote", &requester).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep = id(&d);
+    // The requester and the author of the commits are refused, the deployment stays open.
+    for who in [&requester, &author] {
+        let (s, b) = c.act(&dep, "reject", who).await;
+        assert_eq!(
+            (s, b["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("self_approval"))
+        );
+    }
+    // Without `dbt:deploy` there is no rejecting, whatever else the caller manages.
+    let (s, _) = c.act(&dep, "reject", &no_deploy).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(c.dep(&dep).await["status"], "pending_approval");
+    let (s, d) = c.act(&dep, "reject", &other).await;
+    assert_eq!(
+        (s, d["status"].as_str()),
+        (StatusCode::OK, Some("rejected"))
+    );
+}
+
+#[tokio::test]
+async fn only_the_requester_or_a_policy_manager_may_cancel() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let r1 = c.release('a').await;
+    let requester = c.fx.member("dbt_deployer").await;
+    let other_deployer = c.fx.member("dbt_deployer").await;
+    let manager = c.fx.member("dbt_policy_manager").await;
+    let viewer = c.fx.member("ws_viewer").await;
+    let mut dep = String::new();
+    for round in 0..3 {
+        let (s, d) = c.deploy(&prod, &r1, "promote", &requester).await;
+        assert_eq!(s, StatusCode::CREATED, "round {round}: {d}");
+        dep = id(&d);
+        if round == 0 {
+            // Another deployer who does not manage the policy, and a viewer: refused.
+            for who in [&other_deployer, &viewer] {
+                let (s, _) = c.act(&dep, "cancel", who).await;
+                assert_eq!(s, StatusCode::FORBIDDEN);
+            }
+            assert_eq!(c.dep(&dep).await["status"], "pending_approval");
+            // The requester may.
+            let (s, d) = c.act(&dep, "cancel", &requester).await;
+            assert_eq!(
+                (s, d["status"].as_str()),
+                (StatusCode::OK, Some("cancelled"))
+            );
+        } else if round == 1 {
+            // A policy manager may, without holding `dbt:deploy`.
+            let (s, d) = c.act(&dep, "cancel", &manager).await;
+            assert_eq!(
+                (s, d["status"].as_str()),
+                (StatusCode::OK, Some("cancelled")),
+                "{d}"
+            );
+        }
+    }
+    // A workspace admin (who holds both) is a policy manager too.
+    let (s, d) = c.act(&dep, "cancel", &c.admin).await;
+    assert_eq!(
+        (s, d["status"].as_str()),
+        (StatusCode::OK, Some("cancelled"))
+    );
 }
 
 #[tokio::test]
@@ -785,8 +1003,71 @@ async fn wait_minutes_delays_activation_until_due() {
     .execute(&c.fx.db.pool)
     .await
     .unwrap();
-    assert_eq!(c.dep(&dep).await["status"], "active");
+    actions(&c.fx).await;
+    let reader = c.fx.member("ws_admin").await;
+    let (s, d) = c
+        .call("GET", &format!("/deployments/{dep}"), &reader, json!({}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["status"], "active");
     assert_eq!(c.get_env(&env).await["release_id"], json!(r1));
+    // The activation was nobody's request: the audit line names the system, not the reader.
+    let activations: Vec<_> = c
+        .fx
+        .drain_audit()
+        .await
+        .into_iter()
+        .filter(|e| {
+            matches!(e, AuditEvent::Mutation { action, .. } if action == "dbt_deployment:activate")
+        })
+        .collect();
+    assert_eq!(activations.len(), 1, "{activations:?}");
+    match &activations[0] {
+        AuditEvent::Mutation { actor, .. } => assert!(actor.is_none(), "{actor:?}"),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_wait_elapses_without_a_launcher_through_the_maintenance_loop() {
+    let c = setup().await;
+    let env = id(&c.env("staging", "staging").await);
+    let r1 = c.release('a').await;
+    let mut p = pol("manual", 0);
+    p["wait_minutes"] = json!(10);
+    assert_eq!(c.policy(&env, p).await.0, StatusCode::OK);
+    let (_, d) = c.deploy(&env, &r1, "promote", &c.admin).await;
+    let dep = id(&d);
+    sqlx::query(
+        "UPDATE dbt.deployments SET activate_at = now() - interval '1 minute' WHERE id = $1::uuid",
+    )
+    .bind(&dep)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    // Nobody reads it: only the loop of a runner with no launcher can settle it.
+    let (runner, mut audit) = c.fx.runner_without_launcher();
+    runner.spawn_maintenance(std::time::Duration::from_millis(50));
+    let mut status = String::new();
+    for _ in 0..100 {
+        status = sqlx::query_scalar("SELECT status FROM dbt.deployments WHERE id = $1::uuid")
+            .bind(&dep)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+        if status == "active" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, "active");
+    match audit.recv().await {
+        Some(AuditEvent::Mutation { action, actor, .. }) => {
+            assert_eq!(action, "dbt_deployment:activate");
+            assert!(actor.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

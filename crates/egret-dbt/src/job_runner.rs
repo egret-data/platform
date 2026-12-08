@@ -472,10 +472,18 @@ impl JobRunner {
     /// Start queued runs and settle orphans every `every`, until the process ends. The reaper
     /// runs once first: whatever a previous process left behind is settled before new runs start.
     pub fn spawn_maintenance(&self, every: Duration) {
+        let me = self.clone();
         if self.exec.is_none() {
+            // No launcher: nothing to run or reap, but a deployment's `wait_minutes` must still
+            // elapse, so the loop only settles deployments.
+            tokio::spawn(async move {
+                loop {
+                    me.settle_deployments().await;
+                    tokio::time::sleep(every).await;
+                }
+            });
             return;
         }
-        let me = self.clone();
         tokio::spawn(async move {
             loop {
                 if let Err(e) = me.reap().await {

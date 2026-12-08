@@ -1002,6 +1002,14 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
         );
         for other in DEPLOY_PERMS.iter().filter(|o| *o != perm) {
             let (s, _) = send_as(&c.fx, m, &path, &users[&(*other, true)], &body_s).await;
+            if rest.starts_with("/deployments/")
+                && rest.ends_with("/cancel")
+                && *other == "dbt:policy:manage"
+            {
+                // Whoever manages the promotion policy may cancel any deployment.
+                assert_ne!(s, StatusCode::FORBIDDEN, "{m} {rest}: {other} may cancel");
+                continue;
+            }
             assert_eq!(
                 s,
                 StatusCode::FORBIDDEN,

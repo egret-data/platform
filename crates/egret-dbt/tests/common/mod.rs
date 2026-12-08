@@ -192,6 +192,15 @@ async fn seed_roles(db: &Db) {
             "dbt:environment:set_run_as",
         ],
     ));
+    // P4.1: someone who deploys but does not manage the policy, and the reverse.
+    roles.push((
+        "dbt_deployer".into(),
+        vec!["dbt:read", "dbt:release:read", "dbt:deploy"],
+    ));
+    roles.push((
+        "dbt_policy_manager".into(),
+        vec!["dbt:read", "dbt:release:read", "dbt:policy:manage"],
+    ));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
@@ -514,6 +523,26 @@ impl Fixture {
             id: id.0,
             email,
         }
+    }
+
+    /// A job runner with no launcher (`dbt.job_executor = none`) auditing into its own sink.
+    #[allow(dead_code)]
+    pub fn runner_without_launcher(
+        &self,
+    ) -> (
+        egret_dbt::JobRunner,
+        tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>,
+    ) {
+        let (tx, rx) = egret_audit::AuditSink::new(64);
+        let jobs = egret_dbt::JobRunner::new(
+            egret_dbt::RunRepo::new(self.db.clone()),
+            None,
+            Arc::new(FakeTokens),
+            egret_dbt::EngineDirectory::new(self.db.clone()),
+            tx,
+        )
+        .for_workspace(self.ws.0);
+        (jobs, rx)
     }
 
     pub async fn set_feature(&self, enabled: bool) {
