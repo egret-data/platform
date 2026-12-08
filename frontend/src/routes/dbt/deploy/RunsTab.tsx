@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { BookOpen, History } from "lucide-react";
+import { AlertTriangle, BookOpen, History } from "lucide-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +12,7 @@ import { ScrollX } from "@/components/ui/scroll-cue";
 import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
-import { dbtListRuns, useDbtListEnvironments, useDbtListJobs } from "@/api/generated/dbt/dbt";
+import { dbtListRuns, useDbtListEnvironments, useDbtListJobs, useDbtListReleases } from "@/api/generated/dbt/dbt";
 import type { DbtListRunsParams, DbtRunDto, DbtRunStatus } from "@/api/generated/model";
 import { useMe } from "@/api/hooks";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -26,6 +26,7 @@ import {
   triggerText,
   shortSha,
 } from "@/routes/dbt/deploy/runStatus";
+import { RUNNING_HEAD, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const ALL = "all";
 const PAGE = 25;
@@ -55,6 +56,9 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const jobs = useMemo(() => (jobsQuery.data?.status === 200 ? jobsQuery.data.data : []), [jobsQuery.data]);
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
   const environments = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
+  // The release a run executed, by label; without `dbt:release:read` the column shows the commit alone.
+  const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: can("dbt:release:read") } });
+  const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const jobName = (id: string) => jobs.find((j) => j.id === id)?.name ?? `Job ${id.slice(0, 8)}`;
   const envName = (id: string) => environments.find((e) => e.id === id)?.name ?? "—";
 
@@ -153,7 +157,7 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
                 <TableHead>Started by</TableHead>
                 <TableHead>Queued</TableHead>
                 <TableHead>Duration</TableHead>
-                <TableHead>Commit</TableHead>
+                <TableHead>Release</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -177,7 +181,19 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
                     <RelativeTime iso={r.queued_at} />
                   </TableCell>
                   <TableCell className="text-sm">{runDuration(r.started_at, r.finished_at) || "—"}</TableCell>
-                  <TableCell className="font-mono text-xs">{shortSha(r.git_sha) || "—"}</TableCell>
+                  <TableCell className="text-sm">
+                    {r.release_id ? (
+                      <span className="font-mono text-xs">
+                        {releaseLabel(releases, r.release_id)}
+                        {r.git_sha ? ` ${shortSha(r.git_sha)}` : ""}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1" title="The environment had no release pinned, so this run used the branch head.">
+                        <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                        {r.git_sha ? <span className="font-mono text-xs"> {shortSha(r.git_sha)}</span> : null}
+                      </span>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

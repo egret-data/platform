@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Layers, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -15,6 +15,7 @@ import {
   getDbtListEnvironmentsQueryKey,
   useDbtDeleteEnvironment,
   useDbtListEnvironments,
+  useDbtListReleases,
 } from "@/api/generated/dbt/dbt";
 import type { DbtEnvironmentDto } from "@/api/generated/model";
 import { useAuth } from "@/auth/useAuth";
@@ -22,6 +23,8 @@ import { principalUrl } from "@/routes/governance/people/peopleUrl";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
+import { PromotionPolicyDialog } from "@/routes/dbt/deploy/PromotionPolicyDialog";
+import { RUNNING_HEAD, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 /** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
 export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: string }) {
@@ -32,10 +35,15 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
   const { me } = useAuth();
   const canGrant =
     !!me && (me.platform_roles.includes("platform_admin") || (me.permissions.includes("policy:read") && me.permissions.includes("policy:update")));
+  const canPolicy = can("dbt:policy:manage");
+  const actions = canManage || canPolicy;
   const qc = useQueryClient();
   const { data: envelope, isLoading, isError, error } = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
   const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
   const [editing, setEditing] = useState<DbtEnvironmentDto | "new" | null>(null);
+  const [policyFor, setPolicyFor] = useState<DbtEnvironmentDto | null>(null);
+  const releasesQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: can("dbt:release:read") } });
+  const releases = useMemo(() => (releasesQuery.data?.status === 200 ? releasesQuery.data.data.items : []), [releasesQuery.data]);
   const [deleting, setDeleting] = useState<DbtEnvironmentDto | null>(null);
   const remove = useDbtDeleteEnvironment();
 
@@ -69,7 +77,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
         error={dbtErrorKind(error) === "not_implemented" ? new Error("Environments are not available on this server yet.") : error}
         errorText="Could not load environments."
         hasData={envs.length > 0}
-        skeletonCols={7}
+        skeletonCols={9}
         empty={
           <EmptyState
             icon={Layers}
@@ -92,9 +100,11 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                 <TableHead>Git ref</TableHead>
                 <TableHead>Target</TableHead>
                 <TableHead>Runs as</TableHead>
+                <TableHead>Release</TableHead>
+                <TableHead>Policy</TableHead>
                 <TableHead>Jobs</TableHead>
                 <TableHead>State</TableHead>
-                {canManage ? <TableHead className="w-24" /> : null}
+                {actions ? <TableHead className="w-32" /> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -124,19 +134,38 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                       )}
                     </div>
                   </TableCell>
+                  <TableCell className="text-sm">
+                    {e.release_id ? (
+                      <span className="font-mono text-xs">{releaseLabel(releases, e.release_id)}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1" title="No release is pinned, so jobs run on the branch head.">
+                        <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-sm">{policySummary(e.promotion_policy, envs)}</TableCell>
                   <TableCell>{e.job_count}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {e.state ? <RelativeTime iso={e.state.at} /> : "No successful run yet"}
                   </TableCell>
-                  {canManage ? (
+                  {actions ? (
                     <TableCell>
                       <div className="flex justify-end gap-1">
-                        <Button variant="ghost" size="icon" aria-label={`Edit ${e.name}`} onClick={() => setEditing(e)}>
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Delete ${e.name}`} onClick={() => setDeleting(e)}>
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {canPolicy ? (
+                          <Button variant="ghost" size="icon" aria-label={`Edit promotion policy of ${e.name}`} onClick={() => setPolicyFor(e)}>
+                            <ShieldCheck className="h-4 w-4" />
+                          </Button>
+                        ) : null}
+                        {canManage ? (
+                          <>
+                            <Button variant="ghost" size="icon" aria-label={`Edit ${e.name}`} onClick={() => setEditing(e)}>
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                            <Button variant="ghost" size="icon" aria-label={`Delete ${e.name}`} onClick={() => setDeleting(e)}>
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        ) : null}
                       </div>
                     </TableCell>
                   ) : null}
@@ -154,6 +183,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           canSetRunAs={canSetRunAs}
           onClose={() => setEditing(null)}
         />
+      ) : null}
+      {policyFor ? (
+        <PromotionPolicyDialog ws={ws} projectId={projectId} env={policyFor} environments={envs} onClose={() => setPolicyFor(null)} />
       ) : null}
       {deleting ? (
         <ConfirmDeleteDialog

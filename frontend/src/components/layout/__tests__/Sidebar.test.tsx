@@ -16,7 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Sidebar } from "@/components/layout/Sidebar";
+import { Sidebar, dbtSection } from "@/components/layout/Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
@@ -102,9 +102,16 @@ describe("Sidebar – workspace zones", () => {
       "/explore/eng/settings",
     );
     // Workflows is a GROUP (Flows/Executions), like Data API, so there is no
-    // "Workflows" link; Pipelines was a W0 placeholder and stays gone.
+    // "Workflows" link. "Pipelines" is the dbt group's link to the flows list.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute(
+      "href",
+      "/explore/eng/workflows/flows",
+    );
+    // Items with no backend yet stay visible but disabled, never a fake page.
+    for (const label of ["Changes", "Sources", "Destinations"]) {
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-disabled", "true");
+    }
   });
 
   /**
@@ -802,5 +809,35 @@ describe("Sidebar – workspace feature entitlements", () => {
       expect(screen.queryByRole("link", { name: "Apps" })).not.toBeInTheDocument(),
     );
     expect(screen.getByRole("link", { name: "SQL Lab" })).toBeInTheDocument();
+  });
+});
+
+describe("Sidebar – dbt section lights exactly one item", () => {
+  const current = () =>
+    ["Home", "Develop", "Deploy", "Project settings"].filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
+
+  it.each([
+    ["/explore/eng/dbt", ["Develop"]],
+    ["/explore/eng/dbt/p1/studio", ["Develop"]],
+    ["/explore/eng/dbt/home", ["Home"]],
+    ["/explore/eng/dbt/deploy", ["Deploy"]],
+    ["/explore/eng/dbt/deploy/p1/deployments/d1", ["Deploy"]],
+    ["/explore/eng/dbt/settings", ["Project settings"]],
+    ["/explore/eng/dbt/p1", ["Project settings"]],
+  ])("%s lights %j", (path, expected) => {
+    renderSidebar(path);
+    expect(current()).toEqual(expected);
+  });
+
+  it("matches the section from the path alone", () => {
+    expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
+    expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
+  });
+
+  it("lights nothing on a dbt path no route serves", () => {
+    expect(dbtSection("/explore/eng/dbt/p1/deployments/d1", "/explore/eng")).toBeNull();
+    expect(dbtSection("/explore/eng/dbt/p1/nope", "/explore/eng")).toBeNull();
+    renderSidebar("/explore/eng/dbt/p1/deployments/d1");
+    expect(current()).toEqual([]);
   });
 });

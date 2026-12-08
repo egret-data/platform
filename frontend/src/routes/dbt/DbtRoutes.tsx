@@ -3,9 +3,14 @@ import { Route, Routes } from "react-router-dom";
 import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
+import DbtHome from "@/routes/dbt/DbtHome";
+import DeployPage from "@/routes/dbt/DeployPage";
+import DeploymentPage from "@/routes/dbt/DeploymentPage";
+import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
 import RunPage from "@/routes/dbt/RunPage";
 import RunDocsPage from "@/routes/dbt/RunDocsPage";
 import RunResultsPage from "@/routes/dbt/RunResultsPage";
+import { NotFound } from "@/routes/NotFound";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 
@@ -23,6 +28,10 @@ export default function DbtRoutes() {
     <Routes>
       <Route index element={<ProjectsList />} />
       <Route path="new" element={<ProjectForm />} />
+      <Route path="home" element={<DbtHome />} />
+      <Route path="deploy" element={<DeployPage />} />
+      <Route path="deploy/:projectId/deployments/:depId" element={<DeploymentPage />} />
+      <Route path="settings" element={<ProjectSettingsEntry />} />
       <Route path=":projectId" element={<ProjectPage />} />
       <Route path=":projectId/runs/:runId" element={<RunPage />} />
       <Route path=":projectId/runs/:runId/docs" element={<RunDocsPage />} />
@@ -37,6 +46,7 @@ export default function DbtRoutes() {
           </LazyRouteArea>
         }
       />
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }
