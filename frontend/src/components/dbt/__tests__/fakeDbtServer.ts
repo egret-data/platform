@@ -318,6 +318,17 @@ export class FakeDbtServer {
     if (rel === "/releases" && method === "GET") {
       return need("dbt:release:read") ?? { status: 200, body: { items: this.releases, next_cursor: null } };
     }
+    if (rel === "/releases" && method === "POST") {
+      const denied = need("dbt:release:create");
+      if (denied) return denied;
+      const sha = String(b.sha ?? "");
+      if (!/^[0-9a-f]{40}$/.test(sha)) return err(400, "invalid_request", "sha must be a full 40-character commit id");
+      if (this.releases.some((r) => r.sha === sha)) return err(409, "release_exists", "a release already exists for this commit");
+      const number = Math.max(0, ...this.releases.map((r) => r.number)) + 1;
+      const created = { id: `rel${number}`, number, label: `r${number}`, sha, created_at: "2026-12-08T08:00:00Z", created_by: null, dbt_version: "1.9.4", change_requests: [], running_in: [], source: "manual" };
+      this.releases.unshift(created);
+      return { status: 201, body: { ...created, changelog: [] } };
+    }
     if (rel === "/deployments" && method === "GET") {
       const denied = need("dbt:release:read");
       if (denied) return denied;

@@ -123,7 +123,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "freeze_window":
       return "This environment is in a freeze window, so releases cannot be promoted right now. Wait for the window to end, or roll back to an earlier release instead.";
     case "self_approval":
-      return "You requested this deployment or wrote commits in the release, so you cannot approve it. Ask another approver.";
+      return "You requested this deployment or wrote commits in the release, so you cannot approve or reject it. Ask another approver.";
     case "policy_forbids":
       return "The environment's promotion policy, or the workspace minimum behind it, does not allow this. Check the policy, or ask a workspace admin.";
     case "release_exists":

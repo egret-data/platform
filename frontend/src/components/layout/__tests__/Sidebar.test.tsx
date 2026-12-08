@@ -16,7 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { Sidebar } from "@/components/layout/Sidebar";
+import { Sidebar, dbtSection } from "@/components/layout/Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
@@ -809,5 +809,28 @@ describe("Sidebar – workspace feature entitlements", () => {
       expect(screen.queryByRole("link", { name: "Apps" })).not.toBeInTheDocument(),
     );
     expect(screen.getByRole("link", { name: "SQL Lab" })).toBeInTheDocument();
+  });
+});
+
+describe("Sidebar – dbt section lights exactly one item", () => {
+  const current = () =>
+    ["Home", "Develop", "Deploy", "Project settings"].filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
+
+  it.each([
+    ["/explore/eng/dbt", ["Develop"]],
+    ["/explore/eng/dbt/p1/studio", ["Develop"]],
+    ["/explore/eng/dbt/home", ["Home"]],
+    ["/explore/eng/dbt/deploy", ["Deploy"]],
+    ["/explore/eng/dbt/deploy/p1/deployments/d1", ["Deploy"]],
+    ["/explore/eng/dbt/settings", ["Project settings"]],
+    ["/explore/eng/dbt/p1", ["Project settings"]],
+  ])("%s lights %j", (path, expected) => {
+    renderSidebar(path);
+    expect(current()).toEqual(expected);
+  });
+
+  it("matches the section from the path alone", () => {
+    expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
+    expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
   });
 });

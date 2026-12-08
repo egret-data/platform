@@ -73,3 +73,41 @@ export function policySummary(p: DbtPromotionPolicy, envs: readonly DbtEnvironme
 
 /** A run of an environment with no pinned release executes the branch head. */
 export const RUNNING_HEAD = "Running HEAD";
+
+/**
+ * The page of one commit on the project's Git host, or null when the URL is not a host we know
+ * how to link (GitHub, GitLab and Bitbucket style `…/commit/<sha>`); never a guess.
+ */
+export function commitUrl(repoUrl: string | null | undefined, sha: string): string | null {
+  if (!repoUrl) return null;
+  const ssh = /^git@([^:]+):(.+?)(?:\.git)?\/?$/.exec(repoUrl.trim());
+  const base = ssh ? `https://${ssh[1]}/${ssh[2]}` : repoUrl.trim().replace(/\.git\/?$/, "").replace(/\/$/, "");
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  url.username = "";
+  url.password = "";
+  const path = url.hostname.includes("bitbucket") ? "commits" : "commit";
+  return `${url.origin}${url.pathname.replace(/\/$/, "")}/${path}/${sha}`;
+}
+
+/** Approvers are known by id only: the first eight characters, enough to tell them apart. */
+export const shortUser = (id: string) => id.slice(0, 8);
+
+/** The approvals still missing, never below zero. */
+export const approvalsMissing = (required: number, decisions: readonly { decision: string }[]) =>
+  Math.max(0, required - decisions.filter((a) => a.decision === "approve").length);
+
+/** Promotion mode, approvals, wait and freeze windows in full sentences, one per line. */
+export function policyLines(p: DbtPromotionPolicy, envs: readonly DbtEnvironmentDto[]): string[] {
+  const from = envs.find((e) => e.id === p.source_env)?.name;
+  const lines = [p.mode === "auto" ? `Promoted automatically${from ? ` from ${from}` : ""}.` : "Someone deploys a release by hand."];
+  lines.push(p.required_approvals > 0 ? `Needs ${p.required_approvals} ${p.required_approvals === 1 ? "approval" : "approvals"}.` : "Needs no approval.");
+  if (p.wait_minutes > 0) lines.push(`Waits ${p.wait_minutes} min after approval.`);
+  for (const w of p.freeze_windows) lines.push(`Frozen for ${w.duration_minutes} min from ${w.cron} (${w.tz}).`);
+  return lines;
+}

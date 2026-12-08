@@ -16,6 +16,8 @@ import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { timelineSteps } from "@/routes/dbt/DeploymentPage";
 import { freezeProblem } from "@/routes/dbt/deploy/PromotionPolicyDialog";
+import { shaProblem } from "@/routes/dbt/deploy/CreateReleaseDialog";
+import { commitUrl, policyLines } from "@/routes/dbt/deploy/deployStatus";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 
 const LONG = { timeout: 6000 };
@@ -256,11 +258,85 @@ describe("Deploy page", () => {
     expect(sent("POST", "/environments/env1/deployments")[0].body).toMatchObject({ release_id: "rel0", kind: "rollback" });
   });
 
+  it("names a deployment by its move, never by its id", async () => {
+    open("deploy", READ, seed);
+    const link = await screen.findByRole("link", { name: /prod: r1 → r2/ }, LONG);
+    expect(link.getAttribute("href")).toContain("/deployments/dep2");
+    expect(screen.queryByText("dep2")).toBeNull();
+  });
+
   it("keeps the project and filters in the URL-driven controls", async () => {
     open("deploy?status=failed", READ, seed);
     await screen.findAllByText("prod", undefined, LONG);
     await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/deployments") && c.query.getAll("status").includes("failed"))).toBe(true), LONG);
     expect(await screen.findByText("No deployment matches these filters", undefined, LONG)).toBeTruthy();
+  });
+});
+
+describe("Create release", () => {
+  const SHA = "ab".repeat(20);
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env());
+    s.releases.push(release(1, { sha: "cd".repeat(20) }));
+  };
+  const CREATOR = [...DEPLOYER, "dbt:release:create"];
+
+  it("is a secondary button, shown only with dbt:release:create", async () => {
+    open("deploy", DEPLOYER, seed);
+    await screen.findByText("r1", undefined, LONG);
+    expect(screen.queryByRole("button", { name: "Create release" })).toBeNull();
+    cleanup();
+    open("deploy", CREATOR, seed);
+    expect(await screen.findByRole("button", { name: "Create release" }, LONG)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Deploy release/ })).toBeTruthy();
+  });
+
+  it("creates a release from a commit SHA", async () => {
+    open("deploy", CREATOR, seed);
+    await userEvent.click(await screen.findByRole("button", { name: "Create release" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Commit SHA"), SHA.toUpperCase());
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create release" }));
+    await waitFor(() => expect(sent("POST", "/releases")).toHaveLength(1), LONG);
+    expect(sent("POST", "/releases")[0].body).toEqual({ sha: SHA });
+    expect(await screen.findByText("r2", undefined, LONG)).toBeTruthy();
+  });
+
+  it("explains a commit that already has a release", async () => {
+    open("deploy", CREATOR, seed);
+    await userEvent.click(await screen.findByRole("button", { name: "Create release" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Commit SHA"), "cd".repeat(20));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create release" }));
+    expect(await within(dialog).findByText("This commit already has a release. Open the existing release instead.", undefined, LONG)).toBeTruthy();
+  });
+
+  it("refuses a short SHA before sending", async () => {
+    open("deploy", CREATOR, seed);
+    await userEvent.click(await screen.findByRole("button", { name: "Create release" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Commit SHA"), "abc123");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create release" }));
+    expect(await within(dialog).findByText(/40-character/)).toBeTruthy();
+    expect(sent("POST", "/releases")).toHaveLength(0);
+    expect(shaProblem("")).toMatch(/Enter/);
+    expect(shaProblem(SHA)).toBeNull();
+  });
+});
+
+describe("commit links and policy lines", () => {
+  it("links a commit on known hosts only", () => {
+    expect(commitUrl("https://git.example.com/acme/shop.git", "abc")).toBe("https://git.example.com/acme/shop/commit/abc");
+    expect(commitUrl("git@github.com:acme/shop.git", "abc")).toBe("https://github.com/acme/shop/commit/abc");
+    expect(commitUrl("https://bitbucket.org/acme/shop", "abc")).toBe("https://bitbucket.org/acme/shop/commits/abc");
+    expect(commitUrl("https://user:secret@git.example.com/acme/shop", "abc")).toBe("https://git.example.com/acme/shop/commit/abc");
+    expect(commitUrl("file:///srv/repo", "abc")).toBeNull();
+    expect(commitUrl("", "abc")).toBeNull();
+  });
+
+  it("spells the policy out", () => {
+    const lines = policyLines({ mode: "manual", source_env: null, required_approvals: 2, allow_self_approval: false, wait_minutes: 5, freeze_windows: [{ cron: "0 18 * * 5", duration_minutes: 60, tz: "UTC" }] }, []);
+    expect(lines).toEqual(["Someone deploys a release by hand.", "Needs 2 approvals.", "Waits 5 min after approval.", "Frozen for 60 min from 0 18 * * 5 (UTC)."]);
   });
 });
 
@@ -331,6 +407,58 @@ describe("Deployment page", () => {
     await waitFor(() => expect(sent("POST", "/deployments/dep1/cancel")).toHaveLength(1), LONG);
   });
 
+  it("shows where the release comes from, the approvals and the policy", async () => {
+    open(at, READ, (s) => {
+      seed(s);
+      s.deployments[0].timeline = {
+        requested_at: "2026-12-06T07:00:00Z",
+        requested_by: "aaaaaaaa-1",
+        approvals: [{ user: "bbbbbbbb-2", decision: "approve", reason: "Looks right", at: "2026-12-06T07:05:00Z" }],
+      };
+    });
+    expect(await screen.findByText("Approvals", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText("Needs 1 more approval (2 required)")).toBeTruthy();
+    expect(screen.getAllByText("Looks right").length).toBeGreaterThan(0);
+    expect(screen.getByText("Needs 2 approvals.")).toBeTruthy();
+    const commit = screen.getByRole("link", { name: /^2222222/ });
+    expect(commit.getAttribute("href")).toBe("https://git.example.com/acme/shop/commit/" + "2".repeat(40));
+  });
+
+  it("links the first run on the release once it is active", async () => {
+    open(at, [...READ, "dbt:run:read"], (s) => {
+      seed(s);
+      s.deployments[0].status = "active";
+      s.runs.push({ id: "run9aaaa-0000", job_id: "j", environment_id: "env1", status: "success", release_id: "rel2", git_sha: "2", triggered_by: { kind: "schedule", user: null }, queued_at: "2026-12-06T09:00:00Z", steps: [], artifacts: [] });
+    });
+    const link = await screen.findByRole("link", { name: "Run run9aaaa" }, LONG);
+    expect(link.getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/runs/run9aaaa-0000`);
+  });
+
+  it("shows the reason a deployment was rejected", async () => {
+    open(at, READ, (s) => {
+      seed(s);
+      s.deployments[0].status = "rejected";
+      s.deployments[0].timeline = { requested_at: "2026-12-06T07:00:00Z", approvals: [{ user: "cccccccc-3", decision: "reject", reason: "Wait for the audit", at: "2026-12-06T07:10:00Z" }] };
+    });
+    expect(await screen.findByText("Rejected by cccccccc: Wait for the audit", undefined, LONG)).toBeTruthy();
+  });
+
+  it("explains a refused reject and a refused cancel in words", async () => {
+    open(at, DEPLOYER, seed);
+    server.failNext.set("POST /deployments/dep1/reject", { status: 403, body: { error: "no", code: "self_approval" } });
+    await userEvent.click(await screen.findByRole("button", { name: "Reject" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "No");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    expect(await within(dialog).findByText(/cannot approve or reject it/, undefined, LONG)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    server.failNext.set("POST /deployments/dep1/cancel", { status: 403, body: { error: "no", code: "policy_forbids" } });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel deployment" }));
+    const confirm = await screen.findByRole("alertdialog");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel deployment" }));
+    expect(await screen.findByText(/promotion policy/, undefined, LONG)).toBeTruthy();
+  });
+
   it("says when the deployment does not exist", async () => {
     open(`deploy/${PROJECT}/deployments/nope`, DEPLOYER, seed);
     expect(await screen.findByText("This deployment does not exist.", undefined, LONG)).toBeTruthy();
@@ -368,6 +496,30 @@ describe("Promotion policy form", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save policy" }));
     expect(await within(dialog).findByText(/workspace minimum/, undefined, LONG)).toBeTruthy();
     expect(within(dialog).getByLabelText("Required approvals")).toBeTruthy();
+  });
+
+  it("picks the time zone from a list and shows the next freeze", async () => {
+    open(`${PROJECT}?tab=environments`, MANAGER, (s) =>
+      s.environments.push(env({ promotion_policy: { mode: "manual", source_env: null, required_approvals: 1, allow_self_approval: false, wait_minutes: 0, freeze_windows: [{ cron: "0 18 * * 5", duration_minutes: 60, tz: "UTC" }] } })),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Edit promotion policy of prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("combobox", { name: "Time zone" })).toBeTruthy();
+    expect(within(dialog).queryByRole("textbox", { name: "Time zone" })).toBeNull();
+    expect(await within(dialog).findByText(/^Next freeze: .*2026/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("lets an automatic policy follow another environment", async () => {
+    open(`${PROJECT}?tab=environments`, MANAGER, (s) => s.environments.push(env(), env({ id: "env2", name: "staging", deployment_type: "staging" })));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit promotion policy of prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Promotion" }));
+    await userEvent.click(screen.getByRole("option", { name: /Automatic/ }));
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Follow" }));
+    await userEvent.click(screen.getByRole("option", { name: "staging" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save policy" }));
+    await waitFor(() => expect(sent("PATCH", "/environments/env1/promotion-policy")).toHaveLength(1), LONG);
+    expect(sent("PATCH", "/environments/env1/promotion-policy")[0].body).toMatchObject({ mode: "auto", source_env: "env2" });
   });
 
   it("refuses a bad freeze window before sending", async () => {

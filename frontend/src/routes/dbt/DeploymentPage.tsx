@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, Circle, Clock, Play, XCircle, type LucideIcon } from "lucide-react";
@@ -21,6 +21,8 @@ import {
   useDbtApproveDeployment,
   useDbtCancelDeployment,
   useDbtGetDeployment,
+  useDbtGetProject,
+  useDbtListRuns,
   useDbtListEnvironments,
   useDbtListReleases,
   useDbtRejectDeployment,
@@ -34,8 +36,12 @@ import {
   DEPLOYMENT_STATUS_TONE,
   canCancel,
   canDecide,
+  approvalsMissing,
+  commitUrl,
   isOpenDeployment,
+  policyLines,
   releaseLabel,
+  shortUser,
 } from "@/routes/dbt/deploy/deployStatus";
 
 type Step = { icon: LucideIcon; title: string; detail?: string; at?: string };
@@ -44,18 +50,18 @@ type Step = { icon: LucideIcon; title: string; detail?: string; at?: string };
 export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
   const t = d.timeline;
   const steps: Step[] = [
-    { icon: Clock, title: t.requested_by ? `Requested by ${t.requested_by.slice(0, 8)}` : "Requested", detail: d.note ?? undefined, at: t.requested_at },
+    { icon: Clock, title: t.requested_by ? `Requested by ${shortUser(t.requested_by)}` : "Requested", detail: d.note ?? undefined, at: t.requested_at },
   ];
   for (const a of t.approvals) {
     steps.push({
       icon: a.decision === "approve" ? CheckCircle2 : XCircle,
-      title: `${a.decision === "approve" ? "Approved" : "Rejected"} by ${a.user.slice(0, 8)}`,
+      title: `${a.decision === "approve" ? "Approved" : "Rejected"} by ${shortUser(a.user)}`,
       detail: a.reason ?? undefined,
       at: a.at,
     });
   }
   if (d.status === "pending_approval") {
-    const missing = Math.max(0, d.required_approvals - t.approvals.filter((a) => a.decision === "approve").length);
+    const missing = approvalsMissing(d.required_approvals, t.approvals);
     steps.push({ icon: Circle, title: `Waiting for ${missing} more ${missing === 1 ? "approval" : "approvals"}` });
   }
   if (t.started_at) steps.push({ icon: Play, title: "Deploy started", at: t.started_at });
@@ -79,6 +85,7 @@ export default function DeploymentPage() {
   const query = useDbtGetDeployment(ws, projectId, depId, { query: { retry: false, refetchInterval: (q) => (q.state.data?.status === 200 && isOpenDeployment(q.state.data.data.status) ? 5000 : false) } });
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
   const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false } });
+  const projectQuery = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const approve = useDbtApproveDeployment();
   const reject = useDbtRejectDeployment();
   const cancel = useDbtCancelDeployment();
@@ -88,6 +95,18 @@ export default function DeploymentPage() {
   const [error, setError] = useState<string | null>(null);
 
   const dep = query.data?.status === 200 ? query.data.data : undefined;
+  // The first run on this release, once it is live: runs of the environment since the deploy started.
+  const runsQuery = useDbtListRuns(
+    ws,
+    projectId,
+    { environment: dep?.environment_id, since: dep?.timeline.started_at ?? undefined, limit: 50 },
+    { query: { retry: false, enabled: dep?.status === "active" && can("dbt:run:read") } },
+  );
+  const repoUrl = projectQuery.data?.status === 200 ? projectQuery.data.data.repo_url : null;
+  const firstRun = useMemo(() => {
+    const items = runsQuery.data?.status === 200 ? runsQuery.data.data.items : [];
+    return items.filter((r) => r.release_id === dep?.release_id).at(-1);
+  }, [runsQuery.data, dep?.release_id]);
   const envs = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
   const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const back = { to: `/explore/${ws}/dbt/deploy?project=${projectId}`, label: "Deploy" };
@@ -144,9 +163,28 @@ export default function DeploymentPage() {
     );
   }
 
-  const envName = envs.find((x) => x.id === dep.environment_id)?.name ?? dep.environment_id.slice(0, 8);
+  const env = envs.find((x) => x.id === dep.environment_id);
+  const envName = env?.name ?? shortUser(dep.environment_id);
+  const toRel = releases.find((r) => r.id === dep.release_id);
+  const fromRel = releases.find((r) => r.id === dep.from_release_id);
   const move = `${dep.from_release_id ? `${releaseLabel(releases, dep.from_release_id)} → ` : ""}${releaseLabel(releases, dep.release_id)}`;
   const steps = timelineSteps(dep);
+  const approvals = dep.timeline.approvals;
+  const missing = approvalsMissing(dep.required_approvals, approvals);
+  const rejection = approvals.find((a) => a.decision === "reject");
+  const commit = (r: typeof toRel) => {
+    if (!r) return null;
+    const url = commitUrl(repoUrl, r.sha);
+    const short = r.sha.slice(0, 7);
+    return url ? (
+      <a href={url} target="_blank" rel="noreferrer" className="font-mono text-xs underline-offset-2 hover:underline">
+        {short}
+        <span className="sr-only"> (opens the Git host)</span>
+      </a>
+    ) : (
+      <span className="font-mono text-xs">{short}</span>
+    );
+  };
 
   return (
     <PageContainer width="narrow">
@@ -186,25 +224,137 @@ export default function DeploymentPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <section aria-labelledby="dep-timeline" className="space-y-3">
-        <h2 id="dep-timeline" className="text-base font-semibold">
-          Timeline
-        </h2>
-        <ol className="space-y-3">
-          {steps.map((s, i) => (
-            <li key={i} className="flex gap-3">
-              <s.icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 text-sm">
-                <p className="font-medium">
-                  {s.title}
-                  {s.at ? <span className="ml-2 font-normal text-muted-foreground"><RelativeTime iso={s.at} /></span> : null}
-                </p>
-                {s.detail ? <p className="break-words text-muted-foreground">{s.detail}</p> : null}
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
+      {dep.status === "rejected" ? (
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>
+            Rejected{rejection ? ` by ${shortUser(rejection.user)}` : ""}
+            {rejection?.reason ? `: ${rejection.reason}` : "."}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {dep.status === "cancelled" ? (
+        <Alert className="mb-4">
+          <AlertDescription>This deployment was cancelled before it started. The environment still runs {envs.length ? releaseLabel(releases, env?.release_id) : "its previous release"}.</AlertDescription>
+        </Alert>
+      ) : null}
+      {dep.status === "failed" && dep.timeline.error ? (
+        <Alert variant="destructive" className="mb-4">
+          <AlertDescription>Failed: {dep.timeline.error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="space-y-8">
+        <section aria-labelledby="dep-release" className="space-y-3">
+          <h2 id="dep-release" className="text-base font-semibold">
+            Release
+          </h2>
+          <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">Moves</dt>
+            <dd>
+              {dep.from_release_id ? (
+                <>
+                  <span className="font-mono text-xs">{releaseLabel(releases, dep.from_release_id)}</span> {commit(fromRel)} →{" "}
+                </>
+              ) : (
+                <span className="text-muted-foreground">First deployment → </span>
+              )}
+              <span className="font-mono text-xs">{releaseLabel(releases, dep.release_id)}</span> {commit(toRel)}
+            </dd>
+            <dt className="text-muted-foreground">Environment</dt>
+            <dd>{envName}</dd>
+            {dep.note ? (
+              <>
+                <dt className="text-muted-foreground">Note</dt>
+                <dd className="break-words">{dep.note}</dd>
+              </>
+            ) : null}
+            {env ? (
+              <>
+                <dt className="text-muted-foreground">Policy</dt>
+                <dd>
+                  <ul>
+                    {policyLines(env.promotion_policy, envs).map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </>
+            ) : null}
+            {dep.status === "active" ? (
+              <>
+                <dt className="text-muted-foreground">First run</dt>
+                <dd>
+                  {firstRun ? (
+                    <Link to={`/explore/${ws}/dbt/${projectId}/runs/${firstRun.id}`} className="underline-offset-2 hover:underline">
+                      Run {firstRun.id.slice(0, 8)}
+                    </Link>
+                  ) : (
+                    <span className="text-muted-foreground">No run has used this release yet.</span>
+                  )}
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        </section>
+
+        <section aria-labelledby="dep-approvals" className="space-y-3">
+          <h2 id="dep-approvals" className="text-base font-semibold">
+            Approvals
+          </h2>
+          {approvals.length === 0 && dep.required_approvals === 0 ? (
+            <p className="text-sm text-muted-foreground">This environment needs no approval.</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {approvals.map((a) => (
+                <li key={`${a.user}-${a.at}`} className="flex gap-3">
+                  {a.decision === "approve" ? (
+                    <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <XCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      {a.decision === "approve" ? "Approved" : "Rejected"} by {shortUser(a.user)}
+                      <span className="ml-2 font-normal text-muted-foreground">
+                        <RelativeTime iso={a.at} />
+                      </span>
+                    </p>
+                    {a.reason ? <p className="break-words text-muted-foreground">{a.reason}</p> : null}
+                  </div>
+                </li>
+              ))}
+              {dep.status === "pending_approval" ? (
+                <li className="flex gap-3 text-muted-foreground">
+                  <Circle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    Needs {missing} more {missing === 1 ? "approval" : "approvals"} ({dep.required_approvals} required)
+                  </span>
+                </li>
+              ) : null}
+            </ul>
+          )}
+        </section>
+
+        <section aria-labelledby="dep-timeline" className="space-y-3">
+          <h2 id="dep-timeline" className="text-base font-semibold">
+            Timeline
+          </h2>
+          <ol className="space-y-3">
+            {steps.map((s, i) => (
+              <li key={i} className="flex gap-3">
+                <s.icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 text-sm">
+                  <p className="font-medium">
+                    {s.title}
+                    {s.at ? <span className="ml-2 font-normal text-muted-foreground"><RelativeTime iso={s.at} /></span> : null}
+                  </p>
+                  {s.detail ? <p className="break-words text-muted-foreground">{s.detail}</p> : null}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
 
       <Dialog open={rejecting} onOpenChange={(o) => (!o ? setRejecting(false) : undefined)}>
         <DialogContent className="max-w-md">

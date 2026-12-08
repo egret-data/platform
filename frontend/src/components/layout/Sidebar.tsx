@@ -34,11 +34,29 @@ type NavItem = {
   to?: string;
   /** Active only on its own path, not on the paths below it (an item at the app's base). */
   end?: boolean;
-  /** Paths under the app's base that belong to a sibling item: this item is not active on them. */
-  except?: readonly string[];
+  /** The dbt section this item shows (see `dbtSection`): active exactly there, whatever the router matches. */
+  section?: DbtSection;
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
+type DbtSection = "home" | "develop" | "deploy" | "settings";
+
+/**
+ * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
+ * the project list and the Studio are Develop; Home and Deploy own their paths; the project page
+ * (its Environments, Jobs and Runs tabs) and `/settings` are Project settings.
+ */
+export function dbtSection(pathname: string, base: string): DbtSection | null {
+  const prefix = `${base}/dbt`;
+  if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return null;
+  const [first, second] = pathname.slice(prefix.length).split("/").filter(Boolean);
+  if (first === undefined) return "develop";
+  if (first === "home") return "home";
+  if (first === "deploy") return "deploy";
+  if (first === "settings") return "settings";
+  return second === undefined ? "settings" : "develop";
+}
+
 type NavGroup = { heading: string; items: NavItem[] };
 
 const EXPLORE_GROUPS: NavGroup[] = [
@@ -85,16 +103,16 @@ const EXPLORE_GROUPS: NavGroup[] = [
     // before; Pipelines and Runs open the Workflows screens; Changes, Sources and
     // Destinations have no backend yet, so they are listed disabled with the reason.
     items: [
-      { label: "Home", icon: Home, to: "dbt/home", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Develop", icon: TerminalSquare, to: "dbt", feature: "dbt", wsPerm: "dbt:read", except: ["dbt/home", "dbt/deploy", "dbt/settings"] },
+      { label: "Home", icon: Home, to: "dbt/home", section: "home", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Develop", icon: TerminalSquare, to: "dbt", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Changes", icon: GitPullRequest, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Change requests are not available yet." },
-      { label: "Deploy", icon: Rocket, to: "dbt/deploy", feature: "dbt", wsPerm: "dbt:release:read" },
+      { label: "Deploy", icon: Rocket, to: "dbt/deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
       { label: "Pipelines", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
       { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
       { label: "Runs", icon: History, to: "workflows/executions", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Catalog", icon: Table2, to: "datasets", feature: "datasets" },
-      { label: "Project settings", icon: Settings, to: "dbt/settings", feature: "dbt", wsPerm: "dbt:read" },
+      { label: "Project settings", icon: Settings, to: "dbt/settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
     ],
   },
   {
@@ -285,7 +303,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
     }`;
 
-  const renderItem = ({ label, icon: Icon, to, end, except, disabledReason }: NavItem) => {
+  const renderItem = ({ label, icon: Icon, to, end, section, disabledReason }: NavItem) => {
     const path = to === "" ? base : `${base}/${to ?? slug(label)}`;
     if (disabledReason) {
       // Not a link: there is nothing behind it yet. Focusable, so the reason reaches the keyboard too.
@@ -306,9 +324,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         </Tooltip>
       );
     }
-    // A sibling item owns these paths, so this one is not "current" on them.
-    const siblingOwns = (except ?? []).some((x) => pathname.includes(`${base}/${x}`));
-    const cls = (state: { isActive: boolean }) => linkClass({ isActive: state.isActive && !siblingOwns });
+    // A dbt item is current exactly on its own section, not wherever the router happens to match.
+    const cls = (state: { isActive: boolean }) => linkClass({ isActive: section ? dbtSection(pathname, base) === section : state.isActive });
     if (collapsed) {
       return (
         <Tooltip key={label}>

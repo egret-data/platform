@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Rocket, Undo2 } from "lucide-react";
+import { AlertTriangle, Plus, Rocket, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -17,6 +17,7 @@ import type { DbtDeploymentStatus, DbtListDeploymentsParams } from "@/api/genera
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { CreateReleaseDialog } from "@/routes/dbt/deploy/CreateReleaseDialog";
 import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
 import { ProjectPicker, useProjectScope } from "@/routes/dbt/deploy/useProjectScope";
 import {
@@ -41,6 +42,7 @@ export default function DeployPage() {
   const ws = useParams().workspace!;
   const can = useWorkspacePermission();
   const canDeploy = can("dbt:deploy");
+  const canCreate = can("dbt:release:create");
   const scope = useProjectScope(ws);
   const projectId = scope.project?.id ?? "";
   const [params, setParams] = useSearchParams();
@@ -48,6 +50,7 @@ export default function DeployPage() {
   const statusParam = params.get("status");
   const statusFilter = DEPLOYMENT_STATUSES.find((s) => s === statusParam) ?? ALL;
   const [dialog, setDialog] = useState<{ kind: "promote" | "rollback"; env?: string; release?: string } | null>(null);
+  const [creating, setCreating] = useState(false);
 
   const have = projectId !== "";
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: have && can("dbt:environment:read") } });
@@ -201,17 +204,24 @@ export default function DeployPage() {
           </section>
 
           <section aria-labelledby="deploy-releases" className="space-y-2">
-            <h2 id="deploy-releases" className="text-base font-semibold">
-              Releases
-            </h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 id="deploy-releases" className="text-base font-semibold">
+                Releases
+              </h2>
+              {canCreate ? (
+                <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
+                  <Plus className="mr-1 h-4 w-4" /> Create release
+                </Button>
+              ) : null}
+            </div>
             <ListStates
               isLoading={relQuery.isLoading}
               isError={relQuery.isError}
               error={notReady(relQuery.error, "Releases")}
               errorText="Could not load releases."
               hasData={releases.length > 0}
-              skeletonCols={6}
-              empty={<EmptyState icon={Rocket} title="No releases yet" description="A release is built from a commit on the default branch, usually by CI." />}
+              skeletonCols={5}
+              empty={<EmptyState icon={Rocket} title="No releases yet" description={canCreate ? "Create one from a commit SHA, then deploy it to an environment." : "A release is built from a commit. Ask someone who can create releases."} />}
             >
               <ScrollX>
                 <Table>
@@ -301,7 +311,7 @@ export default function DeployPage() {
               error={notReady(depQuery.error, "Deployments")}
               errorText="Could not load deployments."
               hasData={deployments.length > 0}
-              skeletonCols={6}
+              skeletonCols={3}
               empty={
                 <EmptyState
                   icon={Rocket}
@@ -316,8 +326,6 @@ export default function DeployPage() {
                     <TableRow>
                       <TableHead>Deployment</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead>Environment</TableHead>
-                      <TableHead>Release</TableHead>
                       <TableHead>Updated</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -325,18 +333,17 @@ export default function DeployPage() {
                     {deployments.map((d) => (
                       <TableRow key={d.id}>
                         <TableCell>
-                          <Link to={dep(d.id)} className="font-mono text-xs underline-offset-2 hover:underline" aria-label={`Open deployment ${d.id.slice(0, 8)}`}>
-                            {d.id.slice(0, 8)}
+                          <Link to={dep(d.id)} className="rounded-sm text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                            {envName(d.environment_id)}:{" "}
+                            <span className="font-mono text-xs">
+                              {d.from_release_id ? `${releaseLabel(releases, d.from_release_id)} → ` : ""}
+                              {releaseLabel(releases, d.release_id)}
+                            </span>
                           </Link>{" "}
                           <Badge variant="outline">{d.kind === "rollback" ? "Rollback" : "Promote"}</Badge>
                         </TableCell>
                         <TableCell>
                           <StatusBadge tone={DEPLOYMENT_STATUS_TONE[d.status]}>{DEPLOYMENT_STATUS_LABEL[d.status]}</StatusBadge>
-                        </TableCell>
-                        <TableCell className="text-sm">{envName(d.environment_id)}</TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {d.from_release_id ? `${releaseLabel(releases, d.from_release_id)} → ` : ""}
-                          {releaseLabel(releases, d.release_id)}
                         </TableCell>
                         <TableCell className="text-sm">
                           <RelativeTime iso={d.updated_at} />
@@ -350,6 +357,7 @@ export default function DeployPage() {
           </section>
         </div>
       </ListStates>
+      {creating ? <CreateReleaseDialog ws={ws} projectId={projectId} onClose={() => setCreating(false)} /> : null}
       {dialog ? (
         <DeployReleaseDialog
           ws={ws}

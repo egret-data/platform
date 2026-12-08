@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Lock, Plus, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -8,12 +8,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { getDbtListEnvironmentsQueryKey, useDbtUpdatePromotionPolicy } from "@/api/generated/dbt/dbt";
+import { getDbtListEnvironmentsQueryKey, useDbtUpdatePromotionPolicy, useDbtValidateSchedule } from "@/api/generated/dbt/dbt";
 import type { DbtEnvironmentDto, DbtFreezeWindow, DbtPromotionMode } from "@/api/generated/model";
+import { TimezoneSelect } from "@/components/schedule/SchedulePicker";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
 
 const NONE = "none";
-const MAX_APPROVALS = 10;
+const MAX_APPROVALS = 3;
 
 type Row = { cron: string; duration: string; tz: string };
 const toRow = (w: DbtFreezeWindow): Row => ({ cron: w.cron, duration: String(w.duration_minutes), tz: w.tz });
@@ -23,8 +24,50 @@ export function freezeProblem(r: Row): string | null {
   if (r.cron.trim().split(/\s+/).length !== 5) return "Start: five cron fields, for example 0 18 * * 5.";
   const n = Number(r.duration);
   if (!Number.isInteger(n) || n < 1) return "Length: a whole number of minutes, at least 1.";
-  if (r.tz.trim() === "") return "Time zone: an IANA name such as Europe/Berlin.";
+  if (r.tz.trim() === "") return "Time zone: choose one from the list.";
   return null;
+}
+
+function formatFire(iso: string, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+/** "Next freeze: Fri, Dec 11, 6:00 PM", worked out by the server from the cron and the zone, like a job's schedule. */
+function NextFreeze({ ws, projectId, cron, tz }: { ws: string; projectId: string; cron: string; tz: string }) {
+  const validate = useDbtValidateSchedule();
+  const { mutateAsync } = validate;
+  const [result, setResult] = useState<{ key: string; text: string; bad: boolean } | null>(null);
+  const key = `${cron.trim()}|${tz}`;
+  const shown = result?.key === key ? result : null;
+  const local = cron.trim().split(/\s+/).length === 5;
+
+  useEffect(() => {
+    if (!local) return;
+    const t = setTimeout(() => {
+      mutateAsync({ workspace: ws, id: projectId, data: { cron: cron.trim(), timezone: tz } })
+        .then((r) => {
+          if (r.status !== 200) return;
+          const first = r.data.next_fire_times[0];
+          setResult(
+            r.data.valid && first
+              ? { key, text: `Next freeze: ${formatFire(first, tz)}`, bad: false }
+              : { key, text: r.data.error || "This start time is not valid.", bad: true },
+          );
+        })
+        .catch(() => setResult({ key, text: "Could not work out the next freeze.", bad: true }));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [key, cron, tz, local, ws, projectId, mutateAsync]);
+
+  return (
+    <p aria-live="polite" className={`col-span-full text-xs ${shown?.bad ? "text-destructive" : "text-muted-foreground"}`}>
+      {!local ? "Next freeze: finish the start time first." : (shown?.text ?? "Next freeze: checking…")}
+    </p>
+  );
 }
 
 /**
@@ -176,11 +219,12 @@ export function PromotionPolicyDialog({
                   <Label htmlFor={`fw-tz-${i}`} className="text-xs">
                     Time zone
                   </Label>
-                  <Input id={`fw-tz-${i}`} value={w.tz} onChange={(e) => setWindow(i, { tz: e.target.value })} />
+                  <TimezoneSelect id={`fw-tz-${i}`} value={w.tz} onChange={(tz) => setWindow(i, { tz })} />
                 </div>
                 <Button type="button" variant="ghost" size="icon" aria-label={`Remove freeze window ${i + 1}`} onClick={() => setWindows((x) => x.filter((_, j) => j !== i))}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
+                <NextFreeze ws={ws} projectId={projectId} cron={w.cron} tz={w.tz} />
               </div>
             ))}
             <Button type="button" variant="outline" size="sm" onClick={() => setWindows((x) => [...x, { cron: "", duration: "60", tz: "UTC" }])}>
