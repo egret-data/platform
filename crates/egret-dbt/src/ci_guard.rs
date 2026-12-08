@@ -67,6 +67,8 @@ pub fn ci_schema_name(project: Uuid, n: i32) -> String {
     format!("ci_{}_{n}", &project.simple().to_string()[..8])
 }
 
+const PLATFORM_ADMIN_ROLE: &str = "platform_admin";
+
 const ALL: [Action; 4] = [Action::Read, Action::Write, Action::Create, Action::Manage];
 
 /// The deny `protect` writes: explicit, all four actions, one principal (`public`) included.
@@ -196,35 +198,6 @@ impl RangerCiGuard {
         }))
     }
 
-    /// Platform admins (the engine's own admin set) that the deny must not lock out, by engine
-    /// username. An admin made after the schema exists is not an exception until the next
-    /// `protect`; CI schemas live minutes.
-    async fn admin_exceptions(
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> Result<Vec<Principal>, String> {
-        let ids = egret_auth::roles::engine_admin_user_ids_via(tx)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "ci schema guard: admin set");
-                "database error".to_string()
-            })?;
-        let ids: Vec<Uuid> = ids.into_iter().map(|u| u.0).collect();
-        let names: Vec<String> = sqlx::query_scalar(
-            "SELECT username::text FROM users WHERE id = ANY($1) AND username IS NOT NULL",
-        )
-        .bind(&ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        Ok(names
-            .into_iter()
-            .map(|r#ref| Principal {
-                kind: PrincipalKind::User,
-                r#ref,
-            })
-            .collect())
-    }
-
     fn emit(&self, req: &CiSchemaRequest, action: &str, ids: &[Uuid], engine: Uuid) {
         if let Some(sink) = &self.audit {
             for id in ids {
@@ -285,11 +258,19 @@ impl CiSchemaGuard for RangerCiGuard {
             .map_err(db)?;
         let mut created = Vec::new();
         if have_deny.is_none() {
-            let mut exclude = vec![Principal {
-                kind: PrincipalKind::User,
-                r#ref: run_as.clone(),
-            }];
-            exclude.extend(Self::admin_exceptions(&mut tx).await?);
+            // The platform-admin role, not a list of admins: perm-* expands a role principal
+            // when it compiles, and a change of who holds the role recompiles every profile
+            // that names it, so an admin made later is excepted too.
+            let exclude = vec![
+                Principal {
+                    kind: PrincipalKind::User,
+                    r#ref: run_as.clone(),
+                },
+                Principal {
+                    kind: PrincipalKind::Role,
+                    r#ref: PLATFORM_ADMIN_ROLE.into(),
+                },
+            ];
             let id = create_grant_in_tx(
                 &mut tx,
                 &Grant {

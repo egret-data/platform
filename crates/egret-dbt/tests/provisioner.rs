@@ -987,3 +987,82 @@ async fn ci_guard_only_touches_the_exact_name_and_needs_ranger_and_a_plugin() {
         .unwrap_err();
     assert!(e.contains("Ranger"), "{e}");
 }
+
+/// A platform admin made AFTER the schema was fenced is still excepted: the exception is the
+/// role, expanded by the compiler, and a role-membership change recompiles the profile.
+#[tokio::test]
+async fn an_admin_made_after_the_fence_is_excepted_from_the_deny() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let schema = "ci_abcdef12_9";
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap();
+    let late = another_user(&w).await;
+    let late_name = username(&w, late).await;
+    let denied_for = |w: &World| {
+        let (pool, service) = (w.fx.db.pool.clone(), w.service);
+        let name = late_name.clone();
+        async move {
+            // The deny policy names the schema; is `late` in its exceptions?
+            let body: Vec<serde_json::Value> = sqlx::query_scalar(
+                "SELECT policy_jsonb FROM policy.authz_policies \
+                  WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+                    AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+            )
+            .bind(service)
+            .bind(schema)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(!body.is_empty(), "a deny policy on {schema}");
+            body.iter().any(|b| {
+                b["denyExceptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| {
+                        x["users"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|u| *u == name)
+                    })
+            })
+        }
+    };
+    assert!(!denied_for(&w).await, "not an admin yet: not excepted");
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         VALUES ('user', $1, (SELECT id FROM roles WHERE name='platform_admin' AND scope='platform'), 'platform')",
+    )
+    .bind(late)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    // What the role-assignment path does: recompile every profile that names the role.
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    let svcs = egret_perm_compile::trigger::affected_services_for_role_membership(
+        &mut tx,
+        "platform_admin",
+    )
+    .await
+    .unwrap();
+    assert!(
+        svcs.contains(&w.service),
+        "the profile is recompiled on a role change"
+    );
+    for s in svcs {
+        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, s)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert!(
+        denied_for(&w).await,
+        "the new admin is excepted from the deny"
+    );
+    p.abort();
+}
