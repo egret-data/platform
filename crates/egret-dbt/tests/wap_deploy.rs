@@ -464,3 +464,194 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
     assert_eq!(d["failed_phase"], "writing");
     assert_eq!(d["timeline"]["error"], "worker_lost");
 }
+
+impl Ctx {
+    async fn release_of(&self, c: char) -> Uuid {
+        let (s, r) = self
+            .call(
+                "POST",
+                "/releases",
+                json!({"sha": c.to_string().repeat(40)}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        r["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn deploy_kind(&self, env: Uuid, rel: Uuid, kind: &str) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/environments/{env}/deployments"),
+            json!({"release_id": rel, "kind": kind, "confirm_adopt": true}),
+        )
+        .await
+    }
+}
+
+/// r1 deployed and active, then r2 deployed and active.
+async fn two_releases() -> (Ctx, Uuid, Uuid, Uuid) {
+    let c = setup().await;
+    let (env, r1, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    let r2 = c.release_of('b').await;
+    let (s, d) = c.deploy_kind(env, r2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(c.env_release(env).await, Some(r2));
+    (c, env, r1, r2)
+}
+
+#[tokio::test]
+async fn a_rollback_republishes_the_views_of_the_target_release_without_building() {
+    let (c, env, r1, _r2) = two_releases().await;
+    let before = c.log.all().len();
+    let (s, d) = c.deploy_kind(env, r1, "rollback").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(d["status"], "deploying");
+    c.run(dep, None, false, false, &[]).await;
+    let log: Vec<String> = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l.starts_with("write:") || l == "audit"),
+        "{log:?}"
+    );
+    let views: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+        .collect();
+    assert_eq!(views.len(), 2, "{log:?}");
+    assert!(
+        views.iter().all(|v| v.contains("\"mart__r1\"")),
+        "{views:?}"
+    );
+    assert!(
+        log.iter().any(|l| l.starts_with("protect:mart__r1")),
+        "re-granted: {log:?}"
+    );
+    assert_eq!(c.dep(dep).await["status"], "active");
+    assert_eq!(c.env_release(env).await, Some(r1));
+}
+
+#[tokio::test]
+async fn a_rollback_to_a_release_whose_schema_was_collected_is_409_release_data_gone() {
+    let (c, env, r1, _r2) = two_releases().await;
+    sqlx::query("UPDATE dbt.release_schema_refs SET dropped_at = now() WHERE release_id = $1")
+        .bind(r1)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = c.deploy_kind(env, r1, "rollback").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "release_data_gone");
+}
+
+#[tokio::test]
+async fn enabling_wap_needs_the_catalog_attached_to_the_engine_by_that_name() {
+    let c = setup().await;
+    let pool = &c.fx.db.pool;
+    let tag = Uuid::new_v4().simple().to_string();
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1,'us-east-1','b','AKIATEST') RETURNING id",
+    )
+    .bind(format!("wd-sc-{tag}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let wh: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1,$2,$3) RETURNING id",
+    )
+    .bind(format!("wd_wh_{tag}"))
+    .bind(c.fx.ws.0)
+    .bind(sc)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let lake = format!("lake_{}", &tag[..8]);
+    let cat: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+         VALUES ($1,'iceberg', jsonb_build_object('metastore', \
+                 jsonb_build_object('type','egret','warehouse_id',$2::uuid::text)), $2) \
+         RETURNING id",
+    )
+    .bind(&lake)
+    .bind(wh)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+         SELECT d.engine_id, $2 FROM dbt.projects p JOIN query.databases d \
+           ON d.id = p.engine_database_id WHERE p.id = $1",
+    )
+    .bind(c.project)
+    .bind(cat)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mk = |name: &'static str, catalog: String| {
+        let c = &c;
+        async move {
+            let (s, e) = c
+                .call(
+                    "POST",
+                    "/environments",
+                    json!({"name": name, "deployment_type": "staging",
+                    "target_catalog": catalog, "target_schema": "mart"}),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{e}");
+            e["id"].as_str().unwrap().to_string()
+        }
+    };
+    let wrong = mk("qa", "analytics".into()).await;
+    let (s, b) = c
+        .call(
+            "PUT",
+            &format!("/environments/{wrong}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "wap_catalog_mismatch");
+    let right = mk("dev2", lake).await;
+    let (s, b) = c
+        .call(
+            "PUT",
+            &format!("/environments/{right}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // Turning it off is never refused.
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{wrong}/wap"),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[test]
+fn a_repository_that_overrides_generate_schema_name_conflicts_with_egret_wap() {
+    use egret_dbt::wap_deploy::macro_conflict;
+    let ours = "{% macro generate_schema_name(custom, node) -%}{{ custom }}{%- endmacro %}";
+    assert_eq!(
+        macro_conflict(&[("macros/schema.sql", ours)]).as_deref(),
+        Some("macros/schema.sql")
+    );
+    let spaced = "{%- macro   generate_schema_name ( a ) %}x{% endmacro %}";
+    assert!(macro_conflict(&[("m/a.sql", spaced)]).is_some());
+    let other = "{% macro generate_schema_name_for_env(a) %}x{% endmacro %}";
+    assert!(macro_conflict(&[("m/a.sql", other), ("models/x.sql", "select 1")]).is_none());
+}

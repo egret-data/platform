@@ -702,6 +702,30 @@ impl ReleaseRepo {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let cur = env_lite(&mut tx, project, env).await?;
+        if enabled {
+            // The Iceberg catalog name must be the same on every engine: a catalog the engine
+            // knows under another name would make the published views unreadable there.
+            let attached: Vec<String> = sqlx::query_scalar(
+                "SELECT c.name FROM dbt.projects p \
+                   JOIN query.databases d ON d.id = p.engine_database_id \
+                   JOIN registry.engine_catalog_attachments a ON a.engine_id = d.engine_id \
+                   JOIN registry.catalogs c ON c.id = a.catalog_id \
+                  WHERE p.id = $1",
+            )
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            let catalog: String =
+                sqlx::query_scalar("SELECT target_catalog FROM dbt.environments WHERE id = $1")
+                    .bind(env)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+            if !attached.is_empty() && !attached.contains(&catalog) {
+                return Err(domain(DbtHttpError::WapCatalogMismatch));
+            }
+        }
         let was: Value = sqlx::query_scalar(
             "SELECT wap FROM dbt.environments WHERE id = $1 AND project_id = $2 FOR UPDATE",
         )
@@ -751,6 +775,21 @@ impl ReleaseRepo {
             .map_err(internal)?;
         if crate::wap::needs_adoption_confirmation(crate::wap::wap_state(&wap), req.confirm_adopt) {
             return Err(domain(DbtHttpError::WapAdoptionRequired));
+        }
+        if req.kind == DbtDeploymentKind::Rollback && crate::wap::wap_state(&wap).enabled {
+            // The data of a release is only kept while the GC needs it for a published view.
+            let gone: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
+                  WHERE release_id = $1 AND environment_id = $2 AND dropped_at IS NOT NULL)",
+            )
+            .bind(req.release_id)
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if gone {
+                return Err(domain(DbtHttpError::ReleaseDataGone));
+            }
         }
         let mut notes = Vec::new();
         let (dep, ready) = insert_request(
@@ -836,11 +875,10 @@ impl ReleaseRepo {
             }
             sqlx::query(
                 "UPDATE dbt.release_schema_refs SET published_view_count = published_view_count + 1 \
-                 WHERE environment_id = $1 AND schema_name = $2 AND release_id = $3",
+                 WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
             )
             .bind(env)
             .bind(schema)
-            .bind(release)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
@@ -850,6 +888,16 @@ impl ReleaseRepo {
             "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
         )
         .bind(env)
+        .bind(&views)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        // What every published view pointed at once this deployment was live: a rollback to
+        // this release republishes exactly this.
+        sqlx::query(
+            "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{views_after}', $2) WHERE id = $1",
+        )
+        .bind(deployment)
         .bind(&views)
         .execute(&mut *tx)
         .await

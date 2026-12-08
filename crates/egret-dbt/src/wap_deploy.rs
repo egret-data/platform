@@ -39,6 +39,28 @@ pub struct DeployJob {
     pub schema: String,
     pub run_as: String,
     pub adopted: bool,
+    /// A rollback republishes the views of an earlier release: no build, no audit.
+    pub rollback: bool,
+}
+
+/// The path of the first file in `files` (path, content) that defines its own
+/// `generate_schema_name` macro, which write-audit-publish supplies itself (`wap_macro_conflict`).
+pub fn macro_conflict(files: &[(&str, &str)]) -> Option<String> {
+    const NAME: &str = "generate_schema_name";
+    files.iter().find_map(|(path, text)| {
+        text.match_indices(NAME)
+            .any(|(i, _)| {
+                let before = text[..i].trim_end();
+                let after = text[i + NAME.len()..].trim_start();
+                let Some(before) = before.strip_suffix("macro") else {
+                    return false;
+                };
+                let before = before.trim_end();
+                let tag = before.strip_suffix(['-', '+']).unwrap_or(before);
+                tag.ends_with("{%") && after.starts_with('(')
+            })
+            .then(|| path.to_string())
+    })
 }
 
 impl DeployJob {
@@ -111,7 +133,7 @@ type R<T> = Result<T, sqlx::Error>;
 
 const LOAD: &str = "\
 SELECT p.workspace_id, d.project_id, d.environment_id, d.release_id, r.number, \
-       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap \
+       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap, d.kind \
   FROM dbt.deployments d \
   JOIN dbt.projects p ON p.id = d.project_id \
   JOIN dbt.releases r ON r.id = d.release_id \
@@ -143,9 +165,24 @@ pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
         String,
         String,
         Value,
+        String,
     );
-    let (workspace, project, environment, release, number, database, catalog, schema, run_as, wap): Row =
-        sqlx::query_as(LOAD).bind(deployment).fetch_one(deps.pool).await?;
+    let (
+        workspace,
+        project,
+        environment,
+        release,
+        number,
+        database,
+        catalog,
+        schema,
+        run_as,
+        wap,
+        kind,
+    ): Row = sqlx::query_as(LOAD)
+        .bind(deployment)
+        .fetch_one(deps.pool)
+        .await?;
     let job = DeployJob {
         workspace,
         project,
@@ -158,6 +195,7 @@ pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
         schema,
         run_as,
         adopted: crate::wap::wap_state(&wap).adopted,
+        rollback: kind == "rollback",
     };
     let m = Machine { deps, job };
     m.run().await
@@ -239,6 +277,9 @@ impl Machine<'_, '_> {
         };
         // ── granting ────────────────────────────────────────────────────────
         self.event("grants_requested", None).await?;
+        if j.rollback {
+            return self.rollback().await;
+        }
         let bases = match d.builder.schemas(j).await {
             Ok(b) if !b.is_empty() => b,
             Ok(_) => {
@@ -248,7 +289,13 @@ impl Machine<'_, '_> {
                     "the build writes no schema".into(),
                 )))
             }
-            Err(e) => return Ok(Err(stop("granting", "plan_failed", e))),
+            Err(e) => {
+                let code = ["wap_macro_conflict", "wap_catalog_mismatch"]
+                    .into_iter()
+                    .find(|c| e.starts_with(c))
+                    .unwrap_or("plan_failed");
+                return Ok(Err(stop("granting", code, e)));
+            }
         };
         let mut release_schemas = Vec::new();
         for b in &bases {
@@ -423,36 +470,136 @@ impl Machine<'_, '_> {
             }
             published.push((format!("{base}.{name}"), target_schema));
         }
+        self.finish(&release_schemas, &published, started).await
+    }
+
+    /// A rollback: grant again if needed, then point the published views at the schemas the
+    /// target release had them at. Nothing is built or audited, and no data is touched.
+    async fn rollback(&self) -> R<Result<(), Stop>> {
+        let j = &self.job;
+        let d = self.deps;
+        let stop = |phase, error, detail: String| Stop {
+            phase,
+            error,
+            kind: None,
+            detail: line(&detail),
+        };
+        let views: Option<Value> = sqlx::query_scalar(
+            "SELECT wap->'views_after' FROM dbt.deployments \
+              WHERE environment_id = $1 AND release_id = $2 AND id <> $3 \
+                AND status IN ('active','superseded') AND wap ? 'views_after' \
+              ORDER BY requested_at DESC, id DESC LIMIT 1",
+        )
+        .bind(j.environment)
+        .bind(j.release)
+        .bind(j.deployment)
+        .fetch_optional(d.pool)
+        .await?
+        .flatten();
+        let Some(Value::Object(map)) = views else {
+            return Ok(Err(stop(
+                "granting",
+                "release_data_gone",
+                "no published state recorded".into(),
+            )));
+        };
+        let mut schemas: Vec<String> = map
+            .values()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        schemas.sort();
+        schemas.dedup();
+        sqlx::query("UPDATE dbt.deployments SET wap = wap || $2 WHERE id = $1")
+            .bind(j.deployment)
+            .bind(json!({"schemas": schemas}))
+            .execute(d.pool)
+            .await?;
+        for s in &schemas {
+            let r = d
+                .guard
+                .protect(&CiSchemaRequest {
+                    workspace_id: j.workspace,
+                    engine_database_id: j.database,
+                    catalog: j.catalog.clone(),
+                    schema: s.clone(),
+                    run_as: j.run_as.clone(),
+                })
+                .await;
+            if let Err(e) = r {
+                let code = if e.starts_with(GRANT_NOT_EFFECTIVE) {
+                    GRANT_NOT_EFFECTIVE
+                } else {
+                    "grant_failed"
+                };
+                return Ok(Err(stop("granting", code, e)));
+            }
+        }
+        self.event("grants_effective", None).await?;
+        self.phase("publishing").await?;
+        let started = Utc::now();
+        self.event("publish_started", None).await?;
+        let target = j.target();
+        let mut published = Vec::new();
+        for (key, schema) in &map {
+            let (Some((base, name)), Some(schema)) = (key.split_once('.'), schema.as_str()) else {
+                continue;
+            };
+            let (Ok(base), Ok(name)) = (ident(base), ident(name)) else {
+                return Ok(Err(stop(
+                    "publishing",
+                    "bad_model",
+                    format!("refusing {key}"),
+                )));
+            };
+            if let Err(e) =
+                create_view(d.sql, &target, &j.catalog, base, schema, name, d.retry).await
+            {
+                return Ok(Err(stop("publishing", "publish_failed", e.to_string())));
+            }
+            published.push((key.clone(), schema.to_string()));
+        }
+        self.finish(&schemas, &published, started).await
+    }
+
+    /// Pins the release once every view is published, then collects. The GC never fails the
+    /// deployment.
+    async fn finish(
+        &self,
+        schemas: &[String],
+        published: &[(String, String)],
+        started: chrono::DateTime<Utc>,
+    ) -> R<Result<(), Stop>> {
+        let j = &self.job;
+        let d = self.deps;
         let repo = ReleaseRepo::new(egret_metastore::Db {
             pool: d.pool.clone(),
         });
         let (ws, notes) = match repo
-            .finish_wap(j.project, j.deployment, &release_schemas, &published)
+            .finish_wap(j.project, j.deployment, schemas, published)
             .await
         {
             Ok(x) => x,
             Err(_) => {
-                return Ok(Err(stop(
-                    "publishing",
-                    "publish_failed",
-                    "could not pin the release".into(),
-                )))
+                return Ok(Err(Stop {
+                    phase: "publishing",
+                    error: "publish_failed",
+                    kind: None,
+                    detail: "could not pin the release".into(),
+                }))
             }
         };
-        sqlx::query(
-            "UPDATE dbt.deployments SET wap = wap || $2 WHERE id = $1",
-        )
-        .bind(j.deployment)
-        .bind(json!({"publish": DbtWapPublish {
-            started_at: Some(started), finished_at: Some(Utc::now()), views: published.len() as i32 }}))
-        .execute(d.pool)
-        .await?;
+        sqlx::query("UPDATE dbt.deployments SET wap = wap || $2 WHERE id = $1")
+            .bind(j.deployment)
+            .bind(json!({"publish": DbtWapPublish {
+                started_at: Some(started), finished_at: Some(Utc::now()),
+                views: published.len() as i32 }}))
+            .execute(d.pool)
+            .await?;
         self.event("publish_finished", None).await?;
         for n in notes {
             self.emit(ws, n.action, n.resource_type, n.id, n.detail);
         }
-
-        // ── gc: a failure here never turns the deployment red ───────────────
         let gc = collect(
             d.pool,
             d.sql,
