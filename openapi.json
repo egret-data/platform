@@ -22024,7 +22024,17 @@
             }
           },
           "404": {
-            "description": "Unknown project, webhook not configured or bad signature",
+            "description": "Unknown project, webhook not configured, bad signature or no `X-GitHub-Delivery`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 1 MiB",
             "content": {
               "application/json": {
                 "schema": {
@@ -22034,7 +22044,7 @@
             }
           },
           "429": {
-            "description": "Too many deliveries for this project (rate limit); the host retries",
+            "description": "Too many deliveries for this project, or too many failed authentications (separate budgets of 300 per minute); the host retries",
             "content": {
               "application/json": {
                 "schema": {
@@ -37221,7 +37231,7 @@
           "dbt"
         ],
         "summary": "Preview a model's data",
-        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.",
+        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.",
         "operationId": "preview_change_request",
         "parameters": [
           {
@@ -37314,7 +37324,7 @@
             }
           },
           "409": {
-            "description": "`ci_not_ready`",
+            "description": "`ci_not_ready`, or `preview_failed` (the engine failed the read)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37325,6 +37335,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`preview_timeout`: the engine did not answer in time",
             "content": {
               "application/json": {
                 "schema": {

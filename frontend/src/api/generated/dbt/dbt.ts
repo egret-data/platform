@@ -159,6 +159,11 @@ export type dbtGithubWebhookResponse404 = {
   status: 404
 }
 
+export type dbtGithubWebhookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
 export type dbtGithubWebhookResponse429 = {
   data: ErrorBody
   status: 429
@@ -172,7 +177,7 @@ export type dbtGithubWebhookResponse501 = {
 export type dbtGithubWebhookResponseSuccess = (dbtGithubWebhookResponse200 | dbtGithubWebhookResponse202) & {
   headers: Headers;
 };
-export type dbtGithubWebhookResponseError = (dbtGithubWebhookResponse404 | dbtGithubWebhookResponse429 | dbtGithubWebhookResponse501) & {
+export type dbtGithubWebhookResponseError = (dbtGithubWebhookResponse404 | dbtGithubWebhookResponse413 | dbtGithubWebhookResponse429 | dbtGithubWebhookResponse501) & {
   headers: Headers;
 };
 
@@ -2976,10 +2981,15 @@ export type dbtPreviewChangeRequestResponse500 = {
   status: 500
 }
 
+export type dbtPreviewChangeRequestResponse504 = {
+  data: ErrorBody
+  status: 504
+}
+
 export type dbtPreviewChangeRequestResponseSuccess = (dbtPreviewChangeRequestResponse200) & {
   headers: Headers;
 };
-export type dbtPreviewChangeRequestResponseError = (dbtPreviewChangeRequestResponse401 | dbtPreviewChangeRequestResponse403 | dbtPreviewChangeRequestResponse404 | dbtPreviewChangeRequestResponse409 | dbtPreviewChangeRequestResponse500) & {
+export type dbtPreviewChangeRequestResponseError = (dbtPreviewChangeRequestResponse401 | dbtPreviewChangeRequestResponse403 | dbtPreviewChangeRequestResponse404 | dbtPreviewChangeRequestResponse409 | dbtPreviewChangeRequestResponse500 | dbtPreviewChangeRequestResponse504) & {
   headers: Headers;
 };
 
@@ -2996,7 +3006,7 @@ export const getDbtPreviewChangeRequestUrl = (workspace: string,
 }
 
 /**
- * A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.
+ * A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.
  * @summary Preview a model's data
  */
 export const dbtPreviewChangeRequest = async (workspace: string,
