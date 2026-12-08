@@ -79,6 +79,10 @@ export default function ChangeRequestPage() {
   const tab = TABS.find((t) => t === params.get("tab")) ?? "overview";
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // `dbt.preview_enabled` is not visible to the client; the first 404 from the preview route switches the tab off for this session.
+  const previewOffKey = `egret.dbt.previewOff.${ws}`;
+  const [previewOff, setPreviewOff] = useState(() => { try { return sessionStorage.getItem(previewOffKey) === "1"; } catch { return false; } });
+  const switchPreviewOff = () => { try { sessionStorage.setItem(previewOffKey, "1"); } catch { /* storage may be blocked */ } setPreviewOff(true); };
   const close = useDbtCloseChangeRequest();
   const reopen = useDbtReopenChangeRequest();
   const sync = useDbtSyncChangeRequest();
@@ -139,7 +143,7 @@ export default function ChangeRequestPage() {
   const actions = crActions(cr);
   const hostUrl = safeHostUrl(cr.host.url);
   const hostName = cr.host.kind === "github" ? "GitHub" : "the Git host";
-  const showPreview = actions.preview;
+  const showPreview = actions.preview && !previewOff;
   const setTab = (t: string) => setParams((p) => { const next = new URLSearchParams(p); if (t === "overview") next.delete("tab"); else next.set("tab", t); return next; }, { replace: true });
 
   return (
@@ -250,7 +254,7 @@ export default function ChangeRequestPage() {
         </TabsContent>
         {showPreview ? (
           <TabsContent value="preview" className="pt-4">
-            <PreviewPanel ws={ws} projectId={projectId} n={n} plan={plan} />
+            <PreviewPanel ws={ws} projectId={projectId} n={n} plan={plan} onSwitchedOff={switchPreviewOff} />
           </TabsContent>
         ) : null}
       </Tabs>

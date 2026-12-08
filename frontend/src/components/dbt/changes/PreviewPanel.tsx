@@ -7,7 +7,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useDbtPreviewChangeRequest } from "@/api/generated/dbt/dbt";
 import type { DbtCrPreviewDto, DbtPlanDto } from "@/api/generated/model";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { Input } from "@/components/ui/input";
+import { dbtErrorMessage, isPreviewSwitchedOff, PREVIEW_LIMIT_MESSAGE, PREVIEW_MAX_ROWS } from "@/components/dbt/dbtErrors";
 
 const cell = (v: unknown) => (v === null || v === undefined ? "null" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
@@ -15,23 +16,29 @@ const cell = (v: unknown) => (v === null || v === undefined ? "null" : typeof v 
  * First rows of a model built in the change request's CI schema. Shown only to who the server says may
  * preview (`viewer_can.preview`); a refusal (`preview_forbidden`) says why in the server's words.
  */
-export function PreviewPanel({ ws, projectId, n, plan }: { ws: string; projectId: string; n: number; plan: DbtPlanDto | undefined }) {
+export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: string; projectId: string; n: number; plan: DbtPlanDto | undefined; onSwitchedOff?: () => void }) {
   const preview = useDbtPreviewChangeRequest();
   const models = (plan?.models ?? []).filter((m) => m.change !== "removed" && m.resource_type === "model");
   const [model, setModel] = useState<string>("");
   const chosen = model || models[0]?.name || "";
   const [result, setResult] = useState<DbtCrPreviewDto | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [rows, setRows] = useState("20");
+  const limit = Number(rows);
+  const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= PREVIEW_MAX_ROWS;
 
   async function run() {
     setError(null);
     setResult(null);
+    if (!limitOk) return;
     try {
-      const r = await preview.mutateAsync({ workspace: ws, id: projectId, n, data: { model: chosen, limit: 20 } });
+      const r = await preview.mutateAsync({ workspace: ws, id: projectId, n, data: { model: chosen, limit } });
       if (r.status !== 200) throw new Error("Unexpected answer from the server.");
       setResult(r.data);
     } catch (e) {
-      setError(e);
+      // Switched off on the server: the tab goes away, nothing is reported.
+      if (isPreviewSwitchedOff(e)) onSwitchedOff?.();
+      else setError(e);
     }
   }
 
@@ -61,11 +68,22 @@ export function PreviewPanel({ ws, projectId, n, plan }: { ws: string; projectId
               </SelectContent>
             </Select>
           </div>
-          <Button variant="outline" size="sm" disabled={preview.isPending || !chosen} onClick={() => void run()}>
+          <div className="space-y-1">
+            <Label htmlFor="cr-preview-rows" className="text-xs text-muted-foreground">
+              Rows
+            </Label>
+            <Input id="cr-preview-rows" type="number" inputMode="numeric" min={1} max={PREVIEW_MAX_ROWS} className="w-24" value={rows} onChange={(e) => setRows(e.target.value)} aria-invalid={!limitOk} aria-describedby={limitOk ? undefined : "cr-preview-rows-hint"} />
+          </div>
+          <Button variant="outline" size="sm" disabled={preview.isPending || !chosen || !limitOk} onClick={() => void run()}>
             {preview.isPending ? "Loading…" : "Show first rows"}
           </Button>
         </div>
       )}
+      {!limitOk ? (
+        <p id="cr-preview-rows-hint" className="text-xs text-destructive" data-testid="preview-limit-hint">
+          {PREVIEW_LIMIT_MESSAGE}
+        </p>
+      ) : null}
       {error ? (
         <Alert variant="destructive" role="alert" data-testid="preview-error">
           <AlertDescription>{dbtErrorMessage(error, "Could not load the preview.")}</AlertDescription>

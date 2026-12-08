@@ -161,6 +161,8 @@ export class FakeDbtServer {
   gitHost: Record<string, any> | null = null;
   /** Branches the Git host knows: creating a change request from any other answers 422 branch_not_on_remote. */
   remoteBranches = new Set<string>(["main"]);
+  /** `dbt.preview_enabled`: off, the preview route answers a plain 404 (no code), like the real server. */
+  previewEnabled = true;
   /** The preview answers 403 preview_forbidden with this reason. */
   previewForbidden: string | null = null;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
@@ -546,10 +548,14 @@ export class FakeDbtServer {
       return plan ? { status: 200, body: plan } : err(404, "plan_not_ready", "The plan is not ready: CI has not parsed this commit yet.");
     }
     if (sub === "preview" && method === "POST") {
+      if (!this.previewEnabled) return { status: 404, body: { error: "preview not found" } };
       const d = need("dbt:ci:preview");
       if (d) return d;
+      const pb = b as Record<string, any>;
+      if (pb.limit != null && !(Number.isInteger(pb.limit) && pb.limit >= 1 && pb.limit <= 100)) return { status: 400, body: { error: "invalid input: limit must be between 1 and 100" } };
       if (this.previewForbidden) return err(403, "preview_forbidden", this.previewForbidden);
       if (!this.ciRuns.some((r) => r.change_request === n && r.status === "passed")) return err(409, "ci_not_ready", "CI has not passed yet.");
+      if (!(this.plans.get(n)?.models ?? []).some((m: any) => m.name === pb.model && m.rebuild)) return err(404, "model_not_built", "The model was not built by this CI run.");
       return { status: 200, body: { columns: [{ name: "order_day", type: "date" }, { name: "orders", type: "bigint" }, { name: "revenue", type: "decimal" }], rows: [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]], truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
     }
     if (sub === "ci-runs" && method === "GET") return { status: 200, body: { items: this.ciRuns.filter((r) => r.change_request === n), next_cursor: null } };

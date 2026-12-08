@@ -104,11 +104,24 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "no_baseline_release":
       return error.code;
   }
+  // A bad preview `limit` is a plain 400 without a code ("limit must be between 1 and 100").
+  if (error.status === 400 && /\blimit\b/i.test(error.message)) return "validation";
   if (error.status === 403) return "forbidden";
   if (error.status === 404) return "not_found";
   // A 501 with no code is still "not built yet".
   if (error.status === 501) return "not_implemented";
   return "other";
+}
+
+export const PREVIEW_MAX_ROWS = 100;
+export const PREVIEW_LIMIT_MESSAGE = `Choose a number of rows between 1 and ${PREVIEW_MAX_ROWS}.`;
+
+/**
+ * The preview route answers a plain 404 (no change-request or model code) while `dbt.preview_enabled` is off.
+ * That is a switched-off feature, not a failure, so the screen hides the tab instead of showing an error.
+ */
+export function isPreviewSwitchedOff(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.code !== "change_request_not_found" && error.code !== "model_not_built";
 }
 
 /** The server's own sentence, unless it is empty. */
@@ -172,6 +185,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "commit_not_on_default_branch":
       return "This commit is not on the project's default branch, so it cannot become a release. Merge it into the default branch first, or choose a commit that is already there.";
     case "validation":
+      // The preview row count is the one field here that the server bounds by name.
+      if (/\blimit\b/i.test(serverText(error) ?? "")) return PREVIEW_LIMIT_MESSAGE;
       return serverText(error) ?? "Some of the input is not valid. Check the form and try again.";
     case "freeze_window":
       return "This environment is in a freeze window, so releases cannot be promoted right now. Wait for the window to end, or roll back to an earlier release instead.";
@@ -185,7 +200,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This environment has no release pinned yet, so there is nothing to roll back. Deploy a release first.";
     case "preview_forbidden":
       // The server says which column or filter is the reason; keep that sentence next to ours.
-      return ["Preview is not allowed for this model: it has masked columns or row filters that apply to you, and the CI copy would not hide them.", serverText(error)].filter(Boolean).join(" ");
+      return ["This model cannot be previewed: a mask or row filter could apply to it, and the CI copy would not hide the masked values.", serverText(error)].filter(Boolean).join(" ");
     case "git_host_not_connected":
       return "This project is not connected to a Git host yet, so change requests are not available. Connect it in the project's Git connection settings.";
     case "git_host_unauthorized":
@@ -211,7 +226,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "ci_not_ready":
       return "The checks have not finished yet, so this is not available. Wait for CI to pass on the latest commit.";
     case "plan_not_ready":
-      return "There is no plan yet. It is built from the parse check of the latest CI run, so wait for that check to finish.";
+      return "The plan is ready after CI passes. It is built from the checks of the latest run, so wait for CI to finish on this commit.";
     case "model_not_built":
       return "This model was not built by CI, because the change does not touch it or anything upstream of it. Choose a model that is listed as changed.";
     case "no_baseline_release":

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isPreviewSwitchedOff } from "../dbtErrors";
 import { CHECK_ORDER, crActions, eventText, orderedChecks, safeHostUrl } from "@/routes/dbt/changes/crStatus";
 import { statusLabel } from "@/routes/dbt/deploy/deployStatus";
 
@@ -59,6 +59,18 @@ describe("every P4.2 error reads as a sentence, never as its code", () => {
     expect(msg).not.toContain(code);
     expect(msg).not.toContain("_");
     expect(msg.length).toBeGreaterThan(30);
+  });
+  it("says the plan is ready after CI passes", () => {
+    expect(dbtErrorMessage(new ApiError(404, "plan not ready", "plan_not_ready"), "x")).toContain("The plan is ready after CI passes");
+  });
+  it("a bad preview limit is a plain 400 and reads as a row-count hint", () => {
+    expect(dbtErrorMessage(new ApiError(400, "invalid input: limit must be between 1 and 100"), "x")).toBe("Choose a number of rows between 1 and 100.");
+  });
+  it("tells a switched-off preview from a missing change request or model", () => {
+    expect(isPreviewSwitchedOff(new ApiError(404, "preview not found"))).toBe(true);
+    expect(isPreviewSwitchedOff(new ApiError(404, "x", "model_not_built"))).toBe(false);
+    expect(isPreviewSwitchedOff(new ApiError(404, "x", "change_request_not_found"))).toBe(false);
+    expect(isPreviewSwitchedOff(new ApiError(403, "x", "preview_forbidden"))).toBe(false);
   });
   it("preview_forbidden carries the server's reason next to ours", () => {
     expect(dbtErrorMessage(new ApiError(403, "Column email is masked for you.", "preview_forbidden"), "x")).toContain("Column email is masked for you.");

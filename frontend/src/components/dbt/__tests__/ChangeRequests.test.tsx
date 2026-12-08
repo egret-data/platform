@@ -154,7 +154,7 @@ describe("Change request page", () => {
 
   it("says the plan is not ready in words", async () => {
     setup("changes/p1/12?tab=plan", ALL, (s) => s.plans.delete(12));
-    expect(await screen.findByText(/There is no plan yet/, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(/The plan is ready after CI passes/, undefined, LONG)).toBeTruthy();
   });
 
   it("shows Preview only when the server allows it (guard: viewer_can.preview)", async () => {
@@ -174,9 +174,49 @@ describe("Change request page", () => {
     });
     await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
     const alert = await screen.findByTestId("preview-error");
-    expect(alert.textContent).toContain("masked columns or row filters");
+    expect(alert.textContent).toContain("a mask or row filter could apply");
     expect(alert.textContent).toContain("Column customer_email is masked for you.");
     expect(alert.textContent).not.toContain("preview_forbidden");
+  });
+
+  it("hides the Preview tab, with no error, when the server has it switched off (guard: 404 hides the tab)", async () => {
+    sessionStorage.clear();
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.previewEnabled = false;
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull());
+    expect(screen.queryByTestId("preview-error")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    sessionStorage.clear();
+  });
+
+  it("keeps the tab and says so when the model was not built, not a switched-off 404 (guard: model_not_built)", async () => {
+    sessionStorage.clear();
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.plans.get(12)!.models[0].rebuild = false;
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    const alert = await screen.findByTestId("preview-error");
+    expect(alert.textContent).toContain("was not built by CI");
+    expect(alert.textContent).not.toContain("model_not_built");
+    expect(screen.getByRole("tab", { name: "Preview" })).toBeTruthy();
+  });
+
+  it("explains CI not passed (ci_not_ready) and a row count outside 1-100 (guard: limit)", async () => {
+    sessionStorage.clear();
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.ciRuns = s.ciRuns.filter((r) => r.change_request !== 12);
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    expect((await screen.findByTestId("preview-error")).textContent).toContain("checks have not finished");
+    cleanup();
+    setup("changes/p1/12?tab=preview");
+    const rows = await screen.findByLabelText("Rows", undefined, LONG);
+    await userEvent.clear(rows);
+    await userEvent.type(rows, "500");
+    expect(screen.getByTestId("preview-limit-hint").textContent).toContain("between 1 and 100");
+    expect((screen.getByRole("button", { name: "Show first rows" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("closes an open request after a confirmation, and reopens it", async () => {
