@@ -84,6 +84,8 @@ pub enum DbtHttpError {
     RunAsNotAllowed,
     /// 409: the environment already has an open deployment.
     DeployInProgress,
+    /// 409: the first deployment of a WAP environment needs `confirm_adopt: true`.
+    WapAdoptionRequired,
     /// 409: the open deployment is `approved` and activates by itself at this time.
     DeployWaiting(chrono::DateTime<chrono::Utc>),
     /// 423: the environment is in a freeze window.
@@ -146,6 +148,7 @@ impl DbtHttpError {
             | Self::JobOverlapSkipped
             | Self::NoDeferralState
             | Self::DeployInProgress
+            | Self::WapAdoptionRequired
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
             | Self::NotPinned
@@ -205,6 +208,7 @@ impl DbtHttpError {
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
             Self::DeployInProgress | Self::DeployWaiting(_) => codes::DEPLOY_IN_PROGRESS,
+            Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
             Self::FreezeWindow => codes::FREEZE_WINDOW,
             Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
             Self::Validation(_) => codes::VALIDATION,
@@ -289,6 +293,10 @@ impl DbtHttpError {
             }
             Self::DeployInProgress | Self::DeployWaiting(_) => {
                 "the environment already has a deployment in progress"
+            }
+            Self::WapAdoptionRequired => {
+                "this environment publishes through write-audit-publish and its tables are not \
+                 adopted yet: send confirm_adopt: true to rename them into the release schema"
             }
             Self::FreezeWindow => "the environment is in a freeze window",
             Self::SelfApproval => "you cannot approve your own deployment",
@@ -422,6 +430,11 @@ mod tests {
             (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
             (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
             (DbtHttpError::DeployInProgress, 409, "deploy_in_progress"),
+            (
+                DbtHttpError::WapAdoptionRequired,
+                409,
+                "wap_adoption_required",
+            ),
             (DbtHttpError::FreezeWindow, 423, "freeze_window"),
             (DbtHttpError::SelfApproval, 403, "self_approval"),
             (DbtHttpError::SelfApprovalAuthor, 403, "self_approval"),

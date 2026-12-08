@@ -57,6 +57,7 @@ mod sessions;
 mod sessions_api;
 mod store;
 mod validate;
+mod wap;
 
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;

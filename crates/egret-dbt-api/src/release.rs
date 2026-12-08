@@ -248,6 +248,12 @@ pub struct DbtCreateDeploymentRequest {
     pub release_id: Uuid,
     pub kind: DbtDeploymentKind,
     pub note: Option<String>,
+    /// Must be `true` for the first deployment of a WAP environment whose tables were not
+    /// adopted yet: the tables in the published schema are renamed into the release schema and
+    /// the published names become views. Without it that deployment is refused with 409
+    /// `wap_adoption_required`.
+    #[serde(default)]
+    pub confirm_adopt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

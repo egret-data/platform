@@ -666,6 +666,48 @@ impl ReleaseRepo {
 
     // ── deployments ─────────────────────────────────────────────────────────
 
+    /// Turns write-audit-publish on or off for an environment. `None` when nothing changed.
+    pub async fn set_wap(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        enabled: bool,
+    ) -> DbtResult<Vec<AuditNote>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let cur = env_lite(&mut tx, project, env).await?;
+        let was: Value = sqlx::query_scalar(
+            "SELECT wap FROM dbt.environments WHERE id = $1 AND project_id = $2 FOR UPDATE",
+        )
+        .bind(env)
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let before = crate::wap::wap_state(&was);
+        if before.enabled == enabled {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "UPDATE dbt.environments SET wap = jsonb_set(wap, '{enabled}', to_jsonb($3::bool)), \
+             updated_at = now() WHERE id = $1 AND project_id = $2",
+        )
+        .bind(env)
+        .bind(project)
+        .bind(enabled)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(vec![note(
+            "dbt_environment:wap",
+            env,
+            json!({"project_id": project, "environment": cur.name,
+                   "from": before.enabled, "to": enabled, "adopted": before.adopted}),
+        )])
+    }
+
     pub async fn create_deployment(
         &self,
         ws: Uuid,
@@ -677,6 +719,14 @@ impl ReleaseRepo {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let cur = env_lite(&mut tx, project, env).await?;
+        let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        if crate::wap::needs_adoption_confirmation(crate::wap::wap_state(&wap), req.confirm_adopt) {
+            return Err(domain(DbtHttpError::WapAdoptionRequired));
+        }
         let mut notes = Vec::new();
         let (dep, ready) = insert_request(
             &mut tx,

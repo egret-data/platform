@@ -10,6 +10,7 @@ import type { DbtEnvironmentDtoEnvVars } from './dbtEnvironmentDtoEnvVars';
 import type { DbtEnvironmentState } from './dbtEnvironmentState';
 import type { DbtPromotionPolicy } from './dbtPromotionPolicy';
 import type { DbtRunAs } from './dbtRunAs';
+import type { DbtWapState } from './dbtWapState';
 
 /**
  * A deployment environment of a project. The development environment is the IDE session and is
@@ -41,6 +42,8 @@ export interface DbtEnvironmentDto {
      */
   release_id?: string | null;
   promotion_policy: DbtPromotionPolicy;
+  /** Write-audit-publish state (P4.2). */
+  wap: DbtWapState;
   state?: null | DbtEnvironmentState;
   /** @nullable */
   created_by?: string | null;
