@@ -1,0 +1,106 @@
+import { test, expect, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { FakeDbtServer, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+
+/**
+ * dbt change requests and CI in a real browser, against the IN-MEMORY MOCK of the API
+ * (`FakeDbtServer`; the real routes are 501 stubs for now). Proves layout and the three main flows;
+ * proves nothing about the real backend. Opt-in: EGRET_E2E_DBT_MOCK=1 with Vite on :5173.
+ * Screenshots go to EGRET_E2E_SHOTS (default /tmp/dbt-changes-shots), never into the repo.
+ */
+const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
+const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-changes-shots";
+const PERMS = ["dbt:read", "dbt:manage", "dbt:develop", "dbt:cr:read", "dbt:cr:create", "dbt:ci:run", "dbt:ci:preview"];
+
+async function mockApi(page: Page, server: FakeDbtServer) {
+  await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === "/api/auth/me") return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
+    if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
+    if (path === "/api/me/workspaces") {
+      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
+    }
+    if (path === `/api/ws/${WS}/databases`) return json([{ id: "db1", name: "StarRocks dev", kind: "starrocks" }]);
+    if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+      const raw = req.postData();
+      const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
+      if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: path.endsWith("/log") ? "text/plain" : "text/event-stream", body: r.text });
+      return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
+    }
+    return json({ error: "not mocked" }, 404);
+  });
+}
+
+async function go(page: Page, path: string, theme: "light" | "dark" = "light", width = 1440) {
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+  await page.goto(`/explore/${WS}/dbt/${path}`);
+}
+
+test.describe("dbt change requests on the mock API", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
+  test.setTimeout(60_000);
+  mkdirSync(SHOTS, { recursive: true });
+
+  function fresh() {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    server.seedChangeRequests();
+    return server;
+  }
+
+  test("create a change request from the Studio, pushing the branch first", async ({ page }) => {
+    const server = new FakeDbtServer({ permissions: PERMS, branch: "feature/new-thing" });
+    server.seedChangeRequests();
+    await mockApi(page, server);
+    await go(page, "p1/studio");
+    // The session is on a branch with no request; the status bar offers to open one.
+    await page.getByTestId("dbt-status-create-cr").click();
+    await page.getByLabel("Title").fill("My change");
+    await page.getByRole("button", { name: "Create change request" }).click();
+    await expect(page.getByText("This branch is not on the remote repository yet.")).toBeVisible();
+    await page.getByRole("button", { name: "Push branch and create" }).click();
+    await expect(page).toHaveURL(/\/dbt\/changes\/p1\/\d+/);
+    await expect(page.getByText(/My change/).first()).toBeVisible();
+  });
+
+  test("view the five checks and a log", async ({ page }) => {
+    await mockApi(page, fresh());
+    await go(page, "changes/p1/11?tab=checks");
+    await expect(page.getByTestId("ci-checks").getByRole("listitem")).toHaveCount(5);
+    await page.getByTestId("ci-check-slim-build").getByRole("button", { name: /Slim build/ }).click();
+    await expect(page.getByRole("textbox", { name: "Slim build log" })).toHaveValue(/customer_id/);
+    await expect(page.getByText("ci_failed")).toHaveCount(0);
+  });
+
+  test("view the plan without a cost section", async ({ page }) => {
+    await mockApi(page, fresh());
+    await go(page, "changes/p1/12?tab=plan");
+    await expect(page.getByTestId("plan-added")).toHaveText("1");
+    await expect(page.getByText("finance_dashboard")).toBeVisible();
+    await expect(page.getByTestId("plan-cost")).toHaveCount(0);
+  });
+
+  for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 768]] as const) {
+    test(`screenshots ${theme} ${width}`, async ({ page }) => {
+      const server = fresh();
+      await mockApi(page, server);
+      const tag = `${theme}-${width}`;
+      await go(page, "changes", theme, width);
+      await expect(page.getByTestId("cr-row-12")).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/changes-${tag}.png` });
+      await go(page, "changes/p1/11?tab=checks", theme, width);
+      await page.getByTestId("ci-check-slim-build").getByRole("button", { name: /Slim build/ }).click();
+      await expect(page.getByRole("textbox", { name: "Slim build log" })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/cr-checks-${tag}.png` });
+      await go(page, "changes/p1/12?tab=plan", theme, width);
+      await expect(page.getByTestId("plan-added")).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/cr-plan-${tag}.png` });
+      await go(page, "p1?tab=git", theme, width);
+      await expect(page.getByTestId("git-connection")).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/git-connection-${tag}.png` });
+    });
+  }
+});

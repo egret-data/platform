@@ -59,7 +59,11 @@ const ids = (can: (p: string | undefined) => boolean) => visibleProjectTabs(can)
 
 describe("project tab visibility", () => {
   it("shows Overview alone without a P3 permission", () => {
-    expect(ids(has("dbt:read", "dbt:manage", "dbt:develop"))).toEqual(["overview"]);
+    expect(ids(has("dbt:read", "dbt:develop"))).toEqual(["overview"]);
+  });
+  it("opens Git connection for dbt:manage alone: the host routes need it", () => {
+    expect(ids(has("dbt:manage"))).toEqual(["overview", "git"]);
+    expect(ids(has("dbt:cr:read"))).toEqual(["overview"]);
   });
   it("opens Environments for dbt:environment:read, Jobs for dbt:job:read, Runs for dbt:run:read, each alone", () => {
     expect(ids(has("dbt:environment:read"))).toEqual(["overview", "environments"]);
@@ -80,7 +84,7 @@ describe("project tab visibility", () => {
 
 describe("project page tabs", () => {
   it("has no tab strip without a P3 permission, and ignores ?tab=jobs", async () => {
-    renderAt("?tab=jobs", ["dbt:read", "dbt:manage"]);
+    renderAt("?tab=jobs", ["dbt:read", "dbt:develop"]);
     expect(await screen.findByText("Repository", undefined, LONG)).toBeTruthy();
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.queryByText("No jobs yet")).toBeNull();

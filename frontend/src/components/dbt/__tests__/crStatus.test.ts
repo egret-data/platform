@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { ApiError } from "@/api/client";
+import { dbtErrorKind, dbtErrorMessage } from "../dbtErrors";
+import { CHECK_ORDER, crActions, eventText, orderedChecks, safeHostUrl } from "@/routes/dbt/changes/crStatus";
+import { statusLabel } from "@/routes/dbt/deploy/deployStatus";
+
+const can = (o: Partial<Record<"edit" | "close" | "reopen" | "rerun_ci" | "preview", boolean>>) => ({ edit: false, close: false, reopen: false, rerun_ci: false, preview: false, ...o });
+
+describe("crActions: the server's viewer_can decides, the status narrows it", () => {
+  it("offers nothing the server did not allow", () => {
+    expect(crActions({ status: "open", viewer_can: can({}) })).toEqual({ edit: false, close: false, reopen: false, rerun: false, preview: false });
+  });
+  it("close and re-run only on an open request; reopen only on a closed one", () => {
+    const all = can({ edit: true, close: true, reopen: true, rerun_ci: true, preview: true });
+    expect(crActions({ status: "open", viewer_can: all })).toMatchObject({ close: true, reopen: false, rerun: true });
+    expect(crActions({ status: "closed", viewer_can: all })).toMatchObject({ close: false, reopen: true, rerun: false });
+    expect(crActions({ status: "merged", viewer_can: all })).toMatchObject({ close: false, reopen: false, rerun: false });
+  });
+});
+
+describe("safeHostUrl", () => {
+  it("follows http(s) and nothing else", () => {
+    expect(safeHostUrl("https://github.com/acme/shop/pull/3")).toBe("https://github.com/acme/shop/pull/3");
+    expect(safeHostUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHostUrl("data:text/html,x")).toBeNull();
+    expect(safeHostUrl("not a url")).toBeNull();
+    expect(safeHostUrl(null)).toBeNull();
+  });
+});
+
+describe("orderedChecks", () => {
+  it("always lists the five checks in CI order, a missing one as queued", () => {
+    const got = orderedChecks({ checks: [{ name: "tests", status: "passed" }, { name: "parse", status: "passed" }] });
+    expect(got.map((c) => c.name)).toEqual([...CHECK_ORDER]);
+    expect(got.map((c) => c.status)).toEqual(["passed", "queued", "queued", "queued", "passed"]);
+  });
+  it("keeps a check this client does not know after the five", () => {
+    expect(orderedChecks({ checks: [{ name: "custom", status: "failed" }] }).at(-1)?.name).toBe("custom");
+  });
+});
+
+describe("eventText", () => {
+  it("names a commit and humanizes an event it does not know", () => {
+    expect(eventText({ kind: "head_updated", data: { sha: "a1b2c3d4e5f6" } })).toBe("New commit pushed (a1b2c3d)");
+    expect(eventText({ kind: "brand_new_thing", data: {} })).toBe("Brand new thing");
+  });
+});
+
+describe("every P4.2 error reads as a sentence, never as its code", () => {
+  const codes = [
+    "git_host_not_connected", "git_host_unauthorized", "git_host_unreachable", "git_host_error", "branch_not_on_remote", "base_equals_head",
+    "change_request_exists", "change_request_not_found", "change_request_merged", "ci_not_configured", "ci_in_progress", "ci_not_ready",
+    "plan_not_ready", "model_not_built", "preview_forbidden", "no_baseline_release",
+  ];
+  it.each(codes)("%s", (code) => {
+    const e = new ApiError(422, "server text", code);
+    expect(dbtErrorKind(e)).toBe(code);
+    const msg = dbtErrorMessage(e, "fallback");
+    expect(msg).not.toContain(code);
+    expect(msg).not.toContain("_");
+    expect(msg.length).toBeGreaterThan(30);
+  });
+  it("preview_forbidden carries the server's reason next to ours", () => {
+    expect(dbtErrorMessage(new ApiError(403, "Column email is masked for you.", "preview_forbidden"), "x")).toContain("Column email is masked for you.");
+  });
+});
+
+describe("inbox status of a change request", () => {
+  it("is a phrase, not the code", () => {
+    expect(statusLabel("ci_failed")).toBe("CI failed");
+    expect(statusLabel("merged")).toBe("Merged by someone else");
+    expect(statusLabel("closed")).toBe("Closed by someone else");
+  });
+});

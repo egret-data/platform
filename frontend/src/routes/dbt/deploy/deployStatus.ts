@@ -100,9 +100,17 @@ export const shortUser = (id: string) => id.slice(0, 8);
 export const personName = (ref: { display_name?: string | null } | null | undefined, id?: string | null) =>
   ref?.display_name?.trim() || (id ? shortUser(id) : "someone");
 
+/** Inbox statuses of change requests: the CI went red, or someone else ended the request. */
+const INBOX_ONLY_STATUS: Record<string, string> = {
+  ci_failed: "CI failed",
+  ci_errored: "CI could not run",
+  merged: "Merged by someone else",
+  closed: "Closed by someone else",
+};
+
 /** "Waiting for approval", never `pending_approval`; a status we do not know is humanized, not hidden. */
 export function statusLabel(status: string): string {
-  const known = (DEPLOYMENT_STATUS_LABEL as Record<string, string>)[status];
+  const known = INBOX_ONLY_STATUS[status] ?? (DEPLOYMENT_STATUS_LABEL as Record<string, string>)[status];
   if (known) return known;
   const words = status.replace(/_/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";

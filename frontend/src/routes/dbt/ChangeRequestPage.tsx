@@ -1,0 +1,268 @@
+import { useState } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { ExternalLink, RefreshCw } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { DetailHeader } from "@/components/layout/DetailHeader";
+import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
+import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { RelativeTime } from "@/components/explore/RelativeTime";
+import {
+  getDbtGetChangeRequestQueryKey,
+  getDbtListChangeRequestsQueryKey,
+  useDbtChangeRequestPlan,
+  useDbtCloseChangeRequest,
+  useDbtGetChangeRequest,
+  useDbtGetCiRun,
+  useDbtReopenChangeRequest,
+  useDbtSyncChangeRequest,
+} from "@/api/generated/dbt/dbt";
+import type { DbtChangeRequestDetailDto } from "@/api/generated/model";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { ChecksPanel } from "@/components/dbt/changes/ChecksPanel";
+import { PlanPanel } from "@/components/dbt/changes/PlanPanel";
+import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
+import { personName } from "@/routes/dbt/deploy/deployStatus";
+import {
+  CI_STATE_LABEL,
+  CI_STATE_TONE,
+  CR_STATUS_LABEL,
+  CR_STATUS_TONE,
+  SCHEMA_STATE_LABEL,
+  SCHEMA_STATE_TONE,
+  changesPath,
+  crActions,
+  crLabel,
+  eventText,
+  hasSchema,
+  isCiActive,
+  safeHostUrl,
+} from "@/routes/dbt/changes/crStatus";
+
+const TABS = ["overview", "checks", "plan", "preview"] as const;
+
+function Timeline({ cr }: { cr: DbtChangeRequestDetailDto }) {
+  const events = cr.timeline.items;
+  if (events.length === 0) return <p className="text-sm text-muted-foreground">Nothing has happened yet.</p>;
+  return (
+    <ol className="space-y-3 border-l pl-4" data-testid="cr-timeline">
+      {events.map((e) => (
+        <li key={e.id} className="relative text-sm">
+          <span aria-hidden className="absolute -left-[1.3rem] top-1.5 h-2 w-2 rounded-full bg-border" />
+          <p>
+            {eventText(e)}
+            {e.actor ? <span className="text-muted-foreground"> by {personName(e.actor)}</span> : null}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            <RelativeTime iso={e.at} />
+          </p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** One change request: overview with its timeline, the CI checks, the plan, and a preview for who may. */
+export default function ChangeRequestPage() {
+  const { workspace: ws = "", projectId = "", n: nParam = "" } = useParams();
+  const n = Number(nParam);
+  const can = useWorkspacePermission();
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.find((t) => t === params.get("tab")) ?? "overview";
+  const [closing, setClosing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = useDbtCloseChangeRequest();
+  const reopen = useDbtReopenChangeRequest();
+  const sync = useDbtSyncChangeRequest();
+
+  const query = useDbtGetChangeRequest(ws, projectId, n, {
+    query: {
+      retry: false,
+      enabled: Number.isInteger(n),
+      refetchInterval: (q) => (q.state.data?.status === 200 && isCiActive(q.state.data.data.ci.state) ? 4000 : false),
+    },
+  });
+  const cr = query.data?.status === 200 ? query.data.data : undefined;
+  const runId = cr?.ci.run_id ?? "";
+  const runQuery = useDbtGetCiRun(ws, projectId, n, runId, {
+    query: { retry: false, enabled: runId !== "", refetchInterval: (q) => (q.state.data?.status === 200 && isCiActive(q.state.data.data.status) ? 4000 : false) },
+  });
+  const run = runQuery.data?.status === 200 ? runQuery.data.data : undefined;
+  const planQuery = useDbtChangeRequestPlan(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
+  const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
+  const back = { to: changesPath(ws, projectId), label: "Changes" };
+
+  async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
+    setError(null);
+    try {
+      await fn();
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, n) }),
+        qc.invalidateQueries({ queryKey: getDbtListChangeRequestsQueryKey(ws, projectId) }),
+      ]);
+      toast.success(done);
+    } catch (e) {
+      setError(dbtErrorMessage(e, fallback));
+    }
+  }
+
+  if (!can("dbt:cr:read") || (query.isError && isForbidden(query.error))) {
+    return <Forbidden reason={query.error ? refusalReason(query.error, "You need the dbt:cr:read permission to see change requests.") : "You need the dbt:cr:read permission to see change requests."} />;
+  }
+  if (query.isLoading) {
+    return (
+      <PageContainer>
+        <ListSkeleton cols={3} />
+      </PageContainer>
+    );
+  }
+  if (query.isError || !cr) {
+    const gone = dbtErrorKind(query.error) === "change_request_not_found" || dbtErrorKind(query.error) === "not_found";
+    return (
+      <PageContainer>
+        <DetailHeader back={back} title="Change request" />
+        <Alert variant="destructive">
+          <AlertDescription>{gone ? "This change request does not exist." : dbtErrorMessage(query.error, "Could not load the change request.")}</AlertDescription>
+        </Alert>
+      </PageContainer>
+    );
+  }
+
+  const actions = crActions(cr);
+  const hostUrl = safeHostUrl(cr.host.url);
+  const hostName = cr.host.kind === "github" ? "GitHub" : "the Git host";
+  const showPreview = actions.preview;
+  const setTab = (t: string) => setParams((p) => { const next = new URLSearchParams(p); if (t === "overview") next.delete("tab"); else next.set("tab", t); return next; }, { replace: true });
+
+  return (
+    <PageContainer width="narrow">
+      <DetailHeader
+        back={back}
+        title={`${crLabel(cr.number)} ${cr.title}`}
+        status={
+          <span className="flex items-center gap-2">
+            <StatusBadge tone={CR_STATUS_TONE[cr.status]}>{CR_STATUS_LABEL[cr.status]}</StatusBadge>
+            {cr.draft ? <StatusBadge tone="neutral">Draft</StatusBadge> : null}
+          </span>
+        }
+        description={
+          <span className="font-mono text-xs">
+            {cr.head_branch} → {cr.base_branch}
+          </span>
+        }
+        actions={
+          <>
+            {hostUrl ? (
+              <Button variant="ghost" size="sm" asChild>
+                <a href={hostUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink className="mr-1 h-4 w-4" /> View on {hostName}
+                </a>
+              </Button>
+            ) : null}
+            {actions.close ? (
+              <Button variant="outline" size="sm" onClick={() => setClosing(true)}>
+                Close
+              </Button>
+            ) : null}
+            {actions.reopen ? (
+              <Button size="sm" disabled={reopen.isPending} onClick={() => void act(() => reopen.mutateAsync({ workspace: ws, id: projectId, n }), "Change request reopened", "Could not reopen the change request.")}>
+                Reopen
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+      {error ? (
+        <Alert variant="destructive" role="alert" className="mb-4">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      {cr.sync.state !== "ok" ? (
+        <Alert className="mb-4">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{cr.sync.state === "disconnected" ? "The Git host is not reachable, so this page may be out of date." : "This page may be out of date with the Git host."}</span>
+            {actions.edit ? (
+              <Button variant="outline" size="sm" disabled={sync.isPending} onClick={() => void act(() => sync.mutateAsync({ workspace: ws, id: projectId, n }), "Synced with the Git host", "Could not sync with the Git host.")}>
+                <RefreshCw className="mr-1 h-4 w-4" /> Sync now
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
+        <TabsList variant="underline" aria-label="Change request sections">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="checks">
+            Checks <StatusBadge tone={CI_STATE_TONE[cr.ci.state]} className="ml-2">{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
+          </TabsTrigger>
+          <TabsTrigger value="plan">Plan</TabsTrigger>
+          {showPreview ? <TabsTrigger value="preview">Preview</TabsTrigger> : null}
+        </TabsList>
+
+        <TabsContent value="overview" className="space-y-8 pt-4">
+          {cr.description ? <p className="whitespace-pre-wrap break-words text-sm">{cr.description}</p> : null}
+          <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">Author</dt>
+            <dd>{cr.author.user ? personName(cr.author.user) : cr.author.host_login}</dd>
+            <dt className="text-muted-foreground">Head commit</dt>
+            <dd className="font-mono text-xs">{cr.head_sha.slice(0, 7)}</dd>
+            <dt className="text-muted-foreground">CI</dt>
+            <dd>
+              <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
+            </dd>
+            {hasSchema(cr) ? (
+              <>
+                <dt className="text-muted-foreground">CI schema</dt>
+                <dd data-testid="cr-schema" className="flex flex-wrap items-center gap-2">
+                  {cr.schema.name ? <span className="font-mono text-xs">{cr.schema.name}</span> : null}
+                  <StatusBadge tone={SCHEMA_STATE_TONE[cr.schema.state]}>{SCHEMA_STATE_LABEL[cr.schema.state]}</StatusBadge>
+                </dd>
+              </>
+            ) : null}
+            {cr.host.mergeable === false ? (
+              <>
+                <dt className="text-muted-foreground">Merge</dt>
+                <dd>Has conflicts with {cr.base_branch}; resolve them on {hostName}.</dd>
+              </>
+            ) : null}
+          </dl>
+          <section aria-labelledby="cr-timeline" className="space-y-3">
+            <h2 id="cr-timeline" className="text-base font-semibold">
+              Timeline
+            </h2>
+            <Timeline cr={cr as DbtChangeRequestDetailDto} />
+          </section>
+        </TabsContent>
+        <TabsContent value="checks" className="pt-4">
+          <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} />
+        </TabsContent>
+        <TabsContent value="plan" className="pt-4">
+          <PlanPanel ws={ws} projectId={projectId} n={n} />
+        </TabsContent>
+        {showPreview ? (
+          <TabsContent value="preview" className="pt-4">
+            <PreviewPanel ws={ws} projectId={projectId} n={n} plan={plan} />
+          </TabsContent>
+        ) : null}
+      </Tabs>
+
+      <ConfirmActionDialog
+        open={closing}
+        onOpenChange={setClosing}
+        title={`Close ${crLabel(cr.number)}?`}
+        description="The pull request is closed on the Git host and its CI schema is dropped. You can reopen it later."
+        confirmLabel="Close change request"
+        onConfirm={() => void act(() => close.mutateAsync({ workspace: ws, id: projectId, n }), "Change request closed", "Could not close the change request.")}
+      />
+    </PageContainer>
+  );
+}

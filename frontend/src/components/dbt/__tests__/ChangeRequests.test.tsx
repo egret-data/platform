@@ -1,0 +1,309 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { RequireFeature } from "@/components/explore/RequireFeature";
+
+vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
+vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
+vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
+
+import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import DbtHome from "@/routes/dbt/DbtHome";
+import { CreateChangeRequestDialog } from "@/components/dbt/changes/CreateChangeRequestDialog";
+import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+
+const LONG = { timeout: 6000 };
+vi.setConfig({ testTimeout: 20000 });
+
+const ALL = ["dbt:read", "dbt:manage", "dbt:develop", "dbt:cr:read", "dbt:cr:create", "dbt:ci:run", "dbt:ci:preview"];
+let server: FakeDbtServer;
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function Where() {
+  const l = useLocation();
+  return <output data-testid="where">{l.pathname + l.search}</output>;
+}
+
+function setup(path: string, permissions: string[] = ALL, tweak?: (s: FakeDbtServer) => void) {
+  server = new FakeDbtServer({ permissions });
+  server.seedChangeRequests();
+  tweak?.(server);
+  server.installFetch((name, value) => vi.stubGlobal(name, value));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${path}`]}>
+          <Where />
+          <Routes>
+            <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("Changes page", () => {
+  it("lists the open requests with their CI state and takes the counts from the API", async () => {
+    setup("changes");
+    expect(await screen.findByText("Add orders_daily model", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText("Rename customer_id to account_id")).toBeTruthy();
+    expect(screen.queryByText("Drop unused staging models")).toBeNull();
+    expect(within(screen.getByTestId("cr-row-11")).getByText("CI failed")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("changes-count-open").textContent).toBe("2"));
+    expect(screen.getByTestId("changes-count-merged").textContent).toBe("1");
+    expect(screen.getByTestId("changes-count-closed").textContent).toBe("1");
+  });
+
+  it("filters by status, by mine and by branch, and keeps them in the URL", async () => {
+    setup("changes");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    await userEvent.click(screen.getByTestId("changes-tab-merged"));
+    expect(await screen.findByText("Drop unused staging models")).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toContain("status=merged");
+    await userEvent.click(screen.getByTestId("changes-tab-open"));
+    await screen.findByText("Add orders_daily model");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Mine" }));
+    await waitFor(() => expect(screen.queryByText("Rename customer_id to account_id")).toBeNull());
+    expect(screen.getByText("Add orders_daily model")).toBeTruthy();
+    expect(server.calls.some((c) => c.path.endsWith("/change-requests") && c.query.get("mine") === "true")).toBe(true);
+    await userEvent.type(screen.getByLabelText("Branch"), "no/such");
+    await userEvent.tab();
+    expect(await screen.findByText("No change request matches these filters")).toBeTruthy();
+  });
+
+  it("says why when the user may not read change requests (guard: dbt:cr:read)", async () => {
+    setup("changes", ["dbt:read"]);
+    expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("Add orders_daily model")).toBeNull();
+  });
+});
+
+describe("Change request page", () => {
+  it("shows the overview with its timeline, the CI schema and a link to the host", async () => {
+    setup("changes/p1/12");
+    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeTruthy();
+    const timeline = within(screen.getByTestId("cr-timeline"));
+    expect(timeline.getByText("Opened")).toBeTruthy();
+    expect(timeline.getByText("New commit pushed (a1b2c3d)")).toBeTruthy();
+    expect(within(screen.getByTestId("cr-schema")).getByText("ci_cr12")).toBeTruthy();
+    const link = screen.getByRole("link", { name: /View on GitHub/ });
+    expect(link.getAttribute("href")).toBe("https://github.com/acme/shop/pull/12");
+  });
+
+  it("does not follow a host link that is not http(s) (guard: safeHostUrl)", async () => {
+    setup("changes/p1/12", ALL, (s) => {
+      s.changeRequests[0].host.url = "javascript:alert(1)";
+    });
+    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    expect(screen.queryByRole("link", { name: /View on/ })).toBeNull();
+  });
+
+  it("lists the five checks, opens a log, and re-runs", async () => {
+    setup("changes/p1/11?tab=checks");
+    const list = await screen.findByTestId("ci-checks", undefined, LONG);
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((li) => li.getAttribute("data-testid"))).toEqual(["parse", "lint", "impact", "slim-build", "tests"].map((n) => `ci-check-${n}`));
+    expect(within(screen.getByTestId("ci-check-slim-build")).getByText("Failed")).toBeTruthy();
+    await userEvent.click(within(screen.getByTestId("ci-check-slim-build")).getByRole("button", { name: /Slim build/ }));
+    const log = (await screen.findByRole("textbox", { name: "Slim build log" })) as HTMLTextAreaElement;
+    expect(log.value).toContain('column "customer_id" does not exist');
+    await userEvent.click(screen.getByRole("button", { name: /Re-run checks/ }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/12/ci-runs") === false && c.path.endsWith("/11/ci-runs"))).toBe(true));
+  });
+
+  it("hides Re-run and Cancel without dbt:ci:run (guard: viewer_can.rerun_ci)", async () => {
+    setup("changes/p1/11?tab=checks", ["dbt:read", "dbt:cr:read"]);
+    await screen.findByTestId("ci-checks", undefined, LONG);
+    expect(screen.queryByRole("button", { name: /Re-run checks/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  });
+
+  it("shows the plan: counts, models, downstream and exposures", async () => {
+    setup("changes/p1/12?tab=plan");
+    expect(await screen.findByTestId("plan-added", undefined, LONG)).toBeTruthy();
+    expect(screen.getByTestId("plan-added").textContent).toBe("1");
+    expect(screen.getByTestId("plan-modified").textContent).toBe("2");
+    expect(screen.getByTestId("plan-breaking").textContent).toBe("1");
+    expect(screen.getByTestId("plan-unknown").textContent).toBe("1");
+    expect(screen.getByText("Column customer_id removed")).toBeTruthy();
+    expect(screen.getByText("orders_weekly")).toBeTruthy();
+    expect(screen.getByText("finance_dashboard")).toBeTruthy();
+  });
+
+  it("hides the cost section while cost_estimate is null, shows it once there is one (guard: cost_estimate)", async () => {
+    setup("changes/p1/12?tab=plan");
+    await screen.findByTestId("plan-added", undefined, LONG);
+    expect(screen.queryByTestId("plan-cost")).toBeNull();
+    expect(screen.queryByText(/cost/i)).toBeNull();
+    cleanup();
+    setup("changes/p1/12?tab=plan", ALL, (s) => {
+      s.plans.get(12)!.cost_estimate = { credits: 3 };
+    });
+    expect(await screen.findByTestId("plan-cost", undefined, LONG)).toBeTruthy();
+  });
+
+  it("says the plan is not ready in words", async () => {
+    setup("changes/p1/12?tab=plan", ALL, (s) => s.plans.delete(12));
+    expect(await screen.findByText(/There is no plan yet/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("shows Preview only when the server allows it (guard: viewer_can.preview)", async () => {
+    setup("changes/p1/12", ["dbt:read", "dbt:cr:read"]);
+    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
+    cleanup();
+    setup("changes/p1/12?tab=preview");
+    expect(await screen.findByRole("tab", { name: "Preview" }, LONG)).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }));
+    expect(await screen.findByText("10432.50")).toBeTruthy();
+  });
+
+  it("states the reason of a preview_forbidden refusal (guard: the server's text is kept)", async () => {
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.previewForbidden = "Column customer_email is masked for you.";
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    const alert = await screen.findByTestId("preview-error");
+    expect(alert.textContent).toContain("masked columns or row filters");
+    expect(alert.textContent).toContain("Column customer_email is masked for you.");
+    expect(alert.textContent).not.toContain("preview_forbidden");
+  });
+
+  it("closes an open request after a confirmation, and reopens it", async () => {
+    setup("changes/p1/12");
+    await userEvent.click(await screen.findByRole("button", { name: "Close" }, LONG));
+    await userEvent.click(await screen.findByRole("button", { name: "Close change request" }));
+    expect(await screen.findByRole("button", { name: "Reopen" })).toBeTruthy();
+    expect(server.changeRequests.find((c) => c.number === 12)!.status).toBe("closed");
+  });
+
+  it("answers a missing request in a sentence", async () => {
+    setup("changes/p1/99");
+    expect(await screen.findByText("This change request does not exist.", undefined, LONG)).toBeTruthy();
+  });
+});
+
+describe("Git connection tab", () => {
+  it("is not offered without dbt:manage", async () => {
+    setup("p1", ["dbt:read", "dbt:cr:read"]);
+    await screen.findByText("Repository", undefined, LONG);
+    expect(screen.queryByRole("tab", { name: "Git connection" })).toBeNull();
+  });
+
+  it("shows status and the last webhook, but never a secret", async () => {
+    setup("p1?tab=git");
+    expect(await screen.findByTestId("git-connection", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText("Works")).toBeTruthy();
+    expect(screen.getByTestId("git-last-delivery").textContent).toContain("200 pull_request.synchronize");
+    expect(screen.getByTestId("git-webhook-url").textContent).toContain("/git-host/webhook");
+    expect(screen.queryByTestId("git-webhook-secret")).toBeNull();
+  });
+
+  it("shows the webhook secret once: after Rotate it is there, after dismissing it is gone for good (guard: one-time)", async () => {
+    setup("p1?tab=git");
+    await userEvent.click(await screen.findByRole("button", { name: "Rotate webhook secret" }, LONG));
+    const secret = await screen.findByTestId("git-webhook-secret");
+    expect(secret.textContent).toBe(server.lastWebhookSecret);
+    expect(screen.getByText(/shown only once/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "I have copied it" }));
+    expect(screen.queryByTestId("git-webhook-secret")).toBeNull();
+    cleanup();
+    setup("p1?tab=git");
+    await screen.findByTestId("git-webhook-url", undefined, LONG);
+    expect(screen.queryByTestId("git-webhook-secret")).toBeNull();
+    expect(document.body.textContent).not.toContain("whsec_");
+  });
+
+  it("connects a project with the chosen secret", async () => {
+    setup("p1?tab=git", ALL, (s) => {
+      s.gitHost = null;
+    });
+    expect(await screen.findByTestId("git-not-connected", undefined, LONG)).toBeTruthy();
+    await userEvent.click(screen.getByRole("combobox", { name: "Secret that holds the token" }));
+    await userEvent.click(await screen.findByRole("option", { name: "github-pat" }));
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(server.gitHost?.token_secret_id).toBe("sec1"));
+  });
+});
+
+describe("Create change request dialog", () => {
+  function renderDialog(canPush: boolean) {
+    server = new FakeDbtServer({ permissions: ALL });
+    server.seedChangeRequests();
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const onCreated = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CreateChangeRequestDialog ws={WS} projectId={PROJECT} branch="feature/new-thing" defaultBase="main" open onOpenChange={() => {}} onCreated={onCreated} canPush={canPush} />
+      </QueryClientProvider>,
+    );
+    return onCreated;
+  }
+
+  it("offers Push when the branch is not on the remote, then creates (guard: branch_not_on_remote)", async () => {
+    const onCreated = renderDialog(true);
+    (server as unknown as { branch: string }).branch = "feature/new-thing";
+    await userEvent.type(screen.getByLabelText("Title"), "New thing");
+    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    expect(await screen.findByText(/not on the remote repository yet/, undefined, LONG)).toBeTruthy();
+    const push = await screen.findByRole("button", { name: "Push branch and create" });
+    // One primary action at a time: the plain Create button is gone while Push is offered.
+    expect(screen.queryByRole("button", { name: "Create change request" })).toBeNull();
+    await userEvent.click(push);
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(server.calls.some((c) => c.path.endsWith("/session/git/push"))).toBe(true);
+  });
+
+  it("without a Studio session it points at the Git panel instead of a Push button", async () => {
+    renderDialog(false);
+    await userEvent.type(screen.getByLabelText("Title"), "New thing");
+    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    expect(await screen.findByText(/Push it from the Studio's Git panel/, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Push branch and create" })).toBeNull();
+  });
+
+  it("says a branch can only have one open request, in words", async () => {
+    renderDialog(true);
+    server.remoteBranches.add("feature/new-thing");
+    server.changeRequests[0].head_branch = "feature/new-thing";
+    await userEvent.type(screen.getByLabelText("Title"), "New thing");
+    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    const alert = await screen.findByRole("alert", undefined, LONG);
+    expect(alert.textContent).not.toContain("change_request_exists");
+    expect(alert.textContent?.length).toBeGreaterThan(20);
+  });
+});
+
+describe("Home inbox", () => {
+  it("shows a red-CI request and one merged by someone else as phrases", async () => {
+    server = new FakeDbtServer({ permissions: ALL });
+    server.seedChangeRequests();
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/home`]}>
+          <Routes>
+            <Route path="/explore/:workspace/dbt/home" element={<DbtHome />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("#11 Rename customer_id to account_id", undefined, LONG)).toBeTruthy();
+    expect(screen.getByText("CI failed")).toBeTruthy();
+    expect(screen.getByText("Merged by someone else")).toBeTruthy();
+    expect(screen.queryByText("ci_failed")).toBeNull();
+    expect(screen.getByRole("link", { name: "#11 Rename customer_id to account_id" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/changes/${PROJECT}/11`);
+  });
+});

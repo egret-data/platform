@@ -26,6 +26,22 @@ export type DbtErrorKind =
   | "run_as_not_allowed"
   | "job_overlap_skipped"
   | "no_deferral_state"
+  | "git_host_not_connected"
+  | "git_host_unauthorized"
+  | "git_host_unreachable"
+  | "git_host_error"
+  | "branch_not_on_remote"
+  | "base_equals_head"
+  | "change_request_exists"
+  | "change_request_not_found"
+  | "change_request_merged"
+  | "ci_not_configured"
+  | "ci_in_progress"
+  | "ci_not_ready"
+  | "plan_not_ready"
+  | "model_not_built"
+  | "preview_forbidden"
+  | "no_baseline_release"
   | "deploy_in_progress"
   | "freeze_window"
   | "self_approval"
@@ -70,6 +86,22 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "policy_forbids":
     case "commit_not_on_default_branch":
     case "validation":
+    case "git_host_not_connected":
+    case "git_host_unauthorized":
+    case "git_host_unreachable":
+    case "git_host_error":
+    case "branch_not_on_remote":
+    case "base_equals_head":
+    case "change_request_exists":
+    case "change_request_not_found":
+    case "change_request_merged":
+    case "ci_not_configured":
+    case "ci_in_progress":
+    case "ci_not_ready":
+    case "plan_not_ready":
+    case "model_not_built":
+    case "preview_forbidden":
+    case "no_baseline_release":
       return error.code;
   }
   if (error.status === 403) return "forbidden";
@@ -151,6 +183,39 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This commit already has a release. Open the existing release instead.";
     case "not_pinned":
       return "This environment has no release pinned yet, so there is nothing to roll back. Deploy a release first.";
+    case "preview_forbidden":
+      // The server says which column or filter is the reason; keep that sentence next to ours.
+      return ["Preview is not allowed for this model: it has masked columns or row filters that apply to you, and the CI copy would not hide them.", serverText(error)].filter(Boolean).join(" ");
+    case "git_host_not_connected":
+      return "This project is not connected to a Git host yet, so change requests are not available. Connect it in the project's Git connection settings.";
+    case "git_host_unauthorized":
+      return "The Git host refused the token. Check that the secret holds a valid token with access to this repository (contents, pull requests and commit statuses), then save again.";
+    case "git_host_unreachable":
+      return "Egret could not reach the Git host. Check the API address, and that the workspace's network rules allow it, then try again.";
+    case "git_host_error":
+      return "The Git host answered with an error. Try again in a moment; if it keeps failing, check the host's status page.";
+    case "branch_not_on_remote":
+      return "This branch is not on the remote repository yet. Push it first, then create the change request.";
+    case "base_equals_head":
+      return "The branch and the base branch are the same, so there is nothing to merge. Choose a different base branch.";
+    case "change_request_exists":
+      return "This branch already has an open change request. Open that one instead of creating another.";
+    case "change_request_not_found":
+      return "This change request does not exist, or it was removed on the Git host.";
+    case "change_request_merged":
+      return "This change request is already merged, so it cannot be edited or reopened. Start a new one from a new branch.";
+    case "ci_not_configured":
+      return "CI has no environment to run in yet. A project manager needs to choose one in the CI settings, then run the checks again.";
+    case "ci_in_progress":
+      return "CI is already running on this commit. Wait for it to finish, or cancel it and run again.";
+    case "ci_not_ready":
+      return "The checks have not finished yet, so this is not available. Wait for CI to pass on the latest commit.";
+    case "plan_not_ready":
+      return "There is no plan yet. It is built from the parse check of the latest CI run, so wait for that check to finish.";
+    case "model_not_built":
+      return "This model was not built by CI, because the change does not touch it or anything upstream of it. Choose a model that is listed as changed.";
+    case "no_baseline_release":
+      return "There is no release to compare with yet, so CI cannot run a slim build. Create and deploy a release first, or let CI run a full build in the CI settings.";
     case "forbidden":
       return forbiddenText(error);
     default:

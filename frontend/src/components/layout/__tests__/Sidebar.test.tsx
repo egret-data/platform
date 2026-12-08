@@ -108,8 +108,9 @@ describe("Sidebar – workspace zones", () => {
       "href",
       "/explore/eng/workflows/flows",
     );
-    // Items with no backend yet stay visible but disabled, never a fake page.
-    for (const label of ["Changes", "Sources", "Destinations"]) {
+    // Changes is a real page now; the items with no backend yet stay visible but disabled, never a fake page.
+    expect(screen.getByRole("link", { name: "Changes" })).toHaveAttribute("href", "/explore/eng/dbt/changes");
+    for (const label of ["Sources", "Destinations"]) {
       expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-disabled", "true");
     }
   });
@@ -814,13 +815,15 @@ describe("Sidebar – workspace feature entitlements", () => {
 
 describe("Sidebar – dbt section lights exactly one item", () => {
   const current = () =>
-    ["Home", "Develop", "Deploy", "Project settings"].filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
+    ["Home", "Develop", "Changes", "Deploy", "Project settings"].filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
 
   it.each([
     ["/explore/eng/dbt", ["Develop"]],
     ["/explore/eng/dbt/p1/studio", ["Develop"]],
     ["/explore/eng/dbt/home", ["Home"]],
     ["/explore/eng/dbt/deploy", ["Deploy"]],
+    ["/explore/eng/dbt/changes", ["Changes"]],
+    ["/explore/eng/dbt/changes/p1/12", ["Changes"]],
     ["/explore/eng/dbt/deploy/p1/deployments/d1", ["Deploy"]],
     ["/explore/eng/dbt/settings", ["Project settings"]],
     ["/explore/eng/dbt/p1", ["Project settings"]],
@@ -831,6 +834,7 @@ describe("Sidebar – dbt section lights exactly one item", () => {
 
   it("matches the section from the path alone", () => {
     expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
+    expect(dbtSection("/explore/eng/dbt/changes/p1/3", "/explore/eng")).toBe("changes");
     expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
   });
 
