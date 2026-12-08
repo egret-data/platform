@@ -1984,15 +1984,10 @@ export type dbtListCiRunsResponse500 = {
   status: 500
 }
 
-export type dbtListCiRunsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListCiRunsResponseSuccess = (dbtListCiRunsResponse200) & {
   headers: Headers;
 };
-export type dbtListCiRunsResponseError = (dbtListCiRunsResponse401 | dbtListCiRunsResponse403 | dbtListCiRunsResponse404 | dbtListCiRunsResponse500 | dbtListCiRunsResponse501) & {
+export type dbtListCiRunsResponseError = (dbtListCiRunsResponse401 | dbtListCiRunsResponse403 | dbtListCiRunsResponse404 | dbtListCiRunsResponse500) & {
   headers: Headers;
 };
 
@@ -2160,15 +2155,10 @@ export type dbtCreateCiRunResponse500 = {
   status: 500
 }
 
-export type dbtCreateCiRunResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCreateCiRunResponseSuccess = (dbtCreateCiRunResponse202) & {
   headers: Headers;
 };
-export type dbtCreateCiRunResponseError = (dbtCreateCiRunResponse401 | dbtCreateCiRunResponse403 | dbtCreateCiRunResponse404 | dbtCreateCiRunResponse409 | dbtCreateCiRunResponse500 | dbtCreateCiRunResponse501) & {
+export type dbtCreateCiRunResponseError = (dbtCreateCiRunResponse401 | dbtCreateCiRunResponse403 | dbtCreateCiRunResponse404 | dbtCreateCiRunResponse409 | dbtCreateCiRunResponse500) & {
   headers: Headers;
 };
 
@@ -2274,15 +2264,10 @@ export type dbtGetCiRunResponse500 = {
   status: 500
 }
 
-export type dbtGetCiRunResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCiRunResponseSuccess = (dbtGetCiRunResponse200) & {
   headers: Headers;
 };
-export type dbtGetCiRunResponseError = (dbtGetCiRunResponse401 | dbtGetCiRunResponse403 | dbtGetCiRunResponse404 | dbtGetCiRunResponse500 | dbtGetCiRunResponse501) & {
+export type dbtGetCiRunResponseError = (dbtGetCiRunResponse401 | dbtGetCiRunResponse403 | dbtGetCiRunResponse404 | dbtGetCiRunResponse500) & {
   headers: Headers;
 };
 
@@ -2438,15 +2423,10 @@ export type dbtCancelCiRunResponse500 = {
   status: 500
 }
 
-export type dbtCancelCiRunResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCancelCiRunResponseSuccess = (dbtCancelCiRunResponse200) & {
   headers: Headers;
 };
-export type dbtCancelCiRunResponseError = (dbtCancelCiRunResponse401 | dbtCancelCiRunResponse403 | dbtCancelCiRunResponse404 | dbtCancelCiRunResponse500 | dbtCancelCiRunResponse501) & {
+export type dbtCancelCiRunResponseError = (dbtCancelCiRunResponse401 | dbtCancelCiRunResponse403 | dbtCancelCiRunResponse404 | dbtCancelCiRunResponse500) & {
   headers: Headers;
 };
 
@@ -2554,15 +2534,10 @@ export type dbtCiCheckLogResponse500 = {
   status: 500
 }
 
-export type dbtCiCheckLogResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCiCheckLogResponseSuccess = (dbtCiCheckLogResponse200) & {
   headers: Headers;
 };
-export type dbtCiCheckLogResponseError = (dbtCiCheckLogResponse401 | dbtCiCheckLogResponse403 | dbtCiCheckLogResponse404 | dbtCiCheckLogResponse500 | dbtCiCheckLogResponse501) & {
+export type dbtCiCheckLogResponseError = (dbtCiCheckLogResponse401 | dbtCiCheckLogResponse403 | dbtCiCheckLogResponse404 | dbtCiCheckLogResponse500) & {
   headers: Headers;
 };
 
@@ -3530,15 +3505,10 @@ export type dbtGetCiSettingsResponse500 = {
   status: 500
 }
 
-export type dbtGetCiSettingsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCiSettingsResponseSuccess = (dbtGetCiSettingsResponse200) & {
   headers: Headers;
 };
-export type dbtGetCiSettingsResponseError = (dbtGetCiSettingsResponse401 | dbtGetCiSettingsResponse403 | dbtGetCiSettingsResponse404 | dbtGetCiSettingsResponse500 | dbtGetCiSettingsResponse501) & {
+export type dbtGetCiSettingsResponseError = (dbtGetCiSettingsResponse401 | dbtGetCiSettingsResponse403 | dbtGetCiSettingsResponse404 | dbtGetCiSettingsResponse500) & {
   headers: Headers;
 };
 
@@ -3682,15 +3652,10 @@ export type dbtPutCiSettingsResponse500 = {
   status: 500
 }
 
-export type dbtPutCiSettingsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPutCiSettingsResponseSuccess = (dbtPutCiSettingsResponse200) & {
   headers: Headers;
 };
-export type dbtPutCiSettingsResponseError = (dbtPutCiSettingsResponse400 | dbtPutCiSettingsResponse401 | dbtPutCiSettingsResponse403 | dbtPutCiSettingsResponse404 | dbtPutCiSettingsResponse500 | dbtPutCiSettingsResponse501) & {
+export type dbtPutCiSettingsResponseError = (dbtPutCiSettingsResponse400 | dbtPutCiSettingsResponse401 | dbtPutCiSettingsResponse403 | dbtPutCiSettingsResponse404 | dbtPutCiSettingsResponse500) & {
   headers: Headers;
 };
 

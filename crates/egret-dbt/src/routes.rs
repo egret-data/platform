@@ -58,6 +58,12 @@ pub struct DbtState {
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
     /// Git host connection, change requests and CI (P4.2).
     pub changes: crate::change_store::ChangeRepo,
+    /// CI runs, settings and the status outbox (P4.2).
+    pub ci: crate::ci_store::CiRepo,
+    /// `dbt.ci_stale_days`: the default of a project's `stale_days`.
+    pub ci_stale_days: i32,
+    /// `dbt.preview_enabled`: data preview of a CI schema, off by default.
+    pub preview_enabled: bool,
     /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,
     /// Public base URL of this egret (`automation.public_url`), for the webhook URL.

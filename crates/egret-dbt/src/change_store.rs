@@ -244,7 +244,7 @@ pub fn encode_cursor(at: DateTime<Utc>, id: Uuid) -> String {
     format!("{}_{id}", at.timestamp_micros())
 }
 
-fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
+pub(crate) fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
     let bad = || Error::InvalidInput("cursor is not valid".into());
     let (t, id) = c.split_once('_').ok_or_else(bad)?;
     let at = DateTime::from_timestamp_micros(t.parse().map_err(|_| bad())?).ok_or_else(bad)?;

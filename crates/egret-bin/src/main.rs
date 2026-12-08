@@ -4260,6 +4260,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         })),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
         changes: egret_dbt::ChangeRepo::new(db.clone()),
+        ci: egret_dbt::CiRepo::new(db.clone()),
+        ci_stale_days: config.dbt.ci_stale_days as i32,
+        preview_enabled: config.dbt.preview_enabled,
         githosts: std::sync::Arc::new(egret_dbt::githost::EgressGitHosts {
             policy: egret_egress::SsrfPolicy {
                 allow_hosts: config.automation.webhook_allow_hosts.clone(),

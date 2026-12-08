@@ -9,7 +9,9 @@
 mod argv;
 mod change_api;
 mod change_store;
+mod ci_api;
 mod ci_guard;
+mod ci_store;
 mod cr_api;
 mod deploy_api;
 mod deploy_store;
@@ -48,6 +50,7 @@ pub use change_store::ChangeRepo;
 pub use ci_guard::{
     ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
+pub use ci_store::CiRepo;
 pub use cr_api::{reconcile_all, reconcile_project, spawn_cr_reconciler};
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};

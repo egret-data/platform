@@ -560,17 +560,18 @@ async fn change_request_timeline(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_ci_runs(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
-    Query(_q): Query<PageQuery>,
+    Path((ws, id, n)): Path<(String, Uuid, i32)>,
+    Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtCiRunPage>> {
     need_to(&st, &ctx, DBT_CR_READ, "read CI runs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::ci_api::list(&st, &ctx, &ws, id, n, q.limit, q.cursor.as_deref()).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -591,16 +592,15 @@ async fn list_ci_runs(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request or run not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_ci_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n, _run)): Path<(String, Uuid, i32, Uuid)>,
+    Path((ws, id, n, run)): Path<(String, Uuid, i32, Uuid)>,
 ) -> DbtResult<Json<DbtCiRunDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "read CI runs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::ci_api::get(&st, &ctx, &ws, id, n, run).await?))
 }
 
 #[utoipa::path(
@@ -621,16 +621,18 @@ async fn get_ci_run(
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 409, description = "`ci_in_progress` or `ci_not_configured`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn create_ci_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<(StatusCode, Json<DbtCiRunDto>)> {
     need_to(&st, &ctx, DBT_CI_RUN, "run CI").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(crate::ci_api::create(&st, &ctx, &ws, id, n).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -651,16 +653,17 @@ async fn create_ci_run(
         (status = 403, description = "Missing dbt:read or dbt:ci:run, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request or run not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn cancel_ci_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n, _run)): Path<(String, Uuid, i32, Uuid)>,
+    Path((ws, id, n, run)): Path<(String, Uuid, i32, Uuid)>,
 ) -> DbtResult<Json<DbtCiRunDto>> {
     need_to(&st, &ctx, DBT_CI_RUN, "cancel CI runs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::ci_api::cancel(&st, &ctx, &ws, id, n, run).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -682,16 +685,15 @@ async fn cancel_ci_run(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request, run, check or log not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn ci_check_log(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n, _run, _check)): Path<(String, Uuid, i32, Uuid, String)>,
+    Path((_ws, id, n, run, check)): Path<(String, Uuid, i32, Uuid, String)>,
 ) -> DbtResult<String> {
     need_to(&st, &ctx, DBT_CR_READ, "read CI logs").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    crate::ci_api::log(&st, &ctx, id, n, run, &check).await
 }
 
 #[utoipa::path(
@@ -710,16 +712,15 @@ async fn ci_check_log(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_ci_settings(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtCiSettings>> {
     need_to(&st, &ctx, DBT_CR_READ, "read CI settings").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::ci_api::get_settings(&st, &ctx, id).await?))
 }
 
 #[utoipa::path(
@@ -740,18 +741,17 @@ async fn get_ci_settings(
         (status = 400, description = "`validation`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn put_ci_settings(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtCiSettings>, JsonRejection>,
 ) -> DbtResult<Json<DbtCiSettings>> {
     need_to(&st, &ctx, DBT_POLICY_MANAGE, "change CI settings").await?;
-    let _ = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(crate::ci_api::put_settings(&st, &ctx, id, req).await?))
 }
 
 #[utoipa::path(
