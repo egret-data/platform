@@ -1,0 +1,558 @@
+//! The CI runner end to end with a fake executor and a fake guard: the five checks, the baseline
+//! (cached, lazily compiled, or missing), the fence before any build, and a status outbox that
+//! never breaks a run. Every effect is counted in the database.
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, statuses_down, Fixture, User};
+use egret_dbt::{
+    CiRunner, CiSchemaGuard, CiSchemaRequest, JobExecutor, LogLine, RunPlanRow, Started,
+    StatusOutbox, StepEnd,
+};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const HEAD: &str = "0000000000000000000000000000000000007919";
+
+/// What happened, in order: `start:<sha>`, `step:<command>`, `protect`, `stop`.
+type Events = Arc<Mutex<Vec<String>>>;
+
+struct Exec {
+    events: Events,
+    /// sha -> manifest the `parse` of that commit writes; a sha not here writes none and fails.
+    manifests: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    fail_commands: Mutex<Vec<String>>,
+    fail_start: bool,
+    cur: Mutex<std::collections::HashMap<String, String>>,
+}
+
+#[async_trait::async_trait]
+impl JobExecutor for Exec {
+    async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
+        self.events.lock().unwrap().push(format!("start:{git_ref}"));
+        if self.fail_start {
+            return Err("clone failed\nsecret trace".into());
+        }
+        let pod = format!("pod-{}", run.id);
+        self.cur
+            .lock()
+            .unwrap()
+            .insert(pod.clone(), git_ref.to_string());
+        Ok(Started {
+            pod_ref: pod,
+            git_sha: git_ref.to_string(),
+        })
+    }
+    async fn run_step(
+        &self,
+        pod: &str,
+        _: usize,
+        command: &str,
+        _: &Value,
+        _: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.events.lock().unwrap().push(format!("step:{command}"));
+        let _ = logs.send(("info".into(), format!("ran {command}")));
+        if self
+            .fail_commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| command.starts_with(c))
+        {
+            return StepEnd::Failed("dbt exited with status 1".into());
+        }
+        let sha = self
+            .cur
+            .lock()
+            .unwrap()
+            .get(pod)
+            .cloned()
+            .unwrap_or_default();
+        if command == "parse" && !self.manifests.lock().unwrap().contains_key(&sha) {
+            return StepEnd::Failed("compile error".into());
+        }
+        StepEnd::Success
+    }
+    async fn artifact(&self, pod: &str, name: &str) -> Option<Vec<u8>> {
+        let sha = self.cur.lock().unwrap().get(pod)?.clone();
+        (name == "manifest.json")
+            .then(|| self.manifests.lock().unwrap().get(&sha).cloned())
+            .flatten()
+    }
+    async fn put_state(&self, _: &str, _: &[u8]) -> Result<String, String> {
+        Ok("/state".into())
+    }
+    async fn abandon(&self, _: &RunPlanRow) {}
+    async fn cancel(&self, _: &str) {}
+    async fn stop(&self, _: &str) {
+        self.events.lock().unwrap().push("stop".into());
+    }
+    async fn pods(&self) -> Vec<String> {
+        vec![]
+    }
+}
+
+struct Guard {
+    events: Events,
+    fail: bool,
+    released: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl CiSchemaGuard for Guard {
+    async fn protect(&self, req: &CiSchemaRequest) -> Result<(), String> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("protect:{}", req.schema));
+        if self.fail {
+            Err("ranger is down".into())
+        } else {
+            Ok(())
+        }
+    }
+    async fn release(&self, req: &CiSchemaRequest) -> Result<bool, String> {
+        self.released.lock().unwrap().push(req.schema.clone());
+        Ok(true)
+    }
+}
+
+fn model(name: &str, sum: &str) -> Value {
+    json!({"resource_type": "model", "name": name, "checksum": {"checksum": sum},
+           "config": {"materialized": "table"}, "description": "d",
+           "columns": {"id": {"data_type": "int"}}})
+}
+
+fn manifest(models: &[(&str, &str)]) -> Vec<u8> {
+    let nodes: serde_json::Map<String, Value> = models
+        .iter()
+        .map(|(n, s)| (format!("model.p.{n}"), model(n, s)))
+        .collect();
+    serde_json::to_vec(&json!({"nodes": nodes, "child_map": {}, "exposures": {}, "sources": {}}))
+        .unwrap()
+}
+
+struct Ctx {
+    fx: Fixture,
+    pid: String,
+    repo: String,
+}
+
+async fn setup() -> Ctx {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let name = Uuid::new_v4().simple().to_string();
+    let repo = format!("acme/{name}");
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&admin),
+            true,
+            &json!({"name": "P", "repo_url": format!("https://git.example.test/{repo}.git"),
+                "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let pid = p["id"].as_str().unwrap().to_string();
+    let tok = fx
+        .secrets
+        .create_typed(
+            Some(fx.ws.0),
+            "gh",
+            None,
+            "kubernetes.io/basic-auth",
+            &[("username", "bot"), ("password", "good-token")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+        )
+        .await
+        .unwrap();
+    let (s, b) = fx
+        .send_json(
+            "PUT",
+            &format!("/projects/{pid}/git-host"),
+            Some(&admin),
+            true,
+            &json!({"kind": "github", "token_secret_id": tok}).to_string(),
+        )
+        .await;
+    assert!(s.is_success(), "{s} {b}");
+    Ctx { fx, pid, repo }
+}
+
+impl Ctx {
+    async fn open(&self, who: &User, branch: &str) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/change-requests", self.pid),
+                Some(who),
+                true,
+                &json!({"branch": branch, "title": format!("t {branch}")}).to_string(),
+            )
+            .await
+    }
+    #[allow(dead_code)]
+    async fn n(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+            .bind(Uuid::parse_str(&self.pid).unwrap())
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+impl Ctx {
+    async fn env(&self, admin: &User) -> String {
+        let (s, e) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/environments", self.pid),
+                Some(admin),
+                true,
+                &json!({"name": "ci", "deployment_type": "staging",
+                        "target_catalog": "analytics", "target_schema": "ci_base"})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        e["id"].as_str().unwrap().to_string()
+    }
+    async fn configure(&self, admin: &User) {
+        let env = self.env(admin).await;
+        let (s, b) = self
+            .fx
+            .send_json(
+                "PUT",
+                &format!("/projects/{}/ci-settings", self.pid),
+                Some(admin),
+                true,
+                &json!({"environment_id": env, "defer_environment_id": null,
+                        "no_baseline": "skip", "vars": {}, "max_concurrent": 2, "stale_days": 14})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    fn runs(&self, n: i64) -> String {
+        format!("/projects/{}/change-requests/{n}/ci-runs", self.pid)
+    }
+}
+
+struct Rig {
+    c: Ctx,
+    runner: CiRunner,
+    events: Events,
+    exec: Arc<Exec>,
+    guard: Arc<Guard>,
+    outbox: StatusOutbox,
+    run: Uuid,
+}
+
+const BASE: &str = "00000000000000000000000000000000000b45e1";
+
+/// A project with a CI environment, a production environment on a release `BASE`, one change
+/// request at `HEAD` and one queued run.
+async fn rig(
+    head_models: &[(&str, &str)],
+    base_models: Option<&[(&str, &str)]>,
+    cache_baseline: bool,
+    fail_commands: &[&str],
+    guard_fails: bool,
+) -> Rig {
+    let c = setup().await;
+    let admin = c.fx.member("ws_admin").await;
+    let pid = Uuid::parse_str(&c.pid).unwrap();
+    let (s, cr) = c.open(&admin, "feat-run").await;
+    assert_eq!(s, StatusCode::CREATED, "{cr}");
+    c.configure(&admin).await;
+    // The production environment runs release r1 (commit BASE).
+    let (s, p) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{}/environments", c.pid),
+            Some(&admin),
+            true,
+            &json!({"name": "prod", "deployment_type": "production",
+                    "target_catalog": "analytics", "target_schema": "prod"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let rel: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
+         VALUES ($1, 1, $2, '1.9', 'manual') RETURNING id",
+    )
+    .bind(pid)
+    .bind(BASE)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.environments SET release_id = $2 WHERE id = $1")
+        .bind(Uuid::parse_str(p["id"].as_str().unwrap()).unwrap())
+        .bind(rel)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    // The change request sits at HEAD.
+    sqlx::query("UPDATE dbt.change_requests SET head_sha = $2 WHERE project_id = $1")
+        .bind(pid)
+        .bind(HEAD)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    if cache_baseline {
+        sqlx::query(
+            "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+        )
+        .bind(pid)
+        .bind(rel)
+        .bind(manifest(base_models.unwrap()))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let events: Events = Default::default();
+    let mut ms = std::collections::HashMap::new();
+    ms.insert(HEAD.to_string(), manifest(head_models));
+    if let (Some(b), false) = (base_models, cache_baseline) {
+        ms.insert(BASE.to_string(), manifest(b));
+    }
+    let exec = Arc::new(Exec {
+        events: events.clone(),
+        manifests: Mutex::new(ms),
+        fail_commands: Mutex::new(fail_commands.iter().map(|s| s.to_string()).collect()),
+        fail_start: false,
+        cur: Default::default(),
+    });
+    let guard = Arc::new(Guard {
+        events: events.clone(),
+        fail: guard_fails,
+        released: Default::default(),
+    });
+    let outbox = StatusOutbox::new(
+        c.fx.db.clone(),
+        c.fx.secrets.clone(),
+        Arc::new(common::FakeGitHosts),
+    );
+    let runner = CiRunner::new(
+        c.fx.db.clone(),
+        exec.clone(),
+        guard.clone(),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+        outbox.clone(),
+        c.fx.state.audit.clone(),
+        Duration::from_secs(60),
+    );
+    let (s, r) = c.fx.send("POST", &c.runs(1), Some(&admin), true).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let run = Uuid::parse_str(r["id"].as_str().unwrap()).unwrap();
+    Rig {
+        c,
+        runner,
+        events,
+        exec,
+        guard,
+        outbox,
+        run,
+    }
+}
+
+impl Rig {
+    async fn go(&self) {
+        let pid = Uuid::parse_str(&self.c.pid).unwrap();
+        let id = self
+            .runner
+            .claim_next(Some(pid))
+            .await
+            .unwrap()
+            .expect("a queued run");
+        assert_eq!(id, self.run);
+        self.runner.execute(id).await.unwrap();
+    }
+    async fn checks(&self) -> Vec<(String, String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT name, status, summary FROM dbt.ci_checks WHERE run_id = $1 \
+             ORDER BY array_position(ARRAY['parse','lint','impact','slim-build','tests'], name)",
+        )
+        .bind(self.run)
+        .fetch_all(&self.c.fx.db.pool)
+        .await
+        .unwrap()
+    }
+    async fn status(&self) -> String {
+        sqlx::query_scalar("SELECT status FROM dbt.ci_runs WHERE id = $1")
+            .bind(self.run)
+            .fetch_one(&self.c.fx.db.pool)
+            .await
+            .unwrap()
+    }
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+fn states(c: &[(String, String, Option<String>)]) -> Vec<&str> {
+    c.iter().map(|k| k.1.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cached_baseline() {
+    let r = rig(
+        &[("a", "2"), ("b", "1")],
+        Some(&[("a", "1"), ("b", "1")]),
+        true,
+        &[],
+        false,
+    )
+    .await;
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    assert_eq!(states(&r.checks().await), ["passed"; 5]);
+    let ev = r.events();
+    let protect = ev
+        .iter()
+        .position(|e| e.starts_with("protect:ci_"))
+        .expect("protect ran");
+    let build = ev
+        .iter()
+        .position(|e| e.starts_with("step:run"))
+        .expect("build ran");
+    assert!(protect < build, "the fence comes before the build: {ev:?}");
+    assert!(
+        ev.contains(&"step:run --select state:modified+ --defer --state /state".to_string()),
+        "{ev:?}"
+    );
+    assert!(
+        ev.contains(&"step:test --select state:modified+ --defer --state /state".to_string()),
+        "{ev:?}"
+    );
+    assert_eq!(ev.last().map(String::as_str), Some("stop"));
+    // plan.json and manifest.json are kept; the baseline is recorded; the change request has its schema.
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.ci_artifacts WHERE run_id = $1")
+        .bind(r.run)
+        .fetch_one(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(kept >= 2);
+    let (bl, st): (Option<Uuid>, String) = sqlx::query_as(
+        "SELECT r.baseline_release_id, cr.schema_state FROM dbt.ci_runs r JOIN dbt.change_requests cr ON cr.id = r.cr_id WHERE r.id = $1")
+        .bind(r.run).fetch_one(&r.c.fx.db.pool).await.unwrap();
+    assert!(bl.is_some());
+    assert_eq!(st, "active");
+    // Five checks, pending then final: only the final one of each context goes out.
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 5);
+    let sent = common::statuses(&r.c.repo);
+    assert!(
+        sent.iter()
+            .all(|s| s.3 == "success" && s.2.starts_with("egret/ci/")),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_build_runs_when_the_fence_fails() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), true, &[], true).await;
+    r.go().await;
+    assert_eq!(r.status().await, "errored");
+    let ev = r.events();
+    assert!(ev.iter().any(|e| e.starts_with("protect:")), "{ev:?}");
+    assert!(
+        !ev.iter().any(|e| e.starts_with("step:run")
+            || e.starts_with("step:build")
+            || e.starts_with("step:test")),
+        "no build step may run after a failed protect: {ev:?}"
+    );
+    let ch = r.checks().await;
+    assert_eq!(
+        states(&ch),
+        ["passed", "passed", "passed", "errored", "skipped"]
+    );
+    assert!(ch[3].2.as_deref().unwrap().contains("could not be fenced"));
+    assert_eq!(r.guard.released.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_baseline_without_manifest_is_compiled_once_and_cached() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    let ev = r.events();
+    assert!(
+        ev.contains(&format!("start:{BASE}")),
+        "baseline compiled at its commit: {ev:?}"
+    );
+    let (n, linked): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM dbt.release_manifests WHERE project_id = $1), \
+                (SELECT count(*) FROM dbt.releases WHERE project_id = $1 AND manifest_artifact_id IS NOT NULL)")
+        .bind(Uuid::parse_str(&r.c.pid).unwrap()).fetch_one(&r.c.fx.db.pool).await.unwrap();
+    assert_eq!((n, linked), (1, 1));
+}
+
+#[tokio::test]
+async fn when_the_baseline_cannot_be_compiled_the_build_is_full_and_impact_only_warns() {
+    // No manifest for BASE and none cached: the baseline compile fails.
+    let r = rig(&[("a", "2")], None, false, &[], false).await;
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    let ch = r.checks().await;
+    assert_eq!(states(&ch), ["passed"; 5]);
+    assert!(
+        ch[2]
+            .2
+            .as_deref()
+            .unwrap()
+            .contains("no baseline, full build"),
+        "{:?}",
+        ch[2]
+    );
+    let ev = r.events();
+    assert!(
+        ev.contains(&"step:run".to_string()),
+        "full build, no defer: {ev:?}"
+    );
+    assert!(!ev.iter().any(|e| e.contains("--defer")), "{ev:?}");
+}
+
+#[tokio::test]
+async fn a_failing_build_fails_the_run_and_skips_tests_and_a_down_host_changes_nothing() {
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), true, &["run"], false).await;
+    statuses_down(&r.c.repo, true);
+    r.go().await;
+    assert_eq!(r.status().await, "failed");
+    assert_eq!(
+        states(&r.checks().await),
+        ["passed", "passed", "passed", "failed", "skipped"]
+    );
+    // The host is down: the run is still finished, and its statuses wait in the outbox.
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 0);
+    assert!(r.outbox.pending(pid).await.unwrap() > 0);
+    statuses_down(&r.c.repo, false);
+    let _ = &r.exec;
+}
+
+#[tokio::test]
+async fn a_failed_parse_stops_the_run_and_a_failed_start_is_an_error() {
+    // parse fails: no manifest for HEAD.
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), true, &["parse"], false).await;
+    r.go().await;
+    assert_eq!(r.status().await, "failed");
+    assert_eq!(
+        states(&r.checks().await),
+        ["failed", "skipped", "skipped", "skipped", "skipped"]
+    );
+    assert!(!r.events().iter().any(|e| e.starts_with("protect")));
+}

@@ -25,7 +25,6 @@ struct Node {
 pub struct Manifest {
     nodes: BTreeMap<String, Node>,
     children: BTreeMap<String, Vec<String>>,
-    kinds: BTreeMap<String, String>,
     sources: BTreeMap<String, String>,
     exposures: Vec<(String, String, Option<String>, Vec<String>)>,
 }
@@ -40,14 +39,12 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
         .ok_or("manifest.json has no nodes")?;
     let s = |x: &Value| x.as_str().map(str::to_string);
     let mut nodes = BTreeMap::new();
-    let mut kinds = BTreeMap::new();
     for (id, n) in nodes_v {
         let kind = n
             .get("resource_type")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        kinds.insert(id.clone(), kind.clone());
         if !BUILT.contains(&kind.as_str()) {
             continue;
         }
@@ -154,7 +151,6 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     Ok(Manifest {
         nodes,
         children,
-        kinds,
         sources,
         exposures,
     })
@@ -164,12 +160,6 @@ impl Manifest {
     /// Models, seeds and snapshots the manifest holds.
     pub fn built(&self) -> usize {
         self.nodes.len()
-    }
-
-    /// Models with no description are not in the manifest slice kept here; lint reads the raw
-    /// document instead (see [`lint`]).
-    pub fn names(&self) -> Vec<&str> {
-        self.nodes.values().map(|n| n.name.as_str()).collect()
     }
 }
 
@@ -217,7 +207,6 @@ pub fn build_plan(
     let empty = Manifest {
         nodes: BTreeMap::new(),
         children: BTreeMap::new(),
-        kinds: BTreeMap::new(),
         sources: BTreeMap::new(),
         exposures: Vec::new(),
     };

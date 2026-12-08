@@ -9,9 +9,9 @@
 mod argv;
 mod change_api;
 mod change_store;
+mod ci;
 mod ci_api;
 mod ci_guard;
-#[allow(dead_code)]
 mod ci_status;
 mod ci_store;
 mod cr_api;
@@ -28,7 +28,6 @@ mod invocation_store;
 mod job_flows;
 mod job_runner;
 mod launcher;
-#[allow(dead_code)] // used by the CI runner (next commit)
 mod plan;
 mod process_exec;
 mod projects;
@@ -51,6 +50,7 @@ mod validate;
 
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
+pub use ci::CiRunner;
 pub use ci_guard::{
     ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
