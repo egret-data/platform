@@ -23,6 +23,8 @@ mod projects;
 mod provisioner;
 mod proxy;
 mod release_api;
+mod release_store;
+pub use release_store::{AuditNote, ReleaseRepo};
 mod replica;
 mod routes;
 mod run_store;
@@ -36,7 +38,10 @@ mod validate;
 
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
-pub use git::{BranchProbe, GitBranchProbe, GitCredential};
+pub use git::{
+    BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
+    GitCredential, InspectError,
+};
 pub use git_grants::{GitGrants, RepoGrants};
 pub use invocation_store::{Finish, InvocationRepo};
 pub use job_flows::{reconcile, remove_job, spawn_reconciler, sync_job, ScheduledJobs};

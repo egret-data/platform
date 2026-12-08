@@ -58,6 +58,10 @@ pub enum DbtHttpError {
     NotPinned,
     /// 403: the promotion policy forbids the action.
     PolicyForbids,
+    /// 422: the repository has no such commit.
+    CommitNotFound,
+    /// 422: the commit is not on the project's default branch.
+    CommitNotOnDefaultBranch,
     /// 422: the first clone (or fetch) failed. Carries a fixed, redacted reason; the raw git
     /// message (host, user, path, sometimes a credential) is never shown.
     CloneFailed(&'static str),
@@ -90,6 +94,8 @@ impl DbtHttpError {
             | Self::RepoHostBlocked
             | Self::SubdirectoryNotFound
             | Self::DefaultBranchNotFound
+            | Self::CommitNotFound
+            | Self::CommitNotOnDefaultBranch
             | Self::RunAsNotAllowed
             | Self::CloneFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
@@ -122,6 +128,8 @@ impl DbtHttpError {
             Self::ReleaseExists => codes::RELEASE_EXISTS,
             Self::NotPinned => codes::NOT_PINNED,
             Self::PolicyForbids => codes::POLICY_FORBIDS,
+            Self::CommitNotFound => codes::COMMIT_NOT_FOUND,
+            Self::CommitNotOnDefaultBranch => codes::COMMIT_NOT_ON_DEFAULT_BRANCH,
             Self::CloneFailed(_) => codes::GIT_CLONE_FAILED,
         }
     }
@@ -156,6 +164,8 @@ impl DbtHttpError {
             Self::ReleaseExists => "this commit already has a release",
             Self::NotPinned => "the environment has no release pinned",
             Self::PolicyForbids => "the environment's promotion policy does not allow this",
+            Self::CommitNotFound => "the commit is not in the repository",
+            Self::CommitNotOnDefaultBranch => "the commit is not on the default branch",
             Self::CloneFailed(why) => why,
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"

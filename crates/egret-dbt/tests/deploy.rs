@@ -926,7 +926,7 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
             "dbt:run:read",
             json!({}),
         ),
-        // P4.1 (declared, 501 after the check).
+        // P4.1 (releases, deployments, promotion policy, inbox).
         ("GET", "/releases".into(), "dbt:release:read", json!({})),
         (
             "GET",
@@ -1066,63 +1066,4 @@ async fn session_defer_needs_dbt_develop_and_the_state_route_is_real() {
         (s, b["code"].as_str()),
         (StatusCode::CONFLICT, Some("no_deferral_state"))
     );
-}
-
-/// P4.1 is declared, not built: each new route answers 501 `not_implemented` to a caller who
-/// passes the check (so the generated client can be built against them), and the environment
-/// and run read models already carry the new fields with their column defaults.
-#[tokio::test]
-async fn p41_routes_are_declared_and_environments_carry_release_and_policy() {
-    let c = setup().await;
-    let (s, e) = c.env("prod", "production").await;
-    assert_eq!(s, StatusCode::CREATED, "{e}");
-    assert!(e["release_id"].is_null(), "{e}");
-    assert_eq!(e["promotion_policy"]["mode"], "manual", "{e}");
-    assert_eq!(e["promotion_policy"]["allow_self_approval"], false, "{e}");
-    assert_eq!(e["promotion_policy"]["freeze_windows"], json!([]), "{e}");
-    let (eid, other) = (id(&e), Uuid::new_v4());
-    let calls: Vec<(&str, String, Value)> = vec![
-        ("GET", c.p("/releases"), json!({})),
-        ("GET", c.p(&format!("/releases/{other}")), json!({})),
-        (
-            "POST",
-            c.p("/releases"),
-            json!({"sha": "0123456789abcdef0123456789abcdef01234567"}),
-        ),
-        ("GET", c.p("/deployments?limit=5&status=active"), json!({})),
-        ("GET", c.p(&format!("/deployments/{other}")), json!({})),
-        (
-            "POST",
-            c.p(&format!("/environments/{eid}/deployments")),
-            json!({"release_id": other, "kind": "rollback", "note": "bad build"}),
-        ),
-        (
-            "POST",
-            c.p(&format!("/deployments/{other}/approve")),
-            json!({}),
-        ),
-        (
-            "POST",
-            c.p(&format!("/deployments/{other}/reject")),
-            json!({"reason": "no"}),
-        ),
-        (
-            "POST",
-            c.p(&format!("/deployments/{other}/cancel")),
-            json!({}),
-        ),
-        ("GET", "/inbox".to_string(), json!({})),
-    ];
-    for (m, path, body) in calls {
-        let (s, b) =
-            c.fx.send_json(m, &path, Some(&c.admin), true, &body.to_string())
-                .await;
-        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{m} {path}: {b}");
-        assert_eq!(b["code"], "not_implemented", "{m} {path}: {b}");
-    }
-    // A body that does not parse is refused after the permission check, as everywhere else.
-    let (s, _) =
-        c.fx.send_json("POST", &c.p("/releases"), Some(&c.admin), true, "not json")
-            .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
 }

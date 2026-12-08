@@ -269,8 +269,9 @@ impl DeployRepo {
     ) -> std::result::Result<DbtEnvironmentDto, EnvWriteError> {
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO dbt.environments (project_id, name, deployment_type, git_ref, \
-             target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by) \
-             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM dbt.projects p \
+             target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by, \
+             promotion_policy) \
+             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 FROM dbt.projects p \
              WHERE p.workspace_id = $1 AND p.id = $2 RETURNING id",
         )
         .bind(ws)
@@ -284,6 +285,13 @@ impl DeployRepo {
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
         .bind(by)
+        .bind(
+            serde_json::to_value(crate::release_store::default_policy(
+                &e.name,
+                e.deployment_type == DbtDeploymentType::Production,
+            ))
+            .unwrap_or_default(),
+        )
         .fetch_optional(&self.db.pool)
         .await
         .map_err(env_write_error)?;

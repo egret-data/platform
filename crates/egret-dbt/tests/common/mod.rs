@@ -52,6 +52,74 @@ impl egret_dbt::BranchProbe for FakeBranches {
     }
 }
 
+static AUTHORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+/// The author e-mail `FakeCommits` reports for `sha` (default `author@example.test`).
+pub fn set_author(sha: &str, email: &str) {
+    AUTHORS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(sha.into(), email.into());
+}
+
+/// Commit inspector stand-in: a sha of all `e` is not on the default branch, all `f` is not in
+/// the repository, all `d` cannot be read; every other sha is a commit `fix: thing (#7)` after a
+/// commit `chore: earlier (#12)`.
+pub struct FakeCommits;
+
+#[async_trait::async_trait]
+impl egret_dbt::CommitInspector for FakeCommits {
+    async fn inspect(
+        &self,
+        _url: &str,
+        _branch: &str,
+        _cred: Option<&egret_dbt::GitCredential>,
+        sha: &str,
+        _since: Option<&str>,
+        _policy: &egret_egress::SsrfPolicy,
+        _resolver: &dyn egret_egress::Resolver,
+    ) -> Result<egret_dbt::CommitReport, egret_dbt::InspectError> {
+        let all = |c: char| sha.chars().all(|x| x == c);
+        if all('e') {
+            return Err(egret_dbt::InspectError::NotOnDefaultBranch);
+        }
+        if all('f') {
+            return Err(egret_dbt::InspectError::NotFound);
+        }
+        if all('d') {
+            return Err(egret_dbt::InspectError::Failed("boom".into()));
+        }
+        let email = AUTHORS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .get(sha)
+            .cloned()
+            .unwrap_or_else(|| "author@example.test".into());
+        let at = chrono::Utc::now();
+        let head = egret_dbt::CommitMeta {
+            sha: sha.into(),
+            author_email: Some(email),
+            author_name: Some("An Author".into()),
+            subject: "fix: thing (#7)".into(),
+            committed_at: at,
+        };
+        let earlier = egret_dbt::CommitMeta {
+            sha: "1".repeat(40),
+            author_email: None,
+            author_name: None,
+            subject: "chore: earlier (#12)".into(),
+            committed_at: at,
+        };
+        Ok(egret_dbt::CommitReport {
+            log: vec![head.clone(), earlier],
+            head,
+        })
+    }
+}
+
 #[async_trait::async_trait]
 impl egret_egress::Resolver for FakeResolver {
     async fn resolve(
@@ -173,6 +241,8 @@ impl egret_core::authz::Pdp for FailingOn {
 
 pub struct User {
     pub token: String,
+    pub id: Uuid,
+    pub email: String,
 }
 
 pub struct Fixture {
@@ -228,6 +298,7 @@ fn mount(
         },
         resolver: Arc::new(FakeResolver),
         branches: Arc::new(FakeBranches),
+        commits: Arc::new(FakeCommits),
         studio: manager.clone(),
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()),
@@ -424,12 +495,9 @@ impl Fixture {
     }
 
     pub async fn member(&self, role: &str) -> User {
+        let email = format!("dbt-u-{}@egret.test", Uuid::new_v4().simple());
         let id = UserRepo::new(self.db.clone())
-            .insert_local(
-                &format!("dbt-u-{}@egret.test", Uuid::new_v4().simple()),
-                "U",
-                "x",
-            )
+            .insert_local(&email, "U", "x")
             .await
             .expect("user");
         let token = sessions(&self.db)
@@ -441,7 +509,11 @@ impl Fixture {
             .add(self.ws, "user", id.0, role, self.owner)
             .await
             .expect("member");
-        User { token }
+        User {
+            token,
+            id: id.0,
+            email,
+        }
     }
 
     pub async fn set_feature(&self, enabled: bool) {

@@ -1,8 +1,8 @@
 //! P4.1 Release & Deploy: releases, deployments, promotion policy and the Home inbox.
 //!
-//! Declared with their final bodies and permissions; every handler authorises first and answers
-//! 501 `not_implemented` until its logic lands. Environment and run read models already carry the
-//! new fields (`release_id`, `promotion_policy`).
+//! Every handler authorises first (`dbt:read` plus its own permission), then calls
+//! [`crate::release_store::ReleaseRepo`], which holds the state machine. Audit lines are emitted
+//! here with the caller as the actor.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, RawQuery, State};
@@ -14,6 +14,11 @@ use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
 use uuid::Uuid;
 
+use crate::git::InspectError;
+use crate::release_store::{AuditNote, NewRelease, ReleaseRepo};
+use axum::http::StatusCode;
+use egret_core::WorkspaceContext;
+
 use crate::deploy_api::need;
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
@@ -23,16 +28,61 @@ fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
-fn not_implemented<T>() -> DbtResult<T> {
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+fn bad(msg: &str) -> DbtApiError {
+    egret_core::Error::InvalidInput(msg.into()).into()
 }
 
-/// Pagination of the releases list; read by the handler that lands, never rejected before authz.
+fn repo(st: &DbtState) -> ReleaseRepo {
+    ReleaseRepo::new(st.projects.db())
+}
+
+fn page_limit(l: Option<u32>) -> i64 {
+    i64::from(l.unwrap_or(25).clamp(1, 100))
+}
+
+fn parse_dep_cursor(c: &str) -> DbtResult<(chrono::DateTime<chrono::Utc>, Uuid)> {
+    let (micros, id) = c.split_once('_').ok_or_else(|| bad("invalid cursor"))?;
+    let at = micros
+        .parse::<i64>()
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_micros)
+        .ok_or_else(|| bad("invalid cursor"))?;
+    Ok((at, id.parse().map_err(|_| bad("invalid cursor"))?))
+}
+
+fn emit_all(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+    for n in notes {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            n.action,
+            n.resource_type,
+            Some(n.id.to_string()),
+            n.detail,
+        ));
+    }
+}
+
+fn emit(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+    emit_all(st, ctx, notes);
+}
+
+/// Activates the approved deployments of the project whose wait has elapsed (best effort: a
+/// read must not fail because of it).
+async fn settle(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) {
+    match repo(st)
+        .settle_due(Some(ctx.workspace_id.0), Some(project))
+        .await
+    {
+        Ok(due) => emit_all(st, ctx, due.into_iter().map(|(_, n)| n)),
+        Err(e) => tracing::warn!(error = ?e, "settling due deployments failed"),
+    }
+}
+
+/// Pagination of the releases list.
 #[derive(serde::Deserialize)]
 struct PageQuery {
-    #[allow(dead_code)]
     limit: Option<u32>,
-    #[allow(dead_code)]
     cursor: Option<String>,
 }
 
@@ -93,11 +143,19 @@ pub fn release_router() -> Router<DbtState> {
 async fn list_releases(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    Query(_q): Query<PageQuery>,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtReleasePage>> {
     need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
-    not_implemented()
+    let cursor = match q.cursor.as_deref() {
+        None => None,
+        Some(c) => Some(c.parse::<i32>().map_err(|_| bad("invalid cursor"))?),
+    };
+    Ok(Json(
+        repo(&st)
+            .list_releases(ctx.workspace_id.0, id, page_limit(q.limit), cursor)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -126,12 +184,80 @@ async fn list_releases(
 async fn create_release(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtCreateReleaseRequest>, JsonRejection>,
-) -> DbtResult<Json<DbtReleaseDto>> {
+) -> DbtResult<(StatusCode, Json<DbtReleaseDto>)> {
     need(&st, &ctx, &[DBT_RELEASE_CREATE]).await?;
-    let Json(_req) = body.map_err(body_error)?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let sha = req.sha.trim().to_ascii_lowercase();
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("sha must be a full 40-character commit hash"));
+    }
+    let project = st.projects.get(ws, id).await?;
+    let releases = repo(&st);
+    let cred = match project.git_secret_id {
+        Some(sid) => crate::projects::credential(&st, ws, sid)
+            .await
+            .map_err(|_| {
+                ApiError::Domain(DbtHttpError::CloneFailed(
+                    "the git credential secret cannot be read",
+                ))
+            })?,
+        None => None,
+    };
+    let since = releases.latest_sha(ws, id).await?;
+    let report = st
+        .commits
+        .inspect(
+            &project.repo_url,
+            &project.default_branch,
+            cred.as_ref(),
+            &sha,
+            since.as_deref(),
+            &st.egress_policy,
+            &*st.resolver,
+        )
+        .await
+        .map_err(|e| match e {
+            InspectError::NotFound => ApiError::Domain(DbtHttpError::CommitNotFound),
+            InspectError::NotOnDefaultBranch => {
+                ApiError::Domain(DbtHttpError::CommitNotOnDefaultBranch)
+            }
+            InspectError::Failed(why) => {
+                tracing::warn!(error = %why, "release commit could not be read");
+                ApiError::Domain(DbtHttpError::CloneFailed(
+                    "the repository could not be read",
+                ))
+            }
+        })?;
+    let subjects: Vec<&str> = report.log.iter().map(|c| c.subject.as_str()).collect();
+    let change_requests = crate::git::change_requests(&[report.head.subject.as_str()]);
+    let changelog = report
+        .log
+        .iter()
+        .zip(&subjects)
+        .map(|(c, s)| DbtChangelogEntry {
+            sha: c.sha.clone(),
+            subject: c.subject.clone(),
+            author: c.author_name.clone().or_else(|| c.author_email.clone()),
+            committed_at: c.committed_at,
+            change_request: crate::git::change_requests(&[s]).first().copied(),
+        })
+        .collect();
+    let new = NewRelease {
+        sha,
+        commit_author: report.head.author_email.as_ref().map(|e| e.to_lowercase()),
+        dbt_version: project.dbt_version.clone(),
+        image_digest: None,
+        change_requests,
+        changelog,
+    };
+    let (dto, ev) = releases
+        .create_release(ws, id, ctx.principal.user_id.0, &new)
+        .await?;
+    emit(&st, &ctx, [ev]);
+    Ok((StatusCode::CREATED, Json(dto)))
 }
 
 #[utoipa::path(
@@ -157,10 +283,14 @@ async fn create_release(
 async fn get_release(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, release)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtReleaseDetailDto>> {
     need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
-    not_implemented()
+    Ok(Json(
+        repo(&st)
+            .get_release(ctx.workspace_id.0, id, release)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -188,12 +318,19 @@ async fn get_release(
 async fn update_promotion_policy(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtPromotionPolicy>, JsonRejection>,
 ) -> DbtResult<Json<DbtEnvironmentDto>> {
     need(&st, &ctx, &[DBT_POLICY_MANAGE]).await?;
-    let Json(_req) = body.map_err(body_error)?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let notes = repo(&st).update_policy(ws, id, env, &req).await?;
+    emit(&st, &ctx, notes);
+    Ok(Json(
+        crate::deploy_store::DeployRepo::new(st.projects.db())
+            .get_environment(ws, id, env)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -222,11 +359,36 @@ async fn update_promotion_policy(
 async fn list_deployments(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtDeploymentPage>> {
     need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
-    not_implemented()
+    let ws = ctx.workspace_id.0;
+    let mut env = None;
+    let mut statuses = Vec::new();
+    let mut limit = None;
+    let mut cursor = None;
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "environment" => env = Some(v.parse::<Uuid>().map_err(|_| bad("invalid environment"))?),
+            "status" => statuses.push(
+                serde_json::from_value::<DbtDeploymentStatus>(serde_json::Value::String(
+                    v.into_owned(),
+                ))
+                .map_err(|_| bad("invalid status"))?,
+            ),
+            "limit" => limit = Some(v.parse::<u32>().map_err(|_| bad("invalid limit"))?),
+            "cursor" => cursor = Some(parse_dep_cursor(&v)?),
+            _ => {}
+        }
+    }
+    let releases = repo(&st);
+    settle(&st, &ctx, id).await;
+    Ok(Json(
+        releases
+            .list_deployments(ws, id, env, &statuses, page_limit(limit), cursor)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -252,10 +414,15 @@ async fn list_deployments(
 async fn get_deployment(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
-    not_implemented()
+    settle(&st, &ctx, id).await;
+    Ok(Json(
+        repo(&st)
+            .get_deployment(ctx.workspace_id.0, id, dep)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -284,12 +451,22 @@ async fn get_deployment(
 async fn create_deployment(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtCreateDeploymentRequest>, JsonRejection>,
-) -> DbtResult<Json<DbtDeploymentDetailDto>> {
+) -> DbtResult<(StatusCode, Json<DbtDeploymentDetailDto>)> {
     need(&st, &ctx, &[DBT_DEPLOY]).await?;
-    let Json(_req) = body.map_err(body_error)?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    settle(&st, &ctx, id).await;
+    let releases = repo(&st);
+    let out = releases
+        .create_deployment(ws, id, env, ctx.principal.user_id.0, &req)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok((
+        StatusCode::CREATED,
+        Json(releases.get_deployment(ws, id, out.deployment).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -316,10 +493,16 @@ async fn create_deployment(
 async fn approve_deployment(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need(&st, &ctx, &[DBT_DEPLOY]).await?;
-    not_implemented()
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .approve(ws, id, dep, ctx.principal.user_id.0)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(releases.get_deployment(ws, id, dep).await?))
 }
 
 #[utoipa::path(
@@ -346,12 +529,22 @@ async fn approve_deployment(
 async fn reject_deployment(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtRejectDeploymentRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need(&st, &ctx, &[DBT_DEPLOY]).await?;
-    let Json(_req) = body.map_err(body_error)?;
-    not_implemented()
+    let Json(req) = body.map_err(body_error)?;
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.len() > 1000 {
+        return Err(bad("reason must be 1 to 1000 characters"));
+    }
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .reject(ws, id, dep, ctx.principal.user_id.0, reason)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(releases.get_deployment(ws, id, dep).await?))
 }
 
 #[utoipa::path(
@@ -378,10 +571,16 @@ async fn reject_deployment(
 async fn cancel_deployment(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _x)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need(&st, &ctx, &[DBT_DEPLOY]).await?;
-    not_implemented()
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .cancel(ws, id, dep, ctx.principal.user_id.0)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(releases.get_deployment(ws, id, dep).await?))
 }
 
 #[utoipa::path(
@@ -402,10 +601,25 @@ async fn cancel_deployment(
 async fn inbox(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path(_ws): Path<String>,
+    Path(slug): Path<String>,
 ) -> DbtResult<Json<DbtInboxPage>> {
     need(&st, &ctx, &[DBT_RELEASE_READ]).await?;
-    not_implemented()
+    let ws = ctx.workspace_id.0;
+    let user = ctx.principal.user_id.0;
+    let releases = repo(&st);
+    if let Ok(due) = releases.settle_due(Some(ws), None).await {
+        emit_all(&st, &ctx, due.into_iter().map(|(_, n)| n));
+    }
+    let mut items = Vec::new();
+    if egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
+        .await
+        .is_ok()
+    {
+        items.extend(releases.approvals_waiting(ws, user, &slug).await?);
+    }
+    items.extend(releases.failed_runs(ws, user, &slug).await?);
+    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+    Ok(Json(DbtInboxPage { items }))
 }
 
 #[derive(utoipa::OpenApi)]

@@ -1,7 +1,6 @@
 -- dbt Studio P4.1: releases, deployments (promote / rollback with approval), the environment's
 -- pinned release and promotion policy, and the release a run executed.
 --
--- Definitions only: the routes that write these tables answer 501 until their handlers land.
 -- Workspace scoping is by project, as for environments, jobs and runs.
 
 -- A release is immutable: one commit of a project, with the manifest `dbt parse` produced.
@@ -19,6 +18,8 @@ CREATE TABLE dbt.releases (
     manifest_artifact_id uuid,
     -- Change request numbers read from the commit message (`#N`); empty when none.
     change_requests      integer[] NOT NULL DEFAULT '{}',
+    -- Commits since the previous release (or the last few), read once when the release is made.
+    changelog            jsonb NOT NULL DEFAULT '[]'::jsonb,
     source               text NOT NULL CHECK (source IN ('ci','manual')),
     created_by           uuid REFERENCES users(id) ON DELETE SET NULL,
     created_at           timestamptz NOT NULL DEFAULT now(),
@@ -57,6 +58,9 @@ CREATE TABLE dbt.deployments (
     started_at         timestamptz,
     finished_at        timestamptz,
     error              text,
+    -- Set when the last approval lands and the policy has `wait_minutes`: the deployment stays
+    -- `approved` until then.
+    activate_at        timestamptz,
     updated_at         timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (environment_id, project_id)
         REFERENCES dbt.environments (id, project_id) ON DELETE CASCADE,
@@ -81,6 +85,15 @@ CREATE TABLE dbt.deployment_approvals (
     created_at    timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (deployment_id, user_id)
 );
+
+-- Existing environments: production ones need one approval from someone else; the others follow
+-- their source environment without approval (the source is set per environment afterwards).
+UPDATE dbt.environments
+SET promotion_policy = CASE
+    WHEN lower(name) IN ('prod','production') OR deployment_type = 'production'
+    THEN '{"mode":"manual","source_env":null,"required_approvals":1,"allow_self_approval":false,"wait_minutes":0,"freeze_windows":[]}'::jsonb
+    ELSE '{"mode":"auto","source_env":null,"required_approvals":0,"allow_self_approval":false,"wait_minutes":0,"freeze_windows":[]}'::jsonb
+END;
 
 -- The release a run executed (its pinned environment's, fixed when the run starts). The commit it
 -- checked out is the existing `git_sha`.

@@ -64,6 +64,10 @@ pub mod codes {
     pub const RELEASE_EXISTS: &str = "release_exists";
     /// 409: the environment has no release pinned (jobs run on the branch head).
     pub const NOT_PINNED: &str = "not_pinned";
+    /// 422: the repository has no such commit.
+    pub const COMMIT_NOT_FOUND: &str = "commit_not_found";
+    /// 422: the commit is not on the project's default branch.
+    pub const COMMIT_NOT_ON_DEFAULT_BRANCH: &str = "commit_not_on_default_branch";
     /// 403: the environment's promotion policy does not allow this action.
     pub const POLICY_FORBIDS: &str = "policy_forbids";
 }

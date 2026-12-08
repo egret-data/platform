@@ -44,6 +44,8 @@ pub struct DbtState {
     pub resolver: Arc<dyn egret_egress::Resolver>,
     /// Checks a project's default branch on the remote when it is saved.
     pub branches: Arc<dyn crate::git::BranchProbe>,
+    /// Reads the commit a release is made from.
+    pub commits: Arc<dyn crate::git::CommitInspector>,
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
     /// routes at 501 after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,

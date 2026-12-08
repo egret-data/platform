@@ -150,15 +150,39 @@ pub async fn ls_remote_branch_with(
     branch: Option<&str>,
 ) -> Result<RemoteInfo, String> {
     let want = branch.map(|b| format!("refs/heads/{b}"));
-    let mut cmd = Command::new("git");
-    cmd.arg("ls-remote")
-        .arg("--symref")
-        // `--` keeps a URL from ever being parsed as an option, whatever validation did.
-        .arg("--")
-        .arg(url)
-        .arg("HEAD");
+    // `--` keeps a URL from ever being parsed as an option, whatever validation did.
+    let mut args: Vec<String> = ["ls-remote", "--symref", "--", url, "HEAD"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
     if let Some(w) = &want {
-        cmd.arg(w);
+        args.push(w.clone());
+    }
+    let stdout = run_net(&args, None, cred, allow_protocols, pin, PROBE_TIMEOUT).await?;
+    Ok(RemoteInfo {
+        default_branch: parse_symref(&stdout),
+        branch_found: want.as_ref().map(|w| {
+            stdout
+                .lines()
+                .any(|l| l.split_once('\t').is_some_and(|(_, name)| name == w))
+        }),
+    })
+}
+
+/// Run one network `git` command (`ls-remote`, `clone`) with the credential and pin handling
+/// described in the module docs; returns its stdout.
+async fn run_net(
+    args: &[String],
+    cwd: Option<&std::path::Path>,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
     }
     cmd.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -246,7 +270,7 @@ pub async fn ls_remote_branch_with(
         Err(e) => Ok(Err(e)),
         Ok(child) => {
             let pid = child.id();
-            let r = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await;
+            let r = tokio::time::timeout(timeout, child.wait_with_output()).await;
             if r.is_err() {
                 // Take the whole group down: `git` forks `ssh`/`git-remote-https`.
                 kill_group(pid);
@@ -259,18 +283,10 @@ pub async fn ls_remote_branch_with(
     }
     let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
     match result {
-        Err(_) => Err(format!("git timed out after {}s", PROBE_TIMEOUT.as_secs())),
+        Err(_) => Err(format!("git timed out after {}s", timeout.as_secs())),
         Ok(Err(e)) => Err(format!("cannot run git: {e}")),
         Ok(Ok(out)) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            Ok(RemoteInfo {
-                default_branch: parse_symref(&stdout),
-                branch_found: want.as_ref().map(|w| {
-                    stdout
-                        .lines()
-                        .any(|l| l.split_once('\t').is_some_and(|(_, name)| name == w))
-                }),
-            })
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
         Ok(Ok(out)) => Err(redact(&String::from_utf8_lossy(&out.stderr), &refs)),
     }
@@ -343,6 +359,233 @@ impl BranchProbe for GitBranchProbe {
     ) -> Result<bool, String> {
         branch_exists(url, branch, cred, policy, resolver).await
     }
+}
+
+// ── commit inspection (releases) ────────────────────────────────────────────
+
+/// One commit, as a release records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitMeta {
+    pub sha: String,
+    pub author_email: Option<String>,
+    pub author_name: Option<String>,
+    pub subject: String,
+    pub committed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The commit a release is made from and the commits since the previous release.
+#[derive(Debug, Clone)]
+pub struct CommitReport {
+    pub head: CommitMeta,
+    /// Newest first, `head` included; capped at [`LOG_CAP`].
+    pub log: Vec<CommitMeta>,
+}
+
+pub const LOG_CAP: usize = 50;
+
+#[derive(Debug)]
+pub enum InspectError {
+    /// The repository has no such commit.
+    NotFound,
+    /// The commit exists but is not on the project's default branch.
+    NotOnDefaultBranch,
+    Failed(String),
+}
+
+/// Reads a commit of a project's repository. The production implementation clones the default
+/// branch without blobs; tests plug in a fake.
+#[async_trait::async_trait]
+pub trait CommitInspector: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    async fn inspect(
+        &self,
+        repo_url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        sha: &str,
+        since: Option<&str>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<CommitReport, InspectError>;
+}
+
+/// `https` / `ssh` remotes only, vetted and pinned like the connection test.
+pub struct GitCommitInspector;
+
+#[async_trait::async_trait]
+impl CommitInspector for GitCommitInspector {
+    async fn inspect(
+        &self,
+        repo_url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        sha: &str,
+        since: Option<&str>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<CommitReport, InspectError> {
+        let pin = vet_remote(repo_url, policy, resolver).await.map_err(|e| {
+            InspectError::Failed(match e {
+                VetError::Blocked => "the repository host is not allowed".into(),
+                VetError::Unresolvable => "the repository host does not resolve".into(),
+            })
+        })?;
+        inspect_with(repo_url, branch, cred, "https:ssh", Some(&pin), sha, since).await
+    }
+}
+
+const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Clone `branch` of `url` (no blobs) into a private directory and read `sha` from it.
+pub async fn inspect_with(
+    url: &str,
+    branch: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    sha: &str,
+    since: Option<&str>,
+) -> Result<CommitReport, InspectError> {
+    let dir = std::env::temp_dir().join(format!("egret-dbt-rel-{}", uuid::Uuid::new_v4()));
+    let out = async {
+        let args: Vec<String> = [
+            "clone",
+            "--quiet",
+            "--bare",
+            "--filter=blob:none",
+            "--single-branch",
+            "--branch",
+            branch,
+            "--",
+            url,
+            &dir.display().to_string(),
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        run_net(&args, None, cred, allow_protocols, pin, CLONE_TIMEOUT)
+            .await
+            .map_err(InspectError::Failed)?;
+        let local = |args: Vec<String>| {
+            let dir = dir.clone();
+            async move {
+                let o = Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(&args)
+                    .env_clear()
+                    .env("PATH", std::env::var("PATH").unwrap_or_default())
+                    .env("HOME", std::env::temp_dir())
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_NO_LAZY_FETCH", "1")
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .map_err(|e| InspectError::Failed(format!("cannot run git: {e}")))?;
+                Ok::<_, InspectError>(o)
+            }
+        };
+        let sv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let spec = format!("{sha}^{{commit}}");
+        if !local(sv(&["cat-file", "-e", &spec]))
+            .await?
+            .status
+            .success()
+        {
+            return Err(InspectError::NotFound);
+        }
+        if !local(sv(&["merge-base", "--is-ancestor", sha, "HEAD"]))
+            .await?
+            .status
+            .success()
+        {
+            return Err(InspectError::NotOnDefaultBranch);
+        }
+        let fmt = "--format=%H%x1f%ae%x1f%an%x1f%cI%x1f%s%x1e";
+        let n = format!("-n{LOG_CAP}");
+        let mut log = Vec::new();
+        if let Some(prev) = since {
+            let range = format!("{prev}..{sha}");
+            let o = local(sv(&["log", &n, fmt, &range])).await?;
+            if o.status.success() {
+                log = parse_log(&String::from_utf8_lossy(&o.stdout));
+            }
+        }
+        if log.is_empty() {
+            let o = local(sv(&["log", &n, fmt, sha])).await?;
+            if !o.status.success() {
+                return Err(InspectError::Failed("cannot read the commit log".into()));
+            }
+            log = parse_log(&String::from_utf8_lossy(&o.stdout));
+        }
+        let head = log
+            .iter()
+            .find(|c| c.sha == sha)
+            .cloned()
+            .or_else(|| log.first().cloned())
+            .ok_or_else(|| InspectError::Failed("empty commit log".into()))?;
+        Ok(CommitReport { head, log })
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn parse_log(s: &str) -> Vec<CommitMeta> {
+    s.split('\u{1e}')
+        .filter_map(|rec| {
+            let mut f = rec.trim_matches('\n').split('\u{1f}');
+            let sha = f.next()?.trim().to_string();
+            if sha.len() != 40 {
+                return None;
+            }
+            let email = f
+                .next()
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty());
+            let name = f.next().map(str::to_string).filter(|e| !e.is_empty());
+            let at = chrono::DateTime::parse_from_rfc3339(f.next()?.trim())
+                .ok()?
+                .with_timezone(&chrono::Utc);
+            Some(CommitMeta {
+                sha,
+                author_email: email,
+                author_name: name,
+                subject: f.next().unwrap_or("").to_string(),
+                committed_at: at,
+            })
+        })
+        .collect()
+}
+
+/// Change request numbers named in a subject: `#12`, `(#12)`; each once, in order.
+pub fn change_requests(subjects: &[&str]) -> Vec<i32> {
+    let mut out: Vec<i32> = Vec::new();
+    for s in subjects {
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'#' {
+                let j = i + 1;
+                let mut k = j;
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > j && k - j <= 9 {
+                    if let Ok(n) = s[j..k].parse::<i32>() {
+                        if !out.contains(&n) {
+                            out.push(n);
+                        }
+                    }
+                }
+                i = k.max(i + 1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
@@ -547,6 +790,55 @@ mod tests {
             .await
             .is_err(),
             "file transport must be refused"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Release creation reads the commit from a real clone: on the branch, off it, unknown.
+    #[tokio::test]
+    async fn inspects_commits_against_the_default_branch() {
+        let dir = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = |args: &[&str]| -> String {
+            let o = std::process::Command::new("git")
+                .args(["-c", "user.name=Ann", "-c", "user.email=Ann@Example.com"])
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        sh(&["init", "-q", "-b", "trunk"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "first (#7)"]);
+        let c1 = sh(&["rev-parse", "HEAD"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "second #9 and #7"]);
+        let c2 = sh(&["rev-parse", "HEAD"]);
+        sh(&["checkout", "-q", "-b", "side"]);
+        sh(&["commit", "-q", "--allow-empty", "-m", "side only"]);
+        let side = sh(&["rev-parse", "HEAD"]);
+        let url = dir.to_str().unwrap();
+        let go = |sha: String, since: Option<String>| async move {
+            inspect_with(url, "trunk", None, "file", None, &sha, since.as_deref()).await
+        };
+        let r = go(c2.clone(), None).await.expect("on trunk");
+        assert_eq!(r.head.sha, c2);
+        assert_eq!(r.head.author_email.as_deref(), Some("ann@example.com"));
+        assert_eq!(r.log.len(), 2);
+        let r = go(c2.clone(), Some(c1.clone())).await.expect("since");
+        assert_eq!(r.log.len(), 1);
+        assert!(matches!(
+            go(side, None).await,
+            Err(InspectError::NotOnDefaultBranch)
+        ));
+        assert!(matches!(
+            go("0".repeat(40), None).await,
+            Err(InspectError::NotFound)
+        ));
+        assert_eq!(
+            change_requests(&["first (#7)", "second #9 and #7", "no number #", "x#12y"]),
+            vec![7, 9, 12]
         );
         let _ = std::fs::remove_dir_all(dir);
     }

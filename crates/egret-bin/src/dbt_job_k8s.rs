@@ -1045,6 +1045,8 @@ mod tests {
             workspace_id: uuid::Uuid::new_v4(),
             job_id: uuid::Uuid::new_v4(),
             environment_id: uuid::Uuid::new_v4(),
+            release_id: None,
+            pinned_sha: None,
             git_ref: None,
             steps: vec!["build".into()],
             timeout_s: 3600,
