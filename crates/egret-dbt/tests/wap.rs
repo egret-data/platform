@@ -168,3 +168,45 @@ async fn the_first_wap_deployment_needs_confirm_adopt() {
     let (s, d) = c.deploy(&env, &rel, json!({"confirm_adopt": true})).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
 }
+
+#[tokio::test]
+async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
+    let c = setup().await;
+    let env = c.env("staging").await;
+    let rel = c.release('a').await;
+    let (env_id, rel_id): (Uuid, Uuid) = (env.parse().unwrap(), rel.parse().unwrap());
+    let pool = c.fx.db.pool.clone();
+    let a = egret_dbt::WapAdopted {
+        schema: "staging__r1".into(),
+        renamed: vec!["orders".into()],
+        resumed: vec![],
+        views: 1,
+    };
+    egret_dbt::record_adoption(&pool, env_id, rel_id, &a)
+        .await
+        .unwrap();
+    egret_dbt::record_adoption(
+        &pool,
+        env_id,
+        rel_id,
+        &egret_dbt::WapAdopted { views: 3, ..a },
+    )
+    .await
+    .unwrap();
+    let (n, views): (i64, i32) = sqlx::query_as(
+        "SELECT count(*), max(published_view_count) FROM dbt.release_schema_refs WHERE environment_id = $1",
+    )
+    .bind(env_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((n, views), (1, 3));
+    let (_, e) = c
+        .call("GET", &format!("/environments/{env}"), &c.admin, json!({}))
+        .await;
+    assert_eq!(e["wap"], json!({"enabled": false, "adopted": true}));
+    // Adopted: turning WAP on no longer asks for the confirmation on a deployment.
+    c.wap(&env, &c.admin, true).await;
+    let (s, d) = c.deploy(&env, &rel, json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+}

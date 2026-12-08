@@ -239,3 +239,77 @@ impl EngineSql for TrinoEngineSql {
         .await
     }
 }
+
+#[async_trait::async_trait]
+impl crate::wap_adopt::WapSql for TrinoEngineSql {
+    async fn execute(&self, t: &crate::wap_adopt::WapTarget, sql: &str) -> Result<(), String> {
+        if !plain(&t.catalog) {
+            return Err("refusing a catalog egret did not name".into());
+        }
+        self.run(
+            t.workspace,
+            t.database,
+            &t.catalog,
+            "information_schema",
+            &t.run_as,
+            sql.to_string(),
+            0,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn tables_in(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        schema: &str,
+    ) -> Result<Vec<String>, String> {
+        if !plain(&t.catalog) || !crate::ci_guard::is_wap_schema_name(schema) {
+            return Err("refusing to read a schema egret did not name".into());
+        }
+        let sql = format!(
+            "SELECT table_name FROM \"{}\".information_schema.tables WHERE table_schema = '{schema}'",
+            t.catalog
+        );
+        let r = self
+            .run(
+                t.workspace,
+                t.database,
+                &t.catalog,
+                "information_schema",
+                &t.run_as,
+                sql,
+                10_000,
+            )
+            .await?;
+        Ok(r.rows
+            .iter()
+            .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_lowercase))
+            .collect())
+    }
+
+    async fn drop_wap_schema(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        schema: &str,
+    ) -> Result<(), String> {
+        if !plain(&t.catalog) || !crate::ci_guard::is_wap_schema_name(schema) {
+            return Err("refusing to drop a schema egret did not name".into());
+        }
+        let sql = format!(
+            "DROP SCHEMA IF EXISTS \"{}\".\"{schema}\" CASCADE",
+            t.catalog
+        );
+        self.run(
+            t.workspace,
+            t.database,
+            &t.catalog,
+            "information_schema",
+            &t.run_as,
+            sql,
+            0,
+        )
+        .await
+        .map(|_| ())
+    }
+}
