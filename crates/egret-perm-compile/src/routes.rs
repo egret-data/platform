@@ -1749,6 +1749,35 @@ fn could_match_ci_schema(pattern: &str) -> bool {
 /// schema is fenced by a deny, and a rule there would suggest a protection it does not give (a
 /// copy table carries no policy of its own). Anything whose schema level starts with `ci_`,
 /// wildcards included.
+/// A schema level naming a WAP schema (`<schema>__r<n>`, spec §4.1) or a wildcard over them
+/// (`<schema>__r*`, `*__r3`): ends in `__r` plus digits and/or Ranger wildcards, case-folded.
+fn is_wap_pattern(schema: &str) -> bool {
+    let s = schema.to_ascii_lowercase();
+    let wild = |b: u8| b == b'*' || b == b'?';
+    let digits_or_wild = |n: &str| n.bytes().all(|b| b.is_ascii_digit() || wild(b));
+    if let Some((_, n)) = s.rsplit_once("__r") {
+        if !n.is_empty() && digits_or_wild(n) {
+            return true;
+        }
+    }
+    // Any pattern that can match `<x>__r<n>`: a wildcard right after `__` (`x__*`), or a `__r`
+    // followed by a tail with a wildcard in it (`x__r*y`), or a wildcard right before `_r<n>`
+    // (`*_r7`, `x_*_r1`).
+    if !s.bytes().any(wild) {
+        return false;
+    }
+    if s.match_indices("__").any(|(i, _)| {
+        let rest = &s[i + 2..];
+        rest.bytes().next().is_some_and(wild)
+            || rest.strip_prefix('r').is_some_and(|t| t.bytes().any(wild))
+    }) {
+        return true;
+    }
+    s.rsplit_once("_r").is_some_and(|(head, n)| {
+        !n.is_empty() && digits_or_wild(n) && head.bytes().last().is_some_and(wild)
+    })
+}
+
 fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
     let Selector::Path(scope) = &r.selector else {
         return Ok(());
@@ -1756,6 +1785,17 @@ fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
     let Some(schema) = scope.schema.as_deref() else {
         return Ok(());
     };
+    if is_wap_pattern(schema) {
+        return Err(PermHttpError::Coded {
+            status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            body: serde_json::json!({
+                "error": "masks and row filters cannot be set on WAP schemas (<schema>__r<n>): \
+                          those schemas are denied to everyone but the environment's service \
+                          account",
+                "code": "wap_schema_rule_forbidden",
+            }),
+        });
+    }
     if could_match_ci_schema(schema) {
         return Err(PermHttpError::Coded {
             status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
@@ -2395,7 +2435,7 @@ async fn rules_enforcement(
         (status = 201, description = "Rule created AND the enforcement points it affects recompiled, in one transaction"),
         (status = 400, description = "The rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects", body = ErrorBody),
         (status = 409, description = "A rule overlap: two mask (or two row-filter) rules would decide one request differently: this write would compile such a pair, or a profile it recompiles already holds one, which refuses every recompile of that profile until one rule is narrowed, deleted or made to agree, or a tag unassigned. The body adds `code: \"rule_overlap\"`, `rules` (both members, `id` null for a hand-written policy, and `name`), `coordinate` and `kind` (`mask` | `row_filter`)", body = ErrorBody),
-        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
+        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing policy:update permission", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2440,7 +2480,7 @@ async fn create_rule(
     responses(
         (status = 200, description = "Rule updated AND every affected enforcement point recompiled, in one transaction", body = CompileResponse),
         (status = 400, description = "The patched rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects", body = ErrorBody),
-        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
+        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing policy:update permission", body = ErrorBody),
         (status = 404, description = "No such rule", body = ErrorBody),
@@ -7068,6 +7108,34 @@ mod ci_pattern_tests {
             "*_1",
             "customers",
             "ca*",
+        ] {
+            assert!(!m(no), "{no}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod wap_pattern_tests {
+    use super::is_wap_pattern as m;
+
+    #[test]
+    fn patterns_that_can_reach_a_wap_schema_name() {
+        for yes in [
+            "a__r7",
+            "a__r*",
+            "*__r3",
+            "A__R12",
+            "wapdemo__*",
+            "wapdemo__?7",
+            "wapdemo__r?",
+            "wapdemo__r*x",
+            "*_r7",
+            "wap_*_r1",
+        ] {
+            assert!(m(yes), "{yes}");
+        }
+        for no in [
+            "a", "a__rates", "r7", "a_r7", "a_*", "*", "sales_*", "a__", "wap__r", "*_r", "x__ra",
         ] {
             assert!(!m(no), "{no}");
         }

@@ -1232,6 +1232,7 @@ async fn a_plugin_that_polled_but_holds_an_older_version_does_not_confirm() {
         .await
         .unwrap_err();
     assert!(e.contains("trino-1"), "{e}");
+}
 
 // ---- WAP schema fence (spec 17.3): deny on exactly <schema>__r<n> ----------------------------
 
@@ -1245,19 +1246,41 @@ async fn wap_schema_is_denied_except_for_run_as_and_only_on_the_exact_name() {
     grant_catalog_read(&w, &reader).await;
     grant_catalog_read(&w, &svc).await;
     let wap = "analytics__r7";
-    assert!(can(&w, &reader, wap, Action::Read).await, "before: raw read");
+    assert!(
+        can(&w, &reader, wap, Action::Read).await,
+        "before: raw read"
+    );
     guard(&w, 5000)
         .protect(&ci_req(&w, &svc, wap))
         .await
         .unwrap();
     assert!(!can(&w, &reader, wap, Action::Read).await, "__r* is denied");
-    assert!(can(&w, &reader, "analytics", Action::Read).await, "published schema stays open");
-    assert!(can(&w, &reader, "analytics__r8", Action::Read).await, "exact name only, no wildcard");
+    assert!(
+        can(&w, &reader, "analytics", Action::Read).await,
+        "published schema stays open"
+    );
+    assert!(
+        can(&w, &reader, "analytics__r8", Action::Read).await,
+        "exact name only, no wildcard"
+    );
     assert!(can(&w, &svc, wap, Action::Create).await);
-    assert!(guard(&w, 5000).release(&ci_req(&w, &svc, wap)).await.unwrap());
+    assert!(guard(&w, 5000)
+        .release(&ci_req(&w, &svc, wap))
+        .await
+        .unwrap());
     assert!(can(&w, &reader, wap, Action::Read).await);
-    for bad in ["analytics__r0", "analytics__r07", "analytics__r", "__r1", "analytics__rx", "analytics_r1"] {
-        let e = guard(&w, 300).protect(&ci_req(&w, &svc, bad)).await.unwrap_err();
+    for bad in [
+        "analytics__r0",
+        "analytics__r07",
+        "analytics__r",
+        "__r1",
+        "analytics__rx",
+        "analytics_r1",
+    ] {
+        let e = guard(&w, 300)
+            .protect(&ci_req(&w, &svc, bad))
+            .await
+            .unwrap_err();
         assert!(e.contains("WAP schema name"), "{bad}: {e}");
     }
     p.abort();

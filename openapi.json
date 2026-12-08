@@ -13682,7 +13682,7 @@
             }
           },
           "422": {
-            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
+            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
             "content": {
               "application/json": {
                 "schema": {
@@ -13973,7 +13973,7 @@
             }
           },
           "422": {
-            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
+            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
             "content": {
               "application/json": {
                 "schema": {

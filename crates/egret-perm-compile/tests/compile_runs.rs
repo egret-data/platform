@@ -657,3 +657,44 @@ async fn masks_and_row_filters_on_ci_schemas_are_refused_with_422() {
         );
     }
 }
+
+#[tokio::test]
+async fn masks_and_row_filters_on_wap_schemas_are_refused_with_422() {
+    let Some(e) = env().await else { return };
+    let p = profile(&e).await;
+    for schema in [
+        "analytics__r7",
+        "analytics__r*",
+        "*__r3",
+        "Analytics__R12",
+        // Any wildcard that can reach `<x>__r<n>`.
+        "wapdemo__*",
+        "wapdemo__?7",
+        "wapdemo__r?",
+        "wapdemo__r*x",
+        "*_r7",
+        "wap_*_r1",
+    ] {
+        let mut mask = path_mask(&unique("wap mask"), &p, "email", "MASK");
+        mask["selector"]["schema"] = json!(schema);
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{schema}: {body}");
+        assert_eq!(body["code"], "wap_schema_rule_forbidden");
+        let filter = json!({
+            "name": unique("wap filter"),
+            "kind": { "type": "row_filter", "filter_expr": "1 = 1" },
+            "selector": { "type": "path", "catalog_id": p.catalog_id,
+                          "schema": schema, "table": "orders", "column": null },
+            "exempt": { "include": [], "exclude": [] }
+        });
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(filter)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{schema}: {body}");
+    }
+    // The published schema and look-alikes are still fine.
+    for schema in ["analytics", "analytics__rates", "r7", "analytics_r7"] {
+        let mut mask = path_mask(&unique("wap ok"), &p, "email", "MASK");
+        mask["selector"]["schema"] = json!(schema);
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;
+        assert_eq!(status, StatusCode::CREATED, "{schema}: {body}");
+    }
+}

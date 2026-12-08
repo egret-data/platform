@@ -316,7 +316,11 @@ impl CiSchemaGuard for RangerCiGuard {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-        let prefix = if is_wap_schema_name(&req.schema) { "dbt_wap" } else { "dbt_ci" };
+        let prefix = if is_wap_schema_name(&req.schema) {
+            "dbt_wap"
+        } else {
+            "dbt_ci"
+        };
         let mut created: Vec<(Uuid, String)> = Vec::new();
         if have_deny.is_none() {
             // The platform-admin role, not a list of admins: perm-* expands a role principal
@@ -469,7 +473,11 @@ impl CiSchemaGuard for RangerCiGuard {
             .await
             .map_err(|e| format!("could not compile the access policy: {e}"))?;
         tx.commit().await.map_err(db)?;
-        let prefix = if is_wap_schema_name(&req.schema) { "dbt_wap" } else { "dbt_ci" };
+        let prefix = if is_wap_schema_name(&req.schema) {
+            "dbt_wap"
+        } else {
+            "dbt_ci"
+        };
         self.emit(req, &format!("{prefix}:revoke"), &ids, t.engine_id);
         Ok(true)
     }
@@ -486,8 +494,18 @@ mod tests {
             assert!(is_wap_schema_name(ok), "{ok}");
         }
         for bad in [
-            "analytics", "analytics__r0", "analytics__r07", "analytics__r", "__r1", "analytics__rx",
-            "analytics_r1", "analytics__r1_2", "Analytics__r1", "ci_abcdef12_1", "a-b__r1", "a%__r1",
+            "analytics",
+            "analytics__r0",
+            "analytics__r07",
+            "analytics__r",
+            "__r1",
+            "analytics__rx",
+            "analytics_r1",
+            "analytics__r1_2",
+            "Analytics__r1",
+            "ci_abcdef12_1",
+            "a-b__r1",
+            "a%__r1",
         ] {
             assert!(!is_wap_schema_name(bad), "{bad}");
         }
