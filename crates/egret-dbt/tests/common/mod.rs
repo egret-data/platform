@@ -707,6 +707,12 @@ impl Fixture {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// The sink the fixture's audit events go to (for code that is not behind a route).
+    #[allow(dead_code)]
+    pub fn audit_sink(&self) -> egret_audit::AuditSink {
+        self.audit_tx.clone()
+    }
+
     /// Audit events emitted since the last call (non-blocking).
     pub async fn drain_audit(&self) -> Vec<egret_audit::AuditEvent> {
         let mut rx = self.audit.lock().await;

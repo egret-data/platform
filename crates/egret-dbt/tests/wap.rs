@@ -210,3 +210,201 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     let (s, d) = c.deploy(&env, &rel, json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
 }
+
+// ---- garbage collection by reference ----------------------------------------------------------
+
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Engine {
+    dropped: Mutex<Vec<String>>,
+    fail: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::WapSql for Engine {
+    async fn execute(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
+    async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, s: &str) -> Result<(), String> {
+        if self.fail.lock().unwrap().iter().any(|f| f == s) {
+            return Err("engine down".into());
+        }
+        self.dropped.lock().unwrap().push(s.to_string());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Guard(Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl egret_dbt::CiSchemaGuard for Guard {
+    async fn protect(&self, _: &egret_dbt::CiSchemaRequest) -> Result<(), String> {
+        Ok(())
+    }
+    async fn release(&self, r: &egret_dbt::CiSchemaRequest) -> Result<bool, String> {
+        self.0.lock().unwrap().push(r.schema.clone());
+        Ok(true)
+    }
+}
+
+struct Gc {
+    c: Ctx,
+    env: String,
+    rels: Vec<String>,
+}
+
+/// An environment that ran releases r1..r4 in order (each deployment `active`, the older ones
+/// `superseded`), with one reference row per release schema `mart__r<n>`.
+async fn gc_world() -> Gc {
+    let c = setup().await;
+    let env = c.env("staging").await;
+    let mut rels = Vec::new();
+    for ch in ['a', 'b', 'c', '1'] {
+        rels.push(c.release(ch).await);
+    }
+    let pool = c.fx.db.pool.clone();
+    for (i, rel) in rels.iter().enumerate() {
+        let r: Uuid = rel.parse().unwrap();
+        let e: Uuid = env.parse().unwrap();
+        sqlx::query(
+            "INSERT INTO dbt.deployments (project_id, environment_id, release_id, kind, status, \
+             requested_at) VALUES ($1, $2, $3, 'promote', $4, now() + make_interval(secs => $5))",
+        )
+        .bind(c.project)
+        .bind(e)
+        .bind(r)
+        .bind(if i == 3 { "active" } else { "superseded" })
+        .bind(i as f64)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(r)
+        .bind(e)
+        .bind(format!("mart__r{}", i + 1))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE dbt.environments SET release_id = $2 WHERE id = $1")
+        .bind(env.parse::<Uuid>().unwrap())
+        .bind(rels[3].parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    Gc { c, env, rels }
+}
+
+impl Gc {
+    fn gc_env(&self) -> egret_dbt::GcEnv {
+        egret_dbt::GcEnv {
+            workspace: self.c.fx.ws.0,
+            project: self.c.project,
+            environment: self.env.parse().unwrap(),
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_staging".into(),
+        }
+    }
+
+    async fn run(&self, e: &Engine, g: &Guard) -> egret_dbt::GcOutcome {
+        egret_dbt::collect_wap_schemas(
+            &self.c.fx.db.pool,
+            e,
+            g,
+            Some(&self.c.fx.audit_sink()),
+            &self.gc_env(),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn gc_keeps_the_active_release_and_the_two_before_it_and_drops_the_rest() {
+    let w = gc_world().await;
+    actions(&w.c.fx).await;
+    let (e, g) = (Engine::default(), Guard::default());
+    let out = w.run(&e, &g).await;
+    assert_eq!(
+        out.dropped,
+        ["mart__r1"],
+        "r2, r3 (previous) and r4 (active) are needed"
+    );
+    assert_eq!(*e.dropped.lock().unwrap(), ["mart__r1"]);
+    assert_eq!(
+        *g.0.lock().unwrap(),
+        ["mart__r1"],
+        "grant revoked after the drop"
+    );
+    assert_eq!(actions(&w.c.fx).await, ["dbt_release:gc"]);
+    // Idempotent.
+    let again = w.run(&e, &g).await;
+    assert!(again.dropped.is_empty());
+}
+
+#[tokio::test]
+async fn gc_never_drops_a_schema_a_published_view_still_points_to() {
+    let w = gc_world().await;
+    sqlx::query(
+        "UPDATE dbt.release_schema_refs SET published_view_count = 2 \
+         WHERE schema_name = 'mart__r1' AND environment_id = $1",
+    )
+    .bind(w.env.parse::<Uuid>().unwrap())
+    .execute(&w.c.fx.db.pool)
+    .await
+    .unwrap();
+    let (e, g) = (Engine::default(), Guard::default());
+    assert!(w.run(&e, &g).await.dropped.is_empty());
+    assert!(e.dropped.lock().unwrap().is_empty());
+    // Once the views move on, it goes.
+    sqlx::query(
+        "UPDATE dbt.release_schema_refs SET published_view_count = 0 WHERE environment_id = $1",
+    )
+    .bind(w.env.parse::<Uuid>().unwrap())
+    .execute(&w.c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(w.run(&e, &g).await.dropped, ["mart__r1"]);
+}
+
+#[tokio::test]
+async fn gc_can_be_switched_off_and_a_failed_drop_is_retried_later() {
+    let w = gc_world().await;
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{gc_enabled}', 'false'::jsonb) WHERE id = $1",
+    )
+    .bind(w.env.parse::<Uuid>().unwrap())
+    .execute(&w.c.fx.db.pool)
+    .await
+    .unwrap();
+    let (e, g) = (Engine::default(), Guard::default());
+    assert_eq!(w.run(&e, &g).await, egret_dbt::GcOutcome::default());
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{gc_enabled}', 'true'::jsonb) WHERE id = $1",
+    )
+    .bind(w.env.parse::<Uuid>().unwrap())
+    .execute(&w.c.fx.db.pool)
+    .await
+    .unwrap();
+    e.fail.lock().unwrap().push("mart__r1".into());
+    let out = w.run(&e, &g).await;
+    assert!(out.dropped.is_empty());
+    assert_eq!(out.failed[0].0, "mart__r1");
+    assert!(
+        g.0.lock().unwrap().is_empty(),
+        "no revoke for a schema that was not dropped"
+    );
+    e.fail.lock().unwrap().clear();
+    let again = w.run(&e, &g).await;
+    assert_eq!(again.dropped, ["mart__r1"], "{again:?}");
+    let _ = &w.rels;
+}

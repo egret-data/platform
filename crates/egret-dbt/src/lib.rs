@@ -59,6 +59,7 @@ mod store;
 mod validate;
 mod wap;
 mod wap_adopt;
+mod wap_gc;
 
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
@@ -73,6 +74,7 @@ pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
 pub use wap_adopt::{
     adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
 };
+pub use wap_gc::{collect as collect_wap_schemas, GcEnv, GcOutcome};
 
 /// Attempts before a commit status is given up.
 pub fn ci_status_max_attempts() -> i32 {
