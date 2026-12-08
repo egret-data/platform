@@ -41,6 +41,9 @@ const DEAD_AFTER_S: i64 = 120;
 const BEAT: Duration = Duration::from_secs(15);
 const LOG_CAP: usize = 256 * 1024;
 
+/// Said on the `impact` check when a catalog-level mask or row filter exists.
+const MASKS_WARNING: &str = "catalog-level masks affect CI results";
+
 #[derive(Clone)]
 pub struct CiRunner {
     db: Db,
@@ -227,6 +230,22 @@ impl CiRunner {
             .fetch_one(&self.db.pool)
             .await
             .unwrap_or(false)
+    }
+
+    /// Whether a mask or row filter without a schema (the whole catalog), or on a tag, could
+    /// reach the CI schema. Compile cannot exempt the run-as account on exactly `ci_*` (a
+    /// schema-less rule has no schema level to carve out), so the run says so instead.
+    async fn catalog_masks_reach_ci(&self, catalog: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM perm.rules r WHERE r.kind IN ('mask','row_filter') AND ( \
+                 r.selector_kind = 'tag' \
+                 OR (r.schema_name IS NULL AND r.catalog_id IN \
+                       (SELECT id FROM registry.catalogs WHERE name = $1))))",
+        )
+        .bind(catalog)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap_or(false)
     }
 
     async fn set_check(&self, l: &Loaded, name: &str, o: &Outcome) {
@@ -768,11 +787,27 @@ impl CiRunner {
             }
             Some(_) => "no baseline, full build".into(),
         };
+        let masked = self.catalog_masks_reach_ci(&plan.target_catalog).await;
+        let impact_summary = if masked {
+            format!("{impact_summary}; warning: {MASKS_WARNING}")
+        } else {
+            impact_summary
+        };
         let mut o = Outcome::new("passed", impact_summary);
         o.counts =
             Some(json!({"rebuild": rebuild, "breaking": breaking, "models": dto.models.len()}));
         if why.is_some() {
             o.log = "warning: no baseline".into();
+        }
+        if masked {
+            if !o.log.is_empty() {
+                o.log.push('\n');
+            }
+            o.log.push_str(&format!(
+                "warning: {MASKS_WARNING}: a mask or row filter on the whole catalog (or on a \
+                 tag) also applies to the CI service account, so the CI schema's data, tests \
+                 and previews can differ from production"
+            ));
         }
         self.set_check(l, "impact", &o).await;
 

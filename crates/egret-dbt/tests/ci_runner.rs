@@ -658,3 +658,72 @@ async fn compile_release_keeps_the_manifest_or_leaves_it_to_the_first_run() {
             .unwrap();
     assert_eq!(none, 0);
 }
+
+/// F2: a mask or row filter on the whole catalog also applies to the CI service account, and
+/// compile cannot carve `ci_*` out of a schema-less rule, so `impact` warns. A rule scoped to
+/// another schema does not.
+#[tokio::test]
+async fn impact_warns_when_a_catalog_wide_mask_could_reach_the_ci_schema() {
+    for (schema, warned) in [(None, true), (Some("elsewhere"), false)] {
+        let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+        let tag = Uuid::new_v4().simple().to_string();
+        let pool = &r.c.fx.db.pool;
+        let sc: Uuid = sqlx::query_scalar(
+            "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+             VALUES ($1,'us-east-1','b','AKIATEST') RETURNING id",
+        )
+        .bind(format!("ir-sc-{tag}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let wh: Uuid = sqlx::query_scalar(
+            "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+             VALUES ($1,$2,$3) RETURNING id",
+        )
+        .bind(format!("ir_wh_{tag}"))
+        .bind(r.c.fx.ws.0)
+        .bind(sc)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let name = format!("ir_{}", &tag[..12]);
+        let cat: Uuid = sqlx::query_scalar(
+            "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+             VALUES ($1,'iceberg', jsonb_build_object('metastore', \
+                     jsonb_build_object('type','egret','warehouse_id',$2::uuid::text)), $2) \
+             RETURNING id",
+        )
+        .bind(&name)
+        .bind(wh)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE dbt.environments SET target_catalog = $2 WHERE project_id = $1 AND name = 'ci'",
+        )
+        .bind(Uuid::parse_str(&r.c.pid).unwrap())
+        .bind(&name)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO perm.rules (name, kind, mask_type, selector_kind, catalog_id, schema_name) \
+             VALUES ($1, 'mask', 'MASK_NULL', 'path', $2, $3)",
+        )
+        .bind(format!("r{tag}"))
+        .bind(cat)
+        .bind(schema)
+        .execute(pool)
+        .await
+        .unwrap();
+        r.go().await;
+        assert_eq!(r.status().await, "passed");
+        let ch = r.checks().await;
+        let impact = ch[2].2.as_deref().unwrap();
+        assert_eq!(
+            impact.contains("catalog-level masks affect CI results"),
+            warned,
+            "schema {schema:?}: {impact}"
+        );
+    }
+}
