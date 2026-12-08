@@ -71,7 +71,15 @@ pub(crate) async fn resolve(
         .await?
         .ok_or_else(|| Error::NotFound("no dbt session for this project".into()))?;
     if session.state != DbtSessionState::Ready {
-        mgr.forget(session.id);
+        // Only a session that is over loses its runtime. One still coming up (`starting`,
+        // `provisioning`) is about to be `ready`; dropping the runtime now would leave it
+        // `ready` with nothing to proxy to, which a subprocess launcher cannot rebuild.
+        if !matches!(
+            session.state,
+            DbtSessionState::Starting | DbtSessionState::Provisioning
+        ) {
+            mgr.forget(session.id);
+        }
         return Err(not_ready());
     }
     let rt = mgr

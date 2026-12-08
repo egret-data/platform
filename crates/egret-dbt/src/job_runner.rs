@@ -38,7 +38,15 @@ fn denial_hint(principal: &str, line: &str) -> String {
         .find("Access Denied")
         .or_else(|| line.to_ascii_lowercase().find("access denied"))
         .map_or(line, |at| &line[at..]);
-    let said = cut(said.trim(), 300);
+    // The line is usually `…message="Access Denied: …", query_id=…)`: keep only the message, so the
+    // quotes and parentheses around it are not carried into ours.
+    let said = said.find("\", ").map_or(said, |end| &said[..end]);
+    let said = said
+        .trim()
+        .trim_end_matches(['"', ')'])
+        .trim()
+        .replace('"', "'");
+    let said = cut(&said, 300);
     let what = if said.to_ascii_lowercase().contains("cannot access catalog") {
         "catalog access, then the data rights"
     } else {
@@ -919,6 +927,30 @@ fn one_line(s: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_denial_hint_quotes_only_the_message_and_balances_its_parentheses() {
+        let line = "Database Error in model x: TrinoUserError(type=USER_ERROR, \
+                    name=PERMISSION_DENIED, message=\"Access Denied: Cannot select from columns \
+                    [schema_name] in table or view schemata\", query_id=2026_abc)";
+        let h = denial_hint("svc-1", line);
+        assert!(
+            h.contains(
+                "the engine said \"Access Denied: Cannot select from columns [schema_name] in \
+                 table or view schemata\";"
+            ),
+            "{h}"
+        );
+        assert_eq!(h.matches('"').count(), 2, "{h}");
+        assert_eq!(h.matches('(').count(), h.matches(')').count(), "{h}");
+        // A plain line keeps working.
+        let h = denial_hint("svc-1", "Access Denied: Cannot create schema x");
+        assert!(
+            h.contains("said \"Access Denied: Cannot create schema x\";"),
+            "{h}"
+        );
+        assert_eq!(h.matches('(').count(), h.matches(')').count(), "{h}");
+    }
 
     fn tmp() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("egret-art-{}", Uuid::new_v4().simple()));
