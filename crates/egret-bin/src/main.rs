@@ -4204,6 +4204,22 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             identity.issuer().to_string(),
             config.dbt.engine_token_ttl_s as i64,
         ));
+    // One executor serves jobs and CI runs.
+    let dbt_exec = dbt_job_executor(
+        &config.dbt,
+        // The job pod's checkout: same vetting and credential as a session's clone.
+        std::sync::Arc::new(egret_dbt::RepoGrants {
+            projects: egret_dbt::ProjectRepo::new(db.clone()),
+            secrets: workspace_secrets.clone(),
+            egress_policy: egret_egress::SsrfPolicy {
+                allow_hosts: config.automation.webhook_allow_hosts.clone(),
+            },
+            resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        }),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let dbt_tokens_ci = dbt_tokens.clone();
     let dbt = Some(egret_dbt::DbtState {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
@@ -4229,20 +4245,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // runs dbt as a child process; `kubernetes` runs one ephemeral pod per run.
         jobs: egret_dbt::JobRunner::new(
             egret_dbt::RunRepo::new(db.clone()),
-            dbt_job_executor(
-                &config.dbt,
-                // The job pod's checkout: same vetting and credential as a session's clone.
-                std::sync::Arc::new(egret_dbt::RepoGrants {
-                    projects: egret_dbt::ProjectRepo::new(db.clone()),
-                    secrets: workspace_secrets.clone(),
-                    egress_policy: egret_egress::SsrfPolicy {
-                        allow_hosts: config.automation.webhook_allow_hosts.clone(),
-                    },
-                    resolver: std::sync::Arc::new(egret_egress::SystemResolver),
-                }),
-            )
-            .await
-            .map_err(anyhow::Error::msg)?,
+            dbt_exec.clone(),
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
@@ -4279,6 +4282,70 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     if let Some(d) = &dbt {
         d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
         egret_dbt::spawn_cr_reconciler(d.clone(), std::time::Duration::from_secs(300));
+        // CI: commit statuses, the runner, the schema cleaner. They run only where an executor
+        // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
+        let outbox = egret_dbt::StatusOutbox::new(
+            db.clone(),
+            workspace_secrets.clone(),
+            d.githosts.clone(),
+        );
+        {
+            let outbox = outbox.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Err(e) = outbox.tick().await {
+                        tracing::warn!(error = %e, "ci status outbox tick failed");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+            });
+        }
+        if let Some(exec) = dbt_exec.clone() {
+            let guard: std::sync::Arc<dyn egret_dbt::CiSchemaGuard> =
+                std::sync::Arc::new(egret_dbt::RangerCiGuard::new(
+                    db.clone(),
+                    Some(audit_sink.clone()),
+                    std::time::Duration::from_secs(30),
+                ));
+            let runner = std::sync::Arc::new(egret_dbt::CiRunner::new(
+                db.clone(),
+                exec,
+                guard.clone(),
+                dbt_tokens_ci.clone(),
+                egret_dbt::EngineDirectory::new(db.clone()),
+                outbox,
+                audit_sink.clone(),
+                std::time::Duration::from_secs(30 * 60),
+            ));
+            let cleaner = egret_dbt::CiCleaner::new(
+                db.clone(),
+                std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+                    egret_dbt::EngineDirectory::new(db.clone()),
+                    dbt_tokens_ci,
+                )),
+                guard,
+                audit_sink.clone(),
+                config.dbt.ci_stale_days as i32,
+            );
+            tokio::spawn(async move {
+                let mut n = 0u64;
+                loop {
+                    if let Err(e) = runner.tick().await {
+                        tracing::warn!(error = %e, "ci runner tick failed");
+                    }
+                    if n % 6 == 0 {
+                        if let Err(e) = runner.reap().await {
+                            tracing::warn!(error = %e, "ci reaper failed");
+                        }
+                        if let Err(e) = cleaner.sweep(None).await {
+                            tracing::warn!(error = %e, "ci schema sweep failed");
+                        }
+                    }
+                    n += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
+        }
         // `io.egret.dbt.RunJob` (the task of that flow) starts runs through this port. The
         // workflow worker was built before dbt, so it is installed now.
         egret_workflow::worker::handlers::dbt_run_job::install(std::sync::Arc::new(
