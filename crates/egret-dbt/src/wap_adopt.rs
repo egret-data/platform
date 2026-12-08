@@ -66,7 +66,7 @@ impl std::fmt::Display for WapError {
 }
 
 /// A lowercase engine identifier: letters, digits and `_`, at most 63 characters.
-fn ident(s: &str) -> Result<&str, WapError> {
+pub(crate) fn ident(s: &str) -> Result<&str, WapError> {
     if !s.is_empty()
         && s.len() <= 63
         && s.bytes()
@@ -137,22 +137,40 @@ pub async fn adopt(
             .map_err(engine)?;
             out.renamed.push(m.clone());
         }
-        let view = format!(
-            "CREATE OR REPLACE VIEW \"{catalog}\".\"{base}\".\"{m}\" SECURITY DEFINER AS \
-             SELECT * FROM \"{catalog}\".\"{target}\".\"{m}\""
-        );
-        let mut tries = 0;
-        loop {
-            tries += 1;
-            match sql.execute(t, &view).await {
-                Ok(()) => break,
-                Err(e) if tries >= retry.attempts => return Err(engine(e)),
-                Err(_) => tokio::time::sleep(retry.wait).await,
-            }
-        }
+        create_view(sql, t, catalog, base, &target, m, retry).await?;
         out.views += 1;
     }
     Ok(out)
+}
+
+/// `CREATE OR REPLACE VIEW <schema>.<model> SECURITY DEFINER AS SELECT * FROM <target>.<model>`,
+/// retried while the name is not free yet (a rename in flight).
+pub(crate) async fn create_view(
+    sql: &dyn WapSql,
+    t: &WapTarget,
+    catalog: &str,
+    base: &str,
+    target: &str,
+    model: &str,
+    retry: Retry,
+) -> Result<(), WapError> {
+    let view = format!(
+        "CREATE OR REPLACE VIEW \"{catalog}\".\"{base}\".\"{model}\" SECURITY DEFINER AS \
+         SELECT * FROM \"{catalog}\".\"{target}\".\"{model}\""
+    );
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match sql.execute(t, &view).await {
+            Ok(()) => return Ok(()),
+            Err(e) if tries >= retry.attempts => return Err(first_line(e)),
+            Err(_) => tokio::time::sleep(retry.wait).await,
+        }
+    }
+}
+
+fn first_line(e: String) -> WapError {
+    WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect())
 }
 
 /// Records an adoption: the environment is adopted and the release schema is referenced by the

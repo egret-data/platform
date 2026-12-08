@@ -1,0 +1,466 @@
+//! P4.2 write-audit-publish deployment: the phase machine granting -> writing -> auditing ->
+//! publishing -> gc, driven against a fake engine, guard and builder.
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, Fixture, User};
+use egret_dbt::wap_deploy::{
+    drive, AuditOut, AuditTest, BuildOut, DeployDeps, DeployJob, WapBuilder, WapModel,
+};
+use egret_dbt::{CiSchemaGuard, CiSchemaRequest, Retry, WapSql, WapTarget};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Log(Mutex<Vec<String>>);
+impl Log {
+    fn push(&self, s: impl Into<String>) {
+        self.0.lock().unwrap().push(s.into());
+    }
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+struct Sql {
+    log: Arc<Log>,
+    existing: Vec<String>,
+    fail_views: bool,
+}
+#[async_trait::async_trait]
+impl WapSql for Sql {
+    async fn execute(&self, _: &WapTarget, sql: &str) -> Result<(), String> {
+        self.log.push(format!("sql:{sql}"));
+        if self.fail_views && sql.starts_with("CREATE OR REPLACE VIEW") {
+            return Err("engine down\nmore".into());
+        }
+        Ok(())
+    }
+    async fn tables_in(&self, _: &WapTarget, s: &str) -> Result<Vec<String>, String> {
+        Ok(if s.contains("__r") {
+            vec![]
+        } else {
+            self.existing.clone()
+        })
+    }
+    async fn drop_wap_schema(&self, _: &WapTarget, s: &str) -> Result<(), String> {
+        self.log.push(format!("drop:{s}"));
+        Ok(())
+    }
+}
+
+struct Guard {
+    log: Arc<Log>,
+    err: Option<String>,
+}
+#[async_trait::async_trait]
+impl CiSchemaGuard for Guard {
+    async fn protect(&self, r: &CiSchemaRequest) -> Result<(), String> {
+        self.log.push(format!("protect:{}", r.schema));
+        self.err.clone().map_or(Ok(()), Err)
+    }
+    async fn release(&self, r: &CiSchemaRequest) -> Result<bool, String> {
+        self.log.push(format!("release:{}", r.schema));
+        Ok(true)
+    }
+}
+
+struct Builder {
+    log: Arc<Log>,
+    red: bool,
+}
+#[async_trait::async_trait]
+impl WapBuilder for Builder {
+    async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
+        Ok(vec![j.schema.clone()])
+    }
+    async fn write(&self, j: &DeployJob) -> Result<BuildOut, String> {
+        self.log
+            .push(format!("write:{}", j.release_schema(&j.schema)));
+        Ok(BuildOut {
+            run_id: None,
+            rebuilt: 2,
+            reused: 1,
+            models: vec![
+                WapModel {
+                    schema: j.schema.clone(),
+                    name: "stg_orders".into(),
+                },
+                WapModel {
+                    schema: j.schema.clone(),
+                    name: "orders".into(),
+                },
+            ],
+        })
+    }
+    async fn audit(&self, _: &DeployJob) -> Result<AuditOut, String> {
+        self.log.push("audit");
+        Ok(AuditOut {
+            tests: vec![
+                AuditTest {
+                    name: "not_null_orders_id".into(),
+                    status: "pass".into(),
+                    model: Some("orders".into()),
+                },
+                AuditTest {
+                    name: "unique_orders_id".into(),
+                    status: if self.red { "fail" } else { "pass" }.into(),
+                    model: Some("orders".into()),
+                },
+            ],
+        })
+    }
+}
+
+struct Ctx {
+    fx: Fixture,
+    admin: User,
+    project: Uuid,
+    log: Arc<Log>,
+}
+
+async fn setup() -> Ctx {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let body = json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+        "engine_database_id": eng, "dev_catalog": "dbt_dev"});
+    let (s, p) = fx
+        .send_json("POST", "/projects", Some(&admin), true, &body.to_string())
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project = p["id"].as_str().unwrap().parse().unwrap();
+    Ctx {
+        fx,
+        admin,
+        project,
+        log: Arc::default(),
+    }
+}
+
+impl Ctx {
+    async fn call(&self, m: &str, rest: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                m,
+                &format!("/projects/{}{rest}", self.project),
+                Some(&self.admin),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+
+    /// A WAP environment (adopted unless `adopted` is false) and a release, deployed.
+    async fn deployment(&self, adopted: bool) -> (Uuid, Uuid, Uuid) {
+        let (s, e) = self
+            .call(
+                "POST",
+                "/environments",
+                json!({"name": "qa", "deployment_type": "staging",
+                "target_catalog": "analytics", "target_schema": "mart"}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+        let (s, _) = self
+            .call(
+                "PUT",
+                &format!("/environments/{env}/wap"),
+                json!({"enabled": true}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK);
+        if adopted {
+            sqlx::query("UPDATE dbt.environments SET wap = jsonb_set(wap, '{adopted}', 'true') WHERE id = $1")
+                .bind(env)
+                .execute(&self.fx.db.pool)
+                .await
+                .unwrap();
+        }
+        let (s, r) = self
+            .call("POST", "/releases", json!({"sha": "a".repeat(40)}))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        let rel: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+        let (s, d) = self
+            .call(
+                "POST",
+                &format!("/environments/{env}/deployments"),
+                json!({"release_id": rel, "kind": "promote", "confirm_adopt": true}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{d}");
+        (env, rel, d["id"].as_str().unwrap().parse().unwrap())
+    }
+
+    async fn dep(&self, id: Uuid) -> Value {
+        let (s, d) = self
+            .call("GET", &format!("/deployments/{id}"), json!({}))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{d}");
+        d
+    }
+
+    async fn env_release(&self, env: Uuid) -> Option<Uuid> {
+        sqlx::query_scalar("SELECT release_id FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn run(
+        &self,
+        dep: Uuid,
+        guard_err: Option<&str>,
+        red: bool,
+        fail_views: bool,
+        existing: &[&str],
+    ) {
+        let sql = Sql {
+            log: self.log.clone(),
+            existing: existing.iter().map(|s| s.to_string()).collect(),
+            fail_views,
+        };
+        let guard = Guard {
+            log: self.log.clone(),
+            err: guard_err.map(str::to_string),
+        };
+        let builder = Builder {
+            log: self.log.clone(),
+            red,
+        };
+        let sink = self.fx.audit_sink();
+        let deps = DeployDeps {
+            pool: &self.fx.db.pool,
+            sql: &sql,
+            guard: &guard,
+            builder: &builder,
+            audit: Some(&sink),
+            retry: Retry {
+                attempts: 2,
+                wait: Duration::from_millis(1),
+            },
+        };
+        drive(&deps, dep).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_wap_deployment_waits_in_granting_and_does_not_pin_until_published() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "deploying", "{d}");
+    assert_eq!(d["phase"], "granting");
+    assert_eq!(c.env_release(env).await, None, "pinned only after publish");
+}
+
+#[tokio::test]
+async fn the_happy_path_runs_every_phase_in_order_and_pins_after_publish() {
+    let c = setup().await;
+    let (env, rel, dep) = c.deployment(true).await;
+    c.run(dep, None, false, false, &[]).await;
+    let log = c.log.all();
+    let pos = |p: &str| {
+        log.iter()
+            .position(|l| l.starts_with(p))
+            .unwrap_or_else(|| panic!("{p} in {log:?}"))
+    };
+    assert!(pos("protect:mart__r1") < pos("write:mart__r1"), "{log:?}");
+    assert!(pos("write:") < pos("audit"));
+    assert!(pos("audit") < pos("sql:CREATE OR REPLACE VIEW"));
+    let views: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+        .collect();
+    assert_eq!(views.len(), 2);
+    assert!(
+        views[0].contains("\"stg_orders\"") && views[1].contains("\"orders\""),
+        "DAG order: {views:?}"
+    );
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "active", "{d}");
+    assert!(d["phase"].is_null() && d["failed_phase"].is_null());
+    assert_eq!(d["wap"]["schema_suffix"], "__r1");
+    assert_eq!(d["wap"]["schemas"], json!(["mart__r1"]));
+    assert_eq!(d["wap"]["models_rebuilt"], 2);
+    assert_eq!(d["wap"]["models_reused"], 1);
+    assert_eq!(d["wap"]["audit"]["passed"], 2);
+    assert_eq!(d["wap"]["publish"]["views"], 2);
+    assert_eq!(d["wap"]["gc"], "done");
+    let kinds: Vec<&str> = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "grants_requested",
+            "grants_effective",
+            "write_started",
+            "audit_passed",
+            "publish_started",
+            "publish_finished",
+            "gc_done"
+        ]
+    );
+    assert_eq!(c.env_release(env).await, Some(rel));
+    let refs: i32 = sqlx::query_scalar("SELECT published_view_count FROM dbt.release_schema_refs WHERE release_id = $1 AND schema_name = 'mart__r1'")
+        .bind(rel)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(refs, 2);
+}
+
+#[tokio::test]
+async fn a_grant_that_never_takes_effect_fails_before_anything_is_written() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    c.run(
+        dep,
+        Some("grant_not_effective: the engine has not loaded the policy"),
+        false,
+        false,
+        &[],
+    )
+    .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "granting");
+    assert_eq!(d["timeline"]["error"], "grant_not_effective");
+    assert!(!c.log.all().iter().any(|l| l.starts_with("write:")));
+    assert_eq!(c.env_release(env).await, None);
+}
+
+#[tokio::test]
+async fn a_red_audit_stops_before_publishing_and_leaves_the_environment_alone() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, true, false, &[]).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "auditing");
+    assert_eq!(d["wap"]["audit"]["failed"], 1);
+    assert!(!c.log.all().iter().any(|l| l.contains("VIEW")));
+    assert_eq!(c.env_release(env).await, None);
+    let kinds: Vec<&str> = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds.last(), Some(&"audit_failed"));
+}
+
+#[tokio::test]
+async fn a_publish_error_fails_in_publishing_after_the_retries() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, false, true, &[]).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing");
+    assert_eq!(
+        c.log
+            .all()
+            .iter()
+            .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+            .count(),
+        2,
+        "2 attempts"
+    );
+    assert_eq!(c.env_release(env).await, None);
+}
+
+#[tokio::test]
+async fn the_first_deployment_adopts_the_existing_tables_before_writing() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    c.run(dep, None, false, false, &["orders"]).await;
+    let log = c.log.all();
+    let rename = log
+        .iter()
+        .position(|l| l.contains("RENAME TO \"analytics\".\"mart__r1\".\"orders\""))
+        .expect("renamed");
+    let write = log.iter().position(|l| l.starts_with("write:")).unwrap();
+    assert!(rename < write, "{log:?}");
+    let adopted: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+        .bind(env)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(adopted["adopted"], true);
+    assert_eq!(c.dep(dep).await["status"], "active");
+}
+
+#[tokio::test]
+async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died() {
+    use egret_dbt::wap_deploy::drive_due;
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    let sql = Sql {
+        log: c.log.clone(),
+        existing: vec![],
+        fail_views: false,
+    };
+    let guard = Guard {
+        log: c.log.clone(),
+        err: None,
+    };
+    let builder = Builder {
+        log: c.log.clone(),
+        red: false,
+    };
+    let deps = DeployDeps {
+        pool: &c.fx.db.pool,
+        sql: &sql,
+        guard: &guard,
+        builder: &builder,
+        audit: None,
+        retry: Retry {
+            attempts: 1,
+            wait: Duration::from_millis(1),
+        },
+    };
+    let ws = Some(c.fx.ws.0);
+    assert_eq!(
+        drive_due(&deps, ws, Duration::from_secs(1800))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(c.dep(dep).await["status"], "active");
+    assert_eq!(
+        drive_due(&deps, ws, Duration::from_secs(1800))
+            .await
+            .unwrap(),
+        0,
+        "nothing left"
+    );
+    // A second environment whose worker took the deployment and went away.
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'deploying', phase = 'writing', error = NULL, \
+                 finished_at = NULL, updated_at = now() - interval '2 hours', \
+                 wap = wap || '{\"heartbeat\":\"x\"}' WHERE id = $1",
+    )
+    .bind(dep)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let _ = env;
+    drive_due(&deps, ws, Duration::from_secs(1800))
+        .await
+        .unwrap();
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "writing");
+    assert_eq!(d["timeline"]["error"], "worker_lost");
+}
