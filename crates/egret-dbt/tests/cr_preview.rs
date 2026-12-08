@@ -155,6 +155,92 @@ impl Ctx {
     }
 }
 
+/// A catalog for the project's environment (the preview looks it up by name) and a Read grant on
+/// `<schema>` for `who` (none when `who` is `None`). Returns the catalog id.
+async fn catalog_for(c: &Ctx, pid: Uuid) -> Uuid {
+    let tag = Uuid::new_v4().simple().to_string();
+    let pool = &c.fx.db.pool;
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1,'us-east-1','b','AKIATEST') RETURNING id",
+    )
+    .bind(format!("pv-sc-{tag}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let wh: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1,$2,$3) RETURNING id",
+    )
+    .bind(format!("pv_wh_{tag}"))
+    .bind(c.fx.ws.0)
+    .bind(sc)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let name = format!("pv_{}", &tag[..12]);
+    let cat: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+         VALUES ($1,'iceberg', jsonb_build_object('metastore', \
+                 jsonb_build_object('type','egret','warehouse_id',$2::uuid::text)), $2) \
+         RETURNING id",
+    )
+    .bind(&name)
+    .bind(wh)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.environments SET target_catalog = $2 WHERE project_id = $1")
+        .bind(pid)
+        .bind(&name)
+        .execute(pool)
+        .await
+        .unwrap();
+    cat
+}
+
+/// Read on `schema` (None: the whole catalog) for the user, as an explicit grant.
+async fn grant_read(c: &Ctx, catalog: Uuid, schema: Option<&str>, who: &User) {
+    use egret_perm::model::{
+        Action, Effect, Grant, GrantOrigin, Principal, PrincipalKind, PrincipalSet, Scope,
+    };
+    // Test users are minted without an engine username.
+    let username: String = sqlx::query_scalar(
+        "UPDATE users SET username = COALESCE(username, 'u' || substr(replace(id::text,'-',''),1,12)) \
+          WHERE id = $1 RETURNING username::text",
+    )
+    .bind(who.id)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let mut tx = c.fx.db.pool.begin().await.unwrap();
+    egret_perm::store::create_grant_in_tx(
+        &mut tx,
+        &Grant {
+            id: Uuid::nil(),
+            effect: Effect::Allow,
+            actions: vec![Action::Read],
+            scope: Scope {
+                catalog_id: catalog,
+                schema: schema.map(Into::into),
+                table: None,
+                column: None,
+            },
+            principals: PrincipalSet {
+                include: vec![Principal {
+                    kind: PrincipalKind::User,
+                    r#ref: username,
+                }],
+                exclude: Vec::new(),
+            },
+            origin: GrantOrigin::Explicit,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn seeded() -> (Ctx, User, Uuid, Uuid, String) {
     let c = setup().await;
     let admin = c.fx.member("ws_admin").await;
@@ -178,6 +264,8 @@ async fn seeded() -> (Ctx, User, Uuid, Uuid, String) {
             .fetch_one(&c.fx.db.pool)
             .await
             .unwrap();
+    let cat = catalog_for(&c, pid).await;
+    grant_read(&c, cat, Some("ci_base"), &admin).await;
     (c, admin, pid, cr, head)
 }
 
@@ -365,4 +453,76 @@ async fn preview_is_off_by_default_and_refused_in_order_when_on() {
         "a refused preview reads nothing"
     );
     let _: Value = b;
+}
+
+/// F1: the rows are read as the run-as account, so the caller must hold Read on what the model
+/// publishes to (`<target_schema>.<model>`, or the schema for a model never published).
+#[tokio::test]
+async fn preview_needs_the_callers_own_read_on_the_published_name() {
+    let (c, admin, pid, cr, head) = seeded().await;
+    let rows = Arc::new(Rows {
+        seen: Default::default(),
+    });
+    let c = Ctx {
+        fx: c.fx.with_preview(rows.clone()),
+        ..c
+    };
+    let run = add_run(&c, pid, cr, &head, "passed").await;
+    sqlx::query("UPDATE dbt.change_requests SET schema_name = 'ci_x', schema_state = 'active' WHERE id = $1")
+        .bind(cr)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let rr = json!({"results": [{"unique_id": "model.shop.orders", "status": "success"}]});
+    sqlx::query(
+        "INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ($1,'run_results.json',$2)",
+    )
+    .bind(run)
+    .bind(rr.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let url = format!("/projects/{pid}/change-requests/1/preview");
+    let body = json!({"model": "orders", "limit": 5}).to_string();
+
+    // Holds dbt:ci:preview (ws_admin) but nothing on the data.
+    let other = c.fx.member("ws_admin").await;
+    let (s, b) =
+        c.fx.send_json("POST", &url, Some(&other), true, &body)
+            .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "preview_forbidden");
+    assert!(b.get("rows").is_none(), "no data in a refusal: {b}");
+    assert!(rows.seen.lock().unwrap().is_empty(), "nothing was read");
+    let denied =
+        c.fx.drain_audit()
+            .await
+            .into_iter()
+            .any(|e| format!("{e:?}").contains("dbt_cr:preview_denied"));
+    assert!(denied, "the refusal is audited as dbt_cr:preview_denied");
+
+    // Read on another schema of the catalog does not help.
+    let cat: Uuid = sqlx::query_scalar(
+        "SELECT c.id FROM registry.catalogs c JOIN dbt.environments e ON e.target_catalog = c.name \
+          WHERE e.project_id = $1",
+    )
+    .bind(pid)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    grant_read(&c, cat, Some("elsewhere"), &other).await;
+    let (s, _) =
+        c.fx.send_json("POST", &url, Some(&other), true, &body)
+            .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Read on the target schema: allowed, and the rows come back.
+    grant_read(&c, cat, Some("ci_base"), &other).await;
+    let (s, b) =
+        c.fx.send_json("POST", &url, Some(&other), true, &body)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(rows.seen.lock().unwrap().len(), 1);
+    let _ = admin;
 }

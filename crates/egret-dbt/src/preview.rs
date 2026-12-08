@@ -88,6 +88,74 @@ fn ident(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Whether the caller may read `<catalog>.<schema>.<table>` themselves, by the perm-* model
+/// evaluator (`egret_perm::eval::evaluate`) over the stored grants: the same model Ranger's
+/// policies are compiled from. A schema- or catalog-level Read covers a table that was never
+/// published, so a new model needs Read on its target schema, as asked. Fails closed: an unknown
+/// catalog or a caller without a username reads nothing.
+async fn caller_can_read(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    catalog: &str,
+    schema: &str,
+    table: &str,
+) -> DbtResult<bool> {
+    let pool = st.ci.pool();
+    let p = &ctx.principal;
+    let username: Option<String> =
+        sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
+            .bind(p.user_id.0)
+            .fetch_optional(pool)
+            .await
+            .map_err(internal)?
+            .flatten();
+    let Some(username) = username else {
+        return Ok(false);
+    };
+    let catalog_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+            .bind(catalog)
+            .fetch_optional(pool)
+            .await
+            .map_err(internal)?;
+    let Some(catalog_id) = catalog_id else {
+        return Ok(false);
+    };
+    let gids: Vec<Uuid> = p.group_ids.iter().map(|g| g.0).collect();
+    let mut groups: Vec<String> = sqlx::query_scalar("SELECT name FROM groups WHERE id = ANY($1)")
+        .bind(&gids)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
+    groups.push(egret_perm::PUBLIC_GROUP.to_string());
+    let mut conn = pool.acquire().await.map_err(internal)?;
+    let grants = egret_perm::store::list_grants_via(&mut conn)
+        .await
+        .map_err(|e| ApiError::Auth(egret_core::Error::Internal(anyhow::anyhow!(e.to_string()))))?;
+    let subject = egret_perm::Subject {
+        user: username,
+        groups,
+        roles: p.platform_roles.clone(),
+        workspaces: vec![ctx.workspace_id.0],
+    };
+    let target = egret_perm::Scope {
+        catalog_id,
+        schema: Some(schema.to_string()),
+        table: Some(table.to_string()),
+        column: None,
+    };
+    Ok(egret_perm::eval::evaluate(
+        &subject,
+        egret_perm::Action::Read,
+        &target,
+        &grants,
+        &[],
+        &[],
+        &[],
+    )
+    .allowed)
+}
+
 pub async fn preview(
     st: &DbtState,
     ctx: &WorkspaceContext,
@@ -133,20 +201,26 @@ pub async fn preview(
     let Some(schema) = cr.schema_name.clone() else {
         return Err(ApiError::Domain(DbtHttpError::CiNotReady));
     };
-    let (catalog, run_as): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT e.target_catalog, e.run_as_principal FROM dbt.ci_runs r \
+    let (catalog, run_as, target_schema): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT e.target_catalog, e.run_as_principal, e.target_schema FROM dbt.ci_runs r \
            JOIN dbt.environments e ON e.id = r.environment_id WHERE r.id = $1",
-    )
-    .bind(run)
-    .fetch_one(st.ci.pool())
-    .await
-    .map_err(internal)?;
-    let (Some(catalog), Some(run_as), Some(sql)) = (catalog, run_as, st.engine_sql.clone()) else {
+        )
+        .bind(run)
+        .fetch_one(st.ci.pool())
+        .await
+        .map_err(internal)?;
+    let (Some(catalog), Some(run_as), Some(target_schema), Some(sql)) =
+        (catalog, run_as, target_schema, st.engine_sql.clone())
+    else {
         return Err(ApiError::Domain(DbtHttpError::CiNotReady));
     };
-    // Masks and row filters: any rule that could reach this catalog (a tag rule could reach
+    // The rows are read as the run-as account, which sees everything, so the caller must
+    // themselves be allowed to read what the model publishes to: `<target_schema>.<model>`.
+    let may_read = caller_can_read(st, ctx, &catalog, &target_schema, &req.model).await?;
+    // Masks and row filters (and the Read check above): any rule that could reach this catalog (a tag rule could reach
     // anything) refuses the preview, because the rows are read as the run-as account.
-    let masked: bool = sqlx::query_scalar(
+    let masked_by_rule: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM perm.rules r WHERE r.selector_kind = 'tag' \
             OR r.catalog_id IN (SELECT id FROM registry.catalogs WHERE name = $1))",
     )
@@ -154,6 +228,7 @@ pub async fn preview(
     .fetch_one(st.ci.pool())
     .await
     .map_err(internal)?;
+    let masked = !may_read || masked_by_rule;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),
