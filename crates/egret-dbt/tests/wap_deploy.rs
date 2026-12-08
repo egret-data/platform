@@ -7,7 +7,7 @@ use common::{engine, Fixture, User};
 use egret_dbt::wap_deploy::{
     drive, AuditOut, AuditTest, BuildOut, DeployDeps, DeployJob, WapBuilder, WapModel,
 };
-use egret_dbt::{CiSchemaGuard, CiSchemaRequest, Retry, WapSql, WapTarget};
+use egret_dbt::{sweep_red_wap_schemas, CiSchemaGuard, CiSchemaRequest, Retry, WapSql, WapTarget};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -654,4 +654,94 @@ fn a_repository_that_overrides_generate_schema_name_conflicts_with_egret_wap() {
     assert!(macro_conflict(&[("m/a.sql", spaced)]).is_some());
     let other = "{% macro generate_schema_name_for_env(a) %}x{% endmacro %}";
     assert!(macro_conflict(&[("m/a.sql", other), ("models/x.sql", "select 1")]).is_none());
+}
+
+// ── the sweeper cleans a red run's schema after 24 hours ───────────────────────────────
+
+impl Ctx {
+    async fn age(&self, dep: Uuid, hours: i32) {
+        sqlx::query(
+            "UPDATE dbt.deployments SET finished_at = now() - make_interval(hours => $2) WHERE id = $1",
+        )
+        .bind(dep)
+        .bind(hours)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn sweep(&self) -> usize {
+        let sql = Sql {
+            log: self.log.clone(),
+            existing: vec![],
+            fail_views: false,
+        };
+        let guard = Guard {
+            log: self.log.clone(),
+            err: None,
+        };
+        let sink = self.fx.audit_sink();
+        sweep_red_wap_schemas(
+            &self.fx.db.pool,
+            &sql,
+            &guard,
+            Some(&sink),
+            Duration::from_secs(24 * 3600),
+            None,
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_red_runs_release_schema_is_dropped_and_revoked_only_after_24_hours() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, true, false, &[]).await;
+    let schema = c.dep(dep).await["wap"]["schemas"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(schema.contains("__r"), "{schema}");
+    c.age(dep, 23).await;
+    assert_eq!(c.sweep().await, 0, "kept for a day so it can be inspected");
+    assert!(!c.log.all().contains(&format!("drop:{schema}")));
+    c.age(dep, 25).await;
+    assert_eq!(c.sweep().await, 1);
+    let log = c.log.all();
+    assert!(log.contains(&format!("drop:{schema}")), "{log:?}");
+    assert!(log.contains(&format!("release:{schema}")), "{log:?}");
+    assert_eq!(c.sweep().await, 0, "idempotent");
+    let swept: Option<String> =
+        sqlx::query_scalar("SELECT wap->>'swept_at' FROM dbt.deployments WHERE id = $1")
+            .bind(dep)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(swept.is_some());
+}
+
+#[tokio::test]
+async fn the_sweeper_leaves_a_schema_that_a_live_release_still_refers_to() {
+    let c = setup().await;
+    let (env, rel, dep) = c.deployment(true).await;
+    c.run(dep, None, true, false, &[]).await;
+    let schema = c.dep(dep).await["wap"]["schemas"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    sqlx::query(
+        "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name, published_view_count) \
+         VALUES ($1, $2, $3, 1)",
+    )
+    .bind(rel)
+    .bind(env)
+    .bind(&schema)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.age(dep, 48).await;
+    assert_eq!(c.sweep().await, 0);
+    assert!(!c.log.all().contains(&format!("drop:{schema}")));
 }

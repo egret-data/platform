@@ -505,6 +505,19 @@ impl JobRunner {
                 {
                     tracing::warn!(error = ?e, "write-audit-publish deployments failed to run");
                 }
+                // A red run keeps its schema for a day, then the sweeper drops it.
+                if let Err(e) = crate::wap_gc::sweep_red_wap_schemas(
+                    deps.pool,
+                    deps.sql,
+                    deps.guard,
+                    deps.audit,
+                    std::time::Duration::from_secs(24 * 3600),
+                    me.only_workspace,
+                )
+                .await
+                {
+                    tracing::warn!(error = ?e, "sweeping red write-audit-publish schemas failed");
+                }
             });
         }
     }
