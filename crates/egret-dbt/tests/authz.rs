@@ -115,9 +115,13 @@ async fn mutating_routes_require_the_csrf_header() {
 
 /// Routes of dbt Studio P4.2 that only declare their contract so far (answer 501).
 fn is_p42_stub(path: &str) -> bool {
-    ["/change-requests", "/ci-settings"]
+    // Change requests themselves are real; CI, plan and preview of a CR are not yet.
+    let real_cr = ["/close", "/reopen", "/sync", "/timeline"]
         .iter()
-        .any(|p| path.contains(p))
+        .any(|t| path.ends_with(&format!("/change-requests/{{n}}{t}")))
+        || path.ends_with("/change-requests")
+        || path.ends_with("/change-requests/{n}");
+    path.contains("/ci-settings") || (path.contains("/change-requests") && !real_cr)
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation

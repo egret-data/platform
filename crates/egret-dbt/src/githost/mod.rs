@@ -118,6 +118,8 @@ pub trait GitHost: Send + Sync {
     async fn create_pr(&self, repo: &str, new: &NewPr) -> GitHostResult<PrInfo>;
     async fn get_pr(&self, repo: &str, number: i32) -> GitHostResult<PrInfo>;
     async fn update_pr(&self, repo: &str, number: i32, patch: &PrPatch) -> GitHostResult<PrInfo>;
+    /// Marks the pull request a draft or ready for review (GitHub needs its GraphQL node id).
+    async fn set_draft(&self, node_id: &str, draft: bool) -> GitHostResult<()>;
     /// Every open pull request (for the reconcile pass), capped at `cap`.
     async fn list_open_prs(&self, repo: &str, cap: usize) -> GitHostResult<Vec<PrInfo>>;
     async fn set_status(

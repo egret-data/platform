@@ -1179,18 +1179,7 @@ async fn p42_routes_answer_501_after_authorisation() {
     let c = setup().await;
     let editor = c.fx.member("ws_editor").await;
     for (m, rest, who, want) in [
-        (
-            "GET",
-            "/change-requests",
-            &editor,
-            StatusCode::NOT_IMPLEMENTED,
-        ),
-        (
-            "GET",
-            "/change-requests",
-            &c.admin,
-            StatusCode::NOT_IMPLEMENTED,
-        ),
+        // /change-requests is real now (tests/change_requests.rs).
         // /git-host is real now (not connected: 404, 404, 409); see tests/git_host.rs.
         ("GET", "/git-host", &c.admin, StatusCode::NOT_FOUND),
         ("DELETE", "/git-host", &c.admin, StatusCode::NOT_FOUND),

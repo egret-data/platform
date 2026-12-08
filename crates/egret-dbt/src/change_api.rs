@@ -50,9 +50,7 @@ async fn need_to(
 /// Pagination of the list routes.
 #[derive(serde::Deserialize)]
 struct PageQuery {
-    #[allow(dead_code)]
     limit: Option<u32>,
-    #[allow(dead_code)]
     cursor: Option<String>,
 }
 
@@ -305,11 +303,13 @@ async fn rotate_webhook_secret(
 async fn list_change_requests(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    Query(_q): Query<PageQuery>,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtChangeRequestPage>> {
     need_to(&st, &ctx, DBT_CR_READ, "list change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::cr_api::list(&st, &ctx, id, q.limit, q.cursor.as_deref()).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -338,12 +338,15 @@ async fn list_change_requests(
 async fn create_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtCreateChangeRequestRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtChangeRequestDto>)> {
     need_to(&st, &ctx, DBT_CR_CREATE, "open change requests").await?;
-    let _ = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::cr_api::create(&st, &ctx, id, req).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -369,10 +372,10 @@ async fn create_change_request(
 async fn get_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDetailDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "read change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::cr_api::get(&st, &ctx, id, n).await?))
 }
 
 #[utoipa::path(
@@ -400,12 +403,12 @@ async fn get_change_request(
 async fn update_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtUpdateChangeRequestRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
     need_to(&st, &ctx, DBT_CR_CREATE, "edit change requests").await?;
-    let _ = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(crate::cr_api::update(&st, &ctx, id, n, req).await?))
 }
 
 #[utoipa::path(
@@ -432,10 +435,12 @@ async fn update_change_request(
 async fn close_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
     need_to(&st, &ctx, DBT_CR_CREATE, "close change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::cr_api::set_open(&st, &ctx, id, n, false).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -462,10 +467,10 @@ async fn close_change_request(
 async fn reopen_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
     need_to(&st, &ctx, DBT_CR_CREATE, "reopen change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::cr_api::set_open(&st, &ctx, id, n, true).await?))
 }
 
 #[utoipa::path(
@@ -492,10 +497,10 @@ async fn reopen_change_request(
 async fn sync_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "sync change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::cr_api::sync(&st, &ctx, id, n).await?))
 }
 
 #[utoipa::path(
@@ -523,11 +528,13 @@ async fn sync_change_request(
 async fn change_request_timeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
-    Query(_q): Query<PageQuery>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtCrEventPage>> {
     need_to(&st, &ctx, DBT_CR_READ, "read change requests").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::cr_api::timeline(&st, &ctx, id, n, q.limit, q.cursor.as_deref()).await?,
+    ))
 }
 
 #[utoipa::path(

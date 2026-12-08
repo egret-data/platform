@@ -9,6 +9,7 @@
 mod argv;
 mod change_api;
 mod change_store;
+mod cr_api;
 mod deploy_api;
 mod deploy_store;
 mod deploy_validate;
@@ -42,6 +43,7 @@ mod validate;
 
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
+pub use cr_api::{reconcile_all, reconcile_project, spawn_cr_reconciler};
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{

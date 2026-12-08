@@ -4274,6 +4274,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     if let Some(d) = &dbt {
         d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
+        egret_dbt::spawn_cr_reconciler(d.clone(), std::time::Duration::from_secs(300));
         // `io.egret.dbt.RunJob` (the task of that flow) starts runs through this port. The
         // workflow worker was built before dbt, so it is installed now.
         egret_workflow::worker::handlers::dbt_run_job::install(std::sync::Arc::new(

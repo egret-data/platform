@@ -48,7 +48,17 @@ impl GitHubHost {
         path: &str,
         body: Option<Value>,
     ) -> GitHostResult<(StatusCode, HeaderMap, Value)> {
-        let mut spec = RequestSpec::new(method, format!("{}{}", self.api, path));
+        self.call_url(method, format!("{}{}", self.api, path), body)
+            .await
+    }
+
+    async fn call_url(
+        &self,
+        method: Method,
+        url: String,
+        body: Option<Value>,
+    ) -> GitHostResult<(StatusCode, HeaderMap, Value)> {
+        let mut spec = RequestSpec::new(method, url);
         let auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
             .map_err(|_| GitHostError::Unauthorized)?;
         let mut auth = auth;
@@ -210,6 +220,36 @@ impl GitHost for GitHubHost {
             )
             .await?;
         pr_or_err(&v)
+    }
+
+    async fn set_draft(&self, node_id: &str, draft: bool) -> GitHostResult<()> {
+        let field = if draft {
+            "convertPullRequestToDraft"
+        } else {
+            "markPullRequestReadyForReview"
+        };
+        let query = format!(
+            "mutation($id: ID!) {{ {field}(input: {{pullRequestId: $id}}) {{ pullRequest {{ id }} }} }}"
+        );
+        // GitHub Enterprise serves GraphQL beside the REST root (`/api/v3` -> `/api/graphql`).
+        let path = if let Some(root) = self.api.strip_suffix("/api/v3") {
+            format!("{root}/api/graphql")
+        } else {
+            format!("{}/graphql", self.api)
+        };
+        let (_, _, v) = self
+            .call_url(
+                Method::POST,
+                path,
+                Some(json!({"query": query, "variables": {"id": node_id}})),
+            )
+            .await?;
+        if v.get("errors").is_some_and(|e| !e.is_null()) {
+            return Err(GitHostError::Host(
+                "graphql refused the draft change".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn list_open_prs(&self, repo: &str, cap: usize) -> GitHostResult<Vec<PrInfo>> {
