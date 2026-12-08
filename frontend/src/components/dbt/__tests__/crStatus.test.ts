@@ -50,7 +50,7 @@ describe("every P4.2 error reads as a sentence, never as its code", () => {
   const codes = [
     "git_host_not_connected", "git_host_unauthorized", "git_host_unreachable", "git_host_error", "branch_not_on_remote", "base_equals_head",
     "change_request_exists", "change_request_not_found", "change_request_merged", "ci_not_configured", "ci_in_progress", "ci_not_ready",
-    "plan_not_ready", "model_not_built", "preview_forbidden", "preview_timeout", "preview_failed", "no_baseline_release",
+    "plan_not_ready", "model_not_built", "preview_forbidden", "preview_timeout", "preview_failed", "no_baseline_release", "wap_adoption_required",
   ];
   it.each(codes)("%s", (code) => {
     const e = new ApiError(422, "server text", code);

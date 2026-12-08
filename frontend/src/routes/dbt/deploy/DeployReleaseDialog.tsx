@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getDbtListDeploymentsQueryKey, getDbtListEnvironmentsQueryKey, useDbtCreateDeployment } from "@/api/generated/dbt/dbt";
 import type { DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { releaseLabel, statusLabel, waitingDeployments } from "@/routes/dbt/deploy/deployStatus";
 
 /**
@@ -47,6 +47,8 @@ export function DeployReleaseDialog({
   const [releaseId, setReleaseId] = useState(initialRelease ?? "");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The server refused with 409 wap_adoption_required: the first deployment of a safe-publish environment moves its tables.
+  const [adopting, setAdopting] = useState(false);
 
   const env = environments.find((e) => e.id === envId);
   const rollback = kind === "rollback";
@@ -56,15 +58,17 @@ export function DeployReleaseDialog({
   const ready = envId !== "" && releaseId !== "";
   const waiting = rollback ? waitingDeployments(deployments, envId) : [];
 
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
+  const releaseNumber = releases.find((r) => r.id === releaseId)?.number;
+
+  async function onSubmit(e?: FormEvent, confirmAdopt = false) {
+    e?.preventDefault();
     setError(null);
     try {
       const res = await create.mutateAsync({
         workspace: ws,
         id: projectId,
         env: envId,
-        data: { release_id: releaseId, kind, note: note.trim() || null },
+        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}) },
       });
       await Promise.all([
         qc.invalidateQueries({ queryKey: getDbtListDeploymentsQueryKey(ws, projectId) }),
@@ -74,8 +78,49 @@ export function DeployReleaseDialog({
       onClose();
       if (res.status === 201) navigate(`${projectId}/deployments/${res.data.id}`);
     } catch (err) {
+      if (!confirmAdopt && dbtErrorKind(err) === "wap_adoption_required") {
+        setAdopting(true);
+        return;
+      }
+      setAdopting(false);
       setError(dbtErrorMessage(err, rollback ? "Could not start the rollback." : "Could not start the deployment."));
     }
+  }
+
+  if (adopting) {
+    const schema = env?.target_schema ?? "the schema";
+    const physical = releaseNumber !== undefined ? `${schema}__r${releaseNumber}` : `${schema}__r<n>`;
+    return (
+      <Dialog open onOpenChange={(o) => (!o ? onClose() : undefined)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Switch {env?.name ?? "this environment"} to safe publish?</DialogTitle>
+            <DialogDescription>This deployment is the first one with safe publish on, so it changes how the existing tables are stored. It happens once.</DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc space-y-2 pl-5 text-sm" data-testid="adopt-consequences">
+            <li>
+              For about 1 second per model, anyone reading that model gets a &ldquo;table does not exist&rdquo; error while its table is swapped for a view.
+            </li>
+            <li>
+              The existing tables in <span className="font-mono">{schema}</span> are moved into the schema <span className="font-mono">{physical}</span>, and a view takes their place under the same name, so queries keep working.
+            </li>
+          </ul>
+          {error ? (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={create.isPending} onClick={() => void onSubmit(undefined, true)}>
+              {create.isPending ? "Moving the tables…" : "Move the tables and deploy"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
   }
 
   return (
@@ -89,7 +134,7 @@ export function DeployReleaseDialog({
               : "The environment's jobs run on the release you pick, not on the branch head."}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={onSubmit} className="space-y-4" noValidate>
+        <form onSubmit={(e) => void onSubmit(e)} className="space-y-4" noValidate>
           <div className="space-y-1.5">
             <Label htmlFor="deploy-env">Environment</Label>
             <Select value={envId} onValueChange={(v) => v && setEnvId(v)} disabled={initialEnv !== undefined}>

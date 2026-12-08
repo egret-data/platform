@@ -44,6 +44,7 @@ export type DbtErrorKind =
   | "preview_timeout"
   | "preview_failed"
   | "no_baseline_release"
+  | "wap_adoption_required"
   | "deploy_in_progress"
   | "freeze_window"
   | "self_approval"
@@ -106,6 +107,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "preview_timeout":
     case "preview_failed":
     case "no_baseline_release":
+    case "wap_adoption_required":
       return error.code;
   }
   // A bad preview `limit` is a plain 400 without a code ("limit must be between 1 and 100").
@@ -239,6 +241,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This model was not built by CI, because the change does not touch it or anything upstream of it. Choose a model that is listed as changed.";
     case "no_baseline_release":
       return "There is no release to compare with yet, so CI cannot run a slim build. Create and deploy a release first, or let CI run a full build in the CI settings.";
+    case "wap_adoption_required":
+      return "This environment was switched to safe publish but its existing tables have not been moved yet. Confirm the one-time switch to deploy.";
     case "forbidden":
       return forbiddenText(error);
     default:
