@@ -82,6 +82,9 @@ pub struct RunPlanRow {
     pub job_id: Uuid,
     pub environment_id: Uuid,
     pub git_ref: Option<String>,
+    /// The release the environment ran when the run was created, and its commit.
+    pub release_id: Option<Uuid>,
+    pub pinned_sha: Option<String>,
     pub steps: Vec<String>,
     pub timeout_s: i32,
     pub generate_docs: bool,
@@ -127,6 +130,7 @@ struct RunRow {
     environment_id: Uuid,
     status: String,
     git_sha: Option<String>,
+    release_id: Option<Uuid>,
     triggered_kind: String,
     triggered_user: Option<Uuid>,
     queued_at: DateTime<Utc>,
@@ -138,7 +142,7 @@ struct RunRow {
 
 macro_rules! run_select {
     () => {
-        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.triggered_kind, \
+        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.release_id, r.triggered_kind, \
          r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped \
          FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id "
     };
@@ -167,6 +171,10 @@ fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
 }
 
 impl RunRepo {
+    pub fn db(&self) -> Db {
+        self.db.clone()
+    }
+
     pub fn new(db: Db) -> Self {
         Self { db }
     }
@@ -229,7 +237,10 @@ impl RunRepo {
         let (kind, user) = by.parts();
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, git_ref, steps_override, \
-             triggered_kind, triggered_user) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+             triggered_kind, triggered_user, release_id, git_sha) \
+             SELECT $1,$2,$3,$4,$5,$6,$7, e.release_id, \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id) \
+             FROM dbt.environments e WHERE e.id = $3 RETURNING id",
         )
         .bind(project)
         .bind(job)
@@ -284,6 +295,7 @@ impl RunRepo {
             environment_id: r.environment_id,
             status: parse_status(&r.status),
             git_sha: r.git_sha,
+            release_id: r.release_id,
             triggered_by: DbtTriggeredBy {
                 kind,
                 user: r.triggered_user,
@@ -505,7 +517,7 @@ impl RunRepo {
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
              COALESCE(r.steps_override, j.steps) AS steps, j.timeout_s, j.generate_docs, \
              e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
-             e.env_vars, e.run_as_principal, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
+             e.env_vars, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
              j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
              JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \

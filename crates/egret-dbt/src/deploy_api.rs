@@ -30,7 +30,11 @@ fn body_error(e: JsonRejection) -> DbtApiError {
 
 /// `dbt:read` plus each given permission: every deploy permission implies `dbt:read`, and the
 /// PDP checks both so a grant of the narrow one alone is not enough.
-async fn need(st: &DbtState, ctx: &egret_core::WorkspaceContext, perms: &[&str]) -> DbtResult<()> {
+pub(crate) async fn need(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    perms: &[&str],
+) -> DbtResult<()> {
     egret_core::authz::require(&*st.pdp, ctx, DBT_READ).await?;
     for p in perms {
         egret_core::authz::require(&*st.pdp, ctx, p).await?;

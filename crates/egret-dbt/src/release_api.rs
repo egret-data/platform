@@ -1,0 +1,773 @@
+//! P4.1 Release & Deploy: releases, deployments, promotion policy and the Home inbox.
+//!
+//! Every handler authorises first (`dbt:read` plus its own permission), then calls
+//! [`crate::release_store::ReleaseRepo`], which holds the state machine. Audit lines are emitted
+//! here with the caller as the actor.
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Query, RawQuery, State};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::WorkspacePath;
+use egret_dbt_api::*;
+use egret_workspace::context::WsContext;
+use uuid::Uuid;
+
+use crate::git::InspectError;
+use crate::release_store::Viewer;
+use crate::release_store::{AuditNote, NewRelease, ReleaseRepo};
+use axum::http::StatusCode;
+use egret_core::WorkspaceContext;
+
+use crate::deploy_api::need;
+use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::routes::DbtState;
+use crate::{DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ};
+
+fn body_error(e: JsonRejection) -> DbtApiError {
+    egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
+}
+
+const REASON_REQUIRED: &str = "A reason is required to reject";
+
+fn validation(msg: &'static str) -> DbtApiError {
+    ApiError::Domain(DbtHttpError::Validation(msg))
+}
+
+/// `deploy_api::need` for the release routes, with a 403 that says which permission is missing
+/// (`what` finishes "You need <permission> to ..."). The body keeps no `code`.
+async fn need_to(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    perm: &'static str,
+    what: &str,
+) -> Result<(), DbtApiError> {
+    let refuse = |p: &str, what: &str| {
+        ApiError::Domain(DbtHttpError::MissingPermission(format!(
+            "You need {p} to {what}"
+        )))
+    };
+    match need(st, ctx, &[]).await {
+        Err(ApiError::Auth(egret_core::Error::Forbidden)) => return Err(refuse(DBT_READ, what)),
+        other => other?,
+    }
+    match egret_core::authz::require(&*st.pdp, ctx, perm).await {
+        Err(egret_core::Error::Forbidden) => Err(refuse(perm, what)),
+        other => Ok(other?),
+    }
+}
+
+fn bad(msg: &str) -> DbtApiError {
+    egret_core::Error::InvalidInput(msg.into()).into()
+}
+
+/// What the caller may do with deployments, for the `viewer_can` of every one they read.
+async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
+    let allowed = |perm| async move {
+        egret_core::authz::require(&*st.pdp, ctx, perm)
+            .await
+            .is_ok()
+    };
+    Viewer {
+        user: ctx.principal.user_id.0,
+        deploy: allowed(DBT_DEPLOY).await,
+        manage: allowed(DBT_POLICY_MANAGE).await,
+    }
+}
+
+fn repo(st: &DbtState) -> ReleaseRepo {
+    ReleaseRepo::new(st.projects.db())
+}
+
+fn page_limit(l: Option<u32>) -> i64 {
+    i64::from(l.unwrap_or(25).clamp(1, 100))
+}
+
+fn parse_dep_cursor(c: &str) -> DbtResult<(chrono::DateTime<chrono::Utc>, Uuid)> {
+    let (micros, id) = c.split_once('_').ok_or_else(|| bad("invalid cursor"))?;
+    let at = micros
+        .parse::<i64>()
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_micros)
+        .ok_or_else(|| bad("invalid cursor"))?;
+    Ok((at, id.parse().map_err(|_| bad("invalid cursor"))?))
+}
+
+fn emit_all(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+    for n in notes {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ctx.workspace_id.0),
+            n.action,
+            n.resource_type,
+            Some(n.id.to_string()),
+            n.detail,
+        ));
+    }
+}
+
+fn emit(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+    emit_all(st, ctx, notes);
+}
+
+/// Audit lines of the activation of a waited deployment: nobody requested it, so the actor is
+/// the system, whoever's read happened to settle it.
+fn emit_system(st: &DbtState, due: Vec<(Uuid, AuditNote)>) {
+    for (ws, n) in due {
+        st.audit.emit(egret_audit::AuditEvent::Mutation {
+            actor: None,
+            impersonator: None,
+            workspace_id: Some(ws),
+            action: n.action.into(),
+            resource_type: n.resource_type.into(),
+            resource_id: Some(n.id.to_string()),
+            detail: n.detail,
+        });
+    }
+}
+
+/// Activates the approved deployments of the project whose wait has elapsed (best effort: a
+/// read must not fail because of it).
+async fn settle(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) {
+    match repo(st)
+        .settle_due(Some(ctx.workspace_id.0), Some(project))
+        .await
+    {
+        Ok(due) => emit_system(st, due),
+        Err(e) => tracing::warn!(error = ?e, "settling due deployments failed"),
+    }
+}
+
+/// Pagination of the releases list.
+#[derive(serde::Deserialize)]
+struct PageQuery {
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+pub fn release_router() -> Router<DbtState> {
+    const P: &str = "/ws/{workspace}/dbt/projects/{id}";
+    Router::new()
+        .route(
+            &format!("{P}/releases"),
+            get(list_releases).post(create_release),
+        )
+        .route(&format!("{P}/releases/{{release}}"), get(get_release))
+        .route(
+            &format!("{P}/environments/{{env}}/promotion-policy"),
+            patch(update_promotion_policy),
+        )
+        .route(
+            &format!("{P}/environments/{{env}}/deployments"),
+            post(create_deployment),
+        )
+        .route(&format!("{P}/deployments"), get(list_deployments))
+        .route(&format!("{P}/deployments/{{dep}}"), get(get_deployment))
+        .route(
+            &format!("{P}/deployments/{{dep}}/approve"),
+            post(approve_deployment),
+        )
+        .route(
+            &format!("{P}/deployments/{{dep}}/reject"),
+            post(reject_deployment),
+        )
+        .route(
+            &format!("{P}/deployments/{{dep}}/cancel"),
+            post(cancel_deployment),
+        )
+        .route("/ws/{workspace}/dbt/inbox", get(inbox))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/releases",
+    summary = "List dbt releases",
+    description = "Newest first, cursor pagination.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
+        ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtReleasePage),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_releases(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    Query(q): Query<PageQuery>,
+) -> DbtResult<Json<DbtReleasePage>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "list releases").await?;
+    let cursor = match q.cursor.as_deref() {
+        None => None,
+        Some(c) => Some(c.parse::<i32>().map_err(|_| bad("invalid cursor"))?),
+    };
+    Ok(Json(
+        repo(&st)
+            .list_releases(ctx.workspace_id.0, id, page_limit(q.limit), cursor)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/releases",
+    summary = "Create a dbt release",
+    description = "Creates a release by hand from a commit (P4.1; from P4.2 CI on the default branch creates them). Egret checks out `sha`, runs `dbt parse` and stores the manifest. 409 `release_exists` when the commit already has one.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    request_body = DbtCreateReleaseRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtReleaseDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:create, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid `sha`", body = ErrorBody),
+        (status = 409, description = "The commit already has a release (`release_exists`)", body = ErrorBody),
+        (status = 422, description = "`commit_not_on_default_branch`: the commit is not on the default branch, or the repository does not have it (\"Commit <sha7> is not on the default branch <branch>\")", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn create_release(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    body: Result<Json<DbtCreateReleaseRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtReleaseDto>)> {
+    need_to(&st, &ctx, DBT_RELEASE_CREATE, "create releases").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let sha = req.sha.trim().to_ascii_lowercase();
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("sha must be a full 40-character commit hash"));
+    }
+    let project = st.projects.get(ws, id).await?;
+    let releases = repo(&st);
+    let cred = match project.git_secret_id {
+        Some(sid) => crate::projects::credential(&st, ws, sid)
+            .await
+            .map_err(|_| {
+                ApiError::Domain(DbtHttpError::CloneFailed(
+                    "the git credential secret cannot be read",
+                ))
+            })?,
+        None => None,
+    };
+    let since = releases.latest_sha(ws, id).await?;
+    let report = st
+        .commits
+        .inspect(
+            &project.repo_url,
+            &project.default_branch,
+            cred.as_ref(),
+            &sha,
+            since.as_deref(),
+            &st.egress_policy,
+            &*st.resolver,
+        )
+        .await
+        .map_err(|e| match e {
+            InspectError::NotOnDefaultBranch => {
+                ApiError::Domain(DbtHttpError::CommitNotOnDefaultBranch {
+                    sha7: sha.chars().take(7).collect(),
+                    branch: project.default_branch.clone(),
+                })
+            }
+            InspectError::Failed(why) => {
+                tracing::warn!(error = %why, "release commit could not be read");
+                ApiError::Domain(DbtHttpError::CloneFailed(
+                    "the repository could not be read",
+                ))
+            }
+        })?;
+    let subjects: Vec<&str> = report.log.iter().map(|c| c.subject.as_str()).collect();
+    let change_requests = crate::git::change_requests(&[report.head.subject.as_str()]);
+    let changelog = report
+        .log
+        .iter()
+        .zip(&subjects)
+        .map(|(c, s)| DbtChangelogEntry {
+            sha: c.sha.clone(),
+            subject: c.subject.clone(),
+            author: c.author_name.clone().or_else(|| c.author_email.clone()),
+            committed_at: c.committed_at,
+            change_request: crate::git::change_requests(&[s]).first().copied(),
+        })
+        .collect();
+    let new = NewRelease {
+        sha,
+        commit_author: report.head.author_email.as_ref().map(|e| e.to_lowercase()),
+        dbt_version: project.dbt_version.clone(),
+        image_digest: None,
+        change_requests,
+        changelog,
+    };
+    let (dto, ev) = releases
+        .create_release(ws, id, ctx.principal.user_id.0, &new)
+        .await?;
+    emit(&st, &ctx, [ev]);
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}",
+    summary = "Get a dbt release",
+    description = "The release with its changelog.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("release" = Uuid, Path, description = "Release id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtReleaseDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_release(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, release)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtReleaseDetailDto>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read releases").await?;
+    Ok(Json(
+        repo(&st)
+            .get_release(ctx.workspace_id.0, id, release)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/promotion-policy",
+    summary = "Change an environment's promotion policy",
+    description = "Replaces the policy. `allow_self_approval: true` is refused (400).",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtPromotionPolicy,
+    responses(
+        (status = 200, description = "OK", body = DbtEnvironmentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the policy is looser than the workspace floor (`policy_forbids`), or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid field", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn update_promotion_policy(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtPromotionPolicy>, JsonRejection>,
+) -> DbtResult<Json<DbtEnvironmentDto>> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "change a promotion policy").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let notes = repo(&st).update_policy(ws, id, env, &req).await?;
+    emit(&st, &ctx, notes);
+    Ok(Json(
+        crate::deploy_store::DeployRepo::new(st.projects.db())
+            .get_environment(ws, id, env)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments",
+    summary = "List dbt deployments",
+    description = "History, newest first, cursor pagination.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("environment" = Option<Uuid>, Query, description = "Only this environment"),
+        ("status" = Option<Vec<DbtDeploymentStatus>>, Query, description = "Repeat to filter by several statuses"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
+        ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentPage),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_deployments(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
+) -> DbtResult<Json<DbtDeploymentPage>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "list deployments").await?;
+    let ws = ctx.workspace_id.0;
+    let mut env = None;
+    let mut statuses = Vec::new();
+    let mut limit = None;
+    let mut cursor = None;
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "environment" => env = Some(v.parse::<Uuid>().map_err(|_| bad("invalid environment"))?),
+            "status" => statuses.push(
+                serde_json::from_value::<DbtDeploymentStatus>(serde_json::Value::String(
+                    v.into_owned(),
+                ))
+                .map_err(|_| bad("invalid status"))?,
+            ),
+            "limit" => limit = Some(v.parse::<u32>().map_err(|_| bad("invalid limit"))?),
+            "cursor" => cursor = Some(parse_dep_cursor(&v)?),
+            _ => {}
+        }
+    }
+    let releases = repo(&st);
+    settle(&st, &ctx, id).await;
+    Ok(Json(
+        releases
+            .list_deployments(
+                ws,
+                id,
+                env,
+                &statuses,
+                page_limit(limit),
+                cursor,
+                viewer(&st, &ctx).await,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}",
+    summary = "Get a dbt deployment",
+    description = "The deployment with its timeline: request, approvals, start, finish and error.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("dep" = Uuid, Path, description = "Deployment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_deployment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtDeploymentDetailDto>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read deployments").await?;
+    settle(&st, &ctx, id).await;
+    Ok(Json(
+        repo(&st)
+            .get_deployment(ctx.workspace_id.0, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/deployments",
+    summary = "Deploy a release to an environment",
+    description = "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`): a promotion behind a `pending_approval` or `approved` one is refused, and the message of an `approved` one says when it activates and that it must be cancelled first. A rollback instead cancels such waiting deployments (reason `Cancelled by rollback to r<N>`) and goes ahead; only a `deploying` one refuses it. A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtCreateDeploymentRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The environment already has a deployment `deploying`, `pending_approval` or `approved` and waiting (`deploy_in_progress`); a rollback is refused only for `deploying`", body = ErrorBody),
+        (status = 423, description = "The environment is in a freeze window (`freeze_window`)", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn create_deployment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtCreateDeploymentRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtDeploymentDetailDto>)> {
+    need_to(&st, &ctx, DBT_DEPLOY, "request deployments").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    settle(&st, &ctx, id).await;
+    let releases = repo(&st);
+    let out = releases
+        .create_deployment(ws, id, env, ctx.principal.user_id.0, &req)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            releases
+                .get_deployment(ws, id, out.deployment, viewer(&st, &ctx).await)
+                .await?,
+        ),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/approve",
+    summary = "Approve a dbt deployment",
+    description = "403 `self_approval` when the caller requested the deployment, or authored a commit of the release (\"You authored a commit in this release, so you cannot approve it\").",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("dep" = Uuid, Path, description = "Deployment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:deploy, or `self_approval`, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The deployment is not `pending_approval`", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn approve_deployment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtDeploymentDetailDto>> {
+    need_to(&st, &ctx, DBT_DEPLOY, "approve deployments").await?;
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .approve(ws, id, dep, ctx.principal.user_id.0)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/reject",
+    summary = "Reject a dbt deployment",
+    description = "A `reason` is required: without one the answer is 400 `validation` (\"A reason is required to reject\"). 403 `self_approval` as for approving.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("dep" = Uuid, Path, description = "Deployment id"),
+    ),
+    request_body = DbtRejectDeploymentRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The deployment is not `pending_approval`", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn reject_deployment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtRejectDeploymentRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtDeploymentDetailDto>> {
+    need_to(&st, &ctx, DBT_DEPLOY, "reject deployments").await?;
+    // Whatever is wrong with the body, the caller is told what to add, not what serde saw.
+    let Json(req) = body.map_err(|_| validation(REASON_REQUIRED))?;
+    let reason = req.reason.trim();
+    if reason.is_empty() {
+        return Err(validation(REASON_REQUIRED));
+    }
+    if reason.chars().count() > 1000 {
+        return Err(validation("The reason must be at most 1000 characters"));
+    }
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .reject(ws, id, dep, ctx.principal.user_id.0, reason)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/cancel",
+    summary = "Cancel a dbt deployment",
+    description = "While the deployment is `pending_approval` or `approved` (waiting for its `wait_minutes`), not once it is `deploying`. Allowed for the requester and for whoever holds `dbt:policy:manage`. A rollback cancels the deployments waiting in its environment the same way.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("dep" = Uuid, Path, description = "Deployment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The deployment has already started, finished or been decided: it is not `pending_approval` or `approved`", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn cancel_deployment(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtDeploymentDetailDto>> {
+    // The requester (who holds `dbt:deploy`) or whoever manages the promotion policy.
+    need_to(&st, &ctx, DBT_READ, "cancel deployments").await?;
+    let manager = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
+        .await
+        .is_ok();
+    if !manager {
+        need_to(
+            &st,
+            &ctx,
+            DBT_DEPLOY,
+            "cancel deployments, unless you hold dbt:policy:manage",
+        )
+        .await?;
+    }
+    let ws = ctx.workspace_id.0;
+    let releases = repo(&st);
+    let out = releases
+        .cancel(ws, id, dep, ctx.principal.user_id.0, manager)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok(Json(
+        releases
+            .get_deployment(ws, id, dep, viewer(&st, &ctx).await)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/inbox",
+    summary = "Home inbox",
+    description = "What needs the caller: deployments waiting for their approval, failed runs of jobs they own and, from P4.2, change requests.",
+    tag = "dbt",
+    params(WorkspacePath),
+    responses(
+        (status = 200, description = "OK", body = DbtInboxPage),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn inbox(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path(slug): Path<String>,
+) -> DbtResult<Json<DbtInboxPage>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read the inbox").await?;
+    let ws = ctx.workspace_id.0;
+    let user = ctx.principal.user_id.0;
+    let releases = repo(&st);
+    if let Ok(due) = releases.settle_due(Some(ws), None).await {
+        emit_system(&st, due);
+    }
+    let mut items = Vec::new();
+    if egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
+        .await
+        .is_ok()
+    {
+        items.extend(releases.approvals_waiting(ws, user, &slug).await?);
+    }
+    items.extend(releases.failed_runs(ws, user, &slug).await?);
+    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+    Ok(Json(DbtInboxPage { items }))
+}
+
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        list_releases,
+        create_release,
+        get_release,
+        update_promotion_policy,
+        list_deployments,
+        get_deployment,
+        create_deployment,
+        approve_deployment,
+        reject_deployment,
+        cancel_deployment,
+        inbox,
+    ),
+    components(schemas(
+        DbtReleaseSource,
+        DbtReleaseEnvRef,
+        DbtReleaseDto,
+        DbtReleaseDetailDto,
+        DbtChangelogEntry,
+        DbtReleasePage,
+        DbtCreateReleaseRequest,
+        DbtPromotionMode,
+        DbtFreezeWindow,
+        DbtPromotionPolicy,
+        DbtDeploymentStatus,
+        DbtDeploymentKind,
+        DbtApprovalDecision,
+        DbtDeploymentApprovalDto,
+        DbtUserRef,
+        DbtDeploymentViewerCan,
+        DbtDeploymentEvent,
+        DbtDeploymentTimeline,
+        DbtDeploymentDto,
+        DbtDeploymentDetailDto,
+        DbtDeploymentPage,
+        DbtCreateDeploymentRequest,
+        DbtRejectDeploymentRequest,
+        DbtInboxKind,
+        DbtInboxItem,
+        DbtInboxPage,
+    ))
+)]
+pub struct ReleaseApi;

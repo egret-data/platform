@@ -48,6 +48,8 @@ struct EnvRow {
     env_vars: serde_json::Value,
     run_as_principal: String,
     job_count: i64,
+    release_id: Option<Uuid>,
+    promotion_policy: serde_json::Value,
     state_run_id: Option<Uuid>,
     state_at: Option<DateTime<Utc>>,
     created_by: Option<Uuid>,
@@ -73,6 +75,7 @@ macro_rules! env_select {
     () => {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
      e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
+     e.release_id, e.promotion_policy, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
      e.created_by, e.created_at, e.updated_at \
@@ -99,6 +102,18 @@ fn deployment_type_str(t: DbtDeploymentType) -> &'static str {
     }
 }
 
+/// The column default, for a row whose policy no longer parses.
+fn default_promotion_policy() -> DbtPromotionPolicy {
+    DbtPromotionPolicy {
+        mode: DbtPromotionMode::Manual,
+        source_env: None,
+        required_approvals: 0,
+        allow_self_approval: false,
+        wait_minutes: 0,
+        freeze_windows: Vec::new(),
+    }
+}
+
 impl From<EnvRow> for DbtEnvironmentDto {
     fn from(r: EnvRow) -> Self {
         let env_vars: BTreeMap<String, String> =
@@ -118,6 +133,9 @@ impl From<EnvRow> for DbtEnvironmentDto {
                 principal: r.run_as_principal,
             },
             job_count: r.job_count,
+            release_id: r.release_id,
+            promotion_policy: serde_json::from_value(r.promotion_policy)
+                .unwrap_or_else(|_| default_promotion_policy()),
             state: r
                 .state_run_id
                 .zip(r.state_at)
@@ -249,10 +267,32 @@ impl DeployRepo {
         by: Uuid,
         e: &NewEnvironment,
     ) -> std::result::Result<DbtEnvironmentDto, EnvWriteError> {
+        let mut policy = crate::release_store::default_policy(
+            &e.name,
+            e.deployment_type == DbtDeploymentType::Production,
+        );
+        let names: Vec<String> = crate::release_store::default_source_names(&e.name)
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect();
+        if policy.mode == egret_dbt_api::DbtPromotionMode::Auto && !names.is_empty() {
+            policy.source_env = sqlx::query_scalar(
+                "SELECT e.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
+                 WHERE p.workspace_id = $1 AND p.id = $2 AND lower(e.name) = ANY($3) \
+                 ORDER BY e.name LIMIT 1",
+            )
+            .bind(ws)
+            .bind(project)
+            .bind(&names)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        }
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO dbt.environments (project_id, name, deployment_type, git_ref, \
-             target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by) \
-             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM dbt.projects p \
+             target_catalog, target_schema, dbt_version, env_vars, run_as_principal, created_by, \
+             promotion_policy) \
+             SELECT p.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 FROM dbt.projects p \
              WHERE p.workspace_id = $1 AND p.id = $2 RETURNING id",
         )
         .bind(ws)
@@ -266,6 +306,7 @@ impl DeployRepo {
         .bind(serde_json::to_value(&e.env_vars).unwrap_or_default())
         .bind(&e.run_as_principal)
         .bind(by)
+        .bind(serde_json::to_value(&policy).unwrap_or_default())
         .fetch_optional(&self.db.pool)
         .await
         .map_err(env_write_error)?;

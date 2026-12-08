@@ -133,6 +133,8 @@ async fn every_documented_operation_is_mounted() {
             .replace("{env}", &Uuid::new_v4().to_string())
             .replace("{job}", &Uuid::new_v4().to_string())
             .replace("{run}", &Uuid::new_v4().to_string())
+            .replace("{release}", &Uuid::new_v4().to_string())
+            .replace("{dep}", &Uuid::new_v4().to_string())
             .replace("{step}", "0")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
@@ -162,5 +164,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 58, "the contract declares 58 operations");
+    assert_eq!(checked, 69, "the contract declares 69 operations");
 }

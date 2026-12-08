@@ -20,6 +20,12 @@ export interface DbtRunDto {
      * @nullable
      */
   git_sha?: string | null;
+  /**
+     * The release the run executed (pinned by its environment when it started); `null` when
+     * the environment had none.
+     * @nullable
+     */
+  release_id?: string | null;
   triggered_by: DbtTriggeredBy;
   queued_at: string;
   /** @nullable */

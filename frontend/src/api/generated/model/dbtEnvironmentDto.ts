@@ -8,6 +8,7 @@
 import type { DbtDeploymentType } from './dbtDeploymentType';
 import type { DbtEnvironmentDtoEnvVars } from './dbtEnvironmentDtoEnvVars';
 import type { DbtEnvironmentState } from './dbtEnvironmentState';
+import type { DbtPromotionPolicy } from './dbtPromotionPolicy';
 import type { DbtRunAs } from './dbtRunAs';
 
 /**
@@ -33,6 +34,13 @@ export interface DbtEnvironmentDto {
   env_vars: DbtEnvironmentDtoEnvVars;
   run_as: DbtRunAs;
   job_count: number;
+  /**
+     * The release the environment's jobs run on; `null` until one is deployed (jobs then run
+     * on the branch head, `not pinned`).
+     * @nullable
+     */
+  release_id?: string | null;
+  promotion_policy: DbtPromotionPolicy;
   state?: null | DbtEnvironmentState;
   /** @nullable */
   created_by?: string | null;

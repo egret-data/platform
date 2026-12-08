@@ -35001,6 +35001,95 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/inbox": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Home inbox",
+        "description": "What needs the caller: deployments waiting for their approval, failed runs of jobs they own and, from P4.2, change requests.",
+        "operationId": "inbox",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtInboxPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects": {
       "get": {
         "tags": [
@@ -35533,6 +35622,679 @@
           },
           "422": {
             "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List dbt deployments",
+        "description": "History, newest first, cursor pagination.",
+        "operationId": "list_deployments",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "description": "Only this environment",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat to filter by several statuses",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtDeploymentStatus"
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get a dbt deployment",
+        "description": "The deployment with its timeline: request, approvals, start, finish and error.",
+        "operationId": "get_deployment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dep",
+            "in": "path",
+            "description": "Deployment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/approve": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Approve a dbt deployment",
+        "description": "403 `self_approval` when the caller requested the deployment, or authored a commit of the release (\"You authored a commit in this release, so you cannot approve it\").",
+        "operationId": "approve_deployment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dep",
+            "in": "path",
+            "description": "Deployment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or `self_approval`, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The deployment is not `pending_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/cancel": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Cancel a dbt deployment",
+        "description": "While the deployment is `pending_approval` or `approved` (waiting for its `wait_minutes`), not once it is `deploying`. Allowed for the requester and for whoever holds `dbt:policy:manage`. A rollback cancels the deployments waiting in its environment the same way.",
+        "operationId": "cancel_deployment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dep",
+            "in": "path",
+            "description": "Deployment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The deployment has already started, finished or been decided: it is not `pending_approval` or `approved`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/reject": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Reject a dbt deployment",
+        "description": "A `reason` is required: without one the answer is 400 `validation` (\"A reason is required to reject\"). 403 `self_approval` as for approving.",
+        "operationId": "reject_deployment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dep",
+            "in": "path",
+            "description": "Deployment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRejectDeploymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The deployment is not `pending_approval`",
             "content": {
               "application/json": {
                 "schema": {
@@ -36159,6 +36921,298 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/deployments": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Deploy a release to an environment",
+        "description": "Promote a release, or roll back to an earlier one. A `manual` policy makes the deployment `pending_approval`; a rollback skips approval. One open deployment per environment (`deploy_in_progress`): a promotion behind a `pending_approval` or `approved` one is refused, and the message of an `approved` one says when it activates and that it must be cancelled first. A rollback instead cancels such waiting deployments (reason `Cancelled by rollback to r<N>`) and goes ahead; only a `deploying` one refuses it. A promotion inside a freeze window is refused (`freeze_window`); a rollback is not. Once active, the environment's jobs run on the release's commit from their next run, without cutting a run that is already running.",
+        "operationId": "create_deployment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateDeploymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The environment already has a deployment `deploying`, `pending_approval` or `approved` and waiting (`deploy_in_progress`); a rollback is refused only for `deploying`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "The environment is in a freeze window (`freeze_window`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/promotion-policy": {
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Change an environment's promotion policy",
+        "description": "Replaces the policy. `allow_self_approval: true` is refused (400).",
+        "operationId": "update_promotion_policy",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPromotionPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtEnvironmentDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the policy is looser than the workspace floor (`policy_forbids`), or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37278,6 +38332,403 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/releases": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List dbt releases",
+        "description": "Newest first, cursor pagination.",
+        "operationId": "list_releases",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtReleasePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a dbt release",
+        "description": "Creates a release by hand from a commit (P4.1; from P4.2 CI on the default branch creates them). Egret checks out `sha`, runs `dbt parse` and stores the manifest. 409 `release_exists` when the commit already has one.",
+        "operationId": "create_release",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtReleaseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid `sha`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:create, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The commit already has a release (`release_exists`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`commit_not_on_default_branch`: the commit is not on the default branch, or the repository does not have it (\"Commit <sha7> is not on the default branch <branch>\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get a dbt release",
+        "description": "The release with its changelog.",
+        "operationId": "get_release",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "release",
+            "in": "path",
+            "description": "Release id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtReleaseDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -68435,6 +69886,46 @@
           }
         }
       },
+      "DbtApprovalDecision": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "reject"
+        ]
+      },
+      "DbtChangelogEntry": {
+        "type": "object",
+        "required": [
+          "sha",
+          "subject",
+          "committed_at"
+        ],
+        "properties": {
+          "sha": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "committed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "change_request": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "DbtCommand": {
         "type": "string",
         "description": "Allowlisted dbt commands. argv is built server-side; free-form shell is never accepted.",
@@ -68478,6 +69969,29 @@
         "properties": {
           "compiled_sql": {
             "type": "string"
+          }
+        }
+      },
+      "DbtCreateDeploymentRequest": {
+        "type": "object",
+        "description": "Body of `POST .../environments/{env}/deployments`.",
+        "required": [
+          "release_id",
+          "kind"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtDeploymentKind"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -68715,6 +70229,19 @@
           }
         }
       },
+      "DbtCreateReleaseRequest": {
+        "type": "object",
+        "description": "Body of `POST .../releases`: Egret checks out `sha`, runs `dbt parse` and stores the manifest.",
+        "required": [
+          "sha"
+        ],
+        "properties": {
+          "sha": {
+            "type": "string",
+            "description": "Full 40-character commit SHA."
+          }
+        }
+      },
       "DbtDeferTo": {
         "oneOf": [
           {
@@ -68758,12 +70285,309 @@
         ],
         "description": "What a job defers to: the newest state of an environment, or of another job's environment."
       },
+      "DbtDeploymentApprovalDto": {
+        "type": "object",
+        "required": [
+          "user",
+          "display_name",
+          "decision",
+          "at"
+        ],
+        "properties": {
+          "user": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DbtApprovalDecision"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtDeploymentDetailDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtDeploymentDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "timeline"
+            ],
+            "properties": {
+              "timeline": {
+                "$ref": "#/components/schemas/DbtDeploymentTimeline"
+              }
+            }
+          }
+        ],
+        "description": "A deployment with its timeline (the detail view)."
+      },
+      "DbtDeploymentDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment_id",
+          "release_id",
+          "kind",
+          "status",
+          "required_approvals",
+          "viewer_can",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from_release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The release the environment ran before; `null` for its first deployment."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtDeploymentKind"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtDeploymentStatus"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "requested_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "`null` for an automatic promotion, or when the requester no longer exists."
+              }
+            ]
+          },
+          "activates_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an `approved` deployment goes live by itself (the last approval plus the policy's\n`wait_minutes`); `null` in every other status. Cancel it to stop it."
+          },
+          "viewer_can": {
+            "$ref": "#/components/schemas/DbtDeploymentViewerCan"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtDeploymentEvent": {
+        "type": "object",
+        "description": "A step that ended a deployment early: who did it, why (when a reason was given) and when.",
+        "required": [
+          "at"
+        ],
+        "properties": {
+          "actor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "`null` when the user no longer exists."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtDeploymentKind": {
+        "type": "string",
+        "enum": [
+          "promote",
+          "rollback"
+        ]
+      },
+      "DbtDeploymentPage": {
+        "type": "object",
+        "description": "One page of deployments, newest first. Pass `next_cursor` as `cursor` for the next page.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDeploymentDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtDeploymentStatus": {
+        "type": "string",
+        "enum": [
+          "pending_approval",
+          "approved",
+          "deploying",
+          "active",
+          "failed",
+          "rejected",
+          "cancelled",
+          "superseded"
+        ]
+      },
+      "DbtDeploymentTimeline": {
+        "type": "object",
+        "description": "The steps of a deployment, in the order they happen; later ones are `null` until they do.",
+        "required": [
+          "requested_at",
+          "approvals"
+        ],
+        "properties": {
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDeploymentApprovalDto"
+            }
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the deployment ended in `failed`, one line."
+          },
+          "superseded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a newer deployment took over (status `superseded`)."
+          },
+          "cancelled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentEvent",
+                "description": "Who cancelled it, and why: a rollback that took its place says\n`Cancelled by rollback to r<N>`. Set when the status is `cancelled`."
+              }
+            ]
+          },
+          "rejected": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentEvent",
+                "description": "Who rejected it and the reason they gave. Set when the status is `rejected`."
+              }
+            ]
+          }
+        }
+      },
       "DbtDeploymentType": {
         "type": "string",
         "enum": [
           "staging",
           "production"
         ]
+      },
+      "DbtDeploymentViewerCan": {
+        "type": "object",
+        "description": "What the caller may do with a deployment right now, by the rules the server enforces:\npermission, self-approval, authorship of the release's commits and the deployment's state.",
+        "required": [
+          "approve",
+          "reject",
+          "cancel"
+        ],
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "reject": {
+            "type": "boolean"
+          },
+          "cancel": {
+            "type": "boolean",
+            "description": "While `pending_approval` or `approved` (not yet `deploying`): the requester, or whoever\nholds `dbt:policy:manage`."
+          }
+        }
       },
       "DbtEnvironmentDto": {
         "type": "object",
@@ -68780,6 +70604,7 @@
           "env_vars",
           "run_as",
           "job_count",
+          "promotion_policy",
           "created_at",
           "updated_at"
         ],
@@ -68834,6 +70659,17 @@
           "job_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The release the environment's jobs run on; `null` until one is deployed (jobs then run\non the branch head, `not pinned`)."
+          },
+          "promotion_policy": {
+            "$ref": "#/components/schemas/DbtPromotionPolicy"
           },
           "state": {
             "oneOf": [
@@ -69049,6 +70885,29 @@
           "unchanged": {
             "type": "boolean",
             "description": "The formatter output equals the input."
+          }
+        }
+      },
+      "DbtFreezeWindow": {
+        "type": "object",
+        "description": "A recurring window in which promotions are refused (rollback is still allowed).",
+        "required": [
+          "cron",
+          "duration_minutes",
+          "tz"
+        ],
+        "properties": {
+          "cron": {
+            "type": "string",
+            "description": "Standard 5-field crontab for the start of the window."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tz": {
+            "type": "string",
+            "description": "IANA zone the crontab is evaluated in."
           }
         }
       },
@@ -69363,6 +71222,64 @@
             "format": "int32",
             "description": "Number of changed paths in the working tree.",
             "minimum": 0
+          }
+        }
+      },
+      "DbtInboxItem": {
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "status",
+          "updated_at",
+          "href"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtInboxKind"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "waiting_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the item waits on, when it waits on somebody."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "href": {
+            "type": "string",
+            "description": "Frontend route that opens the item."
+          }
+        }
+      },
+      "DbtInboxKind": {
+        "type": "string",
+        "enum": [
+          "deployment_approval",
+          "failed_run",
+          "change_request"
+        ]
+      },
+      "DbtInboxPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtInboxItem"
+            }
           }
         }
       },
@@ -70278,6 +72195,216 @@
           }
         }
       },
+      "DbtPromotionMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "manual"
+        ]
+      },
+      "DbtPromotionPolicy": {
+        "type": "object",
+        "description": "Also the body of `PATCH .../environments/{env}/promotion-policy` (needs `dbt:policy:manage`).",
+        "required": [
+          "mode",
+          "required_approvals",
+          "allow_self_approval",
+          "wait_minutes",
+          "freeze_windows"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/DbtPromotionMode"
+          },
+          "source_env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The environment whose release this one follows; `null` for the first environment."
+          },
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 to 3."
+          },
+          "allow_self_approval": {
+            "type": "boolean",
+            "description": "Always `false` in P4.1: the requester and the author of the release's commits cannot\napprove. The field is returned so clients can show it; sending `true` is a 400."
+          },
+          "wait_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wait this long after approval before deploying."
+          },
+          "freeze_windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtFreezeWindow"
+            }
+          }
+        }
+      },
+      "DbtRejectDeploymentRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Required: 1 to 1000 characters (400 `validation` otherwise)."
+          }
+        }
+      },
+      "DbtReleaseDetailDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtReleaseDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "changelog"
+            ],
+            "properties": {
+              "changelog": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtChangelogEntry"
+                },
+                "description": "Commit subjects between the previous release and this one, newest first."
+              }
+            }
+          }
+        ],
+        "description": "A release with its changelog (the detail view)."
+      },
+      "DbtReleaseDto": {
+        "type": "object",
+        "description": "One immutable release of a project: a commit, the manifest `dbt parse` produced for it and the\ntooling it was built with.",
+        "required": [
+          "id",
+          "number",
+          "label",
+          "sha",
+          "created_at",
+          "dbt_version",
+          "change_requests",
+          "running_in",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Per-project sequence number, increasing: `43` is `r43`."
+          },
+          "label": {
+            "type": "string",
+            "description": "Display label, `r<number>`."
+          },
+          "sha": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "dbt_version": {
+            "type": "string"
+          },
+          "image_digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The manifest saved at creation. `null` while it is being produced."
+          },
+          "change_requests": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none."
+          },
+          "running_in": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtReleaseEnvRef"
+            },
+            "description": "Environments that currently pin this release."
+          },
+          "source": {
+            "$ref": "#/components/schemas/DbtReleaseSource"
+          }
+        }
+      },
+      "DbtReleaseEnvRef": {
+        "type": "object",
+        "description": "An environment that currently runs a release.",
+        "required": [
+          "environment_id",
+          "name"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtReleasePage": {
+        "type": "object",
+        "description": "One page of releases, newest first. Pass `next_cursor` as `cursor` for the next page.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtReleaseDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtReleaseSource": {
+        "type": "string",
+        "enum": [
+          "ci",
+          "manual"
+        ]
+      },
       "DbtRunArtifactDto": {
         "type": "object",
         "required": [
@@ -70342,6 +72469,14 @@
               "null"
             ],
             "description": "Commit the run checked out."
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The release the run executed (pinned by its environment when it started); `null` when\nthe environment had none."
           },
           "triggered_by": {
             "$ref": "#/components/schemas/DbtTriggeredBy"
@@ -71032,6 +73167,24 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtUserRef": {
+        "type": "object",
+        "description": "A person, as the deployment screens name them.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The user's name, or their email when they have none."
           }
         }
       },

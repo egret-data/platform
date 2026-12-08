@@ -46,6 +46,30 @@ pub enum DbtHttpError {
     NoDeferralState,
     /// 422: the run-as principal is not one egret manages for this workspace.
     RunAsNotAllowed,
+    /// 409: the environment already has an open deployment.
+    DeployInProgress,
+    /// 409: the open deployment is `approved` and activates by itself at this time.
+    DeployWaiting(chrono::DateTime<chrono::Utc>),
+    /// 423: the environment is in a freeze window.
+    FreezeWindow,
+    /// 403: the approver requested the deployment.
+    SelfApproval,
+    /// 403: the approver authored a commit of the release.
+    SelfApprovalAuthor,
+    /// 400: a value is missing or out of range; the text says what to fix.
+    Validation(&'static str),
+    /// 403: the caller lacks a permission; the message names it. Like a plain policy refusal it
+    /// carries no `code` in the body.
+    MissingPermission(String),
+    /// 409: the commit already has a release.
+    ReleaseExists,
+    /// 409: the environment has no release pinned.
+    NotPinned,
+    /// 403: the promotion policy forbids the action.
+    PolicyForbids,
+    /// 422: the commit is not on the project's default branch, or not in the repository (a
+    /// single-branch clone cannot tell the two apart).
+    CommitNotOnDefaultBranch { sha7: String, branch: String },
     /// 422: the first clone (or fetch) failed. Carries a fixed, redacted reason; the raw git
     /// message (host, user, path, sometimes a credential) is never shown.
     CloneFailed(&'static str),
@@ -54,7 +78,14 @@ pub enum DbtHttpError {
 impl DbtHttpError {
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => StatusCode::FORBIDDEN,
+            Self::GitSecretBindForbidden
+            | Self::GitHostChangeRequiresBind
+            | Self::SelfApproval
+            | Self::SelfApprovalAuthor
+            | Self::PolicyForbids
+            | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
+            Self::Validation(_) => StatusCode::BAD_REQUEST,
+            Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::SessionNotReady
             | Self::SessionBusy
@@ -64,6 +95,10 @@ impl DbtHttpError {
             | Self::JobIsDeferredTo
             | Self::JobOverlapSkipped
             | Self::NoDeferralState
+            | Self::DeployInProgress
+            | Self::DeployWaiting(_)
+            | Self::ReleaseExists
+            | Self::NotPinned
             | Self::SecretInUse
             | Self::SecretNameTaken => StatusCode::CONFLICT,
             Self::ProtectedBranch
@@ -71,6 +106,7 @@ impl DbtHttpError {
             | Self::RepoHostBlocked
             | Self::SubdirectoryNotFound
             | Self::DefaultBranchNotFound
+            | Self::CommitNotOnDefaultBranch { .. }
             | Self::RunAsNotAllowed
             | Self::CloneFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
@@ -97,11 +133,46 @@ impl DbtHttpError {
             Self::JobOverlapSkipped => codes::JOB_OVERLAP_SKIPPED,
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
+            Self::DeployInProgress | Self::DeployWaiting(_) => codes::DEPLOY_IN_PROGRESS,
+            Self::FreezeWindow => codes::FREEZE_WINDOW,
+            Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
+            Self::Validation(_) => codes::VALIDATION,
+            // Not sent: see `body_code`.
+            Self::MissingPermission(_) => "forbidden",
+            Self::ReleaseExists => codes::RELEASE_EXISTS,
+            Self::NotPinned => codes::NOT_PINNED,
+            Self::PolicyForbids => codes::POLICY_FORBIDS,
+            Self::CommitNotOnDefaultBranch { .. } => codes::COMMIT_NOT_ON_DEFAULT_BRANCH,
             Self::CloneFailed(_) => codes::GIT_CLONE_FAILED,
         }
     }
 
-    pub fn message(&self) -> &'static str {
+    pub fn message(&self) -> String {
+        match self {
+            Self::DeployWaiting(at) => format!(
+                "A deployment to this environment is approved and activates at {}; \
+                 cancel it before deploying another release",
+                at.format("%Y-%m-%d %H:%M UTC")
+            ),
+            Self::CommitNotOnDefaultBranch { sha7, branch } => {
+                format!("Commit {sha7} is not on the default branch {branch}")
+            }
+            Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
+            Self::MissingPermission(msg) => msg.clone(),
+            other => other.fixed_message().to_string(),
+        }
+    }
+
+    /// The `code` the body carries: none for a missing permission, as for any policy refusal.
+    fn body_code(&self) -> Option<&'static str> {
+        match self {
+            Self::MissingPermission(_) => None,
+            other => Some(other.code()),
+        }
+    }
+
+    /// The variants whose text does not depend on what they carry.
+    fn fixed_message(&self) -> &'static str {
         match self {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
@@ -125,7 +196,21 @@ impl DbtHttpError {
             Self::RunAsNotAllowed => {
                 "run_as must be a principal egret manages for this workspace"
             }
-            Self::CloneFailed(why) => why,
+            Self::DeployInProgress | Self::DeployWaiting(_) => {
+                "the environment already has a deployment in progress"
+            }
+            Self::FreezeWindow => "the environment is in a freeze window",
+            Self::SelfApproval => "you cannot approve your own deployment",
+            Self::SelfApprovalAuthor => {
+                "You authored a commit in this release, so you cannot approve it"
+            }
+            Self::ReleaseExists => "this commit already has a release",
+            Self::NotPinned => "the environment has no release pinned",
+            Self::PolicyForbids => "the environment's promotion policy does not allow this",
+            Self::CommitNotOnDefaultBranch { .. }
+            | Self::Validation(_)
+            | Self::MissingPermission(_)
+            | Self::CloneFailed(_) => unreachable!("see message()"),
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
             }
@@ -138,8 +223,8 @@ impl IntoResponse for DbtHttpError {
         (
             self.status(),
             Json(ErrorBody {
-                error: self.message().to_string(),
-                code: Some(self.code().to_string()),
+                error: self.message(),
+                code: self.body_code().map(str::to_string),
             }),
         )
             .into_response()
@@ -203,6 +288,32 @@ mod tests {
             (DbtHttpError::JobOverlapSkipped, 409, "job_overlap_skipped"),
             (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
             (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
+            (DbtHttpError::DeployInProgress, 409, "deploy_in_progress"),
+            (DbtHttpError::FreezeWindow, 423, "freeze_window"),
+            (DbtHttpError::SelfApproval, 403, "self_approval"),
+            (DbtHttpError::SelfApprovalAuthor, 403, "self_approval"),
+            (DbtHttpError::Validation("x"), 400, "validation"),
+            (
+                DbtHttpError::MissingPermission("x".into()),
+                403,
+                "forbidden",
+            ),
+            (
+                DbtHttpError::DeployWaiting(chrono::Utc::now()),
+                409,
+                "deploy_in_progress",
+            ),
+            (
+                DbtHttpError::CommitNotOnDefaultBranch {
+                    sha7: "abc1234".into(),
+                    branch: "main".into(),
+                },
+                422,
+                "commit_not_on_default_branch",
+            ),
+            (DbtHttpError::ReleaseExists, 409, "release_exists"),
+            (DbtHttpError::NotPinned, 409, "not_pinned"),
+            (DbtHttpError::PolicyForbids, 403, "policy_forbids"),
             (
                 DbtHttpError::CloneFailed("git clone failed"),
                 422,

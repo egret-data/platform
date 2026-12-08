@@ -57,6 +57,8 @@ use uuid::Uuid;
 #[derive(Default)]
 struct FakeExec {
     started: Mutex<Vec<Uuid>>,
+    /// The ref each run was told to check out.
+    git_refs: Mutex<Vec<(Uuid, String)>>,
     live: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     tokens: Mutex<Vec<String>>,
@@ -91,8 +93,12 @@ impl JobExecutor for FakeExec {
             .load(std::sync::atomic::Ordering::SeqCst)
             .then(|| format!("pod-{}", run.id))
     }
-    async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+    async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
         self.started.lock().unwrap().push(run.id);
+        self.git_refs
+            .lock()
+            .unwrap()
+            .push((run.id, git_ref.to_string()));
         if self.create_early.load(std::sync::atomic::Ordering::SeqCst) {
             self.live.lock().unwrap().push(format!("pod-{}", run.id));
         }
@@ -3168,4 +3174,46 @@ async fn h1_a_failed_step_skips_docs_generate() {
     let run = c.run_ok(&job, None).await;
     c.wait_status(&run, "error").await;
     assert_eq!(*c.exec.commands.lock().unwrap(), ["build --select fail"]);
+}
+
+/// P4.1: a job on an environment with a release pinned checks out the release's commit and the
+/// run records the release; an environment without one runs the branch head as before.
+#[tokio::test]
+async fn run_on_a_pinned_environment_checks_out_the_release_sha() {
+    let c = setup().await;
+    let env = c.env("staging").await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let unpinned = c.run_ok(&job, None).await;
+    c.wait(&unpinned, "success", |r| r["status"] == "success")
+        .await;
+    let sha = "ab".repeat(20);
+    let (s, rel) = c
+        .call("POST", "/releases", &c.admin, json!({"sha": sha}))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{rel}");
+    let (s, d) = c
+        .call(
+            "POST",
+            &format!("/environments/{env}/deployments"),
+            &c.admin,
+            json!({"release_id": rel["id"], "kind": "promote"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(d["status"], "active", "{d}");
+    let pinned = c.run_ok(&job, None).await;
+    let r = c
+        .wait(&pinned, "success", |r| r["status"] == "success")
+        .await;
+    assert_eq!(r["release_id"], rel["id"], "{r}");
+    let refs = c.exec.git_refs.lock().unwrap().clone();
+    let of = |id: &str| {
+        refs.iter()
+            .find(|(i, _)| i.to_string() == id)
+            .map(|(_, r)| r.clone())
+    };
+    assert_eq!(of(&pinned), Some(sha));
+    assert_eq!(of(&unpinned), Some(String::new()));
+    let r0 = c.get_run(&unpinned).await;
+    assert!(r0["release_id"].is_null(), "{r0}");
 }

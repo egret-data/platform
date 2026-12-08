@@ -448,18 +448,48 @@ impl JobRunner {
         Ok(())
     }
 
+    /// Activates the deployments whose `wait_minutes` has elapsed (audited as the system).
+    pub async fn settle_deployments(&self) {
+        let repo = crate::release_store::ReleaseRepo::new(self.repo.db());
+        match repo.settle_due(self.only_workspace, None).await {
+            Ok(due) => {
+                for (ws, n) in due {
+                    self.audit.emit(egret_audit::AuditEvent::Mutation {
+                        actor: None,
+                        impersonator: None,
+                        workspace_id: Some(ws),
+                        action: n.action.into(),
+                        resource_type: n.resource_type.into(),
+                        resource_id: Some(n.id.to_string()),
+                        detail: n.detail,
+                    });
+                }
+            }
+            Err(e) => tracing::warn!(error = ?e, "settling due deployments failed"),
+        }
+    }
+
     /// Start queued runs and settle orphans every `every`, until the process ends. The reaper
     /// runs once first: whatever a previous process left behind is settled before new runs start.
     pub fn spawn_maintenance(&self, every: Duration) {
+        let me = self.clone();
         if self.exec.is_none() {
+            // No launcher: nothing to run or reap, but a deployment's `wait_minutes` must still
+            // elapse, so the loop only settles deployments.
+            tokio::spawn(async move {
+                loop {
+                    me.settle_deployments().await;
+                    tokio::time::sleep(every).await;
+                }
+            });
             return;
         }
-        let me = self.clone();
         tokio::spawn(async move {
             loop {
                 if let Err(e) = me.reap().await {
                     tracing::warn!(error = %e, "dbt run reaper failed");
                 }
+                me.settle_deployments().await;
                 if let Err(e) = me.tick().await {
                     tracing::warn!(error = %e, "dbt run queue failed");
                 }
@@ -630,9 +660,12 @@ impl JobRunner {
                 ),
             );
         }
+        // An environment with a release pinned runs that release's commit; otherwise the run's own
+        // ref, then the environment's, then the project's default branch.
         let git_ref = plan
-            .git_ref
+            .pinned_sha
             .clone()
+            .or_else(|| plan.git_ref.clone())
             .or_else(|| plan.env_git_ref.clone())
             .unwrap_or_default();
         // Claim the pod's name in the database first: from here on every replica's reaper sees it

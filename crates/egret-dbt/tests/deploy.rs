@@ -926,6 +926,58 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
             "dbt:run:read",
             json!({}),
         ),
+        // P4.1 (releases, deployments, promotion policy, inbox).
+        ("GET", "/releases".into(), "dbt:release:read", json!({})),
+        (
+            "GET",
+            format!("/releases/{rid}"),
+            "dbt:release:read",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/releases".into(),
+            "dbt:release:create",
+            json!({"sha": "0123456789abcdef0123456789abcdef01234567"}),
+        ),
+        ("GET", "/deployments".into(), "dbt:release:read", json!({})),
+        (
+            "GET",
+            format!("/deployments/{rid}"),
+            "dbt:release:read",
+            json!({}),
+        ),
+        (
+            "POST",
+            format!("/environments/{eid}/deployments"),
+            "dbt:deploy",
+            json!({"release_id": rid, "kind": "promote"}),
+        ),
+        (
+            "POST",
+            format!("/deployments/{rid}/approve"),
+            "dbt:deploy",
+            json!({}),
+        ),
+        (
+            "POST",
+            format!("/deployments/{rid}/reject"),
+            "dbt:deploy",
+            json!({"reason": "no"}),
+        ),
+        (
+            "POST",
+            format!("/deployments/{rid}/cancel"),
+            "dbt:deploy",
+            json!({}),
+        ),
+        (
+            "PATCH",
+            format!("/environments/{eid}/promotion-policy"),
+            "dbt:policy:manage",
+            json!({"mode": "manual", "source_env": null, "required_approvals": 1,
+                   "allow_self_approval": false, "wait_minutes": 0, "freeze_windows": []}),
+        ),
     ];
     let mut users = std::collections::BTreeMap::new();
     for p in DEPLOY_PERMS {
@@ -950,6 +1002,14 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
         );
         for other in DEPLOY_PERMS.iter().filter(|o| *o != perm) {
             let (s, _) = send_as(&c.fx, m, &path, &users[&(*other, true)], &body_s).await;
+            if rest.starts_with("/deployments/")
+                && rest.ends_with("/cancel")
+                && *other == "dbt:policy:manage"
+            {
+                // Whoever manages the promotion policy may cancel any deployment.
+                assert_ne!(s, StatusCode::FORBIDDEN, "{m} {rest}: {other} may cancel");
+                continue;
+            }
             assert_eq!(
                 s,
                 StatusCode::FORBIDDEN,

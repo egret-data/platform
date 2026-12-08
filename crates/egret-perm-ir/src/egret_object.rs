@@ -302,9 +302,10 @@ mod tests {
         assert_eq!(
             rbac::PERMISSIONS.len(),
             // 69 (incl. `secret:use`) + the seven dbt Studio P3 keys (`dbt:environment:*`, `dbt:job:*`,
-            // `dbt:run:read`): workspace-scoped feature permissions like `dbt:manage`, so typed-EP,
-            // not object grants.
-            76,
+            // `dbt:run:read`) + the four P4.1 keys (`dbt:release:read`, `dbt:release:create`,
+            // `dbt:deploy`, `dbt:policy:manage`): workspace-scoped feature permissions like
+            // `dbt:manage`, so typed-EP, not object grants.
+            80,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

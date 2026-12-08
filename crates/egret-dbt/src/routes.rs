@@ -44,6 +44,8 @@ pub struct DbtState {
     pub resolver: Arc<dyn egret_egress::Resolver>,
     /// Checks a project's default branch on the remote when it is saved.
     pub branches: Arc<dyn crate::git::BranchProbe>,
+    /// Reads the commit a release is made from.
+    pub commits: Arc<dyn crate::git::CommitInspector>,
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
     /// routes at 501 after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,
@@ -106,7 +108,9 @@ struct FilesQuery {
 
 /// Mounted under `/api` by `egret-server`, behind the CSRF layer.
 pub fn dbt_router() -> Router<DbtState> {
-    crate::deploy_api::deploy_router().merge(project_router())
+    crate::deploy_api::deploy_router()
+        .merge(crate::release_api::release_router())
+        .merge(project_router())
 }
 
 fn project_router() -> Router<DbtState> {
@@ -1648,5 +1652,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     use utoipa::OpenApi;
     let mut api = DbtApi::openapi();
     api.merge(crate::deploy_api::DeployApi::openapi());
+    api.merge(crate::release_api::ReleaseApi::openapi());
     api
 }

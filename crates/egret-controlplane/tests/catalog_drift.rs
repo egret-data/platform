@@ -87,6 +87,9 @@ const EXTRA_FILES: &[&str] = &[
     // handlers' `need(&st, &ctx, &[PERM])` helper (see `GATE_CALLS`), and `set_run_as` by an
     // `authz::require` inside the environment update.
     "../egret-dbt/src/deploy_api.rs",
+    // `dbt:release:*`, `dbt:deploy` and `dbt:policy:manage` (dbt Studio P4.1): same `need(...)`
+    // helper, in the release and deployment routes.
+    "../egret-dbt/src/release_api.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a
@@ -116,6 +119,9 @@ const GATE_CALLS: &[&str] = &[
     // dbt Studio P3 handlers: `need(&st, &ctx, &[DBT_JOB_RUN])` checks `dbt:read` plus the named
     // keys through `authz::require`.
     "need(&st, &ctx,",
+    // dbt Studio P4.1 release routes: `need_to(&st, &ctx, DBT_DEPLOY, "approve deployments")` is
+    // `need` plus the named key through `authz::require`, with a 403 that names the permission.
+    "need_to(&st, &ctx,",
     // Object-scope PEP (B2-1a): per-object BI handlers gate on
     // `egret_core::authz::require_object(state.pdp, ctx, PERM, obj)` — e.g.
     // `dataset:manage` on the dataset `{id}` handlers moved off `authz::require`.

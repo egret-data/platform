@@ -1,0 +1,1655 @@
+//! Releases, deployments and promotion policy (P4.1).
+//!
+//! **Every statement is scoped by `workspace_id` through `dbt.projects`**; a write first takes
+//! the project row `FOR UPDATE`, so the deployments of one project are serialised (one open
+//! deployment per environment, the auto-promote cascade and the activation never race).
+//!
+//! Activation is synchronous: a deployment that needs no (more) approval and no wait goes
+//! `approved → deploying → active` inside the same transaction, pins the release on the
+//! environment and marks the former `active` one `superseded`. A `wait_minutes` delay leaves the
+//! deployment `approved` with `activate_at`; [`ReleaseRepo::settle_due`] activates it later (called
+//! from reads and from the job runner's maintenance loop).
+
+use std::str::FromStr;
+
+use chrono::{DateTime, Duration, Utc};
+use egret_core::Error;
+use egret_dbt_api::*;
+use egret_metastore::Db;
+use serde_json::{json, Value};
+use sqlx::{FromRow, Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::error::{DbtHttpError, DbtResult};
+use egret_core::http::ApiError;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
+    ApiError::from(Error::Internal(e.into()))
+}
+
+fn core(e: Error) -> ApiError<DbtHttpError> {
+    ApiError::from(e)
+}
+
+/// Where the frontend shows a deployment (`DeploymentPage`, route `deploy/:projectId/deployments/:depId`
+/// under `dbt/*`). The inbox hrefs must match the routes in `frontend/src/routes/dbt/DbtRoutes.tsx`.
+pub(crate) fn deployment_href(ws_slug: &str, project: Uuid, dep: Uuid) -> String {
+    format!("/explore/{ws_slug}/dbt/deploy/{project}/deployments/{dep}")
+}
+
+/// Where the frontend shows a run (`RunPage`, route `:projectId/runs/:runId`).
+pub(crate) fn run_href(ws_slug: &str, project: Uuid, run: Uuid) -> String {
+    format!("/explore/{ws_slug}/dbt/{project}/runs/{run}")
+}
+
+fn domain(e: DbtHttpError) -> ApiError<DbtHttpError> {
+    ApiError::Domain(e)
+}
+
+/// One audit line a change produced; the handler emits it with the caller as the actor.
+#[derive(Debug, Clone)]
+pub struct AuditNote {
+    pub action: &'static str,
+    pub resource_type: &'static str,
+    pub id: Uuid,
+    pub detail: Value,
+}
+
+fn note(action: &'static str, id: Uuid, detail: Value) -> AuditNote {
+    let resource_type = if action.starts_with("dbt_release") {
+        "dbt_release"
+    } else if action.starts_with("dbt_environment") {
+        "dbt_environment"
+    } else {
+        "dbt_deployment"
+    };
+    AuditNote {
+        action,
+        resource_type,
+        id,
+        detail,
+    }
+}
+
+pub const MAX_APPROVALS: i32 = 3;
+pub const MAX_WAIT_MINUTES: i32 = 7 * 24 * 60;
+pub const MAX_FREEZE_WINDOWS: usize = 10;
+pub const MAX_FREEZE_MINUTES: i32 = 31 * 24 * 60;
+
+/// Names of the environment a new one follows by default, in the `dev → staging → prod` order:
+/// `staging` follows `dev`. Anything else has no default source (production is manual anyway).
+pub fn default_source_names(name: &str) -> &'static [&'static str] {
+    match name.to_ascii_lowercase().as_str() {
+        "staging" | "stage" => &["dev", "development"],
+        _ => &[],
+    }
+}
+
+/// The policy a new environment starts with: production needs one approval from someone other
+/// than the requester; every other environment follows its source environment without approval
+/// (`source_env` is filled in by the caller when a fitting environment exists; with none, `auto`
+/// does nothing).
+pub fn default_policy(name: &str, production: bool) -> DbtPromotionPolicy {
+    let prod = production || matches!(name.to_ascii_lowercase().as_str(), "prod" | "production");
+    DbtPromotionPolicy {
+        mode: if prod {
+            DbtPromotionMode::Manual
+        } else {
+            DbtPromotionMode::Auto
+        },
+        source_env: None,
+        required_approvals: i32::from(prod),
+        allow_self_approval: false,
+        wait_minutes: 0,
+        freeze_windows: Vec::new(),
+    }
+}
+
+/// Shape checks of a policy the caller sets (400). `allow_self_approval` cannot be switched on
+/// through the API.
+pub fn validate_policy(p: &DbtPromotionPolicy) -> Result<(), Error> {
+    use chrono::TimeZone;
+    if p.allow_self_approval {
+        return Err(Error::InvalidInput(
+            "allow_self_approval cannot be enabled".into(),
+        ));
+    }
+    if !(0..=MAX_APPROVALS).contains(&p.required_approvals) {
+        return Err(Error::InvalidInput(format!(
+            "required_approvals must be between 0 and {MAX_APPROVALS}"
+        )));
+    }
+    if !(0..=MAX_WAIT_MINUTES).contains(&p.wait_minutes) {
+        return Err(Error::InvalidInput(format!(
+            "wait_minutes must be between 0 and {MAX_WAIT_MINUTES}"
+        )));
+    }
+    if p.mode == DbtPromotionMode::Auto && p.required_approvals > 0 && p.source_env.is_none() {
+        // allowed: the deployment is requested by the source and waits for approvals
+    }
+    if p.freeze_windows.len() > MAX_FREEZE_WINDOWS {
+        return Err(Error::InvalidInput(format!(
+            "at most {MAX_FREEZE_WINDOWS} freeze windows"
+        )));
+    }
+    for w in &p.freeze_windows {
+        if !(1..=MAX_FREEZE_MINUTES).contains(&w.duration_minutes) {
+            return Err(Error::InvalidInput(format!(
+                "freeze window duration_minutes must be between 1 and {MAX_FREEZE_MINUTES}"
+            )));
+        }
+        if chrono_tz::Tz::from_str(&w.tz).is_err() {
+            return Err(Error::InvalidInput(format!(
+                "freeze window tz `{}` is not a time zone",
+                w.tz
+            )));
+        }
+        let c = croner::Cron::from_str(w.cron.trim()).map_err(|_| {
+            Error::InvalidInput(format!("freeze window cron `{}` is not valid", w.cron))
+        })?;
+        // A schedule that never fires is a mistake, not a window.
+        let tz = chrono_tz::Tz::from_str(&w.tz).expect("checked");
+        let now = tz.from_utc_datetime(&Utc::now().naive_utc());
+        if c.find_next_occurrence(&now, false).is_err() {
+            return Err(Error::InvalidInput(format!(
+                "freeze window cron `{}` never fires",
+                w.cron
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `now` falls inside one of the policy's freeze windows: a window opens at each cron
+/// occurrence and lasts `duration_minutes`.
+pub fn in_freeze(p: &DbtPromotionPolicy, now: DateTime<Utc>) -> bool {
+    use chrono::TimeZone;
+    for w in &p.freeze_windows {
+        let (Ok(tz), Ok(c)) = (
+            chrono_tz::Tz::from_str(&w.tz),
+            croner::Cron::from_str(w.cron.trim()),
+        ) else {
+            continue;
+        };
+        let start = now - Duration::minutes(i64::from(w.duration_minutes));
+        let start = tz.from_utc_datetime(&start.naive_utc());
+        if let Ok(next) = c.find_next_occurrence(&start, false) {
+            if next.with_timezone(&Utc) <= now {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_policy(v: Value) -> DbtPromotionPolicy {
+    serde_json::from_value(v).unwrap_or_else(|_| default_policy("", false))
+}
+
+fn kind_str(k: DbtDeploymentKind) -> &'static str {
+    match k {
+        DbtDeploymentKind::Promote => "promote",
+        DbtDeploymentKind::Rollback => "rollback",
+    }
+}
+
+fn status_str(s: DbtDeploymentStatus) -> &'static str {
+    match s {
+        DbtDeploymentStatus::PendingApproval => "pending_approval",
+        DbtDeploymentStatus::Approved => "approved",
+        DbtDeploymentStatus::Deploying => "deploying",
+        DbtDeploymentStatus::Active => "active",
+        DbtDeploymentStatus::Failed => "failed",
+        DbtDeploymentStatus::Rejected => "rejected",
+        DbtDeploymentStatus::Cancelled => "cancelled",
+        DbtDeploymentStatus::Superseded => "superseded",
+    }
+}
+
+fn status_of(s: &str) -> DbtDeploymentStatus {
+    match s {
+        "approved" => DbtDeploymentStatus::Approved,
+        "deploying" => DbtDeploymentStatus::Deploying,
+        "active" => DbtDeploymentStatus::Active,
+        "failed" => DbtDeploymentStatus::Failed,
+        "rejected" => DbtDeploymentStatus::Rejected,
+        "cancelled" => DbtDeploymentStatus::Cancelled,
+        "superseded" => DbtDeploymentStatus::Superseded,
+        _ => DbtDeploymentStatus::PendingApproval,
+    }
+}
+
+// ── rows ────────────────────────────────────────────────────────────────────
+
+#[derive(FromRow)]
+struct ReleaseRow {
+    id: Uuid,
+    number: i32,
+    sha: String,
+    dbt_version: String,
+    image_digest: Option<String>,
+    manifest_artifact_id: Option<Uuid>,
+    change_requests: Vec<i32>,
+    changelog: Value,
+    source: String,
+    created_by: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    running_in: Value,
+}
+
+impl From<ReleaseRow> for DbtReleaseDto {
+    fn from(r: ReleaseRow) -> Self {
+        DbtReleaseDto {
+            id: r.id,
+            number: r.number,
+            label: format!("r{}", r.number),
+            sha: r.sha,
+            created_at: r.created_at,
+            created_by: r.created_by,
+            dbt_version: r.dbt_version,
+            image_digest: r.image_digest,
+            manifest_artifact_id: r.manifest_artifact_id,
+            change_requests: r.change_requests,
+            running_in: serde_json::from_value(r.running_in).unwrap_or_default(),
+            source: if r.source == "ci" {
+                DbtReleaseSource::Ci
+            } else {
+                DbtReleaseSource::Manual
+            },
+        }
+    }
+}
+
+macro_rules! release_select {
+    () => {
+        "SELECT r.id, r.number, r.sha, r.dbt_version, r.image_digest, r.manifest_artifact_id, \
+         r.change_requests, r.changelog, r.source, r.created_by, r.created_at, \
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('environment_id', e.id, 'name', e.name) \
+            ORDER BY e.name), '[]'::jsonb) FROM dbt.environments e WHERE e.release_id = r.id) \
+            AS running_in \
+         FROM dbt.releases r JOIN dbt.projects p ON p.id = r.project_id"
+    };
+}
+
+#[derive(FromRow)]
+struct DeploymentRow {
+    id: Uuid,
+    environment_id: Uuid,
+    release_id: Uuid,
+    from_release_id: Option<Uuid>,
+    kind: String,
+    status: String,
+    note: Option<String>,
+    required_approvals: i32,
+    requested_by: Option<Uuid>,
+    requested_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+    error: Option<String>,
+    updated_at: DateTime<Utc>,
+    activate_at: Option<DateTime<Utc>>,
+    requested_by_name: Option<String>,
+    cancelled_by: Option<Uuid>,
+    cancelled_by_name: Option<String>,
+    cancel_reason: Option<String>,
+    superseded_at: Option<DateTime<Utc>>,
+    /// Lower-cased author of the release's commit, and the environment's policy: what the
+    /// approval rules read.
+    commit_author: Option<String>,
+    policy: Value,
+}
+
+macro_rules! deployment_select {
+    () => {
+        "SELECT d.id, d.environment_id, d.release_id, d.from_release_id, d.kind, d.status, \
+         d.note, d.required_approvals, d.requested_by, d.requested_at, d.started_at, \
+         d.finished_at, d.error, d.updated_at, d.activate_at, d.cancelled_by, d.cancel_reason, \
+         d.superseded_at, \
+         COALESCE(NULLIF(ru.name, ''), ru.email::text) AS requested_by_name, \
+         COALESCE(NULLIF(cu.name, ''), cu.email::text) AS cancelled_by_name, \
+         lower(r.commit_author) AS commit_author, e.promotion_policy AS policy \
+         FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
+         JOIN dbt.releases r ON r.id = d.release_id \
+         JOIN dbt.environments e ON e.id = d.environment_id \
+         LEFT JOIN users ru ON ru.id = d.requested_by \
+         LEFT JOIN users cu ON cu.id = d.cancelled_by"
+    };
+}
+
+/// The caller of a read: what the rules for approving, rejecting and cancelling need to know.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewer {
+    pub user: Uuid,
+    /// Holds `dbt:deploy`.
+    pub deploy: bool,
+    /// Holds `dbt:policy:manage`.
+    pub manage: bool,
+}
+
+/// Why `user` may not approve or reject a deployment (they would be judging their own work).
+fn self_approval(
+    policy: &DbtPromotionPolicy,
+    requested_by: Option<Uuid>,
+    commit_author: Option<&str>,
+    user: Uuid,
+    email: Option<&str>,
+) -> Option<DbtHttpError> {
+    if policy.allow_self_approval {
+        return None;
+    }
+    if requested_by == Some(user) {
+        return Some(DbtHttpError::SelfApproval);
+    }
+    match (commit_author, email) {
+        (Some(a), Some(e)) if a.eq_ignore_ascii_case(e) => Some(DbtHttpError::SelfApprovalAuthor),
+        _ => None,
+    }
+}
+
+impl DeploymentRow {
+    fn viewer_can(&self, v: Viewer, email: Option<&str>, decided: bool) -> DbtDeploymentViewerCan {
+        let pending = self.status == "pending_approval";
+        let eligible = pending
+            && v.deploy
+            && self_approval(
+                &parse_policy(self.policy.clone()),
+                self.requested_by,
+                self.commit_author.as_deref(),
+                v.user,
+                email,
+            )
+            .is_none();
+        let open = pending || self.status == "approved";
+        DbtDeploymentViewerCan {
+            approve: eligible && !decided,
+            reject: eligible,
+            cancel: open && ((v.deploy && self.requested_by == Some(v.user)) || v.manage),
+        }
+    }
+
+    fn dto(&self, viewer_can: DbtDeploymentViewerCan) -> DbtDeploymentDto {
+        let status = status_of(&self.status);
+        DbtDeploymentDto {
+            id: self.id,
+            environment_id: self.environment_id,
+            release_id: self.release_id,
+            from_release_id: self.from_release_id,
+            kind: if self.kind == "rollback" {
+                DbtDeploymentKind::Rollback
+            } else {
+                DbtDeploymentKind::Promote
+            },
+            status,
+            note: self.note.clone(),
+            required_approvals: self.required_approvals,
+            requested_by: self.requested_by.map(|id| DbtUserRef {
+                id,
+                display_name: self.requested_by_name.clone().unwrap_or_default(),
+            }),
+            activates_at: self
+                .activate_at
+                .filter(|_| status == DbtDeploymentStatus::Approved),
+            viewer_can,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+struct EnvLite {
+    id: Uuid,
+    name: String,
+    release_id: Option<Uuid>,
+    policy: DbtPromotionPolicy,
+}
+
+/// What a state change ended in: the deployment and the audit lines it produced.
+pub struct Outcome {
+    pub deployment: Uuid,
+    pub notes: Vec<AuditNote>,
+}
+
+/// A deployment the policy makes ready to go live now.
+struct Ready {
+    deployment: Uuid,
+}
+
+pub struct NewRelease {
+    pub sha: String,
+    pub commit_author: Option<String>,
+    pub dbt_version: String,
+    pub image_digest: Option<String>,
+    pub change_requests: Vec<i32>,
+    pub changelog: Vec<DbtChangelogEntry>,
+}
+
+/// (user, display name, decision, reason, when)
+type ApprovalRow = (Uuid, String, String, Option<String>, DateTime<Utc>);
+
+/// `row`s as `viewer` sees them.
+async fn dtos_for(
+    db: &Db,
+    rows: &[DeploymentRow],
+    viewer: Viewer,
+) -> DbtResult<Vec<DbtDeploymentDto>> {
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
+            .bind(viewer.user)
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(internal)?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let decided: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT deployment_id FROM dbt.deployment_approvals \
+         WHERE user_id = $1 AND deployment_id = ANY($2)",
+    )
+    .bind(viewer.user)
+    .bind(&ids)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(internal)?;
+    Ok(rows
+        .iter()
+        .map(|r| r.dto(r.viewer_can(viewer, email.as_deref(), decided.contains(&r.id))))
+        .collect())
+}
+
+#[derive(Clone)]
+pub struct ReleaseRepo {
+    db: Db,
+}
+
+impl ReleaseRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    // ── releases ────────────────────────────────────────────────────────────
+
+    /// The sha of the project's newest release, where the next changelog starts.
+    pub async fn latest_sha(&self, ws: Uuid, project: Uuid) -> DbtResult<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT r.sha FROM dbt.releases r JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE p.workspace_id = $1 AND p.id = $2 ORDER BY r.number DESC LIMIT 1",
+        )
+        .bind(ws)
+        .bind(project)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    pub async fn create_release(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        by: Uuid,
+        n: &NewRelease,
+    ) -> DbtResult<(DbtReleaseDto, AuditNote)> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.releases WHERE project_id = $1 AND sha = $2)",
+        )
+        .bind(project)
+        .bind(&n.sha)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if exists {
+            return Err(domain(DbtHttpError::ReleaseExists));
+        }
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.releases (project_id, number, sha, commit_author, dbt_version, \
+             image_digest, change_requests, changelog, source, created_by) \
+             VALUES ($1, (SELECT COALESCE(max(number), 0) + 1 FROM dbt.releases WHERE project_id = $1), \
+             $2, $3, $4, $5, $6, $7, 'manual', $8) RETURNING id",
+        )
+        .bind(project)
+        .bind(&n.sha)
+        .bind(&n.commit_author)
+        .bind(&n.dbt_version)
+        .bind(&n.image_digest)
+        .bind(&n.change_requests)
+        .bind(serde_json::to_value(&n.changelog).unwrap_or_else(|_| json!([])))
+        .bind(by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => {
+                domain(DbtHttpError::ReleaseExists)
+            }
+            _ => internal(e),
+        })?;
+        let dto = release_in(&mut tx, ws, project, id).await?;
+        tx.commit().await.map_err(internal)?;
+        let ev = note(
+            "dbt_release:create",
+            id,
+            json!({"project_id": project, "number": dto.number, "sha": dto.sha}),
+        );
+        Ok((dto, ev))
+    }
+
+    pub async fn get_release(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        id: Uuid,
+    ) -> DbtResult<DbtReleaseDetailDto> {
+        let row: Option<ReleaseRow> = sqlx::query_as(concat!(
+            release_select!(),
+            " WHERE p.workspace_id = $1 AND p.id = $2 AND r.id = $3"
+        ))
+        .bind(ws)
+        .bind(project)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let row = row.ok_or_else(|| core(Error::NotFound("dbt release".into())))?;
+        let changelog = serde_json::from_value(row.changelog.clone()).unwrap_or_default();
+        Ok(DbtReleaseDetailDto {
+            release: row.into(),
+            changelog,
+        })
+    }
+
+    /// Newest first; the cursor is the last number of the previous page.
+    pub async fn list_releases(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        limit: i64,
+        cursor: Option<i32>,
+    ) -> DbtResult<DbtReleasePage> {
+        let mut rows: Vec<ReleaseRow> = sqlx::query_as(concat!(
+            release_select!(),
+            " WHERE p.workspace_id = $1 AND p.id = $2 AND ($3::int IS NULL OR r.number < $3) \
+             ORDER BY r.number DESC LIMIT $4"
+        ))
+        .bind(ws)
+        .bind(project)
+        .bind(cursor)
+        .bind(limit + 1)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        let next_cursor = more
+            .then(|| rows.last().map(|r| r.number.to_string()))
+            .flatten();
+        Ok(DbtReleasePage {
+            items: rows.into_iter().map(Into::into).collect(),
+            next_cursor,
+        })
+    }
+
+    // ── promotion policy ────────────────────────────────────────────────────
+
+    /// Replaces the policy of an environment. A policy that follows a source environment which
+    /// already runs a release requests that release for this environment right away.
+    pub async fn update_policy(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        p: &DbtPromotionPolicy,
+    ) -> DbtResult<Vec<AuditNote>> {
+        validate_policy(p).map_err(core)?;
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let cur = env_lite(&mut tx, project, env).await?;
+        if let Some(src) = p.source_env {
+            if src == env {
+                return Err(core(Error::InvalidInput(
+                    "source_env cannot be the environment itself".into(),
+                )));
+            }
+            let ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM dbt.environments WHERE id = $1 AND project_id = $2)",
+            )
+            .bind(src)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if !ok {
+                return Err(core(Error::InvalidInput(
+                    "source_env is not an environment of this project".into(),
+                )));
+            }
+        }
+        sqlx::query(
+            "UPDATE dbt.environments SET promotion_policy = $3, updated_at = now() \
+             WHERE id = $1 AND project_id = $2",
+        )
+        .bind(env)
+        .bind(project)
+        .bind(serde_json::to_value(p).map_err(|e| core(Error::Internal(e.into())))?)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let mut notes = vec![note(
+            "dbt_environment:policy_update",
+            env,
+            json!({
+                "project_id": project,
+                "environment": cur.name,
+                "from": serde_json::to_value(&cur.policy).unwrap_or_default(),
+                "to": serde_json::to_value(p).unwrap_or_default(),
+            }),
+        )];
+        // Catch up with the source environment.
+        if p.mode == DbtPromotionMode::Auto {
+            if let Some(src) = p.source_env {
+                let src_release: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT release_id FROM dbt.environments WHERE id = $1 AND project_id = $2",
+                )
+                .bind(src)
+                .bind(project)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(internal)?;
+                if let Some(rel) = src_release.filter(|r| Some(*r) != cur.release_id) {
+                    let mut stack = Vec::new();
+                    auto_request(&mut tx, project, env, rel, &mut stack, &mut notes).await?;
+                    drain(&mut tx, project, stack, &mut notes).await?;
+                }
+            }
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(notes)
+    }
+
+    // ── deployments ─────────────────────────────────────────────────────────
+
+    pub async fn create_deployment(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        by: Uuid,
+        req: &DbtCreateDeploymentRequest,
+    ) -> DbtResult<Outcome> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let cur = env_lite(&mut tx, project, env).await?;
+        let mut notes = Vec::new();
+        let (dep, ready) = insert_request(
+            &mut tx,
+            project,
+            &cur,
+            req.release_id,
+            req.kind,
+            req.note.as_deref(),
+            Some(by),
+            &mut notes,
+        )
+        .await?;
+        if let Some(r) = ready {
+            let mut stack = Vec::new();
+            activate(&mut tx, project, &r, &mut stack, &mut notes).await?;
+            drain(&mut tx, project, stack, &mut notes).await?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Outcome {
+            deployment: dep,
+            notes,
+        })
+    }
+
+    pub async fn approve(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        dep: Uuid,
+        user: Uuid,
+    ) -> DbtResult<Outcome> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let d = open_deployment(&mut tx, project, dep).await?;
+        if d.status != "pending_approval" {
+            return Err(core(Error::Conflict(
+                "the deployment is not waiting for approval".into(),
+            )));
+        }
+        ensure_eligible(&mut tx, &d, user).await?;
+        let n = sqlx::query(
+            "INSERT INTO dbt.deployment_approvals (deployment_id, user_id, decision) \
+             VALUES ($1, $2, 'approve') ON CONFLICT DO NOTHING",
+        )
+        .bind(dep)
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        if n == 0 {
+            return Err(core(Error::Conflict(
+                "you already decided on this deployment".into(),
+            )));
+        }
+        let approvals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM dbt.deployment_approvals WHERE deployment_id = $1 \
+             AND decision = 'approve'",
+        )
+        .bind(dep)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let mut notes = vec![note(
+            "dbt_deployment:approve",
+            dep,
+            json!({"project_id": project, "environment_id": d.environment_id,
+                   "release_id": d.release_id, "approvals": approvals,
+                   "required": d.required_approvals}),
+        )];
+        if approvals >= i64::from(d.required_approvals) {
+            let wait = i64::from(d.policy.wait_minutes);
+            sqlx::query(
+                "UPDATE dbt.deployments SET status = 'approved', updated_at = now(), \
+                 activate_at = CASE WHEN $2 > 0 THEN now() + make_interval(mins => $2::int) END \
+                 WHERE id = $1",
+            )
+            .bind(dep)
+            .bind(wait)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if wait == 0 {
+                let mut stack = Vec::new();
+                activate(
+                    &mut tx,
+                    project,
+                    &Ready { deployment: dep },
+                    &mut stack,
+                    &mut notes,
+                )
+                .await?;
+                drain(&mut tx, project, stack, &mut notes).await?;
+            }
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Outcome {
+            deployment: dep,
+            notes,
+        })
+    }
+
+    pub async fn reject(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        dep: Uuid,
+        user: Uuid,
+        reason: &str,
+    ) -> DbtResult<Outcome> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let d = open_deployment(&mut tx, project, dep).await?;
+        if d.status != "pending_approval" {
+            return Err(core(Error::Conflict(
+                "the deployment is not waiting for approval".into(),
+            )));
+        }
+        ensure_eligible(&mut tx, &d, user).await?;
+        sqlx::query(
+            "INSERT INTO dbt.deployment_approvals (deployment_id, user_id, decision, reason) \
+             VALUES ($1, $2, 'reject', $3) \
+             ON CONFLICT (deployment_id, user_id) DO UPDATE \
+             SET decision = 'reject', reason = $3, created_at = now()",
+        )
+        .bind(dep)
+        .bind(user)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        sqlx::query(
+            "UPDATE dbt.deployments SET status = 'rejected', finished_at = now(), \
+             updated_at = now() WHERE id = $1",
+        )
+        .bind(dep)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(Outcome {
+            deployment: dep,
+            notes: vec![note(
+                "dbt_deployment:reject",
+                dep,
+                json!({"project_id": project, "environment_id": d.environment_id,
+                       "release_id": d.release_id, "reason": reason}),
+            )],
+        })
+    }
+
+    /// Cancels a deployment that has not started: `pending_approval`, or `approved` and waiting
+    /// for its delay. The requester may, and so may whoever manages the promotion policy.
+    pub async fn cancel(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        dep: Uuid,
+        user: Uuid,
+        policy_manager: bool,
+    ) -> DbtResult<Outcome> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let d = open_deployment(&mut tx, project, dep).await?;
+        if d.requested_by != Some(user) && !policy_manager {
+            return Err(ApiError::Domain(DbtHttpError::MissingPermission(
+                "You need dbt:policy:manage to cancel a deployment someone else requested".into(),
+            )));
+        }
+        if !matches!(d.status.as_str(), "pending_approval" | "approved") {
+            return Err(core(Error::Conflict(
+                "only a deployment that has not started can be cancelled".into(),
+            )));
+        }
+        let mut notes = Vec::new();
+        cancel_in(&mut tx, project, dep, &d, user, None, &mut notes).await?;
+        tx.commit().await.map_err(internal)?;
+        Ok(Outcome {
+            deployment: dep,
+            notes,
+        })
+    }
+
+    /// Activates the approved deployments whose wait has elapsed. `project` limits it to one
+    /// project, `None` settles the whole workspace. Returns the audit lines of what it did.
+    pub async fn settle_due(
+        &self,
+        ws: Option<Uuid>,
+        project: Option<Uuid>,
+    ) -> DbtResult<Vec<(Uuid, AuditNote)>> {
+        let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT DISTINCT d.project_id, p.workspace_id FROM dbt.deployments d \
+             JOIN dbt.projects p ON p.id = d.project_id \
+             WHERE d.status = 'approved' AND d.activate_at <= now() \
+             AND ($1::uuid IS NULL OR p.workspace_id = $1) AND ($2::uuid IS NULL OR p.id = $2)",
+        )
+        .bind(ws)
+        .bind(project)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let mut out = Vec::new();
+        for (pid, wid) in due {
+            let mut tx = self.db.pool.begin().await.map_err(internal)?;
+            lock_project(&mut tx, wid, pid).await?;
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM dbt.deployments WHERE project_id = $1 AND status = 'approved' \
+                 AND activate_at <= now() ORDER BY activate_at, id FOR UPDATE",
+            )
+            .bind(pid)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            let mut notes = Vec::new();
+            let mut stack = Vec::new();
+            for id in ids {
+                activate(
+                    &mut tx,
+                    pid,
+                    &Ready { deployment: id },
+                    &mut stack,
+                    &mut notes,
+                )
+                .await?;
+            }
+            drain(&mut tx, pid, stack, &mut notes).await?;
+            tx.commit().await.map_err(internal)?;
+            out.extend(notes.into_iter().map(|n| (wid, n)));
+        }
+        Ok(out)
+    }
+
+    pub async fn get_deployment(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        id: Uuid,
+        viewer: Viewer,
+    ) -> DbtResult<DbtDeploymentDetailDto> {
+        let row: Option<DeploymentRow> = sqlx::query_as(concat!(
+            deployment_select!(),
+            " WHERE p.workspace_id = $1 AND p.id = $2 AND d.id = $3"
+        ))
+        .bind(ws)
+        .bind(project)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let row = row.ok_or_else(|| core(Error::NotFound("dbt deployment".into())))?;
+        let approvals: Vec<ApprovalRow> = sqlx::query_as(
+            "SELECT a.user_id, COALESCE(NULLIF(u.name, ''), u.email::text), a.decision, \
+                 a.reason, a.created_at \
+                 FROM dbt.deployment_approvals a JOIN users u ON u.id = a.user_id \
+                 WHERE a.deployment_id = $1 ORDER BY a.created_at, a.user_id",
+        )
+        .bind(id)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let rejected = approvals
+            .iter()
+            .find(|a| a.2 == "reject")
+            .filter(|_| row.status == "rejected")
+            .map(|(user, name, _, reason, at)| DbtDeploymentEvent {
+                actor: Some(DbtUserRef {
+                    id: *user,
+                    display_name: name.clone(),
+                }),
+                reason: reason.clone(),
+                at: *at,
+            });
+        let cancelled = (row.status == "cancelled").then(|| DbtDeploymentEvent {
+            actor: row.cancelled_by.map(|id| DbtUserRef {
+                id,
+                display_name: row.cancelled_by_name.clone().unwrap_or_default(),
+            }),
+            reason: row.cancel_reason.clone(),
+            at: row.finished_at.unwrap_or(row.updated_at),
+        });
+        let deployment = dtos_for(&self.db, std::slice::from_ref(&row), viewer)
+            .await?
+            .remove(0);
+        Ok(DbtDeploymentDetailDto {
+            deployment,
+            timeline: DbtDeploymentTimeline {
+                requested_at: row.requested_at,
+                requested_by: row.requested_by,
+                approvals: approvals
+                    .into_iter()
+                    .map(
+                        |(user, display_name, d, reason, at)| DbtDeploymentApprovalDto {
+                            user,
+                            display_name,
+                            decision: if d == "reject" {
+                                DbtApprovalDecision::Reject
+                            } else {
+                                DbtApprovalDecision::Approve
+                            },
+                            reason,
+                            at,
+                        },
+                    )
+                    .collect(),
+                started_at: row.started_at,
+                finished_at: row.finished_at,
+                error: row.error,
+                superseded_at: row.superseded_at,
+                cancelled,
+                rejected,
+            },
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_deployments(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Option<Uuid>,
+        statuses: &[DbtDeploymentStatus],
+        limit: i64,
+        cursor: Option<(DateTime<Utc>, Uuid)>,
+        viewer: Viewer,
+    ) -> DbtResult<DbtDeploymentPage> {
+        let st: Vec<&str> = statuses.iter().map(|s| status_str(*s)).collect();
+        let (c_at, c_id) = cursor.unzip();
+        let mut rows: Vec<DeploymentRow> = sqlx::query_as(concat!(
+            deployment_select!(),
+            " WHERE p.workspace_id = $1 AND p.id = $2 \
+             AND ($3::uuid IS NULL OR d.environment_id = $3) \
+             AND (cardinality($4::text[]) = 0 OR d.status = ANY($4)) \
+             AND ($5::timestamptz IS NULL OR (d.requested_at, d.id) < ($5, $6)) \
+             ORDER BY d.requested_at DESC, d.id DESC LIMIT $7"
+        ))
+        .bind(ws)
+        .bind(project)
+        .bind(env)
+        .bind(&st)
+        .bind(c_at)
+        .bind(c_id)
+        .bind(limit + 1)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        let next_cursor = if more {
+            rows.last()
+                .map(|r| format!("{}_{}", r.requested_at.timestamp_micros(), r.id))
+        } else {
+            None
+        };
+        Ok(DbtDeploymentPage {
+            items: dtos_for(&self.db, &rows, viewer).await?,
+            next_cursor,
+        })
+    }
+
+    // ── inbox ───────────────────────────────────────────────────────────────
+
+    /// Deployments waiting for `user`'s approval (`href` built by the caller from `ws_slug`).
+    pub async fn approvals_waiting(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        ws_slug: &str,
+    ) -> DbtResult<Vec<DbtInboxItem>> {
+        let rows: Vec<WaitingRow> = sqlx::query_as(
+            "SELECT d.id, d.project_id, r.number, e.name, d.kind, d.required_approvals, \
+                 (SELECT count(*) FROM dbt.deployment_approvals a \
+                    WHERE a.deployment_id = d.id AND a.decision = 'approve'), \
+                 d.updated_at, e.promotion_policy, lower(r.commit_author), d.requested_by \
+                 FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
+                 JOIN dbt.environments e ON e.id = d.environment_id \
+                 JOIN dbt.releases r ON r.id = d.release_id \
+                 WHERE p.workspace_id = $1 AND d.status = 'pending_approval' \
+                 AND d.requested_by IS DISTINCT FROM $2 \
+                 AND NOT EXISTS (SELECT 1 FROM dbt.deployment_approvals a \
+                    WHERE a.deployment_id = d.id AND a.user_id = $2) \
+                 ORDER BY d.updated_at DESC LIMIT 50",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let email: Option<String> =
+            sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
+                .bind(user)
+                .fetch_optional(&self.db.pool)
+                .await
+                .map_err(internal)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(.., policy, author, _)| {
+                parse_policy(policy.clone()).allow_self_approval
+                    || !matches!((author, &email), (Some(a), Some(e)) if a == e)
+            })
+            .map(
+                |(id, project, number, env, _kind, required, got, at, _, _, _)| DbtInboxItem {
+                    kind: DbtInboxKind::DeploymentApproval,
+                    title: format!("Deploy r{number} to {env}"),
+                    status: "pending_approval".into(),
+                    waiting_on: Some(format!("{got}/{required} approvals")),
+                    updated_at: at,
+                    href: deployment_href(ws_slug, project, id),
+                },
+            )
+            .collect())
+    }
+
+    /// Failed or timed-out runs of the last 7 days of jobs `user` created.
+    pub async fn failed_runs(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        ws_slug: &str,
+    ) -> DbtResult<Vec<DbtInboxItem>> {
+        let rows: Vec<(Uuid, Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT r.id, r.project_id, j.name, r.status, COALESCE(r.finished_at, r.queued_at) AS at \
+             FROM dbt.job_runs r JOIN dbt.jobs j ON j.id = r.job_id \
+             JOIN dbt.projects p ON p.id = r.project_id \
+             WHERE p.workspace_id = $1 AND j.created_by = $2 \
+             AND r.status IN ('error','timed_out') \
+             AND COALESCE(r.finished_at, r.queued_at) > now() - interval '7 days' \
+             ORDER BY at DESC, r.id DESC LIMIT 50",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(rows
+            .into_iter()
+            .map(|(run, project, job, status, at)| DbtInboxItem {
+                kind: DbtInboxKind::FailedRun,
+                title: format!("Run of {job} failed"),
+                status,
+                waiting_on: None,
+                updated_at: at,
+                href: run_href(ws_slug, project, run),
+            })
+            .collect())
+    }
+}
+
+// ── transaction helpers ─────────────────────────────────────────────────────
+
+async fn lock_project(tx: &mut Tx<'_>, ws: Uuid, project: Uuid) -> DbtResult<()> {
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(ws)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| core(Error::NotFound("dbt project".into())))
+}
+
+async fn env_lite(tx: &mut Tx<'_>, project: Uuid, env: Uuid) -> DbtResult<EnvLite> {
+    let row: Option<(Uuid, String, Option<Uuid>, Value)> = sqlx::query_as(
+        "SELECT id, name, release_id, promotion_policy FROM dbt.environments \
+         WHERE id = $1 AND project_id = $2",
+    )
+    .bind(env)
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    let (id, name, release_id, policy) =
+        row.ok_or_else(|| core(Error::NotFound("dbt environment".into())))?;
+    Ok(EnvLite {
+        id,
+        name,
+        release_id,
+        policy: parse_policy(policy),
+    })
+}
+
+async fn release_in(
+    tx: &mut Tx<'_>,
+    ws: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> DbtResult<DbtReleaseDto> {
+    let row: ReleaseRow = sqlx::query_as(concat!(
+        release_select!(),
+        " WHERE p.workspace_id = $1 AND p.id = $2 AND r.id = $3"
+    ))
+    .bind(ws)
+    .bind(project)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(row.into())
+}
+
+/// (id, project, release number, environment, kind, required, approved so far, updated at,
+/// policy, lower-cased commit author, requester)
+type WaitingRow = (
+    Uuid,
+    Uuid,
+    i32,
+    String,
+    String,
+    i32,
+    i64,
+    DateTime<Utc>,
+    Value,
+    Option<String>,
+    Option<Uuid>,
+);
+
+/// (status, environment, release, required approvals, requester, commit author, policy)
+type OpenRow = (String, Uuid, Uuid, i32, Option<Uuid>, Option<String>, Value);
+
+struct OpenDeployment {
+    status: String,
+    environment_id: Uuid,
+    release_id: Uuid,
+    required_approvals: i32,
+    requested_by: Option<Uuid>,
+    commit_author: Option<String>,
+    policy: DbtPromotionPolicy,
+}
+
+/// Approving and rejecting are for someone who could approve: neither the requester nor the
+/// author of the release's commits (`self_approval`), unless the policy allows it.
+async fn ensure_eligible(tx: &mut Tx<'_>, d: &OpenDeployment, user: Uuid) -> DbtResult<()> {
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal)?;
+    match self_approval(
+        &d.policy,
+        d.requested_by,
+        d.commit_author.as_deref(),
+        user,
+        email.as_deref(),
+    ) {
+        Some(e) => Err(domain(e)),
+        None => Ok(()),
+    }
+}
+
+/// The deployment, locked, with what the approval rules read.
+async fn open_deployment(tx: &mut Tx<'_>, project: Uuid, dep: Uuid) -> DbtResult<OpenDeployment> {
+    let row: Option<OpenRow> = sqlx::query_as(
+        "SELECT d.status, d.environment_id, d.release_id, d.required_approvals, \
+             d.requested_by, lower(r.commit_author), e.promotion_policy \
+             FROM dbt.deployments d JOIN dbt.releases r ON r.id = d.release_id \
+             JOIN dbt.environments e ON e.id = d.environment_id \
+             WHERE d.id = $1 AND d.project_id = $2 FOR UPDATE OF d",
+    )
+    .bind(dep)
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal)?;
+    let (
+        status,
+        environment_id,
+        release_id,
+        required_approvals,
+        requested_by,
+        commit_author,
+        policy,
+    ) = row.ok_or_else(|| core(Error::NotFound("dbt deployment".into())))?;
+    Ok(OpenDeployment {
+        status,
+        environment_id,
+        release_id,
+        required_approvals,
+        requested_by,
+        commit_author,
+        policy: parse_policy(policy),
+    })
+}
+
+/// Marks `dep` (already read with [`open_deployment`]) cancelled by `by`.
+async fn cancel_in(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    dep: Uuid,
+    d: &OpenDeployment,
+    by: Uuid,
+    reason: Option<&str>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'cancelled', finished_at = now(), \
+         updated_at = now(), activate_at = NULL, cancelled_by = $2, cancel_reason = $3 \
+         WHERE id = $1",
+    )
+    .bind(dep)
+    .bind(by)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    notes.push(note(
+        "dbt_deployment:cancel",
+        dep,
+        json!({"project_id": project, "environment_id": d.environment_id,
+               "release_id": d.release_id, "reason": reason}),
+    ));
+    Ok(())
+}
+
+/// Creates a deployment request after the checks of the state machine. Returns it and, when no
+/// approval or wait stands in the way, the handle to activate it.
+#[allow(clippy::too_many_arguments)]
+async fn insert_request(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    env: &EnvLite,
+    release: Uuid,
+    kind: DbtDeploymentKind,
+    note_text: Option<&str>,
+    by: Option<Uuid>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<(Uuid, Option<Ready>)> {
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM dbt.releases WHERE id = $1 AND project_id = $2)",
+    )
+    .bind(release)
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if !found {
+        return Err(core(Error::NotFound("dbt release".into())));
+    }
+    let open: Vec<(Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, status, activate_at FROM dbt.deployments WHERE environment_id = $1 \
+         AND status IN ('pending_approval','approved','deploying') FOR UPDATE",
+    )
+    .bind(env.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal)?;
+    // A deployment that is running cannot be taken back. One that is still waiting (for an
+    // approval, or for its delay) blocks a promotion, which says so; a rollback replaces it.
+    if open.iter().any(|(_, st, _)| st == "deploying") {
+        return Err(domain(DbtHttpError::DeployInProgress));
+    }
+    if kind == DbtDeploymentKind::Promote {
+        if let Some((_, st, at)) = open.first() {
+            return Err(domain(match (st.as_str(), at) {
+                ("approved", Some(at)) => DbtHttpError::DeployWaiting(*at),
+                _ => DbtHttpError::DeployInProgress,
+            }));
+        }
+    }
+    if env.release_id == Some(release) {
+        return Err(core(Error::Conflict(
+            "the environment already runs this release".into(),
+        )));
+    }
+    let promote = kind == DbtDeploymentKind::Promote;
+    if promote {
+        if in_freeze(&env.policy, Utc::now()) {
+            return Err(domain(DbtHttpError::FreezeWindow));
+        }
+    } else {
+        let was: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.deployments WHERE environment_id = $1 \
+             AND release_id = $2 AND status IN ('active','superseded'))",
+        )
+        .bind(env.id)
+        .bind(release)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+        if !was {
+            return Err(core(Error::InvalidInput(
+                "a rollback needs a release the environment has run before".into(),
+            )));
+        }
+    }
+    if !promote && !open.is_empty() {
+        let number: i32 = sqlx::query_scalar("SELECT number FROM dbt.releases WHERE id = $1")
+            .bind(release)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?;
+        let by = by.ok_or_else(|| domain(DbtHttpError::DeployInProgress))?;
+        let reason = format!("Cancelled by rollback to r{number}");
+        for (id, _, _) in &open {
+            let d = open_deployment(tx, project, *id).await?;
+            cancel_in(tx, project, *id, &d, by, Some(&reason), notes).await?;
+        }
+    }
+    let required = if promote {
+        env.policy.required_approvals
+    } else {
+        0
+    };
+    let wait = if promote && required == 0 {
+        i64::from(env.policy.wait_minutes)
+    } else {
+        0
+    };
+    let status = if required == 0 {
+        "approved"
+    } else {
+        "pending_approval"
+    };
+    let dep: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.deployments (project_id, environment_id, release_id, from_release_id, \
+         kind, status, note, required_approvals, requested_by, activate_at) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, \
+         CASE WHEN $10 > 0 THEN now() + make_interval(mins => $10::int) END) RETURNING id",
+    )
+    .bind(project)
+    .bind(env.id)
+    .bind(release)
+    .bind(env.release_id)
+    .bind(kind_str(kind))
+    .bind(status)
+    .bind(note_text)
+    .bind(required)
+    .bind(by)
+    .bind(wait)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(d) if d.is_unique_violation() => {
+            domain(DbtHttpError::DeployInProgress)
+        }
+        _ => internal(e),
+    })?;
+    notes.push(note(
+        if promote {
+            "dbt_deployment:request"
+        } else {
+            "dbt_deployment:rollback"
+        },
+        dep,
+        json!({"project_id": project, "environment_id": env.id, "environment": env.name,
+               "release_id": release, "from_release_id": env.release_id,
+               "required_approvals": required, "auto": by.is_none()}),
+    ));
+    Ok((
+        dep,
+        (required == 0 && wait == 0).then_some(Ready { deployment: dep }),
+    ))
+}
+
+/// `approved → deploying → active`: pins the release on the environment and supersedes the
+/// former active deployment. Environments that follow this one are pushed on `stack`.
+async fn activate(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    r: &Ready,
+    stack: &mut Vec<Uuid>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    let (env, release): (Uuid, Uuid) = sqlx::query_as(
+        "UPDATE dbt.deployments SET status = 'deploying', started_at = now(), updated_at = now() \
+         WHERE id = $1 AND project_id = $2 AND status = 'approved' \
+         RETURNING environment_id, release_id",
+    )
+    .bind(r.deployment)
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'superseded', updated_at = now(), \
+         superseded_at = now() WHERE environment_id = $1 AND status = 'active'",
+    )
+    .bind(env)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    sqlx::query("UPDATE dbt.environments SET release_id = $2, updated_at = now() WHERE id = $1")
+        .bind(env)
+        .bind(release)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'active', finished_at = now(), updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(r.deployment)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    notes.push(note(
+        "dbt_deployment:activate",
+        r.deployment,
+        json!({"project_id": project, "environment_id": env, "release_id": release}),
+    ));
+    stack.push(env);
+    Ok(())
+}
+
+/// Requests `release` for `env` on behalf of its source environment; a request the state
+/// machine refuses (an open deployment, a freeze window, …) is skipped, not an error.
+async fn auto_request(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    env: Uuid,
+    release: Uuid,
+    stack: &mut Vec<Uuid>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    let cur = env_lite(tx, project, env).await?;
+    let mut sp = sqlx::Acquire::begin(&mut **tx).await.map_err(internal)?;
+    let mut local = Vec::new();
+    let res = insert_request(
+        &mut sp,
+        project,
+        &cur,
+        release,
+        DbtDeploymentKind::Promote,
+        Some("auto-promote"),
+        None,
+        &mut local,
+    )
+    .await;
+    match res {
+        Ok((_, ready)) => {
+            let mut inner = Vec::new();
+            if let Some(r) = ready {
+                activate(&mut sp, project, &r, &mut inner, &mut local).await?;
+            }
+            sp.commit().await.map_err(internal)?;
+            notes.append(&mut local);
+            stack.append(&mut inner);
+        }
+        Err(e) => {
+            sp.rollback().await.map_err(internal)?;
+            tracing::info!(error = ?e, environment = %env, "auto-promote skipped");
+        }
+    }
+    Ok(())
+}
+
+/// Promotes onward from every environment on `stack` to the ones that follow it (`auto` mode,
+/// `source_env` = that environment) until nothing moves.
+async fn drain(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    mut stack: Vec<Uuid>,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    let mut guard = 0;
+    while let Some(src) = stack.pop() {
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+        let rel: Option<Uuid> = sqlx::query_scalar(
+            "SELECT release_id FROM dbt.environments WHERE id = $1 AND project_id = $2",
+        )
+        .bind(src)
+        .bind(project)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+        let Some(rel) = rel else { continue };
+        let followers: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.environments WHERE project_id = $1 AND id <> $2 \
+             AND promotion_policy->>'mode' = 'auto' \
+             AND promotion_policy->>'source_env' = $2::text \
+             AND release_id IS DISTINCT FROM $3 ORDER BY name",
+        )
+        .bind(project)
+        .bind(src)
+        .bind(rel)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(internal)?;
+        for f in followers {
+            auto_request(tx, project, f, rel, &mut stack, notes).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(windows: Vec<DbtFreezeWindow>) -> DbtPromotionPolicy {
+        DbtPromotionPolicy {
+            mode: DbtPromotionMode::Manual,
+            source_env: None,
+            required_approvals: 0,
+            allow_self_approval: false,
+            wait_minutes: 0,
+            freeze_windows: windows,
+        }
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn default_source_follows_dev_to_staging() {
+        assert_eq!(default_source_names("Staging"), &["dev", "development"]);
+        assert!(default_source_names("dev").is_empty());
+        assert!(default_source_names("prod").is_empty());
+        assert!(default_source_names("qa").is_empty());
+    }
+
+    #[test]
+    fn freeze_window_opens_at_the_cron_and_lasts_its_duration() {
+        // Fridays 17:00 for 60 hours (to Monday 05:00) in Hanoi time (UTC+7).
+        let p = policy(vec![DbtFreezeWindow {
+            cron: "0 17 * * 5".into(),
+            duration_minutes: 60 * 60,
+            tz: "Asia/Ho_Chi_Minh".into(),
+        }]);
+        // Friday 2026-12-04 10:00 UTC = 17:00 local: just opened.
+        assert!(in_freeze(&p, at("2026-12-04T10:00:00Z")));
+        assert!(!in_freeze(&p, at("2026-12-04T09:59:59Z")));
+        // Sunday noon.
+        assert!(in_freeze(&p, at("2026-12-06T12:00:00Z")));
+        // Monday 05:00 local = Sunday 22:00 UTC: closed (end is exclusive).
+        assert!(!in_freeze(&p, at("2026-12-06T22:00:00Z")));
+        assert!(in_freeze(&p, at("2026-12-06T21:59:59Z")));
+        assert!(!in_freeze(&policy(vec![]), at("2026-12-06T12:00:00Z")));
+    }
+
+    #[test]
+    fn policy_validation() {
+        let ok = policy(vec![]);
+        assert!(validate_policy(&ok).is_ok());
+        let mut p = ok.clone();
+        p.allow_self_approval = true;
+        assert!(validate_policy(&p).is_err());
+        let mut p = ok.clone();
+        p.required_approvals = 4;
+        assert!(validate_policy(&p).is_err());
+        let mut p = ok.clone();
+        p.wait_minutes = -1;
+        assert!(validate_policy(&p).is_err());
+        let w = |cron: &str, d: i32, tz: &str| {
+            policy(vec![DbtFreezeWindow {
+                cron: cron.into(),
+                duration_minutes: d,
+                tz: tz.into(),
+            }])
+        };
+        assert!(validate_policy(&w("0 17 * * 5", 60, "UTC")).is_ok());
+        assert!(validate_policy(&w("nope", 60, "UTC")).is_err());
+        assert!(validate_policy(&w("0 17 * * 5", 0, "UTC")).is_err());
+        assert!(validate_policy(&w("0 17 * * 5", 60, "Mars/Olympus")).is_err());
+    }
+
+    #[test]
+    fn default_policy_by_environment() {
+        assert_eq!(default_policy("prod", false).required_approvals, 1);
+        assert_eq!(
+            default_policy("Production", false).mode,
+            DbtPromotionMode::Manual
+        );
+        assert_eq!(default_policy("anything", true).required_approvals, 1);
+        let s = default_policy("staging", false);
+        assert_eq!(s.mode, DbtPromotionMode::Auto);
+        assert_eq!(s.required_approvals, 0);
+        assert!(!s.allow_self_approval);
+    }
+}

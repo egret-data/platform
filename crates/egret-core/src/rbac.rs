@@ -325,6 +325,30 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Workspace
     ),
     perm!(
+        "dbt:release:read",
+        "dbt Studio",
+        "View dbt releases, deployments and the Home inbox",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:release:create",
+        "dbt Studio",
+        "Create a dbt release from a commit",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:deploy",
+        "dbt Studio",
+        "Promote, roll back, approve, reject and cancel dbt deployments",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:policy:manage",
+        "dbt Studio",
+        "Change an environment's promotion policy",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",
