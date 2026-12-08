@@ -74164,6 +74164,47 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "phase": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentPhase",
+                "description": "Set while `status` is `deploying` in an environment with `wap.enabled`; `null` otherwise.\nThe statuses themselves are unchanged."
+              }
+            ]
+          },
+          "failed_phase": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentPhase",
+                "description": "The phase a `failed` deployment stopped in."
+              }
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The run that built the release schema (its log)."
+          },
+          "wap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentWap",
+                "description": "`null` for an environment without write-audit-publish."
+              }
+            ]
           }
         }
       },
@@ -74222,6 +74263,41 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtDeploymentPhase": {
+        "type": "string",
+        "description": "The phase of a write-audit-publish deployment.",
+        "enum": [
+          "granting",
+          "writing",
+          "auditing",
+          "publishing",
+          "gc"
+        ]
+      },
+      "DbtDeploymentPhaseEvent": {
+        "type": "object",
+        "description": "One step of a write-audit-publish deployment.",
+        "required": [
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One line, e.g. the audit's failing tests or the engine's error."
           }
         }
       },
@@ -74313,6 +74389,13 @@
                 "description": "Who rejected it and the reason they gave. Set when the status is `rejected`."
               }
             ]
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDeploymentPhaseEvent"
+            },
+            "description": "The write-audit-publish steps of an environment with `wap.enabled`, in order (empty\notherwise): `grants_requested`, `grants_effective`, `write_started`, `audit_passed` or\n`audit_failed`, `publish_started`, `publish_finished`, `gc_done` or `gc_failed`."
           }
         }
       },
@@ -74341,6 +74424,73 @@
           "cancel": {
             "type": "boolean",
             "description": "While `pending_approval` or `approved` (not yet `deploying`): the requester, or whoever\nholds `dbt:policy:manage`."
+          }
+        }
+      },
+      "DbtDeploymentWap": {
+        "type": "object",
+        "description": "What a write-audit-publish deployment did, as far as it got.",
+        "required": [
+          "schema_suffix",
+          "schemas",
+          "models_rebuilt",
+          "models_reused"
+        ],
+        "properties": {
+          "schema_suffix": {
+            "type": "string",
+            "description": "`__r<release number>`."
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "grants_ready_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "models_rebuilt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models_reused": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "audit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapAudit"
+              }
+            ]
+          },
+          "publish": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapPublish"
+              }
+            ]
+          },
+          "gc": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapGcState"
+              }
+            ]
           }
         }
       },
@@ -77398,6 +77548,91 @@
               "format": "date-time"
             },
             "description": "The next 5 start times in UTC; empty when not valid."
+          }
+        }
+      },
+      "DbtWapAudit": {
+        "type": "object",
+        "required": [
+          "passed",
+          "failed",
+          "skipped",
+          "tests"
+        ],
+        "properties": {
+          "passed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtWapAuditTest"
+            }
+          }
+        }
+      },
+      "DbtWapAuditTest": {
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pass`, `fail`, `error` or `skipped`."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtWapGcState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "done",
+          "failed"
+        ]
+      },
+      "DbtWapPublish": {
+        "type": "object",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "views": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },

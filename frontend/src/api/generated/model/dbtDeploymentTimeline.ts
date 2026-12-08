@@ -7,6 +7,7 @@
  */
 import type { DbtDeploymentApprovalDto } from './dbtDeploymentApprovalDto';
 import type { DbtDeploymentEvent } from './dbtDeploymentEvent';
+import type { DbtDeploymentPhaseEvent } from './dbtDeploymentPhaseEvent';
 
 /**
  * The steps of a deployment, in the order they happen; later ones are `null` until they do.
@@ -32,4 +33,10 @@ export interface DbtDeploymentTimeline {
   superseded_at?: string | null;
   cancelled?: null | DbtDeploymentEvent;
   rejected?: null | DbtDeploymentEvent;
+  /**
+     * The write-audit-publish steps of an environment with `wap.enabled`, in order (empty
+     * otherwise): `grants_requested`, `grants_effective`, `write_started`, `audit_passed` or
+     * `audit_failed`, `publish_started`, `publish_finished`, `gc_done` or `gc_failed`.
+     */
+  phases?: DbtDeploymentPhaseEvent[];
 }
