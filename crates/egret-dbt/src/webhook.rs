@@ -23,7 +23,8 @@ use uuid::Uuid;
 use crate::error::DbtResult;
 use crate::routes::DbtState;
 
-/// Requests one project's webhook takes per window, before any database or HMAC work.
+/// Per project and window: signed deliveries are counted in one bucket and requests that fail
+/// authentication in another, so forged traffic cannot use up the budget of the real host.
 const RATE_LIMIT: u32 = 300;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Projects remembered by the limiter; a flood of made-up ids cannot grow it past this.
@@ -34,6 +35,8 @@ const LIMITER_CAP: usize = 10_000;
 pub struct Hooks {
     enabled: Arc<AtomicBool>,
     windows: Arc<Mutex<HashMap<Uuid, (Instant, u32)>>>,
+    /// Requests that failed authentication.
+    bad: Arc<Mutex<HashMap<Uuid, (Instant, u32)>>>,
 }
 
 impl Hooks {
@@ -41,6 +44,7 @@ impl Hooks {
         Self {
             enabled: Arc::new(AtomicBool::new(enabled)),
             windows: Arc::default(),
+            bad: Arc::default(),
         }
     }
 
@@ -52,10 +56,19 @@ impl Hooks {
         self.enabled.load(Ordering::Relaxed)
     }
 
-    /// `false` when `project` is over its budget for this window.
+    /// `false` when `project` is over its budget of signed deliveries for this window.
     fn admit(&self, project: Uuid) -> bool {
+        Self::count(&self.windows, project)
+    }
+
+    /// `false` when `project` is over its budget of failed authentications for this window.
+    fn admit_bad(&self, project: Uuid) -> bool {
+        Self::count(&self.bad, project)
+    }
+
+    fn count(windows: &Mutex<HashMap<Uuid, (Instant, u32)>>, project: Uuid) -> bool {
         let now = Instant::now();
-        let mut w = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = windows.lock().unwrap_or_else(|e| e.into_inner());
         if w.len() >= LIMITER_CAP && !w.contains_key(&project) {
             w.retain(|_, (t, _)| now.duration_since(*t) < RATE_WINDOW);
             if w.len() >= LIMITER_CAP {
@@ -73,6 +86,16 @@ impl Hooks {
 
 fn not_found() -> ApiError<crate::error::DbtHttpError> {
     Error::NotFound("not found".into()).into()
+}
+
+/// The answer to a request that failed authentication: the one 404, or 429 once this project's
+/// failed-authentication budget for the window is spent.
+fn refused(st: &DbtState, project: Uuid) -> ApiError<crate::error::DbtHttpError> {
+    if st.hooks.admit_bad(project) {
+        not_found()
+    } else {
+        Error::TooManyRequests.into()
+    }
 }
 
 fn signature_ok(secret: &str, body: &[u8], header: &str) -> bool {
@@ -105,9 +128,6 @@ pub async fn handle(
     if !st.hooks.enabled() {
         return Err(not_found());
     }
-    if !st.hooks.admit(project) {
-        return Err(Error::TooManyRequests.into());
-    }
     let keys = st.changes.hook_keys(slug, project).await?;
     let header = headers
         .get("x-hub-signature-256")
@@ -116,7 +136,7 @@ pub async fn handle(
     let Some(keys) = keys else {
         // Same work as a real check, so the answer's timing does not tell the cases apart.
         let _ = signature_ok("unknown", body, header);
-        return Err(not_found());
+        return Err(refused(st, project));
     };
     let ws = keys.workspace_id;
     let mut ok = false;
@@ -126,7 +146,11 @@ pub async fn handle(
         }
     }
     if !ok {
-        return Err(not_found());
+        return Err(refused(st, project));
+    }
+    // Authenticated: the real host's own budget.
+    if !st.hooks.admit(project) {
+        return Err(Error::TooManyRequests.into());
     }
 
     // Authenticated from here on: errors may be specific.
@@ -139,7 +163,7 @@ pub async fn handle(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if delivery.is_empty() || delivery.len() > 100 || !delivery.is_ascii() {
-        return Err(Error::InvalidInput("X-GitHub-Delivery is required".into()).into());
+        return Err(not_found());
     }
     if !st.changes.claim_delivery(project, delivery, event).await? {
         return Ok(ack("duplicate"));

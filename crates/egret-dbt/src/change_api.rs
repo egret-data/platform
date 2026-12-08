@@ -122,11 +122,17 @@ pub fn change_router() -> Router<DbtState> {
 /// The public route the git host calls. It lives outside the session and CSRF layers: the
 /// request is authenticated by its HMAC signature alone (once implemented).
 pub fn dbt_webhook_router() -> Router<DbtState> {
-    Router::new().route(
-        "/hooks/dbt/{workspace_slug}/{project_id}/github",
-        post(github_webhook),
-    )
+    Router::new()
+        .route(
+            "/hooks/dbt/{workspace_slug}/{project_id}/github",
+            post(github_webhook),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(WEBHOOK_BODY_LIMIT))
 }
+
+/// The most a webhook delivery may carry (GitHub's own cap is 25 MB, a pull request event is a
+/// few KB): a larger body is refused with 413 before it is read.
+const WEBHOOK_BODY_LIMIT: usize = 1 << 20;
 
 #[utoipa::path(
     post,
@@ -142,8 +148,9 @@ pub fn dbt_webhook_router() -> Router<DbtState> {
     responses(
         (status = 200, description = "Handled", body = DbtWebhookAck),
         (status = 202, description = "Accepted; CI queued", body = DbtWebhookAck),
-        (status = 404, description = "Unknown project, webhook not configured or bad signature", body = ErrorBody),
-        (status = 429, description = "Too many deliveries for this project (rate limit); the host retries", body = ErrorBody),
+        (status = 404, description = "Unknown project, webhook not configured, bad signature or no `X-GitHub-Delivery`", body = ErrorBody),
+        (status = 413, description = "Body over 1 MiB", body = ErrorBody),
+        (status = 429, description = "Too many deliveries for this project, or too many failed authentications (separate budgets of 300 per minute); the host retries", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]

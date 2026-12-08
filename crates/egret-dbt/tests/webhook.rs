@@ -359,3 +359,60 @@ async fn the_previous_secret_works_during_the_overlap_and_not_after() {
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(c.deliveries().await, 2);
 }
+
+/// F3: bad signatures are counted apart from valid deliveries, so a flood of forged requests
+/// cannot lock a project's real deliveries out.
+#[tokio::test]
+async fn forged_requests_do_not_use_up_the_budget_of_signed_deliveries() {
+    let c = setup().await;
+    for i in 0..300 {
+        let (s, _) = c.post("ping", &format!("f-{i}"), "{}", "sha256=00").await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "forged request {i}");
+    }
+    // The forger is now limited on its own bucket ...
+    let (s, _) = c.post("ping", "f-x", "{}", "sha256=00").await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    // ... and the real host still gets through.
+    let (s, b) = c.signed("ping", "real-1", "{}").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(c.deliveries().await, 1);
+}
+
+/// The valid bucket still caps signed deliveries (300 a minute per project).
+#[tokio::test]
+async fn signed_deliveries_are_still_capped_per_project() {
+    let c = setup().await;
+    let mut limited = 0;
+    for i in 0..305 {
+        let (s, _) = c.signed("ping", &format!("v-{i}"), "{}").await;
+        if s == StatusCode::TOO_MANY_REQUESTS {
+            limited += 1;
+        }
+    }
+    assert_eq!(limited, 5);
+}
+
+#[tokio::test]
+async fn a_body_over_one_mebibyte_is_413_and_a_missing_delivery_header_is_404() {
+    let c = setup().await;
+    let big = format!("{{\"x\":\"{}\"}}", "a".repeat(1 << 20));
+    let (s, _) = c.signed("ping", "big-1", &big).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(c.deliveries().await, 0);
+
+    // Signed and well-formed, but no X-GitHub-Delivery: answered like every other refusal.
+    let body = "{}";
+    let (s, b) =
+        c.fx.hook(
+            &c.fx.slug,
+            &c.pid,
+            &[
+                ("x-github-event", "ping"),
+                ("x-hub-signature-256", &sign(&c.secret, body)),
+            ],
+            body,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert_eq!(c.deliveries().await, 0);
+}
