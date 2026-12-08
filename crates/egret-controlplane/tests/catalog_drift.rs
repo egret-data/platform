@@ -119,6 +119,9 @@ const GATE_CALLS: &[&str] = &[
     // dbt Studio P3 handlers: `need(&st, &ctx, &[DBT_JOB_RUN])` checks `dbt:read` plus the named
     // keys through `authz::require`.
     "need(&st, &ctx,",
+    // dbt Studio P4.1 release routes: `need_to(&st, &ctx, DBT_DEPLOY, "approve deployments")` is
+    // `need` plus the named key through `authz::require`, with a 403 that names the permission.
+    "need_to(&st, &ctx,",
     // Object-scope PEP (B2-1a): per-object BI handlers gate on
     // `egret_core::authz::require_object(state.pdp, ctx, PERM, obj)` — e.g.
     // `dataset:manage` on the dataset `{id}` handlers moved off `authz::require`.
