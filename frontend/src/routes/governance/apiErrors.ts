@@ -77,3 +77,22 @@ export const tagInUse = (e: unknown) => bodyOf<TagInUse>(e, "tag_in_use");
 export const tagNameTaken = (e: unknown) => bodyOf<TagNameTaken>(e, "tag_name_taken");
 export const tagKeyTaken = (e: unknown) => bodyOf<TagKeyTaken>(e, "tag_key_taken");
 export const tagKeyInvalid = (e: unknown) => bodyOf<TagKeyInvalid>(e, "tag_key_invalid");
+
+/**
+ * `ci_schema_rule_forbidden` (422): a mask or row filter aimed at a CI schema (`ci_*`, wildcards
+ * included). CI schemas are fenced by a deny for everyone, so a rule there would suggest a
+ * protection their copy tables do not carry. The server's sentence is technical; this is the one
+ * people see.
+ */
+export const CI_SCHEMA_RULE_FORBIDDEN_MESSAGE =
+  "CI schemas are temporary and blocked for everyone; put masks and row filters on the published table instead.";
+
+export function isCiSchemaRuleForbidden(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 422 && e.code === "ci_schema_rule_forbidden";
+}
+
+/** The sentence to show for a failed save: ours for the refusals we know, otherwise the server's. */
+export function ruleSaveMessage(e: unknown, fallback: string): string {
+  if (isCiSchemaRuleForbidden(e)) return CI_SCHEMA_RULE_FORBIDDEN_MESSAGE;
+  return (e as ApiError).message || fallback;
+}

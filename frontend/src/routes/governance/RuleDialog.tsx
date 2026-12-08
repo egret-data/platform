@@ -43,7 +43,7 @@ import { formatScope } from "./permFormat";
 import { MASK_TYPES, TERM } from "@/routes/governance/glossary";
 import { useCanEditCatalogTags } from "@/routes/governance/ClassificationChip";
 import { RemoveClassificationDialog } from "@/routes/governance/RemoveClassificationDialog";
-import type { TableTagMaskConflict } from "@/routes/governance/apiErrors";
+import { ruleSaveMessage, type TableTagMaskConflict } from "@/routes/governance/apiErrors";
 import { RequiredMark } from "@/routes/governance/tabParts";
 import { invalidateRuleEnforcement } from "@/routes/governance/ruleEnforcementCache";
 import {
@@ -577,7 +577,7 @@ function RuleForm({
       toast.success(existing ? "Rule updated." : "Rule created.");
       onOpenChange(false);
     } catch (e) {
-      setSaveError((e as ApiError).message || "Failed to save the rule.");
+      setSaveError(ruleSaveMessage(e, "Failed to save the rule."));
       setSaveFailure(e);
       setSavedFor(bodySnapshot);
       setErrorSeq((n) => n + 1);
