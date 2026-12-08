@@ -37203,16 +37203,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37231,7 +37221,7 @@
           "dbt"
         ],
         "summary": "Preview a model's data",
-        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless the preview flag is on (404 otherwise).",
+        "description": "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.",
         "operationId": "preview_change_request",
         "parameters": [
           {
@@ -37314,7 +37304,7 @@
             }
           },
           "404": {
-            "description": "`change_request_not_found` or `model_not_built`",
+            "description": "`change_request_not_found`, `model_not_built`, or the preview is switched off (`dbt.preview_enabled`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37335,16 +37325,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

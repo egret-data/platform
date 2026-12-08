@@ -288,6 +288,20 @@ pub struct Fixture {
     audit_tx: egret_audit::AuditSink,
 }
 
+/// Mounted as production mounts it: under `/api`, behind the CSRF layer.
+fn router_of(st: &DbtState) -> axum::Router {
+    axum::Router::new()
+        .nest("/api", dbt_router())
+        .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+        .with_state(st.clone())
+        // The webhook is anonymous and outside the CSRF layer, as in egret-server.
+        .merge(
+            axum::Router::new()
+                .nest("/api", egret_dbt::dbt_webhook_router())
+                .with_state(st.clone()),
+        )
+}
+
 /// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
 /// egret process.
 #[allow(clippy::too_many_arguments)]
@@ -353,21 +367,12 @@ fn mount(
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
         preview_enabled: false,
+        engine_sql: None,
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
     };
-    // Mounted as production mounts it: under `/api`, behind the CSRF layer.
-    let router = axum::Router::new()
-        .nest("/api", dbt_router())
-        .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-        .with_state(st.clone())
-        // The webhook is anonymous and outside the CSRF layer, as in egret-server.
-        .merge(
-            axum::Router::new()
-                .nest("/api", egret_dbt::dbt_webhook_router())
-                .with_state(st.clone()),
-        );
+    let router = router_of(&st);
     (router, manager, st)
 }
 
@@ -465,6 +470,15 @@ impl Fixture {
             pdp,
             audit_tx,
         }
+    }
+
+    /// The same process with the data preview switched on and `sql` as the engine reader.
+    #[allow(dead_code)]
+    pub fn with_preview(mut self, sql: Arc<dyn egret_dbt::EngineSql>) -> Self {
+        self.state.preview_enabled = true;
+        self.state.engine_sql = Some(sql);
+        self.router = router_of(&self.state);
+        self
     }
 
     /// Another egret process on the same database and workspace: its own session manager (its

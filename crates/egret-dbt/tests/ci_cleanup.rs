@@ -84,6 +84,18 @@ struct Sql {
 
 #[async_trait::async_trait]
 impl EngineSql for Sql {
+    async fn select(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        Err("not used".into())
+    }
     async fn drop_schema(
         &self,
         _: Uuid,

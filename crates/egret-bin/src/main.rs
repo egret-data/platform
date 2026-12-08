@@ -4266,6 +4266,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: config.dbt.ci_stale_days as i32,
         preview_enabled: config.dbt.preview_enabled,
+        engine_sql: Some(std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+            egret_dbt::EngineDirectory::new(db.clone()),
+            dbt_tokens_ci.clone(),
+        ))),
         githosts: std::sync::Arc::new(egret_dbt::githost::EgressGitHosts {
             policy: egret_egress::SsrfPolicy {
                 allow_hosts: config.automation.webhook_allow_hosts.clone(),
@@ -4284,11 +4288,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         egret_dbt::spawn_cr_reconciler(d.clone(), std::time::Duration::from_secs(300));
         // CI: commit statuses, the runner, the schema cleaner. They run only where an executor
         // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
-        let outbox = egret_dbt::StatusOutbox::new(
-            db.clone(),
-            workspace_secrets.clone(),
-            d.githosts.clone(),
-        );
+        let outbox =
+            egret_dbt::StatusOutbox::new(db.clone(), workspace_secrets.clone(), d.githosts.clone());
         {
             let outbox = outbox.clone();
             tokio::spawn(async move {
@@ -4333,7 +4334,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     if let Err(e) = runner.tick().await {
                         tracing::warn!(error = %e, "ci runner tick failed");
                     }
-                    if n % 6 == 0 {
+                    if n.is_multiple_of(6) {
                         if let Err(e) = runner.reap().await {
                             tracing::warn!(error = %e, "ci reaper failed");
                         }

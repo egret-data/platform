@@ -771,23 +771,22 @@ async fn put_ci_settings(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`change_request_not_found` or `plan_not_ready`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn change_request_plan(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtPlanDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "read plans").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(crate::preview::plan(&st, &ctx, id, n).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/preview",
     summary = "Preview a model's data",
-    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless the preview flag is on (404 otherwise).",
+    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -800,21 +799,20 @@ async fn change_request_plan(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:ci:preview, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 403, description = "`preview_forbidden`", body = ErrorBody),
-        (status = 404, description = "`change_request_not_found` or `model_not_built`", body = ErrorBody),
+        (status = 404, description = "`change_request_not_found`, `model_not_built`, or the preview is switched off (`dbt.preview_enabled`)", body = ErrorBody),
         (status = 409, description = "`ci_not_ready`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn preview_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtCrPreviewRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCrPreviewDto>> {
     need_to(&st, &ctx, DBT_CI_PREVIEW, "preview data").await?;
-    let _ = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(crate::preview::preview(&st, &ctx, id, n, req).await?))
 }
 
 #[derive(utoipa::OpenApi)]

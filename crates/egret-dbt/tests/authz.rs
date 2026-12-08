@@ -113,12 +113,6 @@ async fn mutating_routes_require_the_csrf_header() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// Routes of dbt Studio P4.2 that only declare their contract so far (answer 501).
-fn is_p42_stub(path: &str) -> bool {
-    // Change requests and their CI runs and settings are real; plan and preview are not yet.
-    path.ends_with("/change-requests/{n}/plan") || path.ends_with("/change-requests/{n}/preview")
-}
-
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
@@ -161,16 +155,6 @@ async fn every_documented_operation_is_mounted() {
                     status == StatusCode::NOT_IMPLEMENTED
                         || (matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
                             && body.get("error").is_some()),
-                    "{method} {path}: {status} {body}"
-                );
-            } else if is_p42_stub(path) {
-                // P4.2 contract stage: authorised, then 501 (400 for the empty body a typed
-                // route is probed with).
-                assert!(
-                    matches!(
-                        status,
-                        StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST
-                    ) && body.get("error").is_some(),
                     "{method} {path}: {status} {body}"
                 );
             } else {

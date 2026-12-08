@@ -31,6 +31,7 @@ mod job_flows;
 mod job_runner;
 mod launcher;
 mod plan;
+mod preview;
 mod process_exec;
 mod projects;
 mod provisioner;
@@ -58,7 +59,7 @@ pub use ci_guard::{
     ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
-pub use engine_sql::{EngineSql, TrinoEngineSql};
+pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
 
 /// Attempts before a commit status is given up.
 pub fn ci_status_max_attempts() -> i32 {

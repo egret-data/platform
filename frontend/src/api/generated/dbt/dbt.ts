@@ -2820,15 +2820,10 @@ export type dbtChangeRequestPlanResponse500 = {
   status: 500
 }
 
-export type dbtChangeRequestPlanResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtChangeRequestPlanResponseSuccess = (dbtChangeRequestPlanResponse200) & {
   headers: Headers;
 };
-export type dbtChangeRequestPlanResponseError = (dbtChangeRequestPlanResponse401 | dbtChangeRequestPlanResponse403 | dbtChangeRequestPlanResponse404 | dbtChangeRequestPlanResponse500 | dbtChangeRequestPlanResponse501) & {
+export type dbtChangeRequestPlanResponseError = (dbtChangeRequestPlanResponse401 | dbtChangeRequestPlanResponse403 | dbtChangeRequestPlanResponse404 | dbtChangeRequestPlanResponse500) & {
   headers: Headers;
 };
 
@@ -2981,15 +2976,10 @@ export type dbtPreviewChangeRequestResponse500 = {
   status: 500
 }
 
-export type dbtPreviewChangeRequestResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPreviewChangeRequestResponseSuccess = (dbtPreviewChangeRequestResponse200) & {
   headers: Headers;
 };
-export type dbtPreviewChangeRequestResponseError = (dbtPreviewChangeRequestResponse401 | dbtPreviewChangeRequestResponse403 | dbtPreviewChangeRequestResponse404 | dbtPreviewChangeRequestResponse409 | dbtPreviewChangeRequestResponse500 | dbtPreviewChangeRequestResponse501) & {
+export type dbtPreviewChangeRequestResponseError = (dbtPreviewChangeRequestResponse401 | dbtPreviewChangeRequestResponse403 | dbtPreviewChangeRequestResponse404 | dbtPreviewChangeRequestResponse409 | dbtPreviewChangeRequestResponse500) & {
   headers: Headers;
 };
 
@@ -3006,7 +2996,7 @@ export const getDbtPreviewChangeRequestUrl = (workspace: string,
 }
 
 /**
- * A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless the preview flag is on (404 otherwise).
+ * A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` when a mask or row filter could apply, since the rows are read as the CI run-as account.
  * @summary Preview a model's data
  */
 export const dbtPreviewChangeRequest = async (workspace: string,

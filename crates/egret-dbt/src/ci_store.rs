@@ -26,6 +26,13 @@ pub struct CiRepo {
     db: Db,
 }
 
+impl CiRepo {
+    /// The pool, for the plan and preview reads.
+    pub fn pool(&self) -> &sqlx::PgPool {
+        &self.db.pool
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct SettingsRow {
     pub environment_id: Option<Uuid>,

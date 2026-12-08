@@ -64,6 +64,8 @@ pub struct DbtState {
     pub ci_stale_days: i32,
     /// `dbt.preview_enabled`: data preview of a CI schema, off by default.
     pub preview_enabled: bool,
+    /// Reads rows of a CI schema for the preview; `None` keeps the preview unavailable.
+    pub engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
     /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,
     /// Public base URL of this egret (`automation.public_url`), for the webhook URL.
