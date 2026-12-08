@@ -23,5 +23,6 @@ export const Action = {
   read: 'read',
   write: 'write',
   create: 'create',
+  build: 'build',
   manage: 'manage',
 } as const;

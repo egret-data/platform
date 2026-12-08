@@ -30,4 +30,9 @@ export interface Principal {
      * @nullable
      */
   username?: string | null;
+  /**
+     * True for a machine identity (`provider = 'service'`), listed only when the
+     * request sets `include_service_accounts`.
+     */
+  service_account: boolean;
 }

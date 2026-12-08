@@ -30,7 +30,7 @@ pub fn status_str(s: DbtRunStatus) -> &'static str {
     }
 }
 
-fn parse_status(s: &str) -> DbtRunStatus {
+pub(crate) fn parse_status(s: &str) -> DbtRunStatus {
     match s {
         "running" => DbtRunStatus::Running,
         "success" => DbtRunStatus::Success,
@@ -184,8 +184,8 @@ impl RunRepo {
         steps_override: Option<&[String]>,
     ) -> Result<Created> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let row: Option<(Uuid, Vec<String>, String)> = sqlx::query_as(
-            "SELECT j.environment_id, j.steps, j.on_overlap FROM dbt.jobs j \
+        let row: Option<(Uuid, Vec<String>, String, bool)> = sqlx::query_as(
+            "SELECT j.environment_id, j.steps, j.on_overlap, j.generate_docs FROM dbt.jobs j \
              JOIN dbt.projects p ON p.id = j.project_id \
              WHERE j.id = $1 AND j.project_id = $2 AND p.workspace_id = $3 FOR UPDATE OF j",
         )
@@ -195,7 +195,7 @@ impl RunRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        let Some((env, steps, on_overlap)) = row else {
+        let Some((env, steps, on_overlap, generate_docs)) = row else {
             return Err(Error::NotFound("dbt job".into()));
         };
         if on_overlap == "skip" {
@@ -242,7 +242,10 @@ impl RunRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
-        let used = steps_override.unwrap_or(&steps);
+        let mut used: Vec<String> = steps_override.unwrap_or(&steps).to_vec();
+        if generate_docs {
+            used.push(crate::job_runner::DOCS_STEP.to_string());
+        }
         for (i, c) in used.iter().enumerate() {
             sqlx::query("INSERT INTO dbt.job_run_steps (run_id, idx, command) VALUES ($1,$2,$3)")
                 .bind(id)
@@ -483,6 +486,22 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// The run-as service account of a run's environment, created now if the environment
+    /// predates the account (it is made with the environment since #1046). It starts with no
+    /// rights; the actor on record is whoever created the environment.
+    pub async fn ensure_run_as_account(&self, plan: &RunPlanRow) -> Result<()> {
+        let by: Option<Uuid> =
+            sqlx::query_scalar("SELECT created_by FROM dbt.environments WHERE id = $1")
+                .bind(plan.environment_id)
+                .fetch_one(&self.db.pool)
+                .await
+                .map_err(internal)?;
+        let Some(by) = by else { return Ok(()) };
+        crate::deploy_store::DeployRepo::new(self.db.clone())
+            .ensure_run_as_account(plan.workspace_id, &plan.run_as_principal, by)
+            .await
+    }
+
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
@@ -571,6 +590,22 @@ impl RunRepo {
         .await
         .map_err(internal)?;
         Ok(())
+    }
+
+    /// The job of a run: its name and who to tell when the run ends.
+    pub async fn job_notifications(
+        &self,
+        run: Uuid,
+    ) -> Result<Option<(String, egret_dbt_api::DbtJobNotifications)>> {
+        let row: Option<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT j.name, j.notifications FROM dbt.job_runs r \
+             JOIN dbt.jobs j ON j.id = r.job_id WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(row.map(|(name, n)| (name, serde_json::from_value(n).unwrap_or_default())))
     }
 
     pub async fn pod_of(&self, run: Uuid) -> Result<Option<String>> {

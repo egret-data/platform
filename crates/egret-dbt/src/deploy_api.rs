@@ -643,7 +643,7 @@ async fn run_step_logs(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
         ("run" = Uuid, Path, description = "Run id"),
-        ("name" = String, Path, description = "`manifest.json`, `run_results.json`, `catalog.json` or `sources.json`"),
+        ("name" = String, Path, description = "`manifest.json`, `run_results.json`, `catalog.json`, `sources.json` or `index.html` (the docs site of a job with `generate_docs`, served sandboxed)"),
     ),
     responses(
         (status = 200, description = "The artifact", content_type = "application/json", body = String),
@@ -669,7 +669,7 @@ async fn run_artifact(
         .repo
         .artifact(ctx.workspace_id.0, id, run, &name)
         .await?;
-    Ok((
+    let mut res = (
         [
             (
                 axum::http::header::CONTENT_TYPE,
@@ -679,7 +679,14 @@ async fn run_artifact(
         ],
         bytes,
     )
-        .into_response())
+        .into_response();
+    if let Some(csp) = crate::job_runner::artifact_csp(&name) {
+        res.headers_mut().insert(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            axum::http::HeaderValue::from_static(csp),
+        );
+    }
+    Ok(res)
 }
 
 #[utoipa::path(
@@ -874,6 +881,9 @@ mod environments {
         };
         let env_vars = v::env_vars(&req.env_vars.unwrap_or_default())?;
         let principal = resolve_principal(st, ctx, project, &name, req.run_as.as_ref()).await?;
+        repo(st)
+            .ensure_run_as_account(ws, &principal, ctx.principal.user_id.0)
+            .await?;
         let new = NewEnvironment {
             name,
             deployment_type: req.deployment_type,

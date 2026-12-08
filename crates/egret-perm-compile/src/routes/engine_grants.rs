@@ -35,6 +35,7 @@ use egret_policy::catalogs_for_service_via;
 use egret_policy_api::infra_names::{
     ADMIN_ALL_ACCESS_NAME_PREFIX, DEFAULT_ALL_ACCESS_NAME_PREFIX, EXECUTE_QUERY_POLICY_NAME,
     IMPERSONATE_POLICY_NAME, QUERY_TIMEOUT_POLICY_NAME, SELF_IMPERSONATE_POLICY_NAME,
+    SYSTEM_METADATA_POLICY_NAME,
 };
 
 use super::{lock_named_groups, CompileResponse, PermHttpError, PermState};
@@ -353,6 +354,7 @@ fn managed_kind(name: &str) -> ManagedKind {
     } else if name == SELF_IMPERSONATE_POLICY_NAME
         || name == EXECUTE_QUERY_POLICY_NAME
         || name == QUERY_TIMEOUT_POLICY_NAME
+        || name == SYSTEM_METADATA_POLICY_NAME
     {
         ManagedKind::UserBaseline
     } else if name.starts_with(&format!("{ADMIN_ALL_ACCESS_NAME_PREFIX} - ")) {

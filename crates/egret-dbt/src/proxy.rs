@@ -71,7 +71,15 @@ pub(crate) async fn resolve(
         .await?
         .ok_or_else(|| Error::NotFound("no dbt session for this project".into()))?;
     if session.state != DbtSessionState::Ready {
-        mgr.forget(session.id);
+        // Only a session that is over loses its runtime. One still coming up (`starting`,
+        // `provisioning`) is about to be `ready`; dropping the runtime now would leave it
+        // `ready` with nothing to proxy to, which a subprocess launcher cannot rebuild.
+        if !matches!(
+            session.state,
+            DbtSessionState::Starting | DbtSessionState::Provisioning
+        ) {
+            mgr.forget(session.id);
+        }
         return Err(not_ready());
     }
     let rt = mgr
@@ -273,6 +281,16 @@ impl Target {
         };
         if (200..300).contains(&status) {
             return Ok(v);
+        }
+        // No manifest yet (nothing compiled in this session) is the normal state of a fresh
+        // Studio session, not an error: the editor asks for the index as soon as it opens. An
+        // empty index lets the client treat it as "no suggestions" without a failed request in
+        // the browser console.
+        if path == "/manifest/index"
+            && status == 404
+            && v.get("code").and_then(Value::as_str) == Some("manifest_not_found")
+        {
+            return Ok(json!({"nodes": [], "macros": []}));
         }
         Err(map_error(
             path,

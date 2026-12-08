@@ -38,6 +38,9 @@ pub enum InfraKind {
     SelfImpersonate,
     ExecuteQuery,
     QueryTimeout,
+    /// Every user may read Trino's `system.metadata` (the catalog dbt-trino lists
+    /// relations through). Trino filters its rows by what the asker can see.
+    SystemMetadataRead,
     /// The native monitor's grant to view and kill every user's queries.
     MonitorViewQueries,
     /// The StarRocks AuditLoader's `insert` on the query-log table.
@@ -98,6 +101,8 @@ pub enum InfraObject {
     AnyQuery,
     /// One system session property.
     SystemProperty(String),
+    /// Trino's `system.metadata` schema and everything in it.
+    SystemMetadata,
     /// The StarRocks query-log table (`starrocks_audit_db__.starrocks_audit_tbl__`).
     QueryLogTable,
     /// The StarRocks query-log database (`starrocks_audit_db__`) and everything in it.
@@ -115,6 +120,8 @@ pub enum Privilege {
     Browse,
     Create,
     Manage,
+    // Appended after Manage so the derived `Ord` of the others is unchanged.
+    Build,
 }
 
 /// What a statement does to its audience on its target.
@@ -154,6 +161,13 @@ pub enum Derivation {
     WholeTable,
     /// The matrix's materialized-view guard of a withhold.
     MaterializedViewGuard,
+    /// A schema-scoped read grant implies a read of the catalog's own
+    /// `information_schema`: dbt (and every client that lists what exists) selects from
+    /// `information_schema.schemata`/`tables`/`columns`, and the engine refuses that
+    /// select to an account with no right on the schema `information_schema`. The engine
+    /// itself filters the ROWS by the user's rights on the listed objects, so this reveals
+    /// no other schema.
+    ImpliedInformationSchema,
 }
 
 /// One neutral statement: who, on what, does what, and where it came from.

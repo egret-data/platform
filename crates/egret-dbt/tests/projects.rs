@@ -801,3 +801,45 @@ async fn an_unparseable_stored_remote_counts_as_a_host_change() {
         .await;
     assert_eq!(s, StatusCode::OK, "{r}");
 }
+
+/// L1: a default branch that is not on the remote is refused on create and on update, with a
+/// clear 422; a remote that cannot be asked does not block the save.
+#[tokio::test]
+async fn a_default_branch_missing_on_the_remote_is_refused() {
+    let (fx, admin, eng) = setup().await;
+    let mut b = body(eng, "Shop");
+    b["default_branch"] = json!("no-such-branch");
+    let (s, r) = create(&fx, &admin, &b).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(r["code"], "default_branch_not_found", "{r}");
+    assert!(r["error"].as_str().unwrap_or("").contains("branch"), "{r}");
+    let (_, list) = fx.send("GET", "/projects", Some(&admin), false).await;
+    assert!(list.as_array().unwrap().is_empty(), "nothing was saved");
+
+    let (s, p) = create(&fx, &admin, &body(eng, "Shop")).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap();
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"default_branch": "no-such-branch"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(r["code"], "default_branch_not_found", "{r}");
+
+    // The remote cannot be asked: the save goes through (the first session reports it).
+    let (s, r) = fx
+        .send_json(
+            "PATCH",
+            &format!("/projects/{id}"),
+            Some(&admin),
+            true,
+            &json!({"default_branch": "unreachable"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+}

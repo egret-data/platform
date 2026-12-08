@@ -63,4 +63,72 @@ public class EgretRangerEnforcementTest {
         RangerAccessResult res = engine().evaluatePolicies(tableReq("alice","select"), RangerPolicy.POLICY_TYPE_ROWFILTER, null);
         assertEquals("country = 'US'", res.getFilterExpr());
     }
+    // `build` compiles to drop + alter (egret-perm engine_accesses(Build)), never grant/revoke:
+    // the run-as account of a dbt job can rebuild its models but cannot hand rights on.
+    @Test public void buildAllowsDropAndAlterButNeverGrantOrRevoke() throws Exception {
+        for (String ok : new String[]{"select", "create", "drop", "alter"}) {
+            assertTrue("carol (build) should be allowed " + ok,
+                engine().evaluatePolicies(req("carol", ok), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        for (String no : new String[]{"grant", "revoke"}) {
+            assertFalse("carol (build) must not " + no,
+                engine().evaluatePolicies(req("carol", no), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+    }
+    // The baseline `egret-user-system-metadata` opens ONE schema to everybody. It must not open
+    // data: dave has no other policy, so beyond system.metadata he is refused everywhere
+    // (what system.metadata.table_comments lists is then filtered by Trino through these same
+    // checks, so he sees only what he holds some right on).
+    private RangerAccessRequestImpl at(String user, String access, String catalog, String schema, String table) {
+        Map<String,Object> m = new HashMap<>();
+        m.put("catalog", catalog); m.put("schema", schema); m.put("table", table); m.put("column", "*");
+        return request(user, access, m);
+    }
+    @Test public void systemMetadataBaselineOpensThatSchemaAndNothingElse() throws Exception {
+        assertTrue("dave reads system.metadata",
+            engine().evaluatePolicies(at("dave","select","system","metadata","table_comments"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        String[][] refused = {
+            {"hive","default","t"}, {"lake","s1","t2"}, {"system","runtime","queries"}, {"system","jdbc","columns"}, {"memory","default","t"},
+        };
+        for (String[] r : refused) {
+            assertFalse("dave must not select " + String.join(".", r),
+                engine().evaluatePolicies(at("dave","select",r[0],r[1],r[2]), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        for (String no : new String[]{"insert", "create", "drop", "alter", "grant"}) {
+            assertFalse("dave must not " + no + " in system.metadata",
+                engine().evaluatePolicies(at("dave",no,"system","metadata","table_comments"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+    }
+    // A schema-scoped read grant (erin: select on lake.s1) compiles to a second policy, the
+    // implied read of lake.information_schema (egret-perm-ir `implied_information_schema`):
+    // dbt selects from information_schema.schemata, and the engine checks that select as a read
+    // of lake/information_schema/schemata/schema_name. Trino then filters the ROWS of
+    // information_schema with these same per-object checks (filterSchemas/filterTables/
+    // filterColumns ask the plugin about each schema, table and column), so erin lists s1 and
+    // nothing of s2, and cannot read another catalog's information_schema.
+    @Test public void readOnASchemaOpensInformationSchemaButListsOnlyThatSchema() throws Exception {
+        for (String t : new String[]{"schemata", "tables", "columns"}) {
+            assertTrue("erin selects lake.information_schema." + t,
+                engine().evaluatePolicies(at("erin","select","lake","information_schema",t), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        assertTrue("erin selects lake.s1.t",
+            engine().evaluatePolicies(at("erin","select","lake","s1","t"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        String[][] refused = {
+            {"lake","s2","t"}, {"lake","s2","orders"}, {"hive","information_schema","schemata"}, {"hive","default","t"},
+        };
+        for (String[] r : refused) {
+            assertFalse("erin must not select " + String.join(".", r),
+                engine().evaluatePolicies(at("erin","select",r[0],r[1],r[2]), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        // Writes on information_schema stay refused: the implied policy carries select only.
+        for (String no : new String[]{"insert", "create", "drop", "alter", "grant"}) {
+            assertFalse("erin must not " + no + " in information_schema",
+                engine().evaluatePolicies(at("erin",no,"lake","information_schema","tables"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        }
+        // Control, the failure QA measured (run 91be8825): frank holds the schema grant alone, with
+        // no information_schema policy, and is refused the select of information_schema.schemata.
+        assertTrue("frank selects lake.s1.t", engine().evaluatePolicies(at("frank","select","lake","s1","t"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+        assertFalse("without the implied policy the schemata select is refused",
+            engine().evaluatePolicies(at("frank","select","lake","information_schema","schemata"), RangerPolicy.POLICY_TYPE_ACCESS, null).getIsAllowed());
+    }
 }

@@ -25,6 +25,9 @@ pub enum Action {
     Read,
     Write,
     Create,
+    /// dbt's level: `drop` and `alter` without `grant`/`revoke`, so a
+    /// service account that rebuilds its own models cannot hand rights on.
+    Build,
     Manage,
 }
 
@@ -37,6 +40,7 @@ impl Action {
             Action::Read => "read",
             Action::Write => "write",
             Action::Create => "create",
+            Action::Build => "build",
             Action::Manage => "manage",
         }
     }
@@ -47,6 +51,7 @@ impl Action {
             "read" => Some(Action::Read),
             "write" => Some(Action::Write),
             "create" => Some(Action::Create),
+            "build" => Some(Action::Build),
             "manage" => Some(Action::Manage),
             _ => None,
         }

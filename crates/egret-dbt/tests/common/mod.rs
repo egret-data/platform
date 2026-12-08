@@ -30,6 +30,28 @@ use uuid::Uuid;
 /// reaches nothing real); the policy decides which of them may be dialled.
 pub struct FakeResolver;
 
+/// Branch probe stand-in: `no-such-branch` is not on the remote, `unreachable` cannot be asked,
+/// every other branch exists.
+pub struct FakeBranches;
+
+#[async_trait::async_trait]
+impl egret_dbt::BranchProbe for FakeBranches {
+    async fn exists(
+        &self,
+        _url: &str,
+        branch: &str,
+        _cred: Option<&egret_dbt::GitCredential>,
+        _policy: &egret_egress::SsrfPolicy,
+        _resolver: &dyn egret_egress::Resolver,
+    ) -> Result<bool, String> {
+        match branch {
+            "no-such-branch" => Ok(false),
+            "unreachable" => Err("cannot reach the remote".into()),
+            _ => Ok(true),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl egret_egress::Resolver for FakeResolver {
     async fn resolve(
@@ -205,6 +227,7 @@ fn mount(
             allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
         },
         resolver: Arc::new(FakeResolver),
+        branches: Arc::new(FakeBranches),
         studio: manager.clone(),
         runs: egret_dbt::Runs {
             repo: egret_dbt::InvocationRepo::new(db.clone()),

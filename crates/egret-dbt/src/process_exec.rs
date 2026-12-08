@@ -84,6 +84,68 @@ impl ProcessJobExecutor {
     }
 }
 
+fn plain(v: &Value, key: &str, extra: &str) -> Result<String, String> {
+    // Profiles are Jinja-rendered: only a plain identifier alphabet may reach the file.
+    let s = v.get(key).and_then(Value::as_str).unwrap_or("");
+    let ok = !s.is_empty()
+        && s.len() <= 255
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c) || extra.contains(c));
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(format!("engine.{key} is missing or invalid"))
+    }
+}
+
+/// Write `<pod>/profiles/profiles.yml` (JSON is valid YAML) and return the directory. The JWT
+/// is referenced through `env_var`, never written.
+fn write_profile(pod_dir: &Path, engine: &Value) -> Result<PathBuf, String> {
+    let host = plain(engine, "host", ":[]")?;
+    let user = plain(engine, "user", "")?;
+    let catalog = plain(engine, "catalog", "")?;
+    let schema = plain(engine, "schema", "")?;
+    let port = engine
+        .get("port")
+        .and_then(Value::as_u64)
+        .filter(|p| (1..=65535).contains(p))
+        .ok_or("engine.port is missing or invalid")?;
+    let scheme = match engine.get("http_scheme").and_then(Value::as_str) {
+        Some("http") => "http",
+        _ => "https",
+    };
+    let dir = pod_dir.join("profiles");
+    std::fs::create_dir_all(&dir).map_err(|_| "the profile could not be written".to_string())?;
+    let verify = engine.get("verify").and_then(Value::as_bool) != Some(false);
+    // `cert` is always set: dbt-trino prints a warning when it is not.
+    let mut cert = Value::Bool(verify);
+    if scheme == "https" {
+        if let Some(pem) = engine.get("tls_cert").and_then(Value::as_str) {
+            let ca = dir.join("ca.pem");
+            std::fs::write(&ca, pem).map_err(|_| "the profile could not be written".to_string())?;
+            cert = Value::String(ca.to_string_lossy().into());
+        }
+    } else {
+        cert = Value::Bool(true);
+    }
+    // Over plain http the Trino client cannot carry a bearer token (it would switch to https
+    // and fail): such an engine (the demo's) takes the user name alone.
+    let has_token = scheme == "https" && engine.get("token").and_then(Value::as_str).is_some();
+    let mut out = serde_json::json!({
+        "type": "trino",
+        "method": if has_token { "jwt" } else { "none" },
+        "user": user, "host": host, "port": port, "http_scheme": scheme,
+        "database": catalog, "schema": schema, "threads": 4, "cert": cert,
+    });
+    if has_token {
+        out["jwt_token"] = "{{ env_var('DBT_ENV_SECRET_EGRET_ENGINE_TOKEN') }}".into();
+    }
+    let doc = serde_json::json!({"egret": {"target": "dev", "outputs": {"dev": out}}});
+    std::fs::write(dir.join("profiles.yml"), doc.to_string())
+        .map_err(|_| "the profile could not be written".to_string())?;
+    Ok(dir)
+}
+
 #[async_trait]
 impl JobExecutor for ProcessJobExecutor {
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
@@ -147,8 +209,24 @@ impl JobExecutor for ProcessJobExecutor {
             return StepEnd::Failed("unknown run".into());
         };
         let project_dir = dir.join("work");
+        // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
+        // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
+        let profiles = match write_profile(&dir, engine) {
+            Ok(p) => p,
+            Err(e) => return StepEnd::Failed(e),
+        };
         let mut cmd = Command::new(&self.program);
-        cmd.args(command.split_whitespace())
+        // The flags come last: a later `--profiles-dir` beats one a step carries itself.
+        let words: Vec<&str> = command.split_whitespace().collect();
+        cmd.args(&words);
+        if command == crate::job_runner::DOCS_STEP {
+            cmd.arg("--static"); // one self-contained index.html
+        }
+        cmd.arg("--profiles-dir")
+            .arg(&profiles)
+            .arg("--project-dir")
+            .arg(&project_dir)
+            .args(["--profile", "egret", "--target", "dev"])
             .current_dir(&project_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -367,6 +445,95 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from("manifest.json")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A step runs with a profile egret writes (`egret`, target `dev`), as sessions and pods do:
+    /// a bare `dbt` has no `~/.dbt` and fails before it starts. The engine's JWT is read from the
+    /// environment, never written to the file, and a value that could carry Jinja is refused.
+    #[tokio::test]
+    async fn a_step_runs_with_the_profile_egret_writes() {
+        let root = std::env::temp_dir().join(format!("egret-proc-prof-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod).join("work")).unwrap();
+        let script = root.join("fake-dbt");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"args: $@\"\nprev=; for a in \"$@\"; do [ \"$prev\" = --profiles-dir ] && cat $a/profiles.yml; prev=$a; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), script.to_str().unwrap());
+        let engine = |host: &str| {
+            serde_json::json!({"host": host, "port": 8080, "http_scheme": "http", "user": "svc",
+                "catalog": "cat", "schema": "sch", "token": "SECRET-JWT", "verify": true,
+                "tls_cert": null})
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_step(
+                &pod,
+                0,
+                "build --select x",
+                &engine("trino"),
+                Duration::from_secs(20),
+                tx,
+            )
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        assert!(
+            out.contains("--profile egret") && out.contains("--target dev"),
+            "{out}"
+        );
+        assert!(
+            out.contains("--profiles-dir") && out.contains("--project-dir"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"database\": \"cat\"") || out.contains("\"database\":\"cat\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("\"method\":\"none\"") && !out.contains("jwt_token"),
+            "an http engine takes the user name alone: {out}"
+        );
+        // An https engine gets the token by reference.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tls = engine("trino");
+        tls["http_scheme"] = "https".into();
+        let end = exec
+            .run_step(&pod, 0, "build", &tls, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        assert!(out.contains("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN"), "{out}");
+        assert!(
+            !out.contains("SECRET-JWT"),
+            "the token must not be in the profile: {out}"
+        );
+        // The profile is removed when the pod is.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let bad = exec
+            .run_step(
+                &pod,
+                0,
+                "build",
+                &engine("{{ env_var('X') }}"),
+                Duration::from_secs(20),
+                tx,
+            )
+            .await;
+        assert!(matches!(bad, StepEnd::Failed(_)), "{bad:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

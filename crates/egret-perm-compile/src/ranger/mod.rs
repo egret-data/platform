@@ -200,7 +200,7 @@ mod browse_lowering_tests {
             scope: Scope {
                 catalog_id: c,
                 schema: Some("s".into()),
-                table: Some("t".into()),
+                table: None,
                 column: None,
             },
             principals: PrincipalSet {
@@ -221,14 +221,18 @@ mod browse_lowering_tests {
         assert_eq!(
             lowered.statements.len(),
             4,
-            "the Read plus browse on catalog, schema and table"
+            "the Read, browse on catalog and schema, and the read of information_schema"
         );
         let kept: Vec<_> = lowered
             .statements
             .iter()
             .filter_map(|s| egret_perm_ir::lower::grants::strip_unenforced(&ep, s))
             .collect();
-        assert_eq!(kept.len(), 1, "every implied browse is lowered away");
+        assert_eq!(
+            kept.len(),
+            2,
+            "every implied browse is lowered away; the information_schema read stays"
+        );
         assert!(matches!(
             &kept[0].effect,
             egret_perm_ir::statement::Effect::Allow { privileges }
@@ -239,6 +243,31 @@ mod browse_lowering_tests {
             crate::ranger::grants::compile_grant(&g, "sales", "trino-1", EngineType::Trino)
                 .unwrap();
         assert_eq!(body.name, direct.name);
+        // The implied information_schema read is its OWN policy, named after the grant plus a
+        // suffix (the grant's name must stay unique), on `<catalog>/information_schema/*/*`,
+        // select only.
+        let info = grants::render(&kept[1], "trino-1", EngineType::Trino).unwrap();
+        assert_eq!(
+            info.name,
+            format!("{}-information-schema", direct.name),
+            "suffix after the grant's own name"
+        );
+        assert_eq!(info.grant_id, body.grant_id);
+        let res = &info.body["resources"];
+        assert_eq!(res["catalog"]["values"], serde_json::json!(["sales"]));
+        assert_eq!(
+            res["schema"]["values"],
+            serde_json::json!(["information_schema"])
+        );
+        assert_eq!(res["table"]["values"], serde_json::json!(["*"]));
+        assert_eq!(res["column"]["values"], serde_json::json!(["*"]));
+        let accesses: Vec<_> = info.body["policyItems"][0]["accesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(accesses, ["select"]);
         // Every statement, implied browse included, renders without error or is skipped.
         for s in &lowered.statements {
             if let Some(s) = egret_perm_ir::lower::grants::strip_unenforced(&ep, s) {

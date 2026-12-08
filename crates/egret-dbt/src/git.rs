@@ -24,6 +24,8 @@ pub enum GitCredential {
 pub struct RemoteInfo {
     /// Branch the remote `HEAD` points at, when the remote advertises it.
     pub default_branch: Option<String>,
+    /// Whether the branch asked about exists (`None` when none was asked about).
+    pub branch_found: Option<bool>,
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -135,14 +137,30 @@ pub async fn ls_remote_with(
     allow_protocols: &str,
     pin: Option<&Pin>,
 ) -> Result<RemoteInfo, String> {
+    ls_remote_branch_with(url, cred, allow_protocols, pin, None).await
+}
+
+/// As [`ls_remote_with`], and when `branch` is given also says whether `refs/heads/<branch>`
+/// exists on the remote (`RemoteInfo::branch_found`). `branch` is a validated branch name.
+pub async fn ls_remote_branch_with(
+    url: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    branch: Option<&str>,
+) -> Result<RemoteInfo, String> {
+    let want = branch.map(|b| format!("refs/heads/{b}"));
     let mut cmd = Command::new("git");
     cmd.arg("ls-remote")
         .arg("--symref")
         // `--` keeps a URL from ever being parsed as an option, whatever validation did.
         .arg("--")
         .arg(url)
-        .arg("HEAD")
-        .env_clear()
+        .arg("HEAD");
+    if let Some(w) = &want {
+        cmd.arg(w);
+    }
+    cmd.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", std::env::temp_dir())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -243,9 +261,17 @@ pub async fn ls_remote_with(
     match result {
         Err(_) => Err(format!("git timed out after {}s", PROBE_TIMEOUT.as_secs())),
         Ok(Err(e)) => Err(format!("cannot run git: {e}")),
-        Ok(Ok(out)) if out.status.success() => Ok(RemoteInfo {
-            default_branch: parse_symref(&String::from_utf8_lossy(&out.stdout)),
-        }),
+        Ok(Ok(out)) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            Ok(RemoteInfo {
+                default_branch: parse_symref(&stdout),
+                branch_found: want.as_ref().map(|w| {
+                    stdout
+                        .lines()
+                        .any(|l| l.split_once('\t').is_some_and(|(_, name)| name == w))
+                }),
+            })
+        }
         Ok(Ok(out)) => Err(redact(&String::from_utf8_lossy(&out.stderr), &refs)),
     }
 }
@@ -267,6 +293,56 @@ pub async fn ls_remote(
             VetError::Unresolvable => "the repository host does not resolve".to_string(),
         })?;
     ls_remote_with(url, cred, "https:ssh", Some(&pin)).await
+}
+
+/// Production probe for one branch: the same vetting and pinning as [`ls_remote`]. `Ok(false)`
+/// is a reachable remote without that branch.
+pub async fn branch_exists(
+    url: &str,
+    branch: &str,
+    cred: Option<&GitCredential>,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+) -> Result<bool, String> {
+    let pin = vet_remote(url, policy, resolver)
+        .await
+        .map_err(|e| match e {
+            VetError::Blocked => "the repository host is not allowed".to_string(),
+            VetError::Unresolvable => "the repository host does not resolve".to_string(),
+        })?;
+    let info = ls_remote_branch_with(url, cred, "https:ssh", Some(&pin), Some(branch)).await?;
+    Ok(info.branch_found.unwrap_or(false))
+}
+
+/// Asks a remote whether a branch exists; a seam so a test needs no network.
+#[async_trait::async_trait]
+pub trait BranchProbe: Send + Sync {
+    /// `Ok(false)`: the remote answered and has no such branch. `Err`: it could not be asked.
+    async fn exists(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<bool, String>;
+}
+
+/// The real probe: `git ls-remote` through the egress guard.
+pub struct GitBranchProbe;
+
+#[async_trait::async_trait]
+impl BranchProbe for GitBranchProbe {
+    async fn exists(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<bool, String> {
+        branch_exists(url, branch, cred, policy, resolver).await
+    }
 }
 
 /// SIGKILL the process group led by `pid` (it was started with `process_group(0)`).
@@ -453,6 +529,14 @@ mod tests {
             .await
             .expect("local probe");
         assert_eq!(info.default_branch.as_deref(), Some("trunk"));
+        let has = |b: &'static str| async move {
+            ls_remote_branch_with(url, None, "file", None, Some(b))
+                .await
+                .expect("local probe")
+                .branch_found
+        };
+        assert_eq!(has("trunk").await, Some(true));
+        assert_eq!(has("nope").await, Some(false));
         assert!(
             ls_remote(
                 url,

@@ -1,4 +1,4 @@
-//! Real Ranger policy-engine enforcement gate: the four HAND-WRITTEN anchor
+//! Real Ranger policy-engine enforcement gate: the seven HAND-WRITTEN anchor
 //! cases, with known-good expected values, against a real
 //! `RangerPolicyEngineImpl`. Skips unless EGRET_TEST_RANGER_E2E=1.
 //!
@@ -24,7 +24,7 @@ use std::process::Command;
 /// names surefire `<includes>` by FILENAME, so renaming the class empties the
 /// run silently too.
 const ANCHOR_CLASS: &str = "EgretRangerEnforcementTest";
-const ANCHORS_RAN: &str = "Tests run: 4, Failures: 0, Errors: 0, Skipped: 0";
+const ANCHORS_RAN: &str = "Tests run: 7, Failures: 0, Errors: 0, Skipped: 0";
 
 #[test]
 fn ranger_engine_enforces_egret_policies() {

@@ -195,6 +195,70 @@
           "id": 3,
           "isDenyAllElse": false,
           "isEnabled": true,
+          "name": "egret-user-system-metadata",
+          "policyItems": [
+            {
+              "accesses": [
+                {
+                  "isAllowed": true,
+                  "type": "select"
+                },
+                {
+                  "isAllowed": true,
+                  "type": "use"
+                }
+              ],
+              "delegateAdmin": false,
+              "groups": [],
+              "roles": [],
+              "users": [
+                "{USER}"
+              ]
+            }
+          ],
+          "policyPriority": 0,
+          "policyType": 0,
+          "resources": {
+            "catalog": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "system"
+              ]
+            },
+            "column": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            },
+            "schema": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "metadata"
+              ]
+            },
+            "table": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            }
+          },
+          "service": "{g05.trino}",
+          "serviceType": "trino",
+          "version": 1
+        },
+        {
+          "allowExceptions": [],
+          "denyExceptions": [],
+          "denyPolicyItems": [],
+          "id": 4,
+          "isDenyAllElse": false,
+          "isEnabled": true,
           "name": "egret-monitor-view-queries",
           "policyItems": [
             {
@@ -233,7 +297,7 @@
           "denyExceptions": [],
           "denyPolicyItems": [],
           "description": "",
-          "id": 4,
+          "id": 5,
           "isDenyAllElse": false,
           "isEnabled": true,
           "name": "perm-grant-{g05.plain}",
@@ -525,6 +589,73 @@
             "service": "{g05.trino}",
             "serviceType": "trino"
           }
+        },
+        {
+          "service": "{g05.trino}",
+          "name": "perm-grant-{g05.mixed}-information-schema",
+          "body": {
+            "additionalResources": [],
+            "allowExceptions": [],
+            "denyExceptions": [],
+            "denyPolicyItems": [],
+            "description": "",
+            "isDenyAllElse": false,
+            "isEnabled": true,
+            "name": "perm-grant-{g05.mixed}-information-schema",
+            "policyItems": [
+              {
+                "accesses": [
+                  {
+                    "isAllowed": true,
+                    "type": "select"
+                  }
+                ],
+                "delegateAdmin": false,
+                "groups": [],
+                "roles": [],
+                "users": [
+                  "{g05.bob.username}",
+                  "{g05.dan.username}",
+                  "{g05.erin.username}"
+                ]
+              }
+            ],
+            "policyLabels": [],
+            "policyPriority": 0,
+            "policyType": 0,
+            "resources": {
+              "catalog": {
+                "isExcludes": false,
+                "isRecursive": false,
+                "values": [
+                  "gold_g05_cat"
+                ]
+              },
+              "column": {
+                "isExcludes": false,
+                "isRecursive": false,
+                "values": [
+                  "*"
+                ]
+              },
+              "schema": {
+                "isExcludes": false,
+                "isRecursive": false,
+                "values": [
+                  "information_schema"
+                ]
+              },
+              "table": {
+                "isExcludes": false,
+                "isRecursive": false,
+                "values": [
+                  "*"
+                ]
+              }
+            },
+            "service": "{g05.trino}",
+            "serviceType": "trino"
+          }
         }
       ],
       "skipped": [],
@@ -653,6 +784,70 @@
           "id": 3,
           "isDenyAllElse": false,
           "isEnabled": true,
+          "name": "egret-user-system-metadata",
+          "policyItems": [
+            {
+              "accesses": [
+                {
+                  "isAllowed": true,
+                  "type": "select"
+                },
+                {
+                  "isAllowed": true,
+                  "type": "use"
+                }
+              ],
+              "delegateAdmin": false,
+              "groups": [],
+              "roles": [],
+              "users": [
+                "{USER}"
+              ]
+            }
+          ],
+          "policyPriority": 0,
+          "policyType": 0,
+          "resources": {
+            "catalog": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "system"
+              ]
+            },
+            "column": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            },
+            "schema": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "metadata"
+              ]
+            },
+            "table": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            }
+          },
+          "service": "{g05.trino}",
+          "serviceType": "trino",
+          "version": 1
+        },
+        {
+          "allowExceptions": [],
+          "denyExceptions": [],
+          "denyPolicyItems": [],
+          "id": 4,
+          "isDenyAllElse": false,
+          "isEnabled": true,
           "name": "egret-monitor-view-queries",
           "policyItems": [
             {
@@ -691,7 +886,7 @@
           "denyExceptions": [],
           "denyPolicyItems": [],
           "description": "",
-          "id": 4,
+          "id": 5,
           "isDenyAllElse": false,
           "isEnabled": true,
           "name": "perm-grant-{g05.plain}",
@@ -793,7 +988,7 @@
             }
           ],
           "description": "",
-          "id": 5,
+          "id": 6,
           "isDenyAllElse": false,
           "isEnabled": true,
           "name": "perm-grant-{g05.public_deny}",
@@ -841,7 +1036,7 @@
           "denyExceptions": [],
           "denyPolicyItems": [],
           "description": "",
-          "id": 6,
+          "id": 7,
           "isDenyAllElse": false,
           "isEnabled": true,
           "name": "perm-grant-{g05.mixed}",
@@ -894,6 +1089,71 @@
               "isRecursive": false,
               "values": [
                 "sales"
+              ]
+            },
+            "table": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            }
+          },
+          "service": "{g05.trino}",
+          "serviceType": "trino",
+          "version": 1
+        },
+        {
+          "additionalResources": [],
+          "allowExceptions": [],
+          "denyExceptions": [],
+          "denyPolicyItems": [],
+          "description": "",
+          "id": 8,
+          "isDenyAllElse": false,
+          "isEnabled": true,
+          "name": "perm-grant-{g05.mixed}-information-schema",
+          "policyItems": [
+            {
+              "accesses": [
+                {
+                  "isAllowed": true,
+                  "type": "select"
+                }
+              ],
+              "delegateAdmin": false,
+              "groups": [],
+              "roles": [],
+              "users": [
+                "{g05.bob.username}",
+                "{g05.dan.username}",
+                "{g05.erin.username}"
+              ]
+            }
+          ],
+          "policyLabels": [],
+          "policyPriority": 0,
+          "policyType": 0,
+          "resources": {
+            "catalog": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "gold_g05_cat"
+              ]
+            },
+            "column": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "*"
+              ]
+            },
+            "schema": {
+              "isExcludes": false,
+              "isRecursive": false,
+              "values": [
+                "information_schema"
               ]
             },
             "table": {

@@ -13,7 +13,7 @@ use egret_core::engine_principals::{
 pub use crate::infra_names::{
     EXECUTE_QUERY_POLICY_NAME, IMPERSONATE_POLICY_NAME, MONITOR_VIEW_QUERIES_POLICY_NAME,
     QUERY_LOG_DATABASE, QUERY_LOG_LOADER_POLICY_NAME, QUERY_LOG_TABLE, QUERY_TIMEOUT_POLICY_NAME,
-    SELF_IMPERSONATE_POLICY_NAME,
+    SELF_IMPERSONATE_POLICY_NAME, SYSTEM_METADATA_POLICY_NAME,
 };
 
 /// The one system session property egret's connector sets on each statement.
@@ -138,9 +138,36 @@ pub fn execute_query_policy(service: &str) -> Value {
     )
 }
 
+/// Every user may `select` (and `use`) Trino's `system.metadata` schema:
+/// `catalog = system`, `schema = metadata`, any table and column, users
+/// `{USER}`. dbt-trino lists relations through it (`Cannot access catalog
+/// system` otherwise). Trino returns only the rows the asker may already see
+/// (`table_comments` and the rest filter through access control), and
+/// `system.runtime`, `system.jdbc` and the rest stay closed.
+pub fn system_metadata_policy(service: &str) -> Value {
+    let one = |v: &str| json!({ "values": [v], "isExcludes": false, "isRecursive": false });
+    let mut p = policy(
+        service,
+        SYSTEM_METADATA_POLICY_NAME,
+        json!({
+            "catalog": one("system"),
+            "schema": one("metadata"),
+            "table": one("*"),
+            "column": one("*")
+        }),
+        json!([USER_MACRO]),
+        "select",
+    );
+    p["policyItems"][0]["accesses"] = json!([
+        { "type": "select", "isAllowed": true },
+        { "type": "use", "isAllowed": true }
+    ]);
+    p
+}
+
 /// The per-user baseline, `(name, body)`, in the order Trino checks it on a
 /// session: set user, execute query, system session property.
-pub fn user_baseline_policies(service: &str) -> [(&'static str, Value); 3] {
+pub fn user_baseline_policies(service: &str) -> [(&'static str, Value); 4] {
     [
         (
             SELF_IMPERSONATE_POLICY_NAME,
@@ -148,6 +175,7 @@ pub fn user_baseline_policies(service: &str) -> [(&'static str, Value); 3] {
         ),
         (EXECUTE_QUERY_POLICY_NAME, execute_query_policy(service)),
         (QUERY_TIMEOUT_POLICY_NAME, query_timeout_policy(service)),
+        (SYSTEM_METADATA_POLICY_NAME, system_metadata_policy(service)),
     ]
 }
 
@@ -288,6 +316,25 @@ mod tests {
         assert_user_only_allow(&p, "queryid", "*", "execute");
     }
 
+    /// dbt-trino lists relations through `system.metadata`; the grant is that schema
+    /// only (never the whole `system` catalog), `select` + `use`, for the asker alone.
+    #[test]
+    fn system_metadata_policy_opens_only_that_schema_to_the_asker() {
+        let p = system_metadata_policy("rgr2");
+        assert_eq!(p["name"], SYSTEM_METADATA_POLICY_NAME);
+        assert_eq!(p["resources"]["catalog"]["values"], json!(["system"]));
+        assert_eq!(p["resources"]["schema"]["values"], json!(["metadata"]));
+        let item = &p["policyItems"][0];
+        assert_eq!(item["users"], json!([USER_MACRO]));
+        let types: Vec<&str> = item["accesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["select", "use"]);
+    }
+
     #[test]
     fn query_timeout_policy_has_the_baseline_shape() {
         let p = query_timeout_policy("rgr2");
@@ -298,7 +345,7 @@ mod tests {
     /// The three, in the order Trino 483 checks them on a session (live
     /// result §4.8): set user, execute query, system session property.
     #[test]
-    fn the_user_baseline_is_the_measured_three_in_check_order() {
+    fn the_user_baseline_is_the_measured_three_in_check_order_then_system_metadata() {
         let set = user_baseline_policies("rgr2");
         let names: Vec<&str> = set.iter().map(|(n, _)| *n).collect();
         assert_eq!(
@@ -306,7 +353,8 @@ mod tests {
             [
                 SELF_IMPERSONATE_POLICY_NAME,
                 EXECUTE_QUERY_POLICY_NAME,
-                QUERY_TIMEOUT_POLICY_NAME
+                QUERY_TIMEOUT_POLICY_NAME,
+                SYSTEM_METADATA_POLICY_NAME
             ]
         );
         for (name, body) in &set {

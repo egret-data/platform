@@ -17,15 +17,29 @@ vi.mock("@/api/generated/perm/perm", async (importOriginal) => ({
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
 import type { Me } from "@/api/hooks";
-import { permAllocateUsername, permListPeople } from "@/api/generated/perm/perm";
+import {
+  permAllocateUsername,
+  permListPeople,
+} from "@/api/generated/perm/perm";
 import { policyAdminListPrincipals } from "@/api/generated/policy-admin/policy-admin";
 import type { PersonRow, Principal, PrincipalSet } from "@/api/generated/model";
 import { AuthContext } from "@/auth/useAuth";
 import { PrincipalPicker } from "@/components/perm/PrincipalPicker";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const USERS: Principal[] = [
-  { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
+  {
+    kind: "user",
+    name: "alice.doe@example.com",
+    label: "Alice Doe",
+    username: "alice-doe",
+    service_account: false,
+  },
 ];
 
 function mockPrincipals(rows: Principal[] = USERS) {
@@ -37,12 +51,26 @@ function mockPrincipals(rows: Principal[] = USERS) {
 }
 
 function viewer(permissions: string[]): Me {
-  return { user_id: "steward-1", email: "steward@example.com", platform_roles: [], permissions };
+  return {
+    user_id: "steward-1",
+    email: "steward@example.com",
+    platform_roles: [],
+    permissions,
+  };
 }
 
 /** Holds the value like a real dialog does, so a pick shows up as a chip. */
-function StatefulPicker({ onChange, exempt }: { onChange: (next: PrincipalSet) => void; exempt?: boolean }) {
-  const [value, setValue] = useState<PrincipalSet>({ include: [], exclude: [] });
+function StatefulPicker({
+  onChange,
+  exempt,
+}: {
+  onChange: (next: PrincipalSet) => void;
+  exempt?: boolean;
+}) {
+  const [value, setValue] = useState<PrincipalSet>({
+    include: [],
+    exclude: [],
+  });
   return (
     <PrincipalPicker
       value={value}
@@ -79,10 +107,27 @@ function renderPicker(
   return { onChange, invalidate };
 }
 
-const BRAND_NEW: Principal = { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null };
+const BRAND_NEW: Principal = {
+  kind: "user",
+  name: "brandnew@example.com",
+  label: "Brand New",
+  username: null,
+  service_account: false,
+};
 
-function personRow(key: string, detail: string, username: string | null = null): PersonRow {
-  return { kind: "user", key, label: "Brand New", detail, username, serviceAccount: false };
+function personRow(
+  key: string,
+  detail: string,
+  username: string | null = null,
+): PersonRow {
+  return {
+    kind: "user",
+    key,
+    label: "Brand New",
+    detail,
+    username,
+    serviceAccount: false,
+  };
 }
 
 function mockPeople(rows: PersonRow[]) {
@@ -104,10 +149,16 @@ describe("PrincipalPicker", () => {
     renderPicker();
 
     await user.click(screen.getByRole("combobox", { name: "Include kind" }));
-    expect(await screen.findByRole("option", { name: "user" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("option", { name: "user" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "group" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "role" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "workspace_members" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "role" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "workspace_members" }),
+    ).not.toBeInTheDocument();
   });
 
   // J-F3 Task 1b: a group compiles to its members, so the point-of-choice notice
@@ -131,43 +182,93 @@ describe("PrincipalPicker", () => {
     renderPicker({ includeOnly: true });
 
     expect(screen.queryByText("Exclude")).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Exclude kind" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Exclude kind" }),
+    ).not.toBeInTheDocument();
     await user.click(screen.getByRole("combobox", { name: "Include kind" }));
-    expect(await screen.findByRole("option", { name: "user" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("option", { name: "user" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "group" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "role" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "role" }),
+    ).not.toBeInTheDocument();
   });
 
   test("without includeOnly the Exclude list is rendered", () => {
     renderPicker();
-    expect(screen.getByRole("combobox", { name: "Exclude kind" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Exclude kind" }),
+    ).toBeInTheDocument();
   });
 
   test("exempt mode renders no Exclude section and no kind switch: one field searches users and groups", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "group", name: "data-team", label: "data-team", username: null },
+      {
+        kind: "user",
+        name: "alice.doe@example.com",
+        label: "Alice Doe",
+        username: "alice-doe",
+        service_account: false,
+      },
+      {
+        kind: "group",
+        name: "data-team",
+        label: "data-team",
+        username: null,
+        service_account: false,
+      },
     ]);
     const { onChange } = renderPicker({ exempt: true }, { stateful: true });
 
     expect(screen.queryByText("Exclude")).not.toBeInTheDocument();
     expect(screen.queryByText("Include")).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: /kind$/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: /kind$/ }),
+    ).not.toBeInTheDocument();
 
-    await user.type(screen.getByRole("combobox", { name: "Exempt search" }), "a");
-    const listbox = await screen.findByRole("listbox", { name: "Exempt suggestions" });
+    await user.type(
+      screen.getByRole("combobox", { name: "Exempt search" }),
+      "a",
+    );
+    const listbox = await screen.findByRole("listbox", {
+      name: "Exempt suggestions",
+    });
     // Every kind at once, each result saying which kind it is.
-    await waitFor(() => expect(within(listbox).getAllByRole("option")).toHaveLength(2));
-    expect(within(listbox).getByRole("option", { name: /^data-team\s*Group$/ })).toBeInTheDocument();
-    expect(within(listbox).getByRole("option", { name: /^Alice Doe\s*User · stored as alice-doe$/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(listbox).getAllByRole("option")).toHaveLength(2),
+    );
+    expect(
+      within(listbox).getByRole("option", { name: /^data-team\s*Group$/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(listbox).getByRole("option", {
+        name: /^Alice Doe\s*User · stored as alice-doe$/,
+      }),
+    ).toBeInTheDocument();
     // Asked without a kind: the server answers users and groups.
-    await waitFor(() => expect(vi.mocked(policyAdminListPrincipals).mock.calls.map((c) => c[0])).toContainEqual({ q: "a" }));
-    expect(vi.mocked(policyAdminListPrincipals).mock.calls.every((c) => !("kind" in (c[0] ?? {})))).toBe(true);
+    await waitFor(() =>
+      expect(
+        vi.mocked(policyAdminListPrincipals).mock.calls.map((c) => c[0]),
+      ).toContainEqual({ q: "a" }),
+    );
+    expect(
+      vi
+        .mocked(policyAdminListPrincipals)
+        .mock.calls.every((c) => !("kind" in (c[0] ?? {}))),
+    ).toBe(true);
 
-    await user.click(within(listbox).getByRole("option", { name: /^data-team/ }));
-    expect(onChange).toHaveBeenLastCalledWith({ include: [{ kind: "group", ref: "data-team" }], exclude: [] });
-    await user.click(within(listbox).getByRole("option", { name: /^Alice Doe/ }));
+    await user.click(
+      within(listbox).getByRole("option", { name: /^data-team/ }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith({
+      include: [{ kind: "group", ref: "data-team" }],
+      exclude: [],
+    });
+    await user.click(
+      within(listbox).getByRole("option", { name: /^Alice Doe/ }),
+    );
     expect(onChange).toHaveBeenLastCalledWith({
       include: [
         { kind: "group", ref: "data-team" },
@@ -176,7 +277,9 @@ describe("PrincipalPicker", () => {
       exclude: [],
     });
     // A role is never offered: an exemption cannot name one.
-    expect(screen.queryByRole("textbox", { name: /role name/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: /role name/ }),
+    ).not.toBeInTheDocument();
   });
 
   // #729 follow-up: in a rule's exemptions the typed text stayed after a pick, so the next
@@ -184,15 +287,29 @@ describe("PrincipalPicker", () => {
   test("exempt mode empties the search after a pick and keeps focus in it, by pointer and by keyboard", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "group", name: "data-team", label: "data-team", username: null },
+      {
+        kind: "user",
+        name: "alice.doe@example.com",
+        label: "Alice Doe",
+        username: "alice-doe",
+        service_account: false,
+      },
+      {
+        kind: "group",
+        name: "data-team",
+        label: "data-team",
+        username: null,
+        service_account: false,
+      },
     ]);
     renderPicker({ exempt: true }, { stateful: true });
     const field = screen.getByRole("combobox", { name: "Exempt search" });
 
     await user.type(field, "data");
     await user.click(await screen.findByRole("option", { name: /^data-team/ }));
-    expect(screen.getByRole("button", { name: "Remove data-team from exempt" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove data-team from exempt" }),
+    ).toBeInTheDocument();
     expect(field).toHaveValue("");
     expect(field).toHaveFocus();
     expect(field).toHaveAttribute("aria-expanded", "true");
@@ -201,7 +318,9 @@ describe("PrincipalPicker", () => {
     await screen.findByRole("option", { name: /^Alice Doe/ });
     // Alice is the first option.
     await user.keyboard("{ArrowDown}{Enter}");
-    expect(screen.getByRole("button", { name: "Remove alice-doe from exempt" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove alice-doe from exempt" }),
+    ).toBeInTheDocument();
     expect(field).toHaveValue("");
     expect(field).toHaveFocus();
   });
@@ -210,15 +329,29 @@ describe("PrincipalPicker", () => {
   // "current members" line, hiding the very sentence that explains the choice.
   test("exempt mode lists the suggestions after the group help line, not over it", async () => {
     const user = userEvent.setup();
-    mockPrincipals([{ kind: "group", name: "analysts", label: "analysts", username: null }]);
+    mockPrincipals([
+      {
+        kind: "group",
+        name: "analysts",
+        label: "analysts",
+        username: null,
+        service_account: false,
+      },
+    ]);
     renderPicker({ exempt: true });
 
     await user.click(screen.getByRole("combobox", { name: "Exempt search" }));
-    const listbox = await screen.findByRole("listbox", { name: "Exempt suggestions" });
+    const listbox = await screen.findByRole("listbox", {
+      name: "Exempt suggestions",
+    });
     const help = screen.getByText(/current members/);
 
-    expect(help.compareDocumentPosition(listbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(await within(listbox).findByRole("option", { name: /^analysts/ })).toBeInTheDocument();
+    expect(
+      help.compareDocumentPosition(listbox) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      await within(listbox).findByRole("option", { name: /^analysts/ }),
+    ).toBeInTheDocument();
   });
 
   // KI-203: in Grant engine permission (includeOnly) the open list floated over the dialog's
@@ -226,16 +359,26 @@ describe("PrincipalPicker", () => {
   test("includeOnly lists the suggestions in the flow, so the open list pushes what follows down", async () => {
     const user = userEvent.setup();
     renderPicker({ includeOnly: true });
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "alice");
-    const listbox = await screen.findByRole("listbox", { name: "Include user suggestions" });
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "alice",
+    );
+    const listbox = await screen.findByRole("listbox", {
+      name: "Include user suggestions",
+    });
     expect(listbox.parentElement).not.toHaveClass("absolute");
   });
 
   test("a grant's Include list still pops up over the Exclude list below it", async () => {
     const user = userEvent.setup();
     renderPicker();
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "alice");
-    const listbox = await screen.findByRole("listbox", { name: "Include user suggestions" });
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "alice",
+    );
+    const listbox = await screen.findByRole("listbox", {
+      name: "Include user suggestions",
+    });
     expect(listbox.parentElement).toHaveClass("absolute");
   });
 
@@ -243,7 +386,10 @@ describe("PrincipalPicker", () => {
     const user = userEvent.setup();
     const { onChange } = renderPicker();
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "alice");
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "alice",
+    );
     expect(await screen.findByText("stored as alice-doe")).toBeInTheDocument();
 
     await user.click(await screen.findByText("Alice Doe"));
@@ -270,12 +416,18 @@ describe("PrincipalPicker", () => {
         name: "alice.doe@second.example.com",
         label: "Alice Doe (Marketing)",
         username: "alice-doe-2",
+        service_account: false,
       },
     ]);
     const { onChange } = renderPicker();
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "alice");
-    expect(await screen.findByText("stored as alice-doe-2")).toBeInTheDocument();
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "alice",
+    );
+    expect(
+      await screen.findByText("stored as alice-doe-2"),
+    ).toBeInTheDocument();
     expect(screen.queryByText("stored as alice-doe")).not.toBeInTheDocument();
 
     await user.click(await screen.findByText("Alice Doe (Marketing)"));
@@ -291,14 +443,25 @@ describe("PrincipalPicker", () => {
   test("a user with no allocated username is shown but cannot be selected", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "brandnew@example.com", label: "Brand New", username: null },
+      {
+        kind: "user",
+        name: "brandnew@example.com",
+        label: "Brand New",
+        username: null,
+        service_account: false,
+      },
     ]);
     const { onChange } = renderPicker();
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "brand");
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "brand",
+    );
     expect(await screen.findByText("Brand New")).toBeInTheDocument();
     expect(screen.getByText("no allocated username yet")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Brand New/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Brand New/ }),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByText("Brand New"));
     expect(onChange).not.toHaveBeenCalled();
@@ -309,9 +472,27 @@ describe("PrincipalPicker", () => {
   test("picks several users in a row without leaving the field, and Escape closes the list", async () => {
     const user = userEvent.setup();
     mockPrincipals([
-      { kind: "user", name: "alice.doe@example.com", label: "Alice Doe", username: "alice-doe" },
-      { kind: "user", name: "bob.roe@example.com", label: "Bob Roe", username: "bob-roe" },
-      { kind: "user", name: "carol.poe@example.com", label: "Carol Poe", username: "carol-poe" },
+      {
+        kind: "user",
+        name: "alice.doe@example.com",
+        label: "Alice Doe",
+        username: "alice-doe",
+        service_account: false,
+      },
+      {
+        kind: "user",
+        name: "bob.roe@example.com",
+        label: "Bob Roe",
+        username: "bob-roe",
+        service_account: false,
+      },
+      {
+        kind: "user",
+        name: "carol.poe@example.com",
+        label: "Carol Poe",
+        username: "carol-poe",
+        service_account: false,
+      },
     ]);
     const { onChange } = renderPicker({}, { stateful: true });
     const field = screen.getByRole("combobox", { name: "Include user search" });
@@ -319,19 +500,27 @@ describe("PrincipalPicker", () => {
     await user.click(field);
     await user.type(field, "o");
     await user.click(await screen.findByRole("option", { name: /Alice Doe/ }));
-    expect(screen.getByRole("button", { name: "Remove alice-doe from include" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove alice-doe from include" }),
+    ).toBeInTheDocument();
     expect(field).toHaveFocus();
     // Unlike a rule's exemptions, the search stays: the next pick is often from the same results.
     expect(field).toHaveValue("o");
     expect(field).toHaveAttribute("aria-expanded", "true");
 
     await user.click(screen.getByRole("option", { name: /Bob Roe/ }));
-    expect(screen.getByRole("button", { name: "Remove alice-doe from include" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove bob-roe from include" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove alice-doe from include" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove bob-roe from include" }),
+    ).toBeInTheDocument();
 
     // The keyboard picks too: Carol is the third option.
     await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
-    expect(screen.getByRole("button", { name: "Remove carol-poe from include" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Remove carol-poe from include" }),
+    ).toBeInTheDocument();
     expect(onChange).toHaveBeenLastCalledWith({
       include: [
         { kind: "user", ref: "alice-doe" },
@@ -356,44 +545,73 @@ describe("PrincipalPicker", () => {
     const user = userEvent.setup();
     mockPrincipals([BRAND_NEW]);
     // A decoy whose email merely contains the picked one comes first: only the exact email is this user.
-    mockPeople([personRow("u-decoy", "brandnew@example.com.au"), personRow("u-1", "BrandNew@example.com")]);
+    mockPeople([
+      personRow("u-decoy", "brandnew@example.com.au"),
+      personRow("u-1", "BrandNew@example.com"),
+    ]);
     vi.mocked(permAllocateUsername).mockResolvedValue({
       status: 200,
       data: { username: "brand-new", allocated: true },
       headers: new Headers(),
     } as Awaited<ReturnType<typeof permAllocateUsername>>);
-    const { onChange, invalidate } = renderPicker({}, { me: viewer(["policy:read", "policy:update"]), stateful: true });
+    const { onChange, invalidate } = renderPicker(
+      {},
+      { me: viewer(["policy:read", "policy:update"]), stateful: true },
+    );
     const field = screen.getByRole("combobox", { name: "Include user search" });
 
     await user.type(field, "brand");
-    const allocate = await screen.findByRole("button", { name: "Allocate username and add Brand New" });
+    const allocate = await screen.findByRole("button", {
+      name: "Allocate username and add Brand New",
+    });
     expect(allocate).toHaveTextContent("Allocate username and add");
-    expect(screen.queryByText("no allocated username yet")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("no allocated username yet"),
+    ).not.toBeInTheDocument();
 
     await user.tab();
     expect(allocate).toHaveFocus();
     await user.keyboard("{Enter}");
 
-    const confirm = await screen.findByRole("alertdialog", { name: "Allocate a username to Brand New?" });
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Allocate a username to Brand New?",
+    });
     expect(permAllocateUsername).not.toHaveBeenCalled();
-    await user.click(within(confirm).getByRole("button", { name: "Allocate and add" }));
+    await user.click(
+      within(confirm).getByRole("button", { name: "Allocate and add" }),
+    );
 
     await waitFor(() =>
-      expect(onChange).toHaveBeenCalledWith({ include: [{ kind: "user", ref: "brand-new" }], exclude: [] }),
+      expect(onChange).toHaveBeenCalledWith({
+        include: [{ kind: "user", ref: "brand-new" }],
+        exclude: [],
+      }),
     );
     expect(permListPeople).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "user", q: "brandnew@example.com", includeServiceAccounts: true }),
+      expect.objectContaining({
+        kind: "user",
+        q: "brandnew@example.com",
+        includeServiceAccounts: true,
+      }),
     );
     expect(permAllocateUsername).toHaveBeenCalledTimes(1);
     expect(permAllocateUsername).toHaveBeenCalledWith("u-1");
     expect(await screen.findByText(/stored as brand-new/)).toBeInTheDocument();
     // FE-ACTION-2: the dialog stays, so a toast confirms it as well as the line under the field.
-    expect(toast.success).toHaveBeenCalledWith("Brand New was allocated the username brand-new and added.");
-    expect(screen.getByRole("button", { name: "Remove brand-new from include" })).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith(
+      "Brand New was allocated the username brand-new and added.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove brand-new from include" }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["perm-principals"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["/api/control-plane/perm/people"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["/api/control-plane/perm/people/users/u-1"] });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["/api/control-plane/perm/people"],
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["/api/control-plane/perm/people/users/u-1"],
+    });
   });
 
   test("a 409 shows the server's refusal beside the field with links to the stored refs, and adds nothing", async () => {
@@ -411,19 +629,36 @@ describe("PrincipalPicker", () => {
         ],
       }),
     );
-    const { onChange } = renderPicker({}, { me: viewer(["policy:update"]), stateful: true });
+    const { onChange } = renderPicker(
+      {},
+      { me: viewer(["policy:update"]), stateful: true },
+    );
     const field = screen.getByRole("combobox", { name: "Include user search" });
 
     await user.type(field, "brand");
-    await user.click(await screen.findByRole("button", { name: "Allocate username and add Brand New" }));
     await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Allocate and add" }),
+      await screen.findByRole("button", {
+        name: "Allocate username and add Brand New",
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Allocate and add",
+      }),
     );
 
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(field).toHaveAccessibleDescription(expect.stringContaining("already name"));
-    expect(screen.getByRole("link", { name: /grant g-7/ })).toHaveAttribute("href", "/governance/grants/g-7");
-    expect(screen.getByRole("link", { name: /rule r-3/ })).toHaveAttribute("href", "/governance/rules/r-3");
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining("already name"),
+    );
+    expect(screen.getByRole("link", { name: /grant g-7/ })).toHaveAttribute(
+      "href",
+      "/governance/grants/g-7",
+    );
+    expect(screen.getByRole("link", { name: /rule r-3/ })).toHaveAttribute(
+      "href",
+      "/governance/rules/r-3",
+    );
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.queryByText(/stored as brand-new/)).not.toBeInTheDocument();
   });
@@ -433,11 +668,18 @@ describe("PrincipalPicker", () => {
     mockPrincipals([BRAND_NEW]);
     const { onChange } = renderPicker({}, { me: viewer(["policy:read"]) });
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "brand");
-    expect(await screen.findByText("no allocated username yet")).toBeInTheDocument();
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "brand",
+    );
+    expect(
+      await screen.findByText("no allocated username yet"),
+    ).toBeInTheDocument();
     expect(screen.getByText(/first query/)).toBeInTheDocument();
     expect(screen.getByText(/policy:update/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Allocate username and add/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Allocate username and add/ }),
+    ).not.toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -445,7 +687,9 @@ describe("PrincipalPicker", () => {
   // the document's capture phase: Escape in the field must close the list only.
   test("Escape in the field closes the list, not the dialog around the picker", async () => {
     const user = userEvent.setup();
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
     const onOpenChange = vi.fn();
     render(
       <QueryClientProvider client={qc}>
@@ -453,7 +697,10 @@ describe("PrincipalPicker", () => {
           <DialogContent>
             <DialogTitle>New grant</DialogTitle>
             <DialogDescription>Who gets access.</DialogDescription>
-            <PrincipalPicker value={{ include: [], exclude: [] }} onChange={vi.fn()} />
+            <PrincipalPicker
+              value={{ include: [], exclude: [] }}
+              onChange={vi.fn()}
+            />
           </DialogContent>
         </Dialog>
       </QueryClientProvider>,
@@ -480,10 +727,19 @@ describe("PrincipalPicker", () => {
     vi.mocked(permListPeople).mockRejectedValue(new ApiError(403, "forbidden"));
     const { onChange } = renderPicker({}, { me: viewer(["policy:update"]) });
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "brand");
-    await user.click(await screen.findByRole("button", { name: "Allocate username and add Brand New" }));
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "brand",
+    );
     await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Allocate and add" }),
+      await screen.findByRole("button", {
+        name: "Allocate username and add Brand New",
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Allocate and add",
+      }),
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent("policy:read");
@@ -502,8 +758,12 @@ describe("PrincipalPicker", () => {
     expect(field).not.toHaveAttribute("aria-controls");
 
     await user.type(field, "brand");
-    expect(await screen.findByText("no allocated username yet")).toBeInTheDocument();
-    const list = screen.getByRole("listbox", { name: "Include user suggestions" });
+    expect(
+      await screen.findByText("no allocated username yet"),
+    ).toBeInTheDocument();
+    const list = screen.getByRole("listbox", {
+      name: "Include user suggestions",
+    });
     expect(field).toHaveAttribute("aria-controls", list.id);
     expect(within(list).queryAllByRole("option")).toHaveLength(0);
     expect(list).not.toHaveTextContent("Brand New");
@@ -514,7 +774,11 @@ describe("PrincipalPicker", () => {
     const user = userEvent.setup();
     mockPrincipals([BRAND_NEW]);
     mockPeople([
-      { ...personRow("u-other", "service account"), label: "Brand New Bot", serviceAccount: true },
+      {
+        ...personRow("u-other", "service account"),
+        label: "Brand New Bot",
+        serviceAccount: true,
+      },
       { ...personRow("u-sa", "service account"), serviceAccount: true },
     ]);
     vi.mocked(permAllocateUsername).mockResolvedValue({
@@ -522,16 +786,35 @@ describe("PrincipalPicker", () => {
       data: { username: "brand-new", allocated: true },
       headers: new Headers(),
     } as Awaited<ReturnType<typeof permAllocateUsername>>);
-    const { onChange } = renderPicker({}, { me: viewer(["policy:read", "policy:update"]) });
-
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "brand");
-    await user.click(await screen.findByRole("button", { name: "Allocate username and add Brand New" }));
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Allocate and add" }),
+    const { onChange } = renderPicker(
+      {},
+      { me: viewer(["policy:read", "policy:update"]) },
     );
 
-    await waitFor(() => expect(permAllocateUsername).toHaveBeenCalledWith("u-sa"));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ include: [{ kind: "user", ref: "brand-new" }], exclude: [] }));
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "brand",
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Allocate username and add Brand New",
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Allocate and add",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(permAllocateUsername).toHaveBeenCalledWith("u-sa"),
+    );
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({
+        include: [{ kind: "user", ref: "brand-new" }],
+        exclude: [],
+      }),
+    );
   });
 
   test("an allocation for a user People cannot find says so and adds nothing", async () => {
@@ -540,13 +823,24 @@ describe("PrincipalPicker", () => {
     mockPeople([personRow("u-decoy", "brandnew@example.com.au")]);
     const { onChange } = renderPicker({}, { me: viewer(["policy:update"]) });
 
-    await user.type(screen.getByRole("combobox", { name: "Include user search" }), "brand");
-    await user.click(await screen.findByRole("button", { name: "Allocate username and add Brand New" }));
+    await user.type(
+      screen.getByRole("combobox", { name: "Include user search" }),
+      "brand",
+    );
     await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Allocate and add" }),
+      await screen.findByRole("button", {
+        name: "Allocate username and add Brand New",
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Allocate and add",
+      }),
     );
 
-    expect(await screen.findByText(/Brand New could not be found among People/)).toHaveTextContent(
+    expect(
+      await screen.findByText(/Brand New could not be found among People/),
+    ).toHaveTextContent(
       "A service account that cannot be found here gets its username at its first token.",
     );
     expect(permAllocateUsername).not.toHaveBeenCalled();

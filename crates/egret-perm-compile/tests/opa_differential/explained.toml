@@ -216,3 +216,32 @@ why = """
 The controller's ruling on Task 18's blocking case: on OPA the reserved
 principal is refused what the lineage transform denies, whatever the
 engine's delegation mode. OPA is stricter on non-JWT engines."""
+
+[[difference]]
+id = "ranger-baseline-reads-system-metadata"
+layer = [2]
+mechanism = """
+The compiled Ranger artifact carries the baseline policy `egret-user-system-metadata`
+(every Trino user may read the `system.metadata` schema, which is how dbt lists
+relations). The Ranger plugin therefore reaches the catalog `system` for every
+user: SHOW CATALOGS lists it (trino-ranger: lake, system; trino-opa: lake), and
+a CALL system.runtime.kill_query or a SELECT from system.runtime.nodes is
+refused for a missing procedure or column right, where trino-opa refuses
+earlier, with `Cannot access catalog system`. Both engines refuse the call and
+the SELECT. Measured on every scenario that runs those statements (G01 to G20)."""
+right = "ranger"
+why = """
+The baseline is written to Ranger only; the OPA evaluator does not model it, so
+OPA is stricter (it hides the catalog and refuses earlier), never looser."""
+
+[[difference.layer2]]
+scenario = "G*"
+user = "*"
+statement = "^SHOW CATALOGS$"
+kind = "opa-hides-rows"
+
+[[difference.layer2]]
+scenario = "G*"
+user = "*"
+statement = "^CALL system\\.runtime\\.kill_query|^SELECT count\\(\\*\\) FROM system\\.runtime\\.nodes$"
+kind = "errors-differ"
