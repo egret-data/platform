@@ -144,7 +144,7 @@ impl egret_egress::Resolver for FakeResolver {
 ///
 /// The P3 permissions, each with two probe roles: `dbt_only_<p>` = `dbt:read` + `<p>` and
 /// `dbt_noread_<p>` = `<p>` alone (every deploy permission implies `dbt:read`).
-pub const DEPLOY_PERMS: [&str; 11] = [
+pub const DEPLOY_PERMS: [&str; 15] = [
     "dbt:environment:read",
     "dbt:environment:manage",
     "dbt:environment:set_run_as",
@@ -156,6 +156,10 @@ pub const DEPLOY_PERMS: [&str; 11] = [
     "dbt:release:create",
     "dbt:deploy",
     "dbt:policy:manage",
+    "dbt:cr:read",
+    "dbt:cr:create",
+    "dbt:ci:run",
+    "dbt:ci:preview",
 ];
 
 pub fn only_role(perm: &str) -> String {

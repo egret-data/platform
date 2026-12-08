@@ -127,6 +127,10 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:release:create",
     "dbt:deploy",
     "dbt:policy:manage",
+    "dbt:cr:read",
+    "dbt:cr:create",
+    "dbt:ci:run",
+    "dbt:ci:preview",
 ];
 
 impl From<crate::model::Workspace> for WorkspaceDto {

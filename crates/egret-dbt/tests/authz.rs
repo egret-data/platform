@@ -113,6 +113,13 @@ async fn mutating_routes_require_the_csrf_header() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// Routes of dbt Studio P4.2 that only declare their contract so far (answer 501).
+fn is_p42_stub(path: &str) -> bool {
+    ["/git-host", "/change-requests", "/ci-settings"]
+        .iter()
+        .any(|p| path.contains(p))
+}
+
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
@@ -124,6 +131,10 @@ async fn every_documented_operation_is_mounted() {
     let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
     let mut checked = 0;
     for (path, item) in doc["paths"].as_object().unwrap() {
+        if path.starts_with("/api/hooks/") {
+            // Public webhook: mounted outside this router (see `webhook_stub`).
+            continue;
+        }
         let rest = path
             .strip_prefix("/api/ws/{workspace}/dbt")
             .unwrap_or_else(|| panic!("{path} is not under /dbt"));
@@ -135,6 +146,8 @@ async fn every_documented_operation_is_mounted() {
             .replace("{run}", &Uuid::new_v4().to_string())
             .replace("{release}", &Uuid::new_v4().to_string())
             .replace("{dep}", &Uuid::new_v4().to_string())
+            .replace("{n}", "1")
+            .replace("{check}", "parse")
             .replace("{step}", "0")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
@@ -151,6 +164,16 @@ async fn every_documented_operation_is_mounted() {
                             && body.get("error").is_some()),
                     "{method} {path}: {status} {body}"
                 );
+            } else if is_p42_stub(path) {
+                // P4.2 contract stage: authorised, then 501 (400 for the empty body a typed
+                // route is probed with).
+                assert!(
+                    matches!(
+                        status,
+                        StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_REQUEST
+                    ) && body.get("error").is_some(),
+                    "{method} {path}: {status} {body}"
+                );
             } else {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
@@ -164,5 +187,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 69, "the contract declares 69 operations");
+    assert_eq!(checked, 90, "the contract declares 90 operations");
 }

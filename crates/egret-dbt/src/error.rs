@@ -8,6 +8,38 @@ use egret_dbt_api::codes;
 
 #[derive(Debug)]
 pub enum DbtHttpError {
+    /// 409: the project has no git host connection.
+    GitHostNotConnected,
+    /// 422: the git host rejected the token or the token lacks permissions.
+    GitHostUnauthorized,
+    /// 502: the git host cannot be reached or egress blocks it.
+    GitHostUnreachable,
+    /// 502: the git host answered with another error.
+    GitHostError,
+    /// 422: the branch is not on the remote.
+    BranchNotOnRemote,
+    /// 422: base and head are the same branch.
+    BaseEqualsHead,
+    /// 409: an open change request already exists for the head.
+    ChangeRequestExists,
+    /// 404: no such change request.
+    ChangeRequestNotFound,
+    /// 409: the change request is merged.
+    ChangeRequestMerged,
+    /// 409: the project has no CI environment.
+    CiNotConfigured,
+    /// 409: a CI run is already active on this head.
+    CiInProgress,
+    /// 409: CI has not finished on the current head.
+    CiNotReady,
+    /// 404: the impact check has not run yet.
+    PlanNotReady,
+    /// 404: the model is not in the CI run's build.
+    ModelNotBuilt,
+    /// 403: masking or a row filter applies to the caller.
+    PreviewForbidden,
+    /// 409: the defer environment has no release.
+    NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
     NotImplemented,
     /// 409: the pod is starting or the personal-schema grant is being applied.
@@ -87,7 +119,19 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::SessionNotReady
+            Self::GitHostUnreachable | Self::GitHostError => StatusCode::BAD_GATEWAY,
+            Self::ChangeRequestNotFound | Self::PlanNotReady | Self::ModelNotBuilt => {
+                StatusCode::NOT_FOUND
+            }
+            Self::PreviewForbidden => StatusCode::FORBIDDEN,
+            Self::GitHostNotConnected
+            | Self::ChangeRequestExists
+            | Self::ChangeRequestMerged
+            | Self::CiNotConfigured
+            | Self::CiInProgress
+            | Self::CiNotReady
+            | Self::NoBaselineRelease
+            | Self::SessionNotReady
             | Self::SessionBusy
             | Self::FileChanged
             | Self::EnvironmentHasJobs
@@ -101,7 +145,10 @@ impl DbtHttpError {
             | Self::NotPinned
             | Self::SecretInUse
             | Self::SecretNameTaken => StatusCode::CONFLICT,
-            Self::ProtectedBranch
+            Self::GitHostUnauthorized
+            | Self::BranchNotOnRemote
+            | Self::BaseEqualsHead
+            | Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
             | Self::SubdirectoryNotFound
@@ -117,6 +164,22 @@ impl DbtHttpError {
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
+            Self::GitHostNotConnected => codes::GIT_HOST_NOT_CONNECTED,
+            Self::GitHostUnauthorized => codes::GIT_HOST_UNAUTHORIZED,
+            Self::GitHostUnreachable => codes::GIT_HOST_UNREACHABLE,
+            Self::GitHostError => codes::GIT_HOST_ERROR,
+            Self::BranchNotOnRemote => codes::BRANCH_NOT_ON_REMOTE,
+            Self::BaseEqualsHead => codes::BASE_EQUALS_HEAD,
+            Self::ChangeRequestExists => codes::CHANGE_REQUEST_EXISTS,
+            Self::ChangeRequestNotFound => codes::CHANGE_REQUEST_NOT_FOUND,
+            Self::ChangeRequestMerged => codes::CHANGE_REQUEST_MERGED,
+            Self::CiNotConfigured => codes::CI_NOT_CONFIGURED,
+            Self::CiInProgress => codes::CI_IN_PROGRESS,
+            Self::CiNotReady => codes::CI_NOT_READY,
+            Self::PlanNotReady => codes::PLAN_NOT_READY,
+            Self::ModelNotBuilt => codes::MODEL_NOT_BUILT,
+            Self::PreviewForbidden => codes::PREVIEW_FORBIDDEN,
+            Self::NoBaselineRelease => codes::NO_BASELINE_RELEASE,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionBusy => codes::SESSION_BUSY,
             Self::FileChanged => codes::FILE_CHANGED,
@@ -177,6 +240,22 @@ impl DbtHttpError {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
+            Self::GitHostNotConnected => "the project has no git host connection",
+            Self::GitHostUnauthorized => "the git host rejected the token or it lacks permissions",
+            Self::GitHostUnreachable => "the git host cannot be reached",
+            Self::GitHostError => "the git host returned an error",
+            Self::BranchNotOnRemote => "the branch is not on the remote; push it first",
+            Self::BaseEqualsHead => "the base and head branches are the same",
+            Self::ChangeRequestExists => "an open change request already exists for this branch",
+            Self::ChangeRequestNotFound => "change request not found",
+            Self::ChangeRequestMerged => "the change request is already merged",
+            Self::CiNotConfigured => "the project has no CI environment",
+            Self::CiInProgress => "a CI run is already queued or running on this commit",
+            Self::CiNotReady => "CI has not passed on the current head yet",
+            Self::PlanNotReady => "the plan is not ready: the impact check has not run",
+            Self::ModelNotBuilt => "the model was not built by this CI run",
+            Self::PreviewForbidden => "the model has masked columns or row filters for you; no preview",
+            Self::NoBaselineRelease => "the defer environment has no release yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionBusy => "another dbt command is running in this session",
             Self::FileChanged => "the file changed since it was read",
@@ -242,6 +321,46 @@ mod tests {
     fn statuses_and_codes_are_stable() {
         let all = [
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
+            (
+                DbtHttpError::GitHostNotConnected,
+                409,
+                "git_host_not_connected",
+            ),
+            (
+                DbtHttpError::GitHostUnauthorized,
+                422,
+                "git_host_unauthorized",
+            ),
+            (
+                DbtHttpError::GitHostUnreachable,
+                502,
+                "git_host_unreachable",
+            ),
+            (DbtHttpError::GitHostError, 502, "git_host_error"),
+            (DbtHttpError::BranchNotOnRemote, 422, "branch_not_on_remote"),
+            (DbtHttpError::BaseEqualsHead, 422, "base_equals_head"),
+            (
+                DbtHttpError::ChangeRequestExists,
+                409,
+                "change_request_exists",
+            ),
+            (
+                DbtHttpError::ChangeRequestNotFound,
+                404,
+                "change_request_not_found",
+            ),
+            (
+                DbtHttpError::ChangeRequestMerged,
+                409,
+                "change_request_merged",
+            ),
+            (DbtHttpError::CiNotConfigured, 409, "ci_not_configured"),
+            (DbtHttpError::CiInProgress, 409, "ci_in_progress"),
+            (DbtHttpError::CiNotReady, 409, "ci_not_ready"),
+            (DbtHttpError::PlanNotReady, 404, "plan_not_ready"),
+            (DbtHttpError::ModelNotBuilt, 404, "model_not_built"),
+            (DbtHttpError::PreviewForbidden, 403, "preview_forbidden"),
+            (DbtHttpError::NoBaselineRelease, 409, "no_baseline_release"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::SessionBusy, 409, "session_busy"),
             (

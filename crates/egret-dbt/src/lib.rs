@@ -7,6 +7,7 @@
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
 mod argv;
+mod change_api;
 mod deploy_api;
 mod deploy_store;
 mod deploy_validate;
@@ -36,6 +37,7 @@ mod sessions_api;
 mod store;
 mod validate;
 
+pub use change_api::dbt_webhook_router;
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{
@@ -79,3 +81,7 @@ pub const DBT_RELEASE_READ: &str = "dbt:release:read";
 pub const DBT_RELEASE_CREATE: &str = "dbt:release:create";
 pub const DBT_DEPLOY: &str = "dbt:deploy";
 pub const DBT_POLICY_MANAGE: &str = "dbt:policy:manage";
+pub const DBT_CR_READ: &str = "dbt:cr:read";
+pub const DBT_CR_CREATE: &str = "dbt:cr:create";
+pub const DBT_CI_RUN: &str = "dbt:ci:run";
+pub const DBT_CI_PREVIEW: &str = "dbt:ci:preview";

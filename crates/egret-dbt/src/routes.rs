@@ -110,6 +110,7 @@ struct FilesQuery {
 pub fn dbt_router() -> Router<DbtState> {
     crate::deploy_api::deploy_router()
         .merge(crate::release_api::release_router())
+        .merge(crate::change_api::change_router())
         .merge(project_router())
 }
 
@@ -1653,5 +1654,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut api = DbtApi::openapi();
     api.merge(crate::deploy_api::DeployApi::openapi());
     api.merge(crate::release_api::ReleaseApi::openapi());
+    api.merge(crate::change_api::ChangeApi::openapi());
     api
 }
