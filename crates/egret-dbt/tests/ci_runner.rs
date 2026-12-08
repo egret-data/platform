@@ -556,3 +556,48 @@ async fn a_failed_parse_stops_the_run_and_a_failed_start_is_an_error() {
     );
     assert!(!r.events().iter().any(|e| e.starts_with("protect")));
 }
+
+#[tokio::test]
+async fn opening_a_change_request_and_pushing_to_it_queue_ci_by_themselves() {
+    let c = setup().await;
+    let admin = c.fx.member("ws_admin").await;
+    let pid = Uuid::parse_str(&c.pid).unwrap();
+    // Not configured: opening queues nothing.
+    let (s, _) = c.open(&admin, "feat-none").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let runs = |sql: &'static str| {
+        let (db, pid) = (c.fx.db.clone(), pid);
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(pid)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        runs("SELECT count(*) FROM dbt.ci_runs WHERE project_id = $1").await,
+        0
+    );
+    c.configure(&admin).await;
+    let (s, _) = c.open(&admin, "feat-auto").await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(
+        runs("SELECT count(*) FROM dbt.ci_runs WHERE project_id = $1 AND trigger = 'webhook' AND status = 'queued'").await,
+        1
+    );
+    // A new head supersedes the queued run and queues one for the new commit.
+    common::forge_change(&c.repo, 2, |pr| pr.head_sha = "c".repeat(40));
+    egret_dbt::reconcile_project(&c.fx.state, c.fx.ws.0, pid)
+        .await
+        .unwrap();
+    assert_eq!(
+        runs("SELECT count(*) FROM dbt.ci_runs WHERE project_id = $1 AND status = 'superseded'")
+            .await,
+        1
+    );
+    assert_eq!(
+        runs("SELECT count(*) FROM dbt.ci_runs WHERE project_id = $1 AND trigger = 'push' AND status = 'queued'").await,
+        1
+    );
+}

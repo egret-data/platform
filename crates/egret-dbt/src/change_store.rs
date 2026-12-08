@@ -466,6 +466,33 @@ impl ChangeRepo {
             .map_err(internal)?;
         }
         tx.commit().await.map_err(internal)?;
+        // A new change request or a new head starts CI when the project has it configured
+        // (`ci_not_configured`, a closed change request or a run already queued for this head
+        // are not errors here).
+        if kinds
+            .iter()
+            .any(|k| matches!(*k, "opened" | "head_updated"))
+            && pr.state == crate::githost::PrState::Open
+        {
+            let number: Option<i32> =
+                sqlx::query_scalar("SELECT number FROM dbt.change_requests WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                    .map_err(internal)?;
+            if let Some(n) = number {
+                let trigger = if created { "webhook" } else { "push" };
+                match crate::ci_store::CiRepo::new(self.db.clone())
+                    .enqueue(project, n, trigger, 14)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::debug!(cr = n, error = ?e, "ci was not queued for the change request")
+                    }
+                }
+            }
+        }
         Ok(Applied { id, created, kinds })
     }
 
