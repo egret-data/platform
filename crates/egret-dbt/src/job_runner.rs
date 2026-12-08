@@ -928,6 +928,18 @@ fn one_line(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The docs page is dbt's `--static` page (manifest and catalog embedded), verified in a real
+    /// browser under this exact header: it needs no `connect-src`, so the policy stays closed.
+    #[test]
+    fn the_docs_page_policy_stays_closed() {
+        let csp = artifact_csp("index.html").unwrap();
+        assert!(csp.starts_with("sandbox allow-scripts;"), "{csp}");
+        assert!(!csp.contains("allow-same-origin"), "{csp}");
+        assert!(!csp.contains("connect-src"), "{csp}");
+        assert!(csp.contains("default-src 'none'"), "{csp}");
+        assert_eq!(artifact_csp("manifest.json"), None);
+    }
+
     #[test]
     fn the_denial_hint_quotes_only_the_message_and_balances_its_parentheses() {
         let line = "Database Error in model x: TrinoUserError(type=USER_ERROR, \
