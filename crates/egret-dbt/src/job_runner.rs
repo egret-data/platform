@@ -420,6 +420,12 @@ impl JobRunner {
         self
     }
 
+    /// [`Self::with_wap`] when there is something to wire.
+    pub fn with_wap_opt(mut self, wap: Option<WapWiring>) -> Self {
+        self.wap = wap.or(self.wap);
+        self
+    }
+
     /// Whether runs can start at all (`dbt.launcher = "none"` has no executor).
     pub fn enabled(&self) -> bool {
         self.exec.is_some()

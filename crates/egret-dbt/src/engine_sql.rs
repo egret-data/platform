@@ -264,7 +264,8 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         t: &crate::wap_adopt::WapTarget,
         schema: &str,
     ) -> Result<Vec<String>, String> {
-        if !plain(&t.catalog) || !crate::ci_guard::is_wap_schema_name(schema) {
+        // Read only, and it also lists the published schema an adoption moves tables out of.
+        if !plain(&t.catalog) || !plain(schema) {
             return Err("refusing to read a schema egret did not name".into());
         }
         let sql = format!(
