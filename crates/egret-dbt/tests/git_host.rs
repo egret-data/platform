@@ -499,3 +499,30 @@ async fn another_workspaces_project_and_secret_are_invisible() {
         1
     );
 }
+
+#[tokio::test]
+async fn reading_the_connection_needs_dbt_manage_like_the_ui_tab() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let editor = fx.member("ws_editor").await;
+    let pid = project(&fx, &admin).await;
+    let id = pat(&fx, "gh", "good-token").await;
+    let (s, b) = put(
+        &fx,
+        &admin,
+        &pid,
+        json!({"kind": "github", "token_secret_id": id}),
+    )
+    .await;
+    assert!(s.is_success(), "{b}");
+    let url = format!("/projects/{pid}/git-host");
+
+    let (s, b) = fx.send("GET", &url, Some(&editor), false).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(b.to_string().contains("dbt:manage"), "{b}");
+    assert!(!b.to_string().contains("secret_id"), "{b}");
+
+    let (s, b) = fx.send("GET", &url, Some(&admin), false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}

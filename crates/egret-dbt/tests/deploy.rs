@@ -979,7 +979,7 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
                    "allow_self_approval": false, "wait_minutes": 0, "freeze_windows": []}),
         ),
         // P4.2 (git host, change requests, CI, plan, preview): contract stubs, 501 once allowed.
-        ("GET", "/git-host".into(), "dbt:cr:read", json!({})),
+        // `GET /git-host` needs `dbt:manage`: tests/git_host.rs (not a DEPLOY_PERMS permission).
         ("GET", "/change-requests".into(), "dbt:cr:read", json!({})),
         (
             "POST",

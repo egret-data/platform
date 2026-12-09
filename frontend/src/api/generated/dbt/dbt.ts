@@ -5636,7 +5636,7 @@ export const getDbtGetGitHostUrl = (workspace: string,
 }
 
 /**
- * The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.
+ * The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:manage`, like changing it.
  * @summary Get the git host connection
  */
 export const dbtGetGitHost = async (workspace: string,
