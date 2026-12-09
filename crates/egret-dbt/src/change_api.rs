@@ -26,7 +26,7 @@ fn body_error(e: JsonRejection) -> DbtApiError {
 }
 
 /// `dbt:read` plus the route's own permission, with a 403 that names the missing one.
-async fn need_to(
+pub(crate) async fn need_to(
     st: &DbtState,
     ctx: &WorkspaceContext,
     perm: &'static str,

@@ -46,6 +46,40 @@ pub enum DbtHttpError {
     NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
     NotImplemented,
+    /// 409: the merge gate is not satisfied.
+    GateNotSatisfied,
+    /// 409: the change request has a newer commit than the one you saw; reload it.
+    MergeHeadChanged,
+    /// 409: the host cannot merge this change request (conflicts).
+    MergeConflict,
+    /// 409: the git host's branch protection refused the merge.
+    MergeBlockedByHost,
+    /// 422: this merge method is not allowed by the policy or the repository.
+    MergeMethodNotAllowed,
+    /// 409: a merge of this change request is already running.
+    MergeInProgress,
+    /// 409: the change request is merged or closed.
+    ChangeRequestNotOpen,
+    /// 409: the change request has a newer commit than the one you reviewed.
+    ReviewHeadChanged,
+    /// 403: you cannot approve or request changes on your own change request.
+    SelfReview,
+    /// 404: review not found.
+    ReviewNotFound,
+    /// 403: override is off for this workspace, or you lack dbt:gate:override.
+    OverrideDisabled,
+    /// 403: you cannot override the gate of your own change request.
+    SelfOverride,
+    /// 400: an override needs a reason of at least 10 characters.
+    OverrideReasonRequired,
+    /// 422: egret.yml is not valid; the last valid policy stays in force.
+    PolicyInvalid,
+    /// 422: a value is below the workspace floor.
+    PolicyBelowFloor,
+    /// 404: the file is not part of this change request.
+    FileNotInDiff,
+    /// 422: a change class can be raised, not lowered.
+    ClassificationDowngrade,
     /// 409: the pod is starting or the personal-schema grant is being applied.
     SessionNotReady,
     /// 409: another dbt command is already running in this session.
@@ -132,6 +166,20 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::GateNotSatisfied
+            | Self::MergeHeadChanged
+            | Self::MergeConflict
+            | Self::MergeBlockedByHost
+            | Self::MergeInProgress
+            | Self::ChangeRequestNotOpen
+            | Self::ReviewHeadChanged => StatusCode::CONFLICT,
+            Self::MergeMethodNotAllowed
+            | Self::PolicyInvalid
+            | Self::PolicyBelowFloor
+            | Self::ClassificationDowngrade => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::SelfReview | Self::OverrideDisabled | Self::SelfOverride => StatusCode::FORBIDDEN,
+            Self::ReviewNotFound | Self::FileNotInDiff => StatusCode::NOT_FOUND,
+            Self::OverrideReasonRequired => StatusCode::BAD_REQUEST,
             Self::GitHostUnreachable | Self::GitHostError => StatusCode::BAD_GATEWAY,
             Self::ChangeRequestNotFound | Self::PlanNotReady | Self::ModelNotBuilt => {
                 StatusCode::NOT_FOUND
@@ -183,6 +231,23 @@ impl DbtHttpError {
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
+            Self::GateNotSatisfied => codes::GATE_NOT_SATISFIED,
+            Self::MergeHeadChanged => codes::MERGE_HEAD_CHANGED,
+            Self::MergeConflict => codes::MERGE_CONFLICT,
+            Self::MergeBlockedByHost => codes::MERGE_BLOCKED_BY_HOST,
+            Self::MergeMethodNotAllowed => codes::MERGE_METHOD_NOT_ALLOWED,
+            Self::MergeInProgress => codes::MERGE_IN_PROGRESS,
+            Self::ChangeRequestNotOpen => codes::CHANGE_REQUEST_NOT_OPEN,
+            Self::ReviewHeadChanged => codes::REVIEW_HEAD_CHANGED,
+            Self::SelfReview => codes::SELF_REVIEW,
+            Self::ReviewNotFound => codes::REVIEW_NOT_FOUND,
+            Self::OverrideDisabled => codes::OVERRIDE_DISABLED,
+            Self::SelfOverride => codes::SELF_OVERRIDE,
+            Self::OverrideReasonRequired => codes::OVERRIDE_REASON_REQUIRED,
+            Self::PolicyInvalid => codes::POLICY_INVALID,
+            Self::PolicyBelowFloor => codes::POLICY_BELOW_FLOOR,
+            Self::FileNotInDiff => codes::FILE_NOT_IN_DIFF,
+            Self::ClassificationDowngrade => codes::CLASSIFICATION_DOWNGRADE,
             Self::GitHostNotConnected => codes::GIT_HOST_NOT_CONNECTED,
             Self::GitHostUnauthorized => codes::GIT_HOST_UNAUTHORIZED,
             Self::GitHostUnreachable => codes::GIT_HOST_UNREACHABLE,
@@ -265,6 +330,23 @@ impl DbtHttpError {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
+            Self::GateNotSatisfied => "the merge gate is not satisfied",
+            Self::MergeHeadChanged => "the change request has a newer commit than the one you saw; reload it",
+            Self::MergeConflict => "the host cannot merge this change request (conflicts)",
+            Self::MergeBlockedByHost => "the git host's branch protection refused the merge",
+            Self::MergeMethodNotAllowed => "this merge method is not allowed by the policy or the repository",
+            Self::MergeInProgress => "a merge of this change request is already running",
+            Self::ChangeRequestNotOpen => "the change request is merged or closed",
+            Self::ReviewHeadChanged => "the change request has a newer commit than the one you reviewed",
+            Self::SelfReview => "you cannot approve or request changes on your own change request",
+            Self::ReviewNotFound => "review not found",
+            Self::OverrideDisabled => "override is off for this workspace, or you lack dbt:gate:override",
+            Self::SelfOverride => "you cannot override the gate of your own change request",
+            Self::OverrideReasonRequired => "an override needs a reason of at least 10 characters",
+            Self::PolicyInvalid => "egret.yml is not valid; the last valid policy stays in force",
+            Self::PolicyBelowFloor => "a value is below the workspace floor",
+            Self::FileNotInDiff => "the file is not part of this change request",
+            Self::ClassificationDowngrade => "a change class can be raised, not lowered",
             Self::GitHostNotConnected => "the project has no git host connection",
             Self::GitHostUnauthorized => "the git host rejected the token or it lacks permissions",
             Self::GitHostUnreachable => "the git host cannot be reached",
@@ -366,6 +448,43 @@ mod tests {
     fn statuses_and_codes_are_stable() {
         let all = [
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
+            (DbtHttpError::GateNotSatisfied, 409, "gate_not_satisfied"),
+            (DbtHttpError::MergeHeadChanged, 409, "merge_head_changed"),
+            (DbtHttpError::MergeConflict, 409, "merge_conflict"),
+            (
+                DbtHttpError::MergeBlockedByHost,
+                409,
+                "merge_blocked_by_host",
+            ),
+            (
+                DbtHttpError::MergeMethodNotAllowed,
+                422,
+                "merge_method_not_allowed",
+            ),
+            (DbtHttpError::MergeInProgress, 409, "merge_in_progress"),
+            (
+                DbtHttpError::ChangeRequestNotOpen,
+                409,
+                "change_request_not_open",
+            ),
+            (DbtHttpError::ReviewHeadChanged, 409, "review_head_changed"),
+            (DbtHttpError::SelfReview, 403, "self_review"),
+            (DbtHttpError::ReviewNotFound, 404, "review_not_found"),
+            (DbtHttpError::OverrideDisabled, 403, "override_disabled"),
+            (DbtHttpError::SelfOverride, 403, "self_override"),
+            (
+                DbtHttpError::OverrideReasonRequired,
+                400,
+                "override_reason_required",
+            ),
+            (DbtHttpError::PolicyInvalid, 422, "policy_invalid"),
+            (DbtHttpError::PolicyBelowFloor, 422, "policy_below_floor"),
+            (DbtHttpError::FileNotInDiff, 404, "file_not_in_diff"),
+            (
+                DbtHttpError::ClassificationDowngrade,
+                422,
+                "classification_downgrade",
+            ),
             (
                 DbtHttpError::GitHostNotConnected,
                 409,

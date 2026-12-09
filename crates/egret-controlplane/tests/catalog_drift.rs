@@ -93,6 +93,8 @@ const EXTRA_FILES: &[&str] = &[
     // `dbt:cr:*` and `dbt:ci:*` (dbt Studio P4.2): same `need_to(...)` helper, in the git host,
     // change request and CI routes.
     "../egret-dbt/src/change_api.rs",
+    // `dbt:review`, `dbt:merge`, `dbt:gate:*` (dbt Studio P4.3): the same `need_to(...)` helper.
+    "../egret-dbt/src/review_api.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a
