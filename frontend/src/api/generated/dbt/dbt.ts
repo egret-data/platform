@@ -1133,15 +1133,10 @@ export type dbtGetPolicyFloorResponse500 = {
   status: 500
 }
 
-export type dbtGetPolicyFloorResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetPolicyFloorResponseSuccess = (dbtGetPolicyFloorResponse200) & {
   headers: Headers;
 };
-export type dbtGetPolicyFloorResponseError = (dbtGetPolicyFloorResponse401 | dbtGetPolicyFloorResponse403 | dbtGetPolicyFloorResponse500 | dbtGetPolicyFloorResponse501) & {
+export type dbtGetPolicyFloorResponseError = (dbtGetPolicyFloorResponse401 | dbtGetPolicyFloorResponse403 | dbtGetPolicyFloorResponse500) & {
   headers: Headers;
 };
 
@@ -1272,15 +1267,10 @@ export type dbtPutPolicyFloorResponse500 = {
   status: 500
 }
 
-export type dbtPutPolicyFloorResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPutPolicyFloorResponseSuccess = (dbtPutPolicyFloorResponse200) & {
   headers: Headers;
 };
-export type dbtPutPolicyFloorResponseError = (dbtPutPolicyFloorResponse400 | dbtPutPolicyFloorResponse401 | dbtPutPolicyFloorResponse403 | dbtPutPolicyFloorResponse500 | dbtPutPolicyFloorResponse501) & {
+export type dbtPutPolicyFloorResponseError = (dbtPutPolicyFloorResponse400 | dbtPutPolicyFloorResponse401 | dbtPutPolicyFloorResponse403 | dbtPutPolicyFloorResponse500) & {
   headers: Headers;
 };
 
@@ -3324,15 +3314,10 @@ export type dbtRaiseClassificationResponse500 = {
   status: 500
 }
 
-export type dbtRaiseClassificationResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRaiseClassificationResponseSuccess = (dbtRaiseClassificationResponse200) & {
   headers: Headers;
 };
-export type dbtRaiseClassificationResponseError = (dbtRaiseClassificationResponse401 | dbtRaiseClassificationResponse403 | dbtRaiseClassificationResponse404 | dbtRaiseClassificationResponse422 | dbtRaiseClassificationResponse500 | dbtRaiseClassificationResponse501) & {
+export type dbtRaiseClassificationResponseError = (dbtRaiseClassificationResponse401 | dbtRaiseClassificationResponse403 | dbtRaiseClassificationResponse404 | dbtRaiseClassificationResponse422 | dbtRaiseClassificationResponse500) & {
   headers: Headers;
 };
 
@@ -3558,15 +3543,10 @@ export type dbtGetCrDiffResponse500 = {
   status: 500
 }
 
-export type dbtGetCrDiffResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCrDiffResponseSuccess = (dbtGetCrDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse500 | dbtGetCrDiffResponse501) & {
+export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse500) & {
   headers: Headers;
 };
 
@@ -3729,15 +3709,10 @@ export type dbtListCrFilesResponse500 = {
   status: 500
 }
 
-export type dbtListCrFilesResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListCrFilesResponseSuccess = (dbtListCrFilesResponse200) & {
   headers: Headers;
 };
-export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse500 | dbtListCrFilesResponse501) & {
+export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse500) & {
   headers: Headers;
 };
 
@@ -3885,15 +3860,10 @@ export type dbtGetGateResponse500 = {
   status: 500
 }
 
-export type dbtGetGateResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetGateResponseSuccess = (dbtGetGateResponse200) & {
   headers: Headers;
 };
-export type dbtGetGateResponseError = (dbtGetGateResponse401 | dbtGetGateResponse403 | dbtGetGateResponse404 | dbtGetGateResponse500 | dbtGetGateResponse501) & {
+export type dbtGetGateResponseError = (dbtGetGateResponse401 | dbtGetGateResponse403 | dbtGetGateResponse404 | dbtGetGateResponse500) & {
   headers: Headers;
 };
 
@@ -4041,15 +4011,10 @@ export type dbtGetManifestDiffResponse500 = {
   status: 500
 }
 
-export type dbtGetManifestDiffResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetManifestDiffResponseSuccess = (dbtGetManifestDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGetManifestDiffResponseError = (dbtGetManifestDiffResponse401 | dbtGetManifestDiffResponse403 | dbtGetManifestDiffResponse404 | dbtGetManifestDiffResponse500 | dbtGetManifestDiffResponse501) & {
+export type dbtGetManifestDiffResponseError = (dbtGetManifestDiffResponse401 | dbtGetManifestDiffResponse403 | dbtGetManifestDiffResponse404 | dbtGetManifestDiffResponse500) & {
   headers: Headers;
 };
 
@@ -4212,15 +4177,10 @@ export type dbtMergeChangeRequestResponse500 = {
   status: 500
 }
 
-export type dbtMergeChangeRequestResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtMergeChangeRequestResponseSuccess = (dbtMergeChangeRequestResponse200) & {
   headers: Headers;
 };
-export type dbtMergeChangeRequestResponseError = (dbtMergeChangeRequestResponse400 | dbtMergeChangeRequestResponse401 | dbtMergeChangeRequestResponse403 | dbtMergeChangeRequestResponse404 | dbtMergeChangeRequestResponse409 | dbtMergeChangeRequestResponse422 | dbtMergeChangeRequestResponse500 | dbtMergeChangeRequestResponse501) & {
+export type dbtMergeChangeRequestResponseError = (dbtMergeChangeRequestResponse400 | dbtMergeChangeRequestResponse401 | dbtMergeChangeRequestResponse403 | dbtMergeChangeRequestResponse404 | dbtMergeChangeRequestResponse409 | dbtMergeChangeRequestResponse422 | dbtMergeChangeRequestResponse500) & {
   headers: Headers;
 };
 
@@ -9048,15 +9008,10 @@ export type dbtGetPolicyResponse500 = {
   status: 500
 }
 
-export type dbtGetPolicyResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetPolicyResponseSuccess = (dbtGetPolicyResponse200) & {
   headers: Headers;
 };
-export type dbtGetPolicyResponseError = (dbtGetPolicyResponse401 | dbtGetPolicyResponse403 | dbtGetPolicyResponse404 | dbtGetPolicyResponse500 | dbtGetPolicyResponse501) & {
+export type dbtGetPolicyResponseError = (dbtGetPolicyResponse401 | dbtGetPolicyResponse403 | dbtGetPolicyResponse404 | dbtGetPolicyResponse500) & {
   headers: Headers;
 };
 
@@ -9201,15 +9156,10 @@ export type dbtReloadPolicyResponse500 = {
   status: 500
 }
 
-export type dbtReloadPolicyResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtReloadPolicyResponseSuccess = (dbtReloadPolicyResponse200) & {
   headers: Headers;
 };
-export type dbtReloadPolicyResponseError = (dbtReloadPolicyResponse401 | dbtReloadPolicyResponse403 | dbtReloadPolicyResponse404 | dbtReloadPolicyResponse422 | dbtReloadPolicyResponse500 | dbtReloadPolicyResponse501) & {
+export type dbtReloadPolicyResponseError = (dbtReloadPolicyResponse401 | dbtReloadPolicyResponse403 | dbtReloadPolicyResponse404 | dbtReloadPolicyResponse422 | dbtReloadPolicyResponse500) & {
   headers: Headers;
 };
 

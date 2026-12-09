@@ -9,4 +9,6 @@
 export interface DbtCrPreviewColumn {
   name: string;
   type: string;
+  /** A column mask applies to the caller: every cell of this column is `null`. */
+  masked?: boolean;
 }

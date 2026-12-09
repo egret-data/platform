@@ -208,6 +208,65 @@ impl CallerView {
     }
 }
 
+/// What the caller gets of one column.
+#[derive(Debug, PartialEq, Eq)]
+enum Fate {
+    Raw,
+    /// A column mask by a path rule: the cells are returned as `null`.
+    Masked,
+    /// Anything else (no Read, a row filter, a rule by tag whose tags are not known here).
+    Refused,
+}
+
+impl CallerView {
+    fn fate(&self, column: &str) -> Fate {
+        if self.sees_raw(Some(column)) {
+            return Fate::Raw;
+        }
+        let target = egret_perm::Scope {
+            catalog_id: self.catalog_id,
+            schema: Some(self.schema.clone()),
+            table: Some(self.table.clone()),
+            column: Some(column.to_string()),
+        };
+        let d = egret_perm::eval::evaluate(
+            &self.subject,
+            egret_perm::Action::Read,
+            &target,
+            &self.grants,
+            &self.rules,
+            &self.tags,
+            &[],
+        );
+        if !d.allowed {
+            return Fate::Refused;
+        }
+        let mut masked = false;
+        for r in &d.reasons {
+            match r {
+                egret_perm::Reason::FilteredByRule { .. } => return Fate::Refused,
+                egret_perm::Reason::MaskedByRule { rule_id, .. } => {
+                    let by_path = self
+                        .rules
+                        .iter()
+                        .find(|x| x.id == *rule_id)
+                        .is_some_and(|x| matches!(x.selector, egret_perm::Selector::Path(_)));
+                    if !by_path {
+                        return Fate::Refused;
+                    }
+                    masked = true;
+                }
+                _ => {}
+            }
+        }
+        if masked {
+            Fate::Masked
+        } else {
+            Fate::Refused
+        }
+    }
+}
+
 const SELECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The engine read with a deadline: a timeout is 504 `preview_timeout`, any other engine error
@@ -334,12 +393,20 @@ pub async fn preview(
         ),
     )
     .await?;
-    // The columns the engine really returned, each checked on its own: a column deny or a mask
-    // on one column refuses the whole preview, and nothing of the read is returned.
+    // The columns the engine really returned, each checked on its own. A column deny, a row
+    // filter or a rule by tag refuses the whole preview and nothing of the read is returned; a
+    // column mask by path returns that column as `null`, flagged `masked`.
+    let mut masked_cols = vec![false; out.columns.len()];
     if let Some(v) = &view {
-        if out.columns.iter().any(|(name, _)| !v.sees_raw(Some(name))) {
-            audit(true);
-            return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
+        for (i, (name, _)) in out.columns.iter().enumerate() {
+            match v.fate(name) {
+                Fate::Raw => {}
+                Fate::Masked => masked_cols[i] = true,
+                Fate::Refused => {
+                    audit(true);
+                    return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
+                }
+            }
         }
     }
     audit(false);
@@ -355,7 +422,9 @@ pub async fn preview(
         .map(|r| {
             r.into_iter()
                 .take(MAX_COLUMNS)
-                .map(|c| match c {
+                .enumerate()
+                .map(|(i, c)| match c {
+                    _ if masked_cols.get(i).copied().unwrap_or(false) => Value::Null,
                     Value::String(s) if s.len() > MAX_CELL => {
                         Value::String(s.chars().take(MAX_CELL).collect())
                     }
@@ -367,7 +436,12 @@ pub async fn preview(
     Ok(DbtCrPreviewDto {
         columns: cols
             .into_iter()
-            .map(|(name, r#type)| DbtCrPreviewColumn { name, r#type })
+            .enumerate()
+            .map(|(i, (name, r#type))| DbtCrPreviewColumn {
+                name,
+                r#type,
+                masked: masked_cols.get(i).copied().unwrap_or(false),
+            })
             .collect(),
         rows,
         truncated,

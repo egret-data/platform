@@ -1,0 +1,362 @@
+//! Gathers the facts of the merge gate (P4.3-B) from the database and, where allowed, the host:
+//! the stored policy, the file snapshot, the change class, the reviews, CI and owners. The
+//! decision itself is `gate::evaluate_merge_gate`; nothing here decides.
+
+use chrono::Utc;
+use egret_core::WorkspaceContext;
+use egret_dbt_api::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::change_store::CrRow;
+use crate::error::DbtResult;
+use crate::gate::*;
+use crate::githost::{ChangedFile, GitHost};
+use crate::policy;
+use crate::routes::DbtState;
+
+pub(crate) const MAX_FILE: usize = 256 * 1024;
+pub(crate) const FILE_CAP: usize = 3000;
+
+/// One changed file as kept in `dbt.cr_snapshots` (the patch is not kept: `/diff` asks the host).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SnapFile {
+    pub path: String,
+    pub status: String,
+    pub previous_path: Option<String>,
+    pub additions: i32,
+    pub deletions: i32,
+    pub too_large: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SnapDesign {
+    pub path: String,
+    pub status: Option<String>,
+}
+
+pub(crate) struct PolicyState {
+    pub effective: DbtProjectPolicyDoc,
+    pub floor: DbtPolicyFloor,
+    pub source: DbtPolicySource,
+    pub source_sha: Option<String>,
+    pub errors: Vec<DbtPolicyError>,
+    pub raised: Vec<String>,
+    pub loaded_at: Option<chrono::DateTime<Utc>>,
+}
+
+pub(crate) async fn floor_of(st: &DbtState, ws: Uuid) -> DbtResult<DbtPolicyFloor> {
+    Ok(st
+        .changes
+        .floor_doc(ws)
+        .await?
+        .and_then(|d| serde_json::from_value(d).ok())
+        .unwrap_or_else(policy::default_floor))
+}
+
+/// The policy in force for a project, from the database only.
+pub(crate) async fn policy_state(st: &DbtState, ws: Uuid, project: Uuid) -> DbtResult<PolicyState> {
+    let floor = floor_of(st, ws).await?;
+    let row = st.changes.policy_row(ws, project).await?;
+    let (doc, source, sha, errors, at) = match row {
+        Some(r) => {
+            let parsed: Option<DbtProjectPolicyDoc> = serde_json::from_value(r.doc.clone()).ok();
+            let errs: Vec<DbtPolicyError> = serde_json::from_value(r.errors).unwrap_or_default();
+            match parsed {
+                Some(d) => (
+                    d,
+                    DbtPolicySource::EgretYml,
+                    r.source_sha,
+                    errs,
+                    Some(r.loaded_at),
+                ),
+                None => (
+                    policy::default_policy(),
+                    DbtPolicySource::Default,
+                    r.source_sha,
+                    errs,
+                    Some(r.loaded_at),
+                ),
+            }
+        }
+        None => (
+            policy::default_policy(),
+            DbtPolicySource::Default,
+            None,
+            vec![],
+            None,
+        ),
+    };
+    let (effective, raised) = policy::apply_floor(&doc, &floor);
+    Ok(PolicyState {
+        effective,
+        floor,
+        source,
+        source_sha: sha,
+        errors,
+        raised,
+        loaded_at: at,
+    })
+}
+
+/// Reads `egret.yml` at `git_ref` and stores it: a valid file replaces the policy, a missing one
+/// resets to the defaults, a broken one only records its errors. Returns those errors.
+pub(crate) async fn refresh_policy(
+    st: &DbtState,
+    project: Uuid,
+    host: &dyn GitHost,
+    repo: &str,
+    git_ref: &str,
+    source_sha: Option<&str>,
+) -> DbtResult<Vec<DbtPolicyError>> {
+    let file = host
+        .get_file(repo, "egret.yml", git_ref, policy::MAX_POLICY_BYTES)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    let parsed = match &file {
+        None => Ok(policy::default_policy()),
+        Some(f) => policy::parse_policy(&f.text),
+    };
+    match parsed {
+        Ok(doc) => {
+            // No file at all stores `{}`, which reads back as the built-in defaults.
+            let v = if file.is_some() {
+                serde_json::to_value(&doc).unwrap_or_default()
+            } else {
+                serde_json::json!({})
+            };
+            st.changes
+                .put_policy(project, Some((&v, source_sha)), &serde_json::json!([]))
+                .await?;
+            Ok(vec![])
+        }
+        Err(errs) => {
+            st.changes
+                .put_policy(
+                    project,
+                    None,
+                    &serde_json::to_value(&errs).unwrap_or_default(),
+                )
+                .await?;
+            Ok(errs)
+        }
+    }
+}
+
+pub(crate) fn snap_files(files: &[ChangedFile]) -> Vec<SnapFile> {
+    files
+        .iter()
+        .map(|f| SnapFile {
+            path: f.path.clone(),
+            status: f.status.clone(),
+            previous_path: f.previous_path.clone(),
+            additions: f.additions,
+            deletions: f.deletions,
+            too_large: f.patch.is_none() && (f.additions > 0 || f.deletions > 0),
+        })
+        .collect()
+}
+
+/// Front matter `status:` of a design record (`---` fenced, first lines of the file).
+pub(crate) fn design_status(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for l in lines {
+        let l = l.trim();
+        if l == "---" {
+            break;
+        }
+        if let Some(v) = l.strip_prefix("status:") {
+            return Some(v.trim().trim_matches(['"', '\'']).to_lowercase());
+        }
+    }
+    None
+}
+
+/// The files of the change request at its head, from the snapshot or, once per head, the host.
+pub(crate) async fn files_of(
+    st: &DbtState,
+    host: &dyn GitHost,
+    repo: &str,
+    cr: &CrRow,
+    pol: &DbtProjectPolicyDoc,
+) -> DbtResult<(Vec<SnapFile>, bool, Vec<SnapDesign>)> {
+    if let Some(s) = st.changes.snapshot(cr.id, &cr.head_sha).await? {
+        let files = serde_json::from_value(s.files).unwrap_or_default();
+        let design = serde_json::from_value(s.design_records).unwrap_or_default();
+        return Ok((files, s.truncated, design));
+    }
+    let listed = host
+        .list_pr_files(repo, cr.number, FILE_CAP)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    let files = snap_files(&listed.files);
+    let mut design = Vec::new();
+    if pol.design_gate.enabled {
+        for f in listed
+            .files
+            .iter()
+            .filter(|f| f.status != "removed" && policy::glob_match(&pol.design_gate.path, &f.path))
+            .take(50)
+        {
+            let status = match host.get_file(repo, &f.path, &cr.head_sha, MAX_FILE).await {
+                Ok(Some(c)) => design_status(&c.text),
+                _ => None,
+            };
+            design.push(SnapDesign {
+                path: f.path.clone(),
+                status,
+            });
+        }
+    }
+    st.changes
+        .put_snapshot(
+            cr.id,
+            cr.project_id,
+            &cr.head_sha,
+            &serde_json::to_value(&files).unwrap_or_default(),
+            listed.truncated,
+            &serde_json::to_value(&design).unwrap_or_default(),
+        )
+        .await?;
+    Ok((files, listed.truncated, design))
+}
+
+/// The class of the change request at its head: from the manifests of CI (`unknown` without
+/// them), with the reasons, raised when a person raised it. Stored for the head.
+pub(crate) async fn classification_of(st: &DbtState, cr: &CrRow) -> DbtResult<DbtCrClassification> {
+    let (head_m, base_m) = st.changes.manifests(cr.id, &cr.head_sha).await?;
+    let head = head_m.and_then(|b| crate::plan::parse_manifest(&b).ok());
+    let base = base_m.and_then(|(_, _, b)| crate::plan::parse_manifest(&b).ok());
+    let mut c = crate::plan::classify(&cr.head_sha, base.as_ref(), head.as_ref());
+    let row = st.changes.class_row(cr.id).await?;
+    let class = match c.class {
+        DbtChangeClass::Minor => "minor",
+        DbtChangeClass::ModelExtending => "model_extending",
+        DbtChangeClass::Unknown => "unknown",
+    };
+    if row.change_class.as_deref() != Some(class)
+        || row.class_head_sha.as_deref() != Some(&cr.head_sha)
+    {
+        st.changes.put_class(cr.id, class, &cr.head_sha).await?;
+    }
+    if row.class_override.is_some() {
+        c.overridden_to = Some(DbtChangeClass::ModelExtending);
+    }
+    Ok(c)
+}
+
+/// Everything the pure gate needs. `files` is `Some` only when a snapshot exists or `fetch` gave one.
+pub(crate) async fn gate_input(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    cr: &CrRow,
+    pol: &PolicyState,
+    files: Option<(Vec<SnapFile>, Vec<SnapDesign>)>,
+    head_sha: &str,
+) -> DbtResult<GateInput> {
+    let ws = ctx.workspace_id.0;
+    let rows = st.changes.list_reviews(ws, cr.id).await?;
+    let evals = crate::review_api::evaluate(st, ws, cr, rows).await;
+    let reviews = evals
+        .into_iter()
+        .filter(|e| e.row.verdict != "comment")
+        .map(|e| ReviewFact {
+            verdict: if e.row.verdict == "request_changes" {
+                "changes_requested".into()
+            } else {
+                e.row.verdict.clone()
+            },
+            counted: e.counts,
+            reviewer: e.row.user_id.map(|id| DbtUserRef {
+                id,
+                display_name: e.row.user_name.clone().unwrap_or_default(),
+            }),
+        })
+        .collect();
+    let ci = st
+        .changes
+        .ci_for_head(cr.id, &cr.head_sha)
+        .await?
+        .map(|(run_id, status, checks)| CiFacts {
+            run_id,
+            status,
+            checks: checks
+                .into_iter()
+                .map(|(name, status)| CheckFact { name, status })
+                .collect(),
+        });
+    let mut owners = Vec::new();
+    for r in &pol.effective.owners {
+        let mut us = Vec::new();
+        for o in &r.owners {
+            us.extend(st.changes.resolve_owner(ws, o).await?);
+        }
+        owners.push(us);
+    }
+    let mut project_owner_users = Vec::new();
+    for o in &pol.effective.project_owners {
+        project_owner_users.extend(st.changes.resolve_owner(ws, o).await?);
+    }
+    let class_row = st.changes.class_row(cr.id).await?;
+    let host_block = match (&class_row.host_block_reason, &class_row.host_block_head) {
+        (Some(r), Some(h)) if *h == cr.head_sha => Some(r.clone()),
+        _ => None,
+    };
+    let me = ctx.principal.user_id.0;
+    let authors = crate::review_api::author_users(st, ws, cr).await?;
+    let has =
+        |p: &'static str| async move { egret_core::authz::require(&*st.pdp, ctx, p).await.is_ok() };
+    let (snap, design) = match files {
+        Some((f, d)) => (Some(f.into_iter().map(|f| f.path).collect()), d),
+        None => (None, vec![]),
+    };
+    Ok(GateInput {
+        head_sha: head_sha.to_string(),
+        evaluated_at: Utc::now(),
+        cr: CrFacts {
+            status: cr.status.clone(),
+            draft: cr.draft,
+            mergeable: cr.mergeable,
+            head_sha: cr.head_sha.clone(),
+            author_user: authors.first().copied(),
+            host_block,
+        },
+        reviews,
+        ci,
+        files: snap,
+        classification: classification_of(st, cr).await?,
+        policy: PolicyFacts {
+            effective: pol.effective.clone(),
+            floor: pol.floor.clone(),
+            source: pol.source,
+            source_sha: pol.source_sha.clone(),
+            errors: pol.errors.iter().map(policy_error_text).collect(),
+            floor_applied: !pol.raised.is_empty(),
+        },
+        owners,
+        project_owner_users,
+        design: design
+            .into_iter()
+            .map(|d| DesignFact {
+                path: d.path,
+                status: d.status,
+            })
+            .collect(),
+        viewer: ViewerFacts {
+            can_review: has(crate::DBT_REVIEW).await,
+            can_merge: has(crate::DBT_MERGE).await,
+            holds_override: has(crate::DBT_GATE_OVERRIDE).await,
+            is_author: authors.contains(&me),
+        },
+    })
+}
+
+pub(crate) fn policy_error_text(e: &DbtPolicyError) -> String {
+    match (e.line, e.column) {
+        (Some(l), Some(c)) => format!("line {l}, column {c}: {}", e.message),
+        _ => e.message.clone(),
+    }
+}

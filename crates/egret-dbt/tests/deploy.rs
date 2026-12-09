@@ -1208,11 +1208,11 @@ async fn p42_routes_answer_501_after_authorisation() {
     }
 }
 
-/// P4.3 contract stage (reviews, merge gate, diff views, policy, host identities): an allowed
-/// caller reaches the handler, which answers 501; a caller without the route's permission gets a
+/// P4.3-B routes (merge gate, diff views, policy): an allowed caller reaches the real handler (never
+/// 501; the change request does not exist here, so 404 or 4xx); a caller without the route's permission gets a
 /// 403 that names it, and `ws_viewer` (no `dbt:cr:read`) is refused the reads.
 #[tokio::test]
-async fn p43_routes_answer_501_after_authorisation() {
+async fn p43_routes_are_authorised_before_the_handler() {
     let c = setup().await;
     let editor = c.fx.member("ws_editor").await;
     let viewer = c.fx.member("ws_viewer").await;
@@ -1231,8 +1231,8 @@ async fn p43_routes_answer_501_after_authorisation() {
     ];
     for rest in reads {
         let (s, b) = c.fx.send("GET", &c.p(rest), Some(&c.admin), true).await;
-        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "GET {rest}: {b}");
-        assert_eq!(b["code"], "not_implemented");
+        assert_ne!(s, StatusCode::NOT_IMPLEMENTED, "GET {rest}: {b}");
+        assert_ne!(s, StatusCode::FORBIDDEN, "GET {rest}: {b}");
         let (s, b) = c.fx.send("GET", &c.p(rest), Some(&viewer), true).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "viewer GET {rest}: {b}");
     }
@@ -1241,7 +1241,8 @@ async fn p43_routes_answer_501_after_authorisation() {
         let (s, b) =
             c.fx.send_json(m, &c.p(rest), Some(&c.admin), true, body)
                 .await;
-        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{m} {rest}: {b}");
+        assert_ne!(s, StatusCode::NOT_IMPLEMENTED, "{m} {rest}: {b}");
+        assert_ne!(s, StatusCode::FORBIDDEN, "{m} {rest}: {b}");
         let (s, b) =
             c.fx.send_json(m, &c.p(rest), Some(&viewer), true, body)
                 .await;
@@ -1256,12 +1257,14 @@ async fn p43_routes_answer_501_after_authorisation() {
         let (s, b) =
             c.fx.send_json(m, &c.p(rest), Some(&editor), true, r#"{"head_sha":"abc"}"#)
                 .await;
-        let want = if *perm == "dbt:policy:manage" {
-            StatusCode::FORBIDDEN
+        if *perm == "dbt:policy:manage" {
+            assert_eq!(s, StatusCode::FORBIDDEN, "editor {m} {rest}: {b}");
         } else {
-            StatusCode::NOT_IMPLEMENTED
-        };
-        assert_eq!(s, want, "editor {m} {rest}: {b}");
+            assert!(
+                s != StatusCode::FORBIDDEN && s != StatusCode::NOT_IMPLEMENTED,
+                "{s} {b}"
+            );
+        }
     }
     let (s, b) =
         c.fx.send(

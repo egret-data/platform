@@ -119,6 +119,76 @@ impl StatusState {
     }
 }
 
+/// One file of a pull request as the host lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    /// `added`, `modified`, `removed` or `renamed` (the host's other words read as modified).
+    pub status: String,
+    pub previous_path: Option<String>,
+    pub additions: i32,
+    pub deletions: i32,
+    /// The unified patch; the host leaves it out for a binary or a large file.
+    pub patch: Option<String>,
+    pub blob_url: Option<String>,
+}
+
+/// The host's page of changed files, capped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFiles {
+    pub files: Vec<ChangedFile>,
+    /// More files existed than the cap.
+    pub truncated: bool,
+}
+
+/// A file at a commit, up to a size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileContent {
+    pub text: String,
+}
+
+/// What the host said to a merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged {
+        sha: String,
+    },
+    /// The pull request head is not the `head_sha` sent.
+    HeadChanged,
+    /// Conflicts, or the host cannot merge it for another stated reason.
+    NotMergeable(String),
+    /// Branch protection or a required status or review the host enforces.
+    BlockedByHost(String),
+    /// The repository does not allow this merge method.
+    MethodNotAllowed,
+}
+
+/// Reads the host's refusal of a merge. `None`: not a refusal (a transport error or a code this
+/// does not know), so the caller treats the merge as unknown and reads the pull request.
+pub fn merge_refusal(e: &GitHostError) -> Option<MergeOutcome> {
+    let GitHostError::Host(m) = e else {
+        return None;
+    };
+    let (code, msg) = m.split_once(' ').unwrap_or((m.as_str(), ""));
+    let low = msg.to_lowercase();
+    match code {
+        "409" => Some(MergeOutcome::HeadChanged),
+        "405" | "422" => {
+            if low.contains("not allowed on this repository") || low.contains("merge method") {
+                Some(MergeOutcome::MethodNotAllowed)
+            } else if ["protect", "required", "approving review", "status check"]
+                .iter()
+                .any(|k| low.contains(k))
+            {
+                Some(MergeOutcome::BlockedByHost(msg.to_string()))
+            } else {
+                Some(MergeOutcome::NotMergeable(msg.to_string()))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Why a call to the host failed. The text is short and carries no token, URL query or body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitHostError {
@@ -149,6 +219,31 @@ pub trait GitHost: Send + Sync {
     async fn list_open_prs(&self, repo: &str, cap: usize) -> GitHostResult<Vec<PrInfo>>;
     /// The reviews of a pull request, oldest first (capped; the host pages).
     async fn list_reviews(&self, repo: &str, number: i32) -> GitHostResult<Vec<HostReview>>;
+    /// The files of a pull request, up to `cap` (GitHub: 3000).
+    async fn list_pr_files(
+        &self,
+        repo: &str,
+        number: i32,
+        cap: usize,
+    ) -> GitHostResult<ChangedFiles>;
+    /// A file at `sha`; `None` when it does not exist there or is larger than `max_bytes`.
+    async fn get_file(
+        &self,
+        repo: &str,
+        path: &str,
+        sha: &str,
+        max_bytes: usize,
+    ) -> GitHostResult<Option<FileContent>>;
+    /// Merges the pull request only if its head is still `head_sha`.
+    async fn merge_pr(
+        &self,
+        repo: &str,
+        number: i32,
+        head_sha: &str,
+        method: &str,
+        title: &str,
+        message: &str,
+    ) -> GitHostResult<MergeOutcome>;
     async fn set_status(
         &self,
         repo: &str,
@@ -206,6 +301,29 @@ pub fn repo_slug(repo_url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_refusals_are_read_by_code_and_text() {
+        let h = |m: &str| GitHostError::Host(m.into());
+        assert_eq!(
+            merge_refusal(&h("409 Head branch was modified")),
+            Some(MergeOutcome::HeadChanged)
+        );
+        assert_eq!(
+            merge_refusal(&h("405 Merge commits are not allowed on this repository.")),
+            Some(MergeOutcome::MethodNotAllowed)
+        );
+        assert!(matches!(
+            merge_refusal(&h("405 Required status check \"x\" is expected.")),
+            Some(MergeOutcome::BlockedByHost(_))
+        ));
+        assert!(matches!(
+            merge_refusal(&h("405 Pull Request is not mergeable")),
+            Some(MergeOutcome::NotMergeable(_))
+        ));
+        assert_eq!(merge_refusal(&GitHostError::Unreachable), None);
+        assert_eq!(merge_refusal(&h("500 boom")), None);
+    }
 
     #[test]
     fn repo_slug_reads_the_three_shapes() {

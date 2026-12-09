@@ -503,6 +503,9 @@ pub struct DbtCrPreviewRequest {
 pub struct DbtCrPreviewColumn {
     pub name: String,
     pub r#type: String,
+    /// A column mask applies to the caller: every cell of this column is `null`.
+    #[serde(default)]
+    pub masked: bool,
 }
 
 /// A few rows read from the CI schema.
