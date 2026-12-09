@@ -181,7 +181,23 @@ impl RangerCiGuard {
         .await
         .map_err(db)?;
         let Some((ws, service, mechanism, engine_id)) = row else {
-            return Err("the engine has no access-control profile".into());
+            // A database made through the API on an external engine has no engine row of ours
+            // (`engine_id` is NULL): there is no profile to write a deny into. Fail closed and
+            // say why; supporting it is P4.3.
+            let external: Option<bool> =
+                sqlx::query_scalar("SELECT engine_id IS NULL FROM query.databases WHERE id = $1")
+                    .bind(req.engine_database_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(db)?;
+            return Err(if external == Some(true) {
+                "this database is on an external engine, which the CI/WAP schema guard does not \
+                 support yet (it cannot write a deny there): not supported, the schema is not \
+                 protected"
+                    .into()
+            } else {
+                "the engine has no access-control profile".into()
+            });
         };
         if ws != req.workspace_id {
             return Err("the engine belongs to another workspace".into());

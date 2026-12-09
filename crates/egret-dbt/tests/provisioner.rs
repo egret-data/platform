@@ -1303,3 +1303,25 @@ async fn a_release_schema_grant_the_engine_never_loads_is_grant_not_effective() 
     // The grant stays: the next attempt only has to wait for the plugin.
     assert!(grants(&w, "mart__r9").await > 0);
 }
+
+/// P4.2 known limit (F1): a database made through the API on an external engine has no engine row
+/// of ours, so the guard cannot protect it. It fails closed with a message that says why, not the
+/// generic "no access-control profile".
+#[tokio::test]
+async fn a_database_on_an_external_engine_gets_a_clear_refusal() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    sqlx::query("UPDATE query.databases SET engine_id = NULL WHERE id = $1")
+        .bind(w.database)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let e = guard(&w, 200)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_20"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("external engine") && e.contains("not supported"),
+        "{e}"
+    );
+}
