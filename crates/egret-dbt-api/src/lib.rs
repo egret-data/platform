@@ -3,11 +3,13 @@
 //! Contract only (P1a step 1): these types are what `openapi.json` and the generated
 //! frontend client are built from. The handlers live in `egret-dbt`.
 
+pub mod changes;
 pub mod deploy;
 pub mod ports;
 pub mod release;
 pub mod types;
 
+pub use changes::*;
 pub use deploy::*;
 pub use release::*;
 pub use types::*;
@@ -72,4 +74,40 @@ pub mod codes {
     pub const COMMIT_NOT_ON_DEFAULT_BRANCH: &str = "commit_not_on_default_branch";
     /// 403: the environment's promotion policy does not allow this action.
     pub const POLICY_FORBIDS: &str = "policy_forbids";
+    /// 409: the project has no git host connection.
+    pub const GIT_HOST_NOT_CONNECTED: &str = "git_host_not_connected";
+    /// 422: the git host rejected the token or the token lacks permissions.
+    pub const GIT_HOST_UNAUTHORIZED: &str = "git_host_unauthorized";
+    /// 502: the git host cannot be reached or egress blocks it.
+    pub const GIT_HOST_UNREACHABLE: &str = "git_host_unreachable";
+    /// 502: the git host answered with another error.
+    pub const GIT_HOST_ERROR: &str = "git_host_error";
+    /// 422: the branch is not on the remote.
+    pub const BRANCH_NOT_ON_REMOTE: &str = "branch_not_on_remote";
+    /// 422: base and head are the same branch.
+    pub const BASE_EQUALS_HEAD: &str = "base_equals_head";
+    /// 409: an open change request already exists for the head.
+    pub const CHANGE_REQUEST_EXISTS: &str = "change_request_exists";
+    /// 404: no such change request.
+    pub const CHANGE_REQUEST_NOT_FOUND: &str = "change_request_not_found";
+    /// 409: the change request is merged.
+    pub const CHANGE_REQUEST_MERGED: &str = "change_request_merged";
+    /// 409: the project has no CI environment.
+    pub const CI_NOT_CONFIGURED: &str = "ci_not_configured";
+    /// 409: a CI run is already active on this head.
+    pub const CI_IN_PROGRESS: &str = "ci_in_progress";
+    /// 409: CI has not finished on the current head.
+    pub const CI_NOT_READY: &str = "ci_not_ready";
+    /// 404: the impact check has not run yet.
+    pub const PLAN_NOT_READY: &str = "plan_not_ready";
+    /// 404: the model is not in the CI run's build.
+    pub const MODEL_NOT_BUILT: &str = "model_not_built";
+    /// 403: the caller may not read the model, or masking or a row filter could apply.
+    pub const PREVIEW_FORBIDDEN: &str = "preview_forbidden";
+    /// 504: the engine did not answer the preview in time.
+    pub const PREVIEW_TIMEOUT: &str = "preview_timeout";
+    /// 409: the engine refused or failed the preview read.
+    pub const PREVIEW_FAILED: &str = "preview_failed";
+    /// 409: the defer environment has no release.
+    pub const NO_BASELINE_RELEASE: &str = "no_baseline_release";
 }

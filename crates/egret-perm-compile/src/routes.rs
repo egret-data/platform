@@ -1724,6 +1724,51 @@ async fn ensure_rule_still_covered(
 /// here for a second reason: a patch can turn a path selector into a tag
 /// selector or the other way round, so the two sets can differ by the whole
 /// installation rather than by one profile.
+/// Whether a schema pattern can match a CI schema name (`ci_<project8>_<n>`): `ci_...`, or a
+/// wildcard pattern that agrees with `ci_` up to its first `*` (`c*`, `ci*`, `c?_*`). A pattern
+/// that opens with `*` has nothing to judge by and is left to the deny that fences every CI
+/// schema.
+fn could_match_ci_schema(pattern: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    if p.starts_with('*') {
+        return false;
+    }
+    let mut ci = "ci_".chars();
+    for c in p.chars() {
+        match ci.next() {
+            None => return true,
+            Some(_) if c == '*' => return true,
+            Some(w) if c != '?' && c != w => return false,
+            Some(_) => {}
+        }
+    }
+    ci.next().is_none()
+}
+
+/// A mask or row filter on a CI schema (`ci_*`) is refused (dbt Studio P4.2, spike S2): the CI
+/// schema is fenced by a deny, and a rule there would suggest a protection it does not give (a
+/// copy table carries no policy of its own). Anything whose schema level starts with `ci_`,
+/// wildcards included.
+fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
+    let Selector::Path(scope) = &r.selector else {
+        return Ok(());
+    };
+    let Some(schema) = scope.schema.as_deref() else {
+        return Ok(());
+    };
+    if could_match_ci_schema(schema) {
+        return Err(PermHttpError::Coded {
+            status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            body: serde_json::json!({
+                "error": "masks and row filters cannot be set on CI schemas (ci_*): those \
+                          schemas are denied to everyone but the CI service account",
+                "code": "ci_schema_rule_forbidden",
+            }),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) async fn write_rule(
     tx: &mut Transaction<'_, Postgres>,
     id: Option<Uuid>,
@@ -1791,6 +1836,7 @@ pub(crate) async fn write_rule(
     };
     // Same reason as the grant path: an empty affected set validates nothing.
     validate_rule_shape(&r)?;
+    refuse_rule_on_ci_schema(&r)?;
     // **The one shape that makes a table UNREADABLE instead of masked** — SP4d
     // debt Task 5. A tag-addressed MASK plus a table-level attachment of that
     // same tag makes the engine type-check the mask against every column of the
@@ -2349,6 +2395,7 @@ async fn rules_enforcement(
         (status = 201, description = "Rule created AND the enforcement points it affects recompiled, in one transaction"),
         (status = 400, description = "The rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects", body = ErrorBody),
         (status = 409, description = "A rule overlap: two mask (or two row-filter) rules would decide one request differently: this write would compile such a pair, or a profile it recompiles already holds one, which refuses every recompile of that profile until one rule is narrowed, deleted or made to agree, or a tag unassigned. The body adds `code: \"rule_overlap\"`, `rules` (both members, `id` null for a hand-written policy, and `name`), `coordinate` and `kind` (`mask` | `row_filter`)", body = ErrorBody),
+        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing policy:update permission", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -2393,6 +2440,7 @@ async fn create_rule(
     responses(
         (status = 200, description = "Rule updated AND every affected enforcement point recompiled, in one transaction", body = CompileResponse),
         (status = 400, description = "The patched rule names a path level as \"\" (Ranger's \"every value at that level\", not a resource name), names a path level beneath a \"*\" one (a path cannot skip a level, and a \"*\" names none), is a tag-addressed mask whose tag is attached to a whole TABLE (which makes that table unreadable rather than masked; code `table_tag_mask_conflict`, with `tag`, `tagId`, `warehouseId`, `schema`, `table`, `mask`, `maskOrigin`, `moreTables`), or cannot be compiled for a profile it affects", body = ErrorBody),
+        (status = 422, description = "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing policy:update permission", body = ErrorBody),
         (status = 404, description = "No such rule", body = ErrorBody),
@@ -6989,4 +7037,39 @@ async fn undo_ws_assignments(
     crate::ws_assignment_migrate::undo_ws_assignments_in_tx(&mut tx, body.id).await?;
     tx.commit().await.map_err(PermHttpError::db)?;
     Ok(axum::http::StatusCode::OK)
+}
+
+#[cfg(test)]
+mod ci_pattern_tests {
+    use super::could_match_ci_schema as m;
+
+    #[test]
+    fn patterns_that_can_reach_a_ci_schema_name() {
+        for yes in [
+            "ci_abcdef12_3",
+            "CI_x",
+            "ci_*",
+            "ci*",
+            "c*",
+            "C*",
+            "c?_*",
+            "?i_*",
+            "ci_",
+        ] {
+            assert!(m(yes), "{yes}");
+        }
+        for no in [
+            "sales",
+            "sales_*",
+            "cx*",
+            "ci",
+            "c",
+            "*",
+            "*_1",
+            "customers",
+            "ca*",
+        ] {
+            assert!(!m(no), "{no}");
+        }
+    }
 }

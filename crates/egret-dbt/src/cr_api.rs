@@ -1,0 +1,598 @@
+//! Change requests: the egret view of a project's pull requests. Reads come from the database;
+//! every write goes to the git host first and the answer is what is stored, so the two cannot
+//! drift apart. The reconcile pass catches what happened on the host while nobody watched.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use egret_core::http::ApiError;
+use egret_core::{Error, WorkspaceContext};
+use egret_dbt_api::*;
+use uuid::Uuid;
+
+use crate::change_store::{encode_cursor, CrRow, EventRow};
+use crate::error::{DbtHttpError, DbtResult};
+use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
+use crate::projects::credential;
+use crate::routes::DbtState;
+use crate::{DBT_CI_PREVIEW, DBT_CI_RUN, DBT_MANAGE};
+
+const DEFAULT_LIMIT: u32 = 50;
+const MAX_LIMIT: u32 = 100;
+/// Open pull requests read per project per reconcile pass.
+const RECONCILE_CAP: usize = 500;
+const TIMELINE_ON_DETAIL: i64 = 20;
+
+fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, cr: Uuid, detail: serde_json::Value) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_change_request",
+        Some(cr.to_string()),
+        detail,
+    ));
+}
+
+pub fn host_error(e: GitHostError) -> ApiError<DbtHttpError> {
+    ApiError::Domain(match e {
+        GitHostError::Unauthorized => DbtHttpError::GitHostUnauthorized,
+        GitHostError::Blocked | GitHostError::Unreachable => DbtHttpError::GitHostUnreachable,
+        GitHostError::NotFound => DbtHttpError::GitHostError,
+        GitHostError::Host(m) => {
+            tracing::warn!("git host call failed: {m}");
+            DbtHttpError::GitHostError
+        }
+    })
+}
+
+/// The project's host, opened with its token, and the `owner/name` it works on.
+pub(crate) async fn open_host(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+) -> DbtResult<(Arc<dyn GitHost>, String, egret_dbt_api::DbtProjectDto)> {
+    let p = st.projects.get(ws, project).await?;
+    let row = st
+        .changes
+        .git_host(ws, project)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::GitHostNotConnected))?;
+    let repo = crate::githost::repo_slug(&p.repo_url).ok_or_else(|| {
+        Error::InvalidInput("the project's repository URL has no owner/name".into())
+    })?;
+    let token = match credential(st, ws, row.token_secret_id).await {
+        Ok(Some(crate::git::GitCredential::Basic { password, .. })) => password,
+        _ => return Err(ApiError::Domain(DbtHttpError::GitHostUnauthorized)),
+    };
+    Ok((
+        st.githosts.open(row.api_base_url.as_deref(), &token),
+        repo,
+        p,
+    ))
+}
+
+struct Viewer {
+    user: Uuid,
+    manage: bool,
+    run: bool,
+    preview: bool,
+}
+
+async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
+    let has =
+        |p: &'static str| async move { egret_core::authz::require(&*st.pdp, ctx, p).await.is_ok() };
+    Viewer {
+        user: ctx.principal.user_id.0,
+        manage: has(DBT_MANAGE).await,
+        run: has(DBT_CI_RUN).await,
+        preview: has(DBT_CI_PREVIEW).await,
+    }
+}
+
+fn can_act(v: &Viewer, r: &CrRow) -> bool {
+    v.manage || r.author_user_id == Some(v.user)
+}
+
+fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
+    id.map(|id| DbtUserRef {
+        id,
+        display_name: name.unwrap_or_default(),
+    })
+}
+
+fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
+    let open = r.status == "open";
+    let ci_state = match r.ci_status.as_deref() {
+        Some("queued") => DbtCiState::Queued,
+        Some("running") => DbtCiState::Running,
+        Some("passed") => DbtCiState::Passed,
+        Some("failed") => DbtCiState::Failed,
+        Some("errored") => DbtCiState::Errored,
+        Some("cancelled") => DbtCiState::Cancelled,
+        _ => DbtCiState::None,
+    };
+    let can = DbtCrViewerCan {
+        edit: open && can_act(v, &r),
+        close: open && can_act(v, &r),
+        reopen: r.status == "closed" && can_act(v, &r),
+        rerun_ci: open && v.run,
+        preview: open && v.preview,
+    };
+    DbtChangeRequestDto {
+        id: r.id,
+        number: r.number,
+        title: r.title,
+        description: if with_description {
+            r.description
+        } else {
+            None
+        },
+        status: match r.status.as_str() {
+            "merged" => DbtChangeRequestStatus::Merged,
+            "closed" => DbtChangeRequestStatus::Closed,
+            _ => DbtChangeRequestStatus::Open,
+        },
+        draft: r.draft,
+        head_branch: r.head_branch,
+        base_branch: r.base_branch,
+        head_sha: r.head_sha,
+        base_sha: r.base_sha,
+        host: DbtCrHost {
+            kind: DbtGitHostKind::Github,
+            url: r.host_url,
+            mergeable: r.mergeable,
+        },
+        author: DbtCrAuthor {
+            user: user_ref(r.author_user_id, r.author_name),
+            host_login: r.author_login,
+        },
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        merged_at: r.merged_at,
+        merged_sha: r.merged_sha,
+        closed_at: r.closed_at,
+        closed_by: user_ref(r.closed_by, r.closed_by_name),
+        ci: DbtCrCi {
+            state: ci_state,
+            run_id: r.ci_id,
+            head_sha: r.ci_head,
+            finished_at: r.ci_finished,
+        },
+        schema: DbtCrSchema {
+            name: r.schema_name,
+            state: match r.schema_state.as_str() {
+                "active" => DbtCiSchemaState::Active,
+                "dropped" => DbtCiSchemaState::Dropped,
+                "drop_failed" => DbtCiSchemaState::DropFailed,
+                _ => DbtCiSchemaState::None,
+            },
+        },
+        sync: DbtCrSync {
+            state: match r.sync_state.as_str() {
+                "stale" => DbtSyncState::Stale,
+                "disconnected" => DbtSyncState::Disconnected,
+                _ => DbtSyncState::Ok,
+            },
+            last_synced_at: r.last_synced_at,
+        },
+        release_ids: r.release_ids,
+        viewer_can: can,
+    }
+}
+
+fn limit_of(q: Option<u32>) -> i64 {
+    i64::from(q.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT))
+}
+
+fn event_dto(e: EventRow) -> DbtCrEvent {
+    DbtCrEvent {
+        id: e.id,
+        kind: e.kind,
+        actor: user_ref(e.actor, e.actor_name),
+        data: e.data,
+        at: e.at,
+    }
+}
+
+async fn timeline_page(
+    st: &DbtState,
+    ws: Uuid,
+    cr: Uuid,
+    limit: i64,
+    cursor: Option<&str>,
+) -> DbtResult<DbtCrEventPage> {
+    let mut rows = st.changes.events(ws, cr, limit + 1, cursor).await?;
+    let next = (rows.len() as i64 > limit).then(|| {
+        rows.truncate(limit as usize);
+        let l = rows.last().expect("limit >= 1");
+        encode_cursor(l.at, l.id)
+    });
+    Ok(DbtCrEventPage {
+        items: rows.into_iter().map(event_dto).collect(),
+        next_cursor: next,
+    })
+}
+
+async fn row(st: &DbtState, ctx: &WorkspaceContext, project: Uuid, n: i32) -> DbtResult<CrRow> {
+    st.changes
+        .get_cr(ctx.workspace_id.0, project, n)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ChangeRequestNotFound))
+}
+
+pub async fn list(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> DbtResult<DbtChangeRequestPage> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let limit = limit_of(limit);
+    let mut rows = st
+        .changes
+        .list_crs(ws, project, None, limit + 1, cursor)
+        .await?;
+    let next = (rows.len() as i64 > limit).then(|| {
+        rows.truncate(limit as usize);
+        let l = rows.last().expect("limit >= 1");
+        encode_cursor(l.updated_at, l.id)
+    });
+    let v = viewer(st, ctx).await;
+    Ok(DbtChangeRequestPage {
+        items: rows.into_iter().map(|r| to_dto(r, &v, false)).collect(),
+        next_cursor: next,
+    })
+}
+
+pub async fn get(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+) -> DbtResult<DbtChangeRequestDetailDto> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let r = row(st, ctx, project, n).await?;
+    let id = r.id;
+    let v = viewer(st, ctx).await;
+    Ok(DbtChangeRequestDetailDto {
+        change_request: to_dto(r, &v, true),
+        timeline: timeline_page(st, ws, id, TIMELINE_ON_DETAIL, None).await?,
+    })
+}
+
+pub async fn timeline(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> DbtResult<DbtCrEventPage> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let r = row(st, ctx, project, n).await?;
+    timeline_page(st, ws, r.id, limit_of(limit), cursor).await
+}
+
+pub async fn create(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    req: DbtCreateChangeRequestRequest,
+) -> DbtResult<DbtChangeRequestDto> {
+    let ws = ctx.workspace_id.0;
+    let (host, repo, p) = open_host(st, ws, project).await?;
+    let title = req.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 256 {
+        return Err(Error::InvalidInput("title must be 1 to 256 characters".into()).into());
+    }
+    let head = req.branch.trim().to_string();
+    let base = req
+        .base
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(&p.default_branch)
+        .to_string();
+    if head.is_empty() {
+        return Err(Error::InvalidInput("branch is required".into()).into());
+    }
+    if head == base {
+        return Err(ApiError::Domain(DbtHttpError::BaseEqualsHead));
+    }
+    let cred = match p.git_secret_id {
+        Some(sid) => credential(st, ws, sid).await.ok().flatten(),
+        None => None,
+    };
+    for b in [&head, &base] {
+        match st
+            .branches
+            .exists(
+                &p.repo_url,
+                b,
+                cred.as_ref(),
+                &st.egress_policy,
+                &*st.resolver,
+            )
+            .await
+        {
+            Ok(false) => return Err(ApiError::Domain(DbtHttpError::BranchNotOnRemote)),
+            Ok(true) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "branch not checked: the remote could not be asked")
+            }
+        }
+    }
+    if st
+        .changes
+        .open_for_head(project, &head, &base)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestExists));
+    }
+    let pr = host
+        .create_pr(
+            &repo,
+            &NewPr {
+                head,
+                base,
+                title,
+                body: req.description.clone(),
+                draft: req.draft.unwrap_or(false),
+            },
+        )
+        .await
+        .map_err(host_error)?;
+    let user = ctx.principal.user_id.0;
+    let applied = st
+        .changes
+        .apply_pr(ws, project, &pr, Some(user), Some(user))
+        .await
+        .map_err(|e| match e {
+            Error::Conflict(_) => ApiError::Domain(DbtHttpError::ChangeRequestExists),
+            e => e.into(),
+        })?;
+    audit(
+        st,
+        ctx,
+        "dbt_change_request:create",
+        applied.id,
+        serde_json::json!({"project": project, "number": pr.number, "head": pr.head_branch}),
+    );
+    let r = row(st, ctx, project, pr.number).await?;
+    Ok(to_dto(r, &viewer(st, ctx).await, true))
+}
+
+/// Author or `dbt:manage`.
+fn author_or_manage(v: &Viewer, r: &CrRow, what: &str) -> DbtResult<()> {
+    if can_act(v, r) {
+        Ok(())
+    } else {
+        Err(ApiError::Domain(DbtHttpError::MissingPermission(format!(
+            "Only the author or someone with {DBT_MANAGE} can {what}"
+        ))))
+    }
+}
+
+pub async fn update(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+    req: DbtUpdateChangeRequestRequest,
+) -> DbtResult<DbtChangeRequestDto> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let cur = row(st, ctx, project, n).await?;
+    let v = viewer(st, ctx).await;
+    author_or_manage(&v, &cur, "edit this change request")?;
+    if cur.status == "merged" {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestMerged));
+    }
+    if let Some(t) = &req.title {
+        if t.trim().is_empty() || t.chars().count() > 256 {
+            return Err(Error::InvalidInput("title must be 1 to 256 characters".into()).into());
+        }
+    }
+    let (host, repo, _) = open_host(st, ws, project).await?;
+    let mut pr = if req.title.is_some() || req.description.is_some() {
+        host.update_pr(
+            &repo,
+            n,
+            &PrPatch {
+                title: req.title.as_ref().map(|t| t.trim().to_string()),
+                body: req.description.clone(),
+                ..PrPatch::default()
+            },
+        )
+        .await
+        .map_err(host_error)?
+    } else {
+        host.get_pr(&repo, n).await.map_err(host_error)?
+    };
+    if let Some(d) = req.draft.filter(|d| *d != pr.draft) {
+        let node = pr
+            .node_id
+            .clone()
+            .ok_or(ApiError::Domain(DbtHttpError::GitHostError))?;
+        host.set_draft(&node, d).await.map_err(host_error)?;
+        pr = host.get_pr(&repo, n).await.map_err(host_error)?;
+    }
+    st.changes
+        .apply_pr(ws, project, &pr, None, Some(v.user))
+        .await?;
+    audit(
+        st,
+        ctx,
+        "dbt_change_request:update",
+        cur.id,
+        serde_json::json!({"number": n}),
+    );
+    Ok(to_dto(row(st, ctx, project, n).await?, &v, true))
+}
+
+pub async fn set_open(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+    open: bool,
+) -> DbtResult<DbtChangeRequestDto> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let cur = row(st, ctx, project, n).await?;
+    let v = viewer(st, ctx).await;
+    author_or_manage(
+        &v,
+        &cur,
+        if open {
+            "reopen this change request"
+        } else {
+            "close this change request"
+        },
+    )?;
+    if cur.status == "merged" {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestMerged));
+    }
+    if (cur.status == "open") != open {
+        let (host, repo, _) = open_host(st, ws, project).await?;
+        let pr = host
+            .update_pr(
+                &repo,
+                n,
+                &PrPatch {
+                    state: Some(if open { PrState::Open } else { PrState::Closed }),
+                    ..PrPatch::default()
+                },
+            )
+            .await
+            .map_err(host_error)?;
+        st.changes
+            .apply_pr(ws, project, &pr, None, Some(v.user))
+            .await?;
+        if !open {
+            st.changes.set_closed_by(cur.id, v.user).await?;
+        }
+        audit(
+            st,
+            ctx,
+            if open {
+                "dbt_change_request:reopen"
+            } else {
+                "dbt_change_request:close"
+            },
+            cur.id,
+            serde_json::json!({"number": n}),
+        );
+    }
+    Ok(to_dto(row(st, ctx, project, n).await?, &v, true))
+}
+
+pub async fn sync(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+) -> DbtResult<DbtChangeRequestDto> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let cur = row(st, ctx, project, n).await?;
+    let (host, repo, _) = open_host(st, ws, project).await?;
+    match host.get_pr(&repo, n).await {
+        Ok(pr) => {
+            st.changes.apply_pr(ws, project, &pr, None, None).await?;
+        }
+        Err(e) => {
+            st.changes.set_sync_state(project, "stale").await?;
+            return Err(host_error(e));
+        }
+    }
+    let _ = cur;
+    Ok(to_dto(
+        row(st, ctx, project, n).await?,
+        &viewer(st, ctx).await,
+        true,
+    ))
+}
+
+// ── Reconcile ───────────────────────────────────────────────────────────────
+
+/// One project: adopts pull requests opened on the host, settles the ones that merged or closed
+/// there. A failure marks the project's open change requests stale and is retried next pass.
+pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result<(), String> {
+    let (host, repo, _) = open_host(st, ws, project)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let result: Result<(), String> = async {
+        let open = host
+            .list_open_prs(&repo, RECONCILE_CAP)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let seen: std::collections::HashSet<i32> = open.iter().map(|p| p.number).collect();
+        for pr in open.iter().filter(|p| !p.from_fork()) {
+            st.changes
+                .apply_pr(ws, project, pr, None, None)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        for n in st
+            .changes
+            .open_numbers(project)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            if seen.contains(&n) {
+                continue;
+            }
+            let pr: PrInfo = host.get_pr(&repo, n).await.map_err(|e| format!("{e:?}"))?;
+            st.changes
+                .apply_pr(ws, project, &pr, None, None)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = st.changes.set_sync_state(project, "stale").await;
+    }
+    result
+}
+
+/// Every connected project once.
+pub async fn reconcile_all(st: &DbtState) {
+    let projects = match st.changes.connected_projects().await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(error = %e, "dbt change requests: cannot list connected projects");
+            return;
+        }
+    };
+    if let Err(e) = st.changes.purge_deliveries().await {
+        tracing::warn!(error = %e, "dbt webhook: cannot purge old deliveries");
+    }
+    for (ws, project) in projects {
+        if let Err(e) = reconcile_project(st, ws, project).await {
+            tracing::warn!(%project, error = %e, "dbt change requests: reconcile failed");
+        }
+    }
+}
+
+/// [`reconcile_all`] now and then every `every` (5 minutes in production).
+pub fn spawn_cr_reconciler(st: DbtState, every: Duration) {
+    tokio::spawn(async move {
+        loop {
+            reconcile_all(&st).await;
+            tokio::time::sleep(every).await;
+        }
+    });
+}
+
+#[allow(dead_code)]
+fn _status_code_is_used(_: StatusCode) {}

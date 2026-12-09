@@ -7,23 +7,45 @@
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
 mod argv;
+mod change_api;
+mod change_store;
+mod ci;
+mod ci_api;
+mod ci_cleanup;
+mod ci_guard;
+mod ci_status;
+mod ci_store;
+mod cr_api;
 mod deploy_api;
 mod deploy_store;
 mod deploy_validate;
 mod engine;
+mod engine_sql;
+
+/// Called after a release is made, off the request: it can prepare things (the baseline
+/// manifest) and never decides whether the release exists.
+#[async_trait::async_trait]
+pub trait ReleaseHook: Send + Sync {
+    async fn release_created(&self, project: uuid::Uuid, release: uuid::Uuid);
+}
 mod error;
 mod git;
 mod git_grants;
+mod git_host_api;
+pub mod githost;
 mod invocation_store;
 mod job_flows;
 mod job_runner;
 mod launcher;
+mod plan;
+mod preview;
 mod process_exec;
 mod projects;
 mod provisioner;
 mod proxy;
 mod release_api;
 mod release_store;
+mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
 mod replica;
 mod routes;
@@ -36,6 +58,22 @@ mod sessions_api;
 mod store;
 mod validate;
 
+pub use change_api::dbt_webhook_router;
+pub use change_store::ChangeRepo;
+pub use ci::CiRunner;
+pub use ci_cleanup::{CiCleaner, Dropped};
+pub use ci_guard::{
+    ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
+};
+pub use ci_status::StatusOutbox;
+pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
+
+/// Attempts before a commit status is given up.
+pub fn ci_status_max_attempts() -> i32 {
+    ci_status::MAX_ATTEMPTS
+}
+pub use ci_store::CiRepo;
+pub use cr_api::{reconcile_all, reconcile_project, spawn_cr_reconciler};
 pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINCIPAL_PREFIX};
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{
@@ -63,6 +101,7 @@ pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};
 pub use store::ProjectRepo;
+pub use webhook::Hooks;
 
 /// See `egret-core::rbac` for the catalog entries.
 pub const DBT_READ: &str = "dbt:read";
@@ -79,3 +118,7 @@ pub const DBT_RELEASE_READ: &str = "dbt:release:read";
 pub const DBT_RELEASE_CREATE: &str = "dbt:release:create";
 pub const DBT_DEPLOY: &str = "dbt:deploy";
 pub const DBT_POLICY_MANAGE: &str = "dbt:policy:manage";
+pub const DBT_CR_READ: &str = "dbt:cr:read";
+pub const DBT_CR_CREATE: &str = "dbt:cr:create";
+pub const DBT_CI_RUN: &str = "dbt:ci:run";
+pub const DBT_CI_PREVIEW: &str = "dbt:ci:preview";

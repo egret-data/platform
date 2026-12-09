@@ -1,0 +1,683 @@
+//! Persistence of the P4.2 tables (`dbt.git_hosts`, change requests, CI). Every query is scoped to
+//! a project that belongs to the caller's workspace: the workspace id is part of the statement, so
+//! a project id from another workspace finds nothing.
+
+use chrono::{DateTime, Utc};
+use egret_core::{Error, Result};
+use egret_metastore::Db;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct ChangeRepo {
+    db: Db,
+}
+
+fn internal(e: sqlx::Error) -> Error {
+    Error::Internal(e.into())
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct GitHostRow {
+    pub project_id: Uuid,
+    pub kind: String,
+    pub api_base_url: Option<String>,
+    pub token_secret_id: Uuid,
+    pub webhook_secret_id: Option<Uuid>,
+    pub webhook_secret_prev_id: Option<Uuid>,
+    pub prev_expires_at: Option<DateTime<Utc>>,
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    pub last_delivery_status: Option<String>,
+    pub status_publish: String,
+    pub token_ok: Option<bool>,
+    pub token_scopes: Vec<String>,
+    pub token_checked_at: Option<DateTime<Utc>>,
+}
+
+const COLS: &str = "h.project_id, h.kind, h.api_base_url, h.token_secret_id, h.webhook_secret_id, \
+    h.webhook_secret_prev_id, h.prev_expires_at, h.last_delivery_at, h.last_delivery_status, \
+    h.status_publish, h.token_ok, h.token_scopes, h.token_checked_at";
+
+impl ChangeRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    pub async fn git_host(&self, ws: Uuid, project: Uuid) -> Result<Option<GitHostRow>> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM dbt.git_hosts h JOIN dbt.projects p ON p.id = h.project_id \
+             WHERE p.workspace_id = $1 AND h.project_id = $2"
+        )))
+        .bind(ws)
+        .bind(project)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Stores the connection (the webhook secret ids survive a reconnect).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_git_host(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        by: Uuid,
+        api_base_url: Option<&str>,
+        token_secret_id: Uuid,
+        scopes: &[String],
+    ) -> Result<GitHostRow> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO dbt.git_hosts AS h (project_id, kind, api_base_url, token_secret_id, \
+                 token_ok, token_scopes, token_checked_at, created_by) \
+             SELECT p.id, 'github', $3, $4, true, $5, now(), $6 \
+               FROM dbt.projects p WHERE p.workspace_id = $1 AND p.id = $2 \
+             ON CONFLICT (project_id) DO UPDATE SET api_base_url = EXCLUDED.api_base_url, \
+                 token_secret_id = EXCLUDED.token_secret_id, token_ok = true, \
+                 token_scopes = EXCLUDED.token_scopes, token_checked_at = now(), updated_at = now() \
+             RETURNING {COLS}"
+        )))
+        .bind(ws)
+        .bind(project)
+        .bind(api_base_url)
+        .bind(token_secret_id)
+        .bind(scopes)
+        .bind(by)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| Error::NotFound("dbt project".into()))
+    }
+
+    /// Removes the connection; open change requests stay and stop syncing. Returns the secret ids
+    /// the connection held, so the caller can delete the webhook secrets.
+    pub async fn delete_git_host(&self, ws: Uuid, project: Uuid) -> Result<Option<GitHostRow>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let row: Option<GitHostRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM dbt.git_hosts h USING dbt.projects p \
+             WHERE p.id = h.project_id AND p.workspace_id = $1 AND h.project_id = $2 \
+             RETURNING {COLS}"
+        )))
+        .bind(ws)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if row.is_some() {
+            sqlx::query(
+                "UPDATE dbt.change_requests SET sync_state = 'disconnected', updated_at = now() \
+                 WHERE project_id = $1 AND status = 'open'",
+            )
+            .bind(project)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(row)
+    }
+
+    /// Makes `new` the current webhook secret; the one before stays valid for `overlap`.
+    /// Returns the secret that fell out of the overlap window (to delete), if any.
+    pub async fn rotate_webhook_secret(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        new: Uuid,
+        overlap: chrono::Duration,
+    ) -> Result<Option<Uuid>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let cur: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT h.webhook_secret_id, h.webhook_secret_prev_id FROM dbt.git_hosts h \
+             JOIN dbt.projects p ON p.id = h.project_id \
+             WHERE p.workspace_id = $1 AND h.project_id = $2 FOR UPDATE OF h",
+        )
+        .bind(ws)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some((current, dropped)) = cur else {
+            return Err(Error::NotFound("git host".into()));
+        };
+        sqlx::query(
+            "UPDATE dbt.git_hosts SET webhook_secret_id = $2, webhook_secret_prev_id = $3, \
+                 prev_expires_at = CASE WHEN $3::uuid IS NULL THEN NULL ELSE now() + $4 END, \
+                 updated_at = now() WHERE project_id = $1",
+        )
+        .bind(project)
+        .bind(new)
+        .bind(current)
+        .bind(overlap)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(dropped)
+    }
+}
+
+// ── Change requests ─────────────────────────────────────────────────────────
+
+use crate::githost::{PrInfo, PrState};
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CrRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub number: i32,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub draft: bool,
+    pub head_branch: String,
+    pub base_branch: String,
+    pub head_sha: String,
+    pub base_sha: Option<String>,
+    pub host_url: String,
+    pub mergeable: Option<bool>,
+    pub author_login: String,
+    pub author_user_id: Option<Uuid>,
+    pub author_name: Option<String>,
+    pub merged_sha: Option<String>,
+    pub merged_at: Option<DateTime<Utc>>,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub closed_by: Option<Uuid>,
+    pub closed_by_name: Option<String>,
+    pub schema_name: Option<String>,
+    pub schema_state: String,
+    pub sync_state: String,
+    pub last_synced_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub ci_status: Option<String>,
+    pub ci_id: Option<Uuid>,
+    pub ci_head: Option<String>,
+    pub ci_finished: Option<DateTime<Utc>>,
+    pub release_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct EventRow {
+    pub id: Uuid,
+    pub kind: String,
+    pub actor: Option<Uuid>,
+    pub actor_name: Option<String>,
+    pub data: serde_json::Value,
+    pub at: DateTime<Utc>,
+}
+
+const CR_SELECT: &str = "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.description, \
+    cr.status, cr.draft, cr.head_branch, cr.base_branch, cr.head_sha, cr.base_sha, cr.host_url, \
+    cr.mergeable, cr.author_login, cr.author_user_id, \
+    COALESCE(NULLIF(au.name, ''), au.email::text) AS author_name, cr.merged_sha, cr.merged_at, \
+    cr.closed_at, cr.closed_by, COALESCE(NULLIF(cu.name, ''), cu.email::text) AS closed_by_name, \
+    cr.schema_name, cr.schema_state, cr.sync_state, cr.last_synced_at, cr.created_at, \
+    cr.updated_at, ci.status AS ci_status, ci.id AS ci_id, ci.head_sha AS ci_head, \
+    ci.finished_at AS ci_finished, \
+    ARRAY(SELECT r.id FROM dbt.releases r WHERE r.project_id = cr.project_id \
+          AND cr.number = ANY(r.change_requests) ORDER BY r.created_at) AS release_ids \
+    FROM dbt.change_requests cr JOIN dbt.projects p ON p.id = cr.project_id \
+    LEFT JOIN users au ON au.id = cr.author_user_id \
+    LEFT JOIN users cu ON cu.id = cr.closed_by \
+    LEFT JOIN LATERAL (SELECT r.id, r.status, r.head_sha, r.finished_at FROM dbt.ci_runs r \
+        WHERE r.cr_id = cr.id AND r.head_sha = cr.head_sha \
+        ORDER BY r.queued_at DESC, r.id DESC LIMIT 1) ci ON true";
+
+fn status_of(p: &PrInfo) -> &'static str {
+    match (p.state, p.merged) {
+        (PrState::Open, _) => "open",
+        (PrState::Closed, true) => "merged",
+        (PrState::Closed, false) => "closed",
+    }
+}
+
+/// What applying a pull request to its change request did.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub id: Uuid,
+    pub created: bool,
+    pub kinds: Vec<&'static str>,
+}
+
+/// A page cursor is `<updated_at micros>_<id>`.
+pub fn encode_cursor(at: DateTime<Utc>, id: Uuid) -> String {
+    format!("{}_{id}", at.timestamp_micros())
+}
+
+pub(crate) fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
+    let bad = || Error::InvalidInput("cursor is not valid".into());
+    let (t, id) = c.split_once('_').ok_or_else(bad)?;
+    let at = DateTime::from_timestamp_micros(t.parse().map_err(|_| bad())?).ok_or_else(bad)?;
+    Ok((at, id.parse().map_err(|_| bad())?))
+}
+
+impl ChangeRepo {
+    pub async fn list_crs(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        status: Option<&str>,
+        limit: i64,
+        cursor: Option<&str>,
+    ) -> Result<Vec<CrRow>> {
+        let (at, id) = match cursor {
+            Some(c) => {
+                let (a, i) = decode_cursor(c)?;
+                (Some(a), Some(i))
+            }
+            None => (None, None),
+        };
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{CR_SELECT} WHERE p.workspace_id = $1 AND cr.project_id = $2 \
+             AND ($3::text IS NULL OR cr.status = $3) \
+             AND ($4::timestamptz IS NULL OR (cr.updated_at, cr.id) < ($4, $5)) \
+             ORDER BY cr.updated_at DESC, cr.id DESC LIMIT $6"
+        )))
+        .bind(ws)
+        .bind(project)
+        .bind(status)
+        .bind(at)
+        .bind(id)
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    pub async fn get_cr(&self, ws: Uuid, project: Uuid, number: i32) -> Result<Option<CrRow>> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{CR_SELECT} WHERE p.workspace_id = $1 AND cr.project_id = $2 AND cr.number = $3"
+        )))
+        .bind(ws)
+        .bind(project)
+        .bind(number)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// An open change request from the same head to the same base, if any.
+    pub async fn open_for_head(
+        &self,
+        project: Uuid,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<i32>> {
+        sqlx::query_scalar(
+            "SELECT number FROM dbt.change_requests \
+             WHERE project_id = $1 AND head_branch = $2 AND base_branch = $3 AND status = 'open'",
+        )
+        .bind(project)
+        .bind(head)
+        .bind(base)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Writes the host's view of a pull request into the project's change request, creating it
+    /// when new, and records one timeline event per thing that changed. `actor` is the egret user
+    /// who caused it (`None` for the host, the webhook or the reconcile pass).
+    pub async fn apply_pr(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        pr: &PrInfo,
+        author_user: Option<Uuid>,
+        actor: Option<Uuid>,
+    ) -> Result<Applied> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let owned: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+        )
+        .bind(project)
+        .bind(ws)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if owned.is_none() {
+            return Err(Error::NotFound("dbt project".into()));
+        }
+        let status = status_of(pr);
+        let cur: Option<(Uuid, String, String, Option<String>, bool, String)> = sqlx::query_as(
+            "SELECT id, status, title, description, draft, head_sha FROM dbt.change_requests \
+             WHERE project_id = $1 AND number = $2 FOR UPDATE",
+        )
+        .bind(project)
+        .bind(pr.number)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let mut kinds: Vec<&'static str> = Vec::new();
+        let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        let (id, created) = match cur {
+            None => {
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO dbt.change_requests (project_id, number, title, description, \
+                       status, draft, head_branch, base_branch, head_sha, base_sha, host_url, \
+                       mergeable, author_login, author_user_id, merged_sha, \
+                       merged_at, closed_at, last_synced_at, created_by) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, \
+                       CASE WHEN $5 = 'merged' THEN now() END, \
+                       CASE WHEN $5 <> 'open' THEN now() END, now(), $14) RETURNING id",
+                )
+                .bind(project)
+                .bind(pr.number)
+                .bind(&pr.title)
+                .bind(&pr.body)
+                .bind(status)
+                .bind(pr.draft)
+                .bind(&pr.head_branch)
+                .bind(&pr.base_branch)
+                .bind(&pr.head_sha)
+                .bind(&pr.base_sha)
+                .bind(&pr.url)
+                .bind(pr.mergeable)
+                .bind(&pr.author_login)
+                .bind(author_user)
+                .bind(&pr.merged_sha)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| match e {
+                    sqlx::Error::Database(d) if d.is_unique_violation() => {
+                        Error::Conflict("an open change request exists for this branch".into())
+                    }
+                    e => internal(e),
+                })?;
+                kinds.push("opened");
+                events.push(("opened", serde_json::json!({"sha": pr.head_sha})));
+                (id, true)
+            }
+            Some((id, old_status, old_title, old_body, old_draft, old_sha)) => {
+                if old_title != pr.title || old_body != pr.body {
+                    kinds.push("edited");
+                    events.push(("edited", serde_json::json!({})));
+                }
+                if old_draft != pr.draft {
+                    kinds.push("draft_changed");
+                    events.push(("draft_changed", serde_json::json!({"draft": pr.draft})));
+                }
+                if old_sha != pr.head_sha {
+                    kinds.push("head_updated");
+                    events.push((
+                        "head_updated",
+                        serde_json::json!({"from": old_sha, "to": pr.head_sha}),
+                    ));
+                }
+                if old_status != status {
+                    let k = match (old_status.as_str(), status) {
+                        (_, "merged") => "merged",
+                        (_, "closed") => "closed",
+                        _ => "reopened",
+                    };
+                    kinds.push(k);
+                    events.push((k, serde_json::json!({"sha": pr.merged_sha})));
+                }
+                // A merged change request never goes back to open or closed.
+                let status = if old_status == "merged" {
+                    "merged"
+                } else {
+                    status
+                };
+                sqlx::query(
+                    "UPDATE dbt.change_requests SET title = $2, description = $3, status = $4, \
+                       draft = $5, head_branch = $6, base_branch = $7, head_sha = $8, base_sha = $9, \
+                       host_url = $10, mergeable = $11, \
+                       merged_sha = COALESCE($12, merged_sha), \
+                       merged_at = CASE WHEN $4 = 'merged' THEN COALESCE(merged_at, now()) END, \
+                       closed_at = CASE WHEN $4 = 'closed' THEN COALESCE(closed_at, now()) \
+                                        WHEN $4 = 'open' THEN NULL ELSE closed_at END, \
+                       closed_by = CASE WHEN $4 = 'open' THEN NULL ELSE closed_by END, \
+                       sync_state = 'ok', last_synced_at = now(), \
+                       updated_at = CASE WHEN $13 THEN now() ELSE updated_at END \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(&pr.title)
+                .bind(&pr.body)
+                .bind(status)
+                .bind(pr.draft)
+                .bind(&pr.head_branch)
+                .bind(&pr.base_branch)
+                .bind(&pr.head_sha)
+                .bind(&pr.base_sha)
+                .bind(&pr.url)
+                .bind(pr.mergeable)
+                .bind(&pr.merged_sha)
+                .bind(!kinds.is_empty())
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+                (id, false)
+            }
+        };
+        for (kind, data) in events {
+            sqlx::query(
+                "INSERT INTO dbt.change_request_events (project_id, cr_id, kind, actor, data) \
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(project)
+            .bind(id)
+            .bind(kind)
+            .bind(actor)
+            .bind(data)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        // A new change request or a new head starts CI when the project has it configured
+        // (`ci_not_configured`, a closed change request or a run already queued for this head
+        // are not errors here).
+        if kinds
+            .iter()
+            .any(|k| matches!(*k, "opened" | "head_updated"))
+            && pr.state == crate::githost::PrState::Open
+        {
+            let number: Option<i32> =
+                sqlx::query_scalar("SELECT number FROM dbt.change_requests WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                    .map_err(internal)?;
+            if let Some(n) = number {
+                let trigger = if created { "webhook" } else { "push" };
+                match crate::ci_store::CiRepo::new(self.db.clone())
+                    .enqueue(project, n, trigger, 14)
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::debug!(cr = n, error = ?e, "ci was not queued for the change request")
+                    }
+                }
+            }
+        }
+        Ok(Applied { id, created, kinds })
+    }
+
+    /// Who closed it (set by the close route; the host does not tell us).
+    pub async fn set_closed_by(&self, cr: Uuid, by: Uuid) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.change_requests SET closed_by = $2 WHERE id = $1 AND status = 'closed'",
+        )
+        .bind(cr)
+        .bind(by)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    pub async fn set_sync_state(&self, project: Uuid, state: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.change_requests SET sync_state = $2 WHERE project_id = $1 \
+             AND status = 'open' AND sync_state <> 'disconnected'",
+        )
+        .bind(project)
+        .bind(state)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Newest first; `limit + 1` rows are read so the caller can tell whether there is a next page.
+    pub async fn events(
+        &self,
+        ws: Uuid,
+        cr: Uuid,
+        limit: i64,
+        cursor: Option<&str>,
+    ) -> Result<Vec<EventRow>> {
+        let (at, id) = match cursor {
+            Some(c) => {
+                let (a, i) = decode_cursor(c)?;
+                (Some(a), Some(i))
+            }
+            None => (None, None),
+        };
+        sqlx::query_as(
+            "SELECT e.id, e.kind, e.actor, COALESCE(NULLIF(u.name, ''), u.email::text) AS actor_name, \
+                    e.data, e.at \
+             FROM dbt.change_request_events e JOIN dbt.projects p ON p.id = e.project_id \
+             LEFT JOIN users u ON u.id = e.actor \
+             WHERE p.workspace_id = $1 AND e.cr_id = $2 \
+               AND ($3::timestamptz IS NULL OR (e.at, e.id) < ($3, $4)) \
+             ORDER BY e.at DESC, e.id DESC LIMIT $5",
+        )
+        .bind(ws)
+        .bind(cr)
+        .bind(at)
+        .bind(id)
+        .bind(limit)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Projects with a git host connection (for the reconcile pass), with their workspace.
+    pub async fn connected_projects(&self) -> Result<Vec<(Uuid, Uuid)>> {
+        sqlx::query_as(
+            "SELECT p.workspace_id, h.project_id FROM dbt.git_hosts h \
+             JOIN dbt.projects p ON p.id = h.project_id",
+        )
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Numbers of the open change requests of a project.
+    pub async fn open_numbers(&self, project: Uuid) -> Result<Vec<i32>> {
+        sqlx::query_scalar(
+            "SELECT number FROM dbt.change_requests WHERE project_id = $1 AND status = 'open'",
+        )
+        .bind(project)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+}
+
+// ── Webhook deliveries ──────────────────────────────────────────────────────
+
+/// The key material of a project's webhook, as the public route needs it.
+pub struct HookKeys {
+    pub workspace_id: Uuid,
+    pub current: Option<Uuid>,
+    /// Still inside its overlap window.
+    pub previous: Option<Uuid>,
+}
+
+impl ChangeRepo {
+    /// The project's webhook secrets if the project belongs to workspace `slug` and has a git
+    /// host; `None` otherwise (the route answers one 404 for all of those).
+    pub async fn hook_keys(&self, slug: &str, project: Uuid) -> Result<Option<HookKeys>> {
+        type Row = (Uuid, Option<Uuid>, Option<Uuid>, Option<DateTime<Utc>>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT p.workspace_id, h.webhook_secret_id, h.webhook_secret_prev_id, \
+                        h.prev_expires_at \
+                 FROM dbt.git_hosts h JOIN dbt.projects p ON p.id = h.project_id \
+                 JOIN workspaces w ON w.id = p.workspace_id \
+                 WHERE w.slug = $1 AND h.project_id = $2",
+        )
+        .bind(slug)
+        .bind(project)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(row.map(|(workspace_id, current, prev, exp)| HookKeys {
+            workspace_id,
+            current,
+            previous: prev.filter(|_| exp.is_some_and(|e| e > Utc::now())),
+        }))
+    }
+
+    /// Claims a delivery id; `false` when it was handled before (a redelivery).
+    pub async fn claim_delivery(&self, project: Uuid, delivery: &str, event: &str) -> Result<bool> {
+        let r = sqlx::query(
+            "INSERT INTO dbt.webhook_deliveries (project_id, delivery_id, event, outcome) \
+             VALUES ($1, $2, $3, 'accepted') ON CONFLICT DO NOTHING",
+        )
+        .bind(project)
+        .bind(delivery)
+        .bind(event)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    /// Records how a claimed delivery ended, on the delivery and on the connection.
+    pub async fn finish_delivery(
+        &self,
+        project: Uuid,
+        delivery: &str,
+        outcome: &str,
+    ) -> Result<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        sqlx::query(
+            "UPDATE dbt.webhook_deliveries SET outcome = $3 WHERE project_id = $1 AND delivery_id = $2",
+        )
+        .bind(project)
+        .bind(delivery)
+        .bind(outcome)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        sqlx::query(
+            "UPDATE dbt.git_hosts SET last_delivery_at = now(), last_delivery_status = $2 \
+             WHERE project_id = $1",
+        )
+        .bind(project)
+        .bind(outcome)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)
+    }
+
+    /// Gives a claim back after a failure, so the host's retry is handled.
+    pub async fn release_delivery(&self, project: Uuid, delivery: &str) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM dbt.webhook_deliveries WHERE project_id = $1 AND delivery_id = $2",
+        )
+        .bind(project)
+        .bind(delivery)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Forgets deliveries older than 14 days.
+    pub async fn purge_deliveries(&self) -> Result<u64> {
+        let r = sqlx::query(
+            "DELETE FROM dbt.webhook_deliveries WHERE received_at < now() - interval '14 days'",
+        )
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(r.rows_affected())
+    }
+}

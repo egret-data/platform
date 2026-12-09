@@ -1,0 +1,241 @@
+//! Runs the one statement egret itself sends to the engine for CI: dropping a CI schema.
+//!
+//! The statement runs as the CI environment's run-as service account (the account the build used,
+//! so the account that owns what is dropped), never as a person. Only a schema egret names
+//! (`ci_<project8>_<n>`) and a plain catalog identifier can be dropped.
+
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::ci_guard::is_ci_schema_name;
+use crate::engine::{DbtEngineTokens, EngineDirectory};
+use std::sync::Arc;
+
+#[allow(clippy::too_many_arguments)]
+#[async_trait::async_trait]
+pub trait EngineSql: Send + Sync {
+    /// `DROP SCHEMA IF EXISTS "<catalog>"."<schema>" CASCADE` on the project's engine.
+    async fn drop_schema(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+    ) -> Result<(), String>;
+
+    /// One read-only `SELECT` as the run-as account: columns, at most `max_rows` rows, and
+    /// whether the engine had more.
+    async fn select(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Selected, String>;
+}
+
+/// Result of [`EngineSql::select`].
+#[derive(Debug, Clone, Default)]
+pub struct Selected {
+    pub columns: Vec<(String, String)>,
+    pub rows: Vec<Vec<Value>>,
+    pub truncated: bool,
+}
+
+/// Trino over its HTTP protocol (`/v1/statement`, then `nextUri` until the statement ends).
+pub struct TrinoEngineSql {
+    engines: EngineDirectory,
+    tokens: Arc<dyn DbtEngineTokens>,
+    limit: Duration,
+}
+
+impl TrinoEngineSql {
+    pub fn new(engines: EngineDirectory, tokens: Arc<dyn DbtEngineTokens>) -> Self {
+        Self {
+            engines,
+            tokens,
+            limit: Duration::from_secs(120),
+        }
+    }
+}
+
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+impl TrinoEngineSql {
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: String,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        let ident = self
+            .tokens
+            .mint_service(run_as, self.limit.as_secs())
+            .await
+            .map_err(|_| "the run-as principal cannot be used".to_string())?;
+        let p = self
+            .engines
+            .profile(workspace, database, catalog, schema, &ident)
+            .await
+            .map_err(|_| "the engine was not found".to_string())?;
+        let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let base = format!(
+            "{}://{}:{}",
+            s("http_scheme"),
+            s("host"),
+            p.get("port").and_then(Value::as_i64).unwrap_or(0)
+        );
+        let mut cb = reqwest::Client::builder().timeout(Duration::from_secs(30));
+        if p.get("verify").and_then(Value::as_bool) == Some(false) {
+            cb = cb.danger_accept_invalid_certs(true);
+        }
+        if let Some(pem) = p.get("tls_cert").and_then(Value::as_str) {
+            if let Ok(c) = reqwest::Certificate::from_pem(pem.as_bytes()) {
+                cb = cb.add_root_certificate(c);
+            }
+        }
+        let http = cb.build().map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + self.limit;
+        let mut out = Selected::default();
+        let mut resp: Value = http
+            .post(format!("{base}/v1/statement"))
+            .header("X-Trino-User", &ident.username)
+            .header("X-Trino-Catalog", catalog)
+            .header("X-Trino-Schema", schema)
+            .bearer_auth(&ident.token)
+            .body(sql)
+            .send()
+            .await
+            .map_err(|e| format!("engine unreachable: {e}"))?
+            .error_for_status()
+            .map_err(|e| {
+                format!(
+                    "engine refused the statement: {}",
+                    e.status().map(|s| s.as_u16()).unwrap_or(0)
+                )
+            })?
+            .json()
+            .await
+            .map_err(|_| "the engine answered with something that is not JSON".to_string())?;
+        loop {
+            if let Some(e) = resp.get("error") {
+                let m = e
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the statement failed");
+                return Err(m.lines().next().unwrap_or("").chars().take(300).collect());
+            }
+            if out.columns.is_empty() {
+                if let Some(cols) = resp.get("columns").and_then(Value::as_array) {
+                    out.columns = cols
+                        .iter()
+                        .map(|c| {
+                            let t = |k: &str| {
+                                c.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+                            };
+                            (t("name"), t("type"))
+                        })
+                        .collect();
+                }
+            }
+            if let Some(data) = resp.get("data").and_then(Value::as_array) {
+                for r in data {
+                    if out.rows.len() >= max_rows {
+                        out.truncated = true;
+                        break;
+                    }
+                    if let Some(r) = r.as_array() {
+                        out.rows.push(r.clone());
+                    }
+                }
+            }
+            let Some(next) = resp.get("nextUri").and_then(Value::as_str) else {
+                return Ok(out);
+            };
+            if out.truncated {
+                // Enough: stop the statement instead of paging the rest.
+                let _ = http
+                    .delete(next)
+                    .header("X-Trino-User", &ident.username)
+                    .bearer_auth(&ident.token)
+                    .send()
+                    .await;
+                return Ok(out);
+            }
+            if Instant::now() > deadline {
+                return Err("the engine did not finish the statement in time".into());
+            }
+            resp = http
+                .get(next)
+                .header("X-Trino-User", &ident.username)
+                .bearer_auth(&ident.token)
+                .send()
+                .await
+                .map_err(|e| format!("engine unreachable: {e}"))?
+                .json()
+                .await
+                .map_err(|_| "the engine answered with something that is not JSON".to_string())?;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineSql for TrinoEngineSql {
+    async fn drop_schema(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+    ) -> Result<(), String> {
+        if !is_ci_schema_name(schema) || !plain(catalog) {
+            return Err("refusing to drop a schema egret did not name".into());
+        }
+        let sql = format!("DROP SCHEMA IF EXISTS \"{catalog}\".\"{schema}\" CASCADE");
+        self.run(workspace, database, catalog, schema, run_as, sql, 0)
+            .await
+            .map(|_| ())
+    }
+
+    async fn select(
+        &self,
+        workspace: Uuid,
+        database: Uuid,
+        catalog: &str,
+        schema: &str,
+        run_as: &str,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Selected, String> {
+        if !is_ci_schema_name(schema) || !plain(catalog) {
+            return Err("refusing to read a schema egret did not name".into());
+        }
+        self.run(
+            workspace,
+            database,
+            catalog,
+            schema,
+            run_as,
+            sql.to_string(),
+            max_rows,
+        )
+        .await
+    }
+}

@@ -509,8 +509,15 @@ pub fn build_router(state: AppState) -> Router {
         let group = Router::new()
             .nest("/api", egret_dbt::dbt_router())
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(dbt);
+            .with_state(dbt.clone());
         router = router.merge(group);
+        // The git host's webhook (P4.2): anonymous and OUTSIDE the CSRF layer, authenticated by
+        // its HMAC signature alone once implemented; a 501 stub until then.
+        router = router.merge(
+            Router::new()
+                .nest("/api", egret_dbt::dbt_webhook_router())
+                .with_state(dbt),
+        );
     }
 
     if let Some(cp) = state.control_plane.clone() {

@@ -4,7 +4,10 @@
 mod common;
 use common::Fixture;
 use egret_auth::users::UserRepo;
-use egret_dbt::{PersonalSchemaProvisioner, ProvisionRequest, RangerProvisioner};
+use egret_dbt::{
+    CiSchemaGuard, CiSchemaRequest, PersonalSchemaProvisioner, ProvisionRequest, RangerCiGuard,
+    RangerProvisioner,
+};
 use egret_policy::{DownloadKind, PolicyStore};
 use std::time::Duration;
 use uuid::Uuid;
@@ -801,4 +804,432 @@ async fn removed_user_revoke_leaves_another_users_grant_of_the_same_shape_on_the
     assert_eq!(grants_of(&w, "dbt_pair", w.user).await, 0);
     assert_eq!(grants_of(&w, "dbt_pair", other).await, 1);
     p.abort();
+}
+
+// ---- CI schema fence (spike S2): deny on exactly ci_<p8>_<n> ---------------------------------
+
+const CI: &str = "ci_abcdef12_3";
+
+async fn svc_user(w: &World) -> String {
+    let tag = Uuid::new_v4().simple().to_string();
+    let id = UserRepo::new(w.fx.db.clone())
+        .insert_local(&format!("svc-{tag}@egret.test"), "Svc", "x")
+        .await
+        .unwrap()
+        .0;
+    username(w, id).await
+}
+
+fn ci_req(w: &World, run_as: &str, schema: &str) -> CiSchemaRequest {
+    CiSchemaRequest {
+        workspace_id: w.fx.ws.0,
+        engine_database_id: w.database,
+        catalog: w.catalog.clone(),
+        schema: schema.into(),
+        run_as: run_as.into(),
+    }
+}
+
+fn guard(w: &World, wait_ms: u64) -> RangerCiGuard {
+    RangerCiGuard::new(w.fx.db.clone(), None, Duration::from_millis(wait_ms))
+        .with_poll(Duration::from_millis(50))
+}
+
+async fn catalog_id(w: &World) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+        .bind(&w.catalog)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn grant_catalog_read(w: &World, user: &str) {
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    egret_perm::store::create_grant_in_tx(
+        &mut tx,
+        &egret_perm::model::Grant {
+            id: Uuid::nil(),
+            effect: egret_perm::model::Effect::Allow,
+            actions: vec![egret_perm::model::Action::Read],
+            scope: egret_perm::model::Scope {
+                catalog_id: catalog_id(w).await,
+                schema: None,
+                table: None,
+                column: None,
+            },
+            principals: egret_perm::model::PrincipalSet {
+                include: vec![egret_perm::model::Principal {
+                    kind: egret_perm::model::PrincipalKind::User,
+                    r#ref: user.into(),
+                }],
+                exclude: Vec::new(),
+            },
+            origin: egret_perm::model::GrantOrigin::Explicit,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn can(w: &World, user: &str, schema: &str, action: egret_perm::model::Action) -> bool {
+    use egret_perm::eval::{evaluate, Subject};
+    let mut c = w.fx.db.pool.acquire().await.unwrap();
+    let all = egret_perm::store::list_grants_via(&mut c).await.unwrap();
+    let scope = egret_perm::model::Scope {
+        catalog_id: catalog_id(w).await,
+        schema: Some(schema.into()),
+        table: None,
+        column: None,
+    };
+    let subject = Subject {
+        user: user.into(),
+        groups: vec![egret_perm::PUBLIC_GROUP.into()],
+        roles: vec![],
+        workspaces: vec![],
+    };
+    evaluate(&subject, action, &scope, &all, &[], &[], &[]).allowed
+}
+
+#[tokio::test]
+async fn ci_schema_is_denied_to_a_user_with_read_on_the_whole_catalog() {
+    use egret_perm::model::Action;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let reader = username(&w, w.user).await;
+    grant_catalog_read(&w, &reader).await;
+    grant_catalog_read(&w, &svc).await; // even a catalog-wide Read does not beat the deny for others
+    assert!(can(&w, &reader, CI, Action::Read).await, "before: raw read");
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, CI))
+        .await
+        .unwrap();
+    // The reader is blocked on the CI schema, but not on a neighbouring public one.
+    assert!(!can(&w, &reader, CI, Action::Read).await, "ci_* is denied");
+    assert!(can(&w, &reader, "public_data", Action::Read).await);
+    // The CI account keeps working.
+    assert!(can(&w, &svc, CI, Action::Read).await);
+    assert!(can(&w, &svc, CI, Action::Create).await);
+    // And the deny reached the compiled Ranger policy.
+    let compiled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM policy.authz_policies \
+          WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+            AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+    )
+    .bind(w.service)
+    .bind(CI)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(compiled >= 1, "a Ranger deny policy names {CI}");
+    p.abort();
+}
+
+#[tokio::test]
+async fn ci_guard_is_idempotent_and_release_removes_it() {
+    use egret_perm::model::Action;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let reader = username(&w, w.user).await;
+    grant_catalog_read(&w, &reader).await;
+    let r = ci_req(&w, &svc, "ci_abcdef12_4");
+    guard(&w, 5000).protect(&r).await.unwrap();
+    let n = grants(&w, "ci_abcdef12_4").await;
+    guard(&w, 5000).protect(&r).await.unwrap();
+    assert_eq!(grants(&w, "ci_abcdef12_4").await, n, "no duplicates");
+    assert!(!can(&w, &reader, "ci_abcdef12_4", Action::Read).await);
+    assert!(guard(&w, 5000).release(&r).await.unwrap());
+    assert_eq!(grants(&w, "ci_abcdef12_4").await, 0);
+    assert!(can(&w, &reader, "ci_abcdef12_4", Action::Read).await);
+    assert!(
+        !guard(&w, 5000).release(&r).await.unwrap(),
+        "second release is a no-op"
+    );
+    p.abort();
+}
+
+#[tokio::test]
+async fn ci_guard_only_touches_the_exact_name_and_needs_ranger_and_a_plugin() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    for bad in [
+        "ci_*",
+        "ci_",
+        "public",
+        "ci_abcdef12",
+        "dbt_alice",
+        "ci_abcdef12_1_2",
+    ] {
+        let e = guard(&w, 300)
+            .protect(&ci_req(&w, &svc, bad))
+            .await
+            .unwrap_err();
+        assert!(e.contains("not a CI schema name"), "{bad}: {e}");
+        assert_eq!(grants(&w, bad).await, 0);
+    }
+    let e = guard(&w, 300)
+        .protect(&ci_req(&w, "nobody_here", "ci_abcdef12_5"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("run-as account"), "{e}");
+    let e = guard(&w, 300)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_6"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not loaded it yet"), "no plugin: {e}");
+    let o = world("opa", true).await;
+    let s2 = svc_user(&o).await;
+    let e = guard(&o, 300)
+        .protect(&ci_req(&o, &s2, "ci_abcdef12_7"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("Ranger"), "{e}");
+}
+
+/// A platform admin made AFTER the schema was fenced is still excepted: the exception is the
+/// role, expanded by the compiler, and a role-membership change recompiles the profile.
+#[tokio::test]
+async fn an_admin_made_after_the_fence_is_excepted_from_the_deny() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let schema = "ci_abcdef12_9";
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap();
+    let late = another_user(&w).await;
+    let late_name = username(&w, late).await;
+    let denied_for = |w: &World| {
+        let (pool, service) = (w.fx.db.pool.clone(), w.service);
+        let name = late_name.clone();
+        async move {
+            // The deny policy names the schema; is `late` in its exceptions?
+            let body: Vec<serde_json::Value> = sqlx::query_scalar(
+                "SELECT policy_jsonb FROM policy.authz_policies \
+                  WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+                    AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+            )
+            .bind(service)
+            .bind(schema)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(!body.is_empty(), "a deny policy on {schema}");
+            body.iter().any(|b| {
+                b["denyExceptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| {
+                        x["users"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|u| *u == name)
+                    })
+            })
+        }
+    };
+    assert!(!denied_for(&w).await, "not an admin yet: not excepted");
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         VALUES ('user', $1, (SELECT id FROM roles WHERE name='platform_admin' AND scope='platform'), 'platform')",
+    )
+    .bind(late)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    // What the role-assignment path does: recompile every profile that names the role.
+    let mut tx = w.fx.db.pool.begin().await.unwrap();
+    let svcs = egret_perm_compile::trigger::affected_services_for_role_membership(
+        &mut tx,
+        "platform_admin",
+    )
+    .await
+    .unwrap();
+    assert!(
+        svcs.contains(&w.service),
+        "the profile is recompiled on a role change"
+    );
+    for s in svcs {
+        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, s)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert!(
+        denied_for(&w).await,
+        "the new admin is excepted from the deny"
+    );
+    p.abort();
+}
+
+// ---- one catalog on two engines with different profiles (F2, F3) -------------------------------
+
+/// A second engine with its own Ranger profile over the same catalog.
+async fn second_engine(w: &World) -> i64 {
+    let tag = Uuid::new_v4().simple().to_string();
+    let tag_svc = format!("prov2_tag_{tag}");
+    w.policy
+        .create_service(&tag_svc, "tag", &serde_json::json!({}))
+        .await
+        .unwrap();
+    let profile = w
+        .policy
+        .create_service(
+            &format!("prov2_trino_{tag}"),
+            "trino",
+            &serde_json::json!({ "tagService": tag_svc }),
+        )
+        .await
+        .unwrap();
+    let engine: Uuid = sqlx::query_scalar(
+        "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+         VALUES ($1,'trino','egret', '{\"trinoConfig\": {\"delegationMode\": \"jwt\"}}'::jsonb,$2) \
+         RETURNING id",
+    )
+    .bind(format!("prov2-eng-{tag}"))
+    .bind(profile.id)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) VALUES ($1,$2)",
+    )
+    .bind(engine)
+    .bind(catalog_id(w).await)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    profile.id
+}
+
+/// What a plugin polling `service` reports: it holds whatever version is compiled.
+fn plugin_of(w: &World, service: i64) -> tokio::task::JoinHandle<()> {
+    let (pool, policy) = (w.fx.db.pool.clone(), w.policy.clone());
+    tokio::spawn(async move {
+        loop {
+            let v: i64 =
+                sqlx::query_scalar("SELECT policy_version FROM policy.authz_services WHERE id=$1")
+                    .bind(service)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            policy
+                .record_plugin_download(
+                    service,
+                    "plugin-2",
+                    DownloadKind::Policies,
+                    Some(v),
+                    Some(v),
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
+
+async fn deny_compiled(w: &World, service: i64, schema: &str) -> bool {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM policy.authz_policies \
+          WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+            AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+    )
+    .bind(service)
+    .bind(schema)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    n > 0
+}
+
+#[tokio::test]
+async fn a_catalog_on_two_engines_is_denied_on_both_and_released_from_both() {
+    let w = world("ranger", true).await;
+    let other = second_engine(&w).await;
+    let (a, b) = (plugin(&w), plugin_of(&w, other));
+    let svc = svc_user(&w).await;
+    let schema = "ci_abcdef12_11";
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap();
+    assert!(deny_compiled(&w, w.service, schema).await, "first engine");
+    assert!(deny_compiled(&w, other, schema).await, "second engine");
+    assert!(guard(&w, 5000)
+        .release(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap());
+    assert!(!deny_compiled(&w, w.service, schema).await);
+    assert!(
+        !deny_compiled(&w, other, schema).await,
+        "no deny left hanging"
+    );
+    a.abort();
+    b.abort();
+}
+
+#[tokio::test]
+async fn protect_fails_closed_while_any_engine_has_not_loaded_the_policy() {
+    let w = world("ranger", true).await;
+    let other = second_engine(&w).await;
+    let a = plugin(&w); // nothing polls the second engine's profile
+    let svc = svc_user(&w).await;
+    let e = guard(&w, 400)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_12"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not loaded it yet"), "{e}");
+    assert!(
+        e.contains(&format!("service {other}")),
+        "names the engine: {e}"
+    );
+    a.abort();
+}
+
+#[tokio::test]
+async fn existing_grants_do_not_let_protect_skip_an_engine_that_has_not_compiled_them() {
+    let w = world("ranger", true).await;
+    let a = plugin(&w);
+    let svc = svc_user(&w).await;
+    let r = ci_req(&w, &svc, "ci_abcdef12_13");
+    guard(&w, 5000).protect(&r).await.unwrap(); // the grants exist now
+    let late = second_engine(&w).await; // a second engine over the catalog, never compiled
+    assert!(!deny_compiled(&w, late, "ci_abcdef12_13").await);
+    let e = guard(&w, 400).protect(&r).await.unwrap_err();
+    assert!(e.contains(&format!("service {late}")), "{e}");
+    assert!(
+        deny_compiled(&w, late, "ci_abcdef12_13").await,
+        "protect compiled it, grants or not"
+    );
+    let b = plugin_of(&w, late);
+    guard(&w, 5000).protect(&r).await.unwrap();
+    a.abort();
+    b.abort();
+}
+
+/// F5: a plugin that polled a moment ago but reports an older version has not loaded the policy.
+#[tokio::test]
+async fn a_plugin_that_polled_but_holds_an_older_version_does_not_confirm() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    w.policy
+        .record_plugin_download(
+            w.service,
+            "trino-1",
+            DownloadKind::Policies,
+            Some(-1),
+            Some(-1),
+        )
+        .await
+        .unwrap();
+    let e = guard(&w, 400)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_14"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("trino-1"), "{e}");
 }

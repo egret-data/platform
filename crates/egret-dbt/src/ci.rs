@@ -1,0 +1,985 @@
+//! The CI runner: drives a queued run of a change request through its five checks
+//! (`parse`, `lint`, `impact`, `slim-build`, `tests`) in one ephemeral pod, through the same
+//! `JobExecutor` seam as jobs.
+//!
+//! Order of safety: the CI schema is fenced with the perm-* guard (`protect`, which returns only
+//! when the deny and the allow are effective on the engine) BEFORE anything that builds runs. If
+//! `protect` fails the build checks are `errored` and no build runs.
+//!
+//! Baseline (what `impact` diffs against and what the build defers to): the release of the defer
+//! environment, with the manifest compiled at the release's commit and cached in
+//! `dbt.release_manifests`. A release without one is compiled lazily. If that compile fails the
+//! build is a full build without defer, and `impact` says so at warning level.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use egret_core::{Error, Result};
+use egret_dbt_api::{DbtCiBaseline, DbtPlanDto};
+use egret_metastore::Db;
+use serde_json::{json, Value};
+use sqlx::FromRow;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::ci_guard::{CiSchemaGuard, CiSchemaRequest};
+use crate::ci_status::StatusOutbox;
+use crate::ci_store::CHECKS;
+use crate::engine::{DbtEngineTokens, EngineDirectory};
+use crate::job_runner::{with_defer, JobExecutor, StepEnd};
+use crate::plan;
+use crate::run_store::RunPlanRow;
+
+fn internal(e: sqlx::Error) -> Error {
+    tracing::error!(error = %e, "ci runner: database error");
+    Error::Internal(e.into())
+}
+
+/// A run whose driver has not beaten for this long is reaped.
+const DEAD_AFTER_S: i64 = 120;
+const BEAT: Duration = Duration::from_secs(15);
+const LOG_CAP: usize = 256 * 1024;
+
+/// Said on the `impact` check when a catalog-level mask or row filter exists.
+const MASKS_WARNING: &str = "catalog-level masks affect CI results";
+
+#[derive(Clone)]
+pub struct CiRunner {
+    db: Db,
+    exec: Arc<dyn JobExecutor>,
+    guard: Arc<dyn CiSchemaGuard>,
+    tokens: Arc<dyn DbtEngineTokens>,
+    engines: EngineDirectory,
+    outbox: StatusOutbox,
+    audit: egret_audit::AuditSink,
+    owner: String,
+    timeout: Duration,
+}
+
+#[derive(FromRow)]
+struct Loaded {
+    id: Uuid,
+    project_id: Uuid,
+    cr_id: Uuid,
+    cr_number: i32,
+    head_sha: String,
+    schema_name: String,
+    workspace_id: Uuid,
+    repo_url: String,
+    default_branch: String,
+    subdirectory: String,
+    engine_database_id: Uuid,
+    env_id: Option<Uuid>,
+    env_catalog: Option<String>,
+    env_version: Option<String>,
+    env_vars: Option<Value>,
+    run_as: Option<String>,
+    no_baseline: Option<String>,
+    vars: Option<Value>,
+    defer_release: Option<Uuid>,
+}
+
+/// How one check ended.
+struct Outcome {
+    status: &'static str,
+    summary: String,
+    counts: Option<Value>,
+    log: String,
+}
+
+impl Outcome {
+    fn new(status: &'static str, summary: impl Into<String>) -> Self {
+        Self {
+            status,
+            summary: summary.into(),
+            counts: None,
+            log: String::new(),
+        }
+    }
+    fn with_log(mut self, log: String) -> Self {
+        self.log = log;
+        self
+    }
+}
+
+impl CiRunner {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        db: Db,
+        exec: Arc<dyn JobExecutor>,
+        guard: Arc<dyn CiSchemaGuard>,
+        tokens: Arc<dyn DbtEngineTokens>,
+        engines: EngineDirectory,
+        outbox: StatusOutbox,
+        audit: egret_audit::AuditSink,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            db,
+            exec,
+            guard,
+            tokens,
+            engines,
+            outbox,
+            audit,
+            owner: format!("ci-{}", Uuid::new_v4().simple()),
+            timeout,
+        }
+    }
+
+    /// Claims queued runs (at most each project's `max_concurrent` running) and drives them in
+    /// the background. Cheap; called from a timer and after a run is queued.
+    pub async fn tick(self: &Arc<Self>) -> Result<usize> {
+        let mut n = 0;
+        while let Some(id) = self.claim_next(None).await? {
+            n += 1;
+            let me = self.clone();
+            tokio::spawn(async move {
+                if let Err(e) = me.execute(id).await {
+                    tracing::error!(run = %id, error = %e, "ci run could not be driven");
+                }
+            });
+        }
+        Ok(n)
+    }
+
+    /// queued -> running for the oldest run whose project is under its `max_concurrent`.
+    pub async fn claim_next(&self, only: Option<Uuid>) -> Result<Option<Uuid>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('dbt-ci-slots', 0))")
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE dbt.ci_runs SET status = 'running', started_at = now(), claimed_by = $1, \
+                    heartbeat_at = now() \
+              WHERE id = (SELECT r.id FROM dbt.ci_runs r \
+                    LEFT JOIN dbt.ci_settings s ON s.project_id = r.project_id \
+                   WHERE r.status = 'queued' AND ($2::uuid IS NULL OR r.project_id = $2) \
+                     AND (SELECT count(*) FROM dbt.ci_runs x WHERE x.project_id = r.project_id \
+                           AND x.status = 'running') < COALESCE(s.max_concurrent, 2) \
+                   ORDER BY r.queued_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED) \
+              RETURNING id",
+        )
+        .bind(&self.owner)
+        .bind(only)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(id)
+    }
+
+    /// Runs that lost their driver (a replica died) end `errored`, and their pod is removed.
+    pub async fn reap(&self) -> Result<usize> {
+        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            "UPDATE dbt.ci_runs SET status = 'errored', finished_at = now(), \
+                    error = 'the runner that drove this run stopped' \
+              WHERE status = 'running' AND claimed_by <> $1 \
+                AND heartbeat_at < now() - make_interval(secs => $2) \
+              RETURNING id, pod_ref",
+        )
+        .bind(&self.owner)
+        .bind(DEAD_AFTER_S as f64)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        for (id, pod) in &rows {
+            if let Some(p) = pod {
+                self.exec.stop(p).await;
+            }
+            sqlx::query(
+                "UPDATE dbt.ci_checks SET status = 'errored', finished_at = now() \
+                  WHERE run_id = $1 AND status IN ('queued','running')",
+            )
+            .bind(id)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        }
+        Ok(rows.len())
+    }
+
+    async fn load(&self, id: Uuid) -> Result<Option<Loaded>> {
+        sqlx::query_as(
+            "SELECT r.id, r.project_id, r.cr_id, cr.number AS cr_number, r.head_sha, r.schema_name, \
+                    p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
+                    e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
+                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, \
+                    (SELECT de.release_id FROM dbt.environments de \
+                      WHERE de.id = COALESCE(s.defer_environment_id, \
+                            (SELECT pe.id FROM dbt.environments pe WHERE pe.project_id = r.project_id \
+                               AND pe.deployment_type = 'production'))) AS defer_release \
+               FROM dbt.ci_runs r \
+               JOIN dbt.change_requests cr ON cr.id = r.cr_id \
+               JOIN dbt.projects p ON p.id = r.project_id \
+               LEFT JOIN dbt.ci_settings s ON s.project_id = r.project_id \
+               LEFT JOIN dbt.environments e ON e.id = COALESCE(r.environment_id, s.environment_id) \
+              WHERE r.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    async fn cancelled(&self, run: Uuid) -> bool {
+        sqlx::query_scalar("SELECT cancel_requested FROM dbt.ci_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Whether a mask or row filter without a schema (the whole catalog), or on a tag, could
+    /// reach the CI schema. Compile cannot exempt the run-as account on exactly `ci_*` (a
+    /// schema-less rule has no schema level to carve out), so the run says so instead.
+    async fn catalog_masks_reach_ci(&self, catalog: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM perm.rules r WHERE r.kind IN ('mask','row_filter') AND ( \
+                 r.selector_kind = 'tag' \
+                 OR (r.schema_name IS NULL AND r.catalog_id IN \
+                       (SELECT id FROM registry.catalogs WHERE name = $1))))",
+        )
+        .bind(catalog)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn set_check(&self, l: &Loaded, name: &str, o: &Outcome) {
+        let log = redact_cap(&o.log);
+        let _ = sqlx::query(
+            "UPDATE dbt.ci_checks SET status = $3, summary = $4, counts = $5, \
+                    log = NULLIF($6, ''), finished_at = now(), started_at = COALESCE(started_at, now()) \
+              WHERE run_id = $1 AND name = $2",
+        )
+        .bind(l.id)
+        .bind(name)
+        .bind(o.status)
+        .bind(&o.summary)
+        .bind(&o.counts)
+        .bind(log)
+        .execute(&self.db.pool)
+        .await;
+        let state = match o.status {
+            "passed" | "skipped" => "success",
+            "failed" => "failure",
+            "cancelled" => "error",
+            _ => "error",
+        };
+        self.outbox
+            .enqueue(
+                l.project_id,
+                Some(l.id),
+                &l.head_sha,
+                &format!("egret/ci/{name}"),
+                state,
+                &o.summary,
+            )
+            .await;
+    }
+
+    async fn mark_running(&self, l: &Loaded, name: &str) {
+        let _ = sqlx::query(
+            "UPDATE dbt.ci_checks SET status = 'running', started_at = now() WHERE run_id = $1 AND name = $2",
+        )
+        .bind(l.id)
+        .bind(name)
+        .execute(&self.db.pool)
+        .await;
+    }
+
+    fn emit(&self, l: &Loaded, action: &str, detail: Value) {
+        self.audit.emit(egret_audit::AuditEvent::Mutation {
+            actor: None,
+            impersonator: None,
+            workspace_id: Some(l.workspace_id),
+            action: action.into(),
+            resource_type: "dbt_ci_run".into(),
+            resource_id: Some(l.id.to_string()),
+            detail,
+        });
+    }
+
+    fn plan_row(&self, l: &Loaded, run_id: Uuid) -> RunPlanRow {
+        let mut vars = l.env_vars.clone().unwrap_or(json!({}));
+        if let (Some(o), Some(Value::Object(extra))) = (vars.as_object_mut(), l.vars.clone()) {
+            for (k, v) in extra {
+                o.insert(k, v);
+            }
+        }
+        RunPlanRow {
+            id: run_id,
+            project_id: l.project_id,
+            workspace_id: l.workspace_id,
+            job_id: Uuid::nil(),
+            environment_id: l.env_id.unwrap_or_default(),
+            git_ref: None,
+            env_git_ref: None,
+            release_id: None,
+            pinned_sha: None,
+            steps: vec![],
+            timeout_s: self.timeout.as_secs() as i32,
+            generate_docs: false,
+            target_catalog: l.env_catalog.clone().unwrap_or_default(),
+            target_schema: l.schema_name.clone(),
+            dbt_version: l.env_version.clone().unwrap_or_default(),
+            env_vars: vars,
+            run_as_principal: l.run_as.clone().unwrap_or_default(),
+            engine_database_id: l.engine_database_id,
+            repo_url: l.repo_url.clone(),
+            default_branch: l.default_branch.clone(),
+            subdirectory: l.subdirectory.clone(),
+            defer_environment_id: None,
+            defer_job_id: None,
+        }
+    }
+
+    /// One dbt command in the pod, with a fresh run-as token; returns how it ended and its log.
+    async fn step(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        pod: &str,
+        idx: usize,
+        command: &str,
+        deadline: Instant,
+    ) -> (StepEnd, String) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return (StepEnd::TimedOut, String::new());
+        }
+        let ident = match self
+            .tokens
+            .mint_service(&plan.run_as_principal, remaining.as_secs().max(1))
+            .await
+        {
+            Ok(i) => i,
+            Err(_) => {
+                return (
+                    StepEnd::Failed(
+                        "principal_inactive: the run-as principal cannot be used".into(),
+                    ),
+                    String::new(),
+                )
+            }
+        };
+        let engine = match self
+            .engines
+            .profile(
+                plan.workspace_id,
+                plan.engine_database_id,
+                &plan.target_catalog,
+                &plan.target_schema,
+                &ident,
+            )
+            .await
+        {
+            Ok(e) => e,
+            Err(_) => {
+                return (
+                    StepEnd::Failed("the project's engine was not found".into()),
+                    String::new(),
+                )
+            }
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel::<(String, String)>();
+        let token = ident.token.clone();
+        let drain = tokio::spawn(async move {
+            let mut log = String::new();
+            while let Some((_, line)) = rx.recv().await {
+                if log.len() < LOG_CAP {
+                    log.push_str(&line.replace(&token, "***"));
+                    log.push('\n');
+                }
+            }
+            log
+        });
+        // A cancel interrupts the running step.
+        let watch = {
+            let me = self.clone();
+            let (run, pod) = (l.id, pod.to_string());
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let _ =
+                        sqlx::query("UPDATE dbt.ci_runs SET heartbeat_at = now() WHERE id = $1")
+                            .bind(run)
+                            .execute(&me.db.pool)
+                            .await;
+                    if me.cancelled(run).await {
+                        me.exec.cancel(&pod).await;
+                        return;
+                    }
+                }
+            })
+        };
+        let end = self
+            .exec
+            .run_step(pod, idx, command, &engine, remaining, tx)
+            .await;
+        watch.abort();
+        drop(ident);
+        let log = drain.await.unwrap_or_default();
+        (end, log)
+    }
+
+    async fn store(&self, run: Uuid, name: &str, bytes: &[u8]) {
+        let _ = sqlx::query(
+            "INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ($1,$2,$3) \
+             ON CONFLICT (run_id, name) DO UPDATE SET content = EXCLUDED.content",
+        )
+        .bind(run)
+        .bind(name)
+        .bind(bytes)
+        .execute(&self.db.pool)
+        .await;
+    }
+
+    /// Compiles and keeps the manifest of a release just made, so a change request deferring to
+    /// it finds its baseline ready. `false` when it could not (no CI environment, the compile
+    /// failed): the first run that needs it then compiles it, as before.
+    pub async fn compile_release(&self, project: Uuid, release: Uuid) -> bool {
+        let cached: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM dbt.release_manifests WHERE release_id = $1")
+                .bind(release)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten();
+        if cached.is_some() {
+            return true;
+        }
+        let l: Option<Loaded> = sqlx::query_as(
+            "SELECT $3::uuid AS id, p.id AS project_id, $3::uuid AS cr_id, 0 AS cr_number, \
+                    rel.sha AS head_sha, 'ci_' || substr(replace(p.id::text,'-',''),1,8) || '_0' AS schema_name, \
+                    p.workspace_id, p.repo_url, p.default_branch, p.subdirectory, p.engine_database_id, \
+                    e.id AS env_id, e.target_catalog AS env_catalog, e.dbt_version AS env_version, \
+                    e.env_vars, e.run_as_principal AS run_as, s.no_baseline, s.vars, NULL::uuid AS defer_release \
+               FROM dbt.releases rel JOIN dbt.projects p ON p.id = rel.project_id \
+               JOIN dbt.ci_settings s ON s.project_id = p.id \
+               JOIN dbt.environments e ON e.id = s.environment_id \
+              WHERE rel.id = $1 AND p.id = $2",
+        )
+        .bind(release)
+        .bind(project)
+        .bind(Uuid::nil())
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(l) = l else {
+            return false;
+        };
+        let plan = self.plan_row(&l, Uuid::new_v4());
+        let deadline = Instant::now() + self.timeout;
+        match self.compile(&l, &plan, &l.head_sha, deadline).await {
+            Some(m) => {
+                self.cache_manifest(project, release, &m).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The baseline release, its commit and its manifest (compiled now when it has none).
+    async fn baseline(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        deadline: Instant,
+    ) -> (Option<(DbtCiBaseline, Vec<u8>)>, Option<&'static str>) {
+        let Some(rel) = l.defer_release else {
+            return (None, Some("no_release"));
+        };
+        let row: Option<(i32, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT number, sha, manifest_artifact_id FROM dbt.releases WHERE id = $1 AND project_id = $2",
+        )
+        .bind(rel)
+        .bind(l.project_id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some((number, sha, _)) = row else {
+            return (None, Some("no_release"));
+        };
+        let label = format!("Release {number}");
+        let cached: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT content FROM dbt.release_manifests WHERE release_id = $1")
+                .bind(rel)
+                .fetch_optional(&self.db.pool)
+                .await
+                .ok()
+                .flatten();
+        let bl = DbtCiBaseline {
+            release_id: rel,
+            release_label: label,
+        };
+        if let Some(m) = cached {
+            return (Some((bl, m)), None);
+        }
+        match self.compile(l, plan, &sha, deadline).await {
+            Some(m) => {
+                self.cache_manifest(l.project_id, rel, &m).await;
+                (Some((bl, m)), None)
+            }
+            None => (None, Some("compile_failed")),
+        }
+    }
+
+    pub async fn cache_manifest(&self, project: Uuid, release: Uuid, m: &[u8]) {
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3) \
+             ON CONFLICT (release_id) DO UPDATE SET content = EXCLUDED.content RETURNING id",
+        )
+        .bind(project)
+        .bind(release)
+        .bind(m)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        if let Some(id) = id {
+            let _ = sqlx::query("UPDATE dbt.releases SET manifest_artifact_id = $2 WHERE id = $1")
+                .bind(release)
+                .bind(id)
+                .execute(&self.db.pool)
+                .await;
+        }
+    }
+
+    /// `dbt parse` at `sha` in a pod of its own; `None` when it does not produce a manifest.
+    async fn compile(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        sha: &str,
+        deadline: Instant,
+    ) -> Option<Vec<u8>> {
+        let mut p = plan.clone();
+        p.id = Uuid::new_v4();
+        let started = self.exec.start(&p, sha).await.ok()?;
+        let (end, _) = self
+            .step(l, &p, &started.pod_ref, 0, "parse", deadline)
+            .await;
+        let out = match end {
+            StepEnd::Success => self.exec.artifact(&started.pod_ref, "manifest.json").await,
+            _ => None,
+        };
+        self.exec.stop(&started.pod_ref).await;
+        out.filter(|m| plan::parse_manifest(m).is_ok())
+    }
+
+    /// Drives a claimed run to its end. Errors here are the runner's own (database); a failing
+    /// check is a result, not an error, and a status that cannot be sent never fails the run.
+    pub async fn execute(&self, id: Uuid) -> Result<()> {
+        let Some(l) = self.load(id).await? else {
+            return Ok(());
+        };
+        let beat = {
+            let (db, run) = (self.db.clone(), id);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(BEAT).await;
+                    let _ =
+                        sqlx::query("UPDATE dbt.ci_runs SET heartbeat_at = now() WHERE id = $1")
+                            .bind(run)
+                            .execute(&db.pool)
+                            .await;
+                }
+            })
+        };
+        let (status, error) = self.drive(&l).await;
+        beat.abort();
+        sqlx::query(
+            "UPDATE dbt.ci_runs SET status = $2, error = $3, finished_at = now() \
+              WHERE id = $1 AND status = 'running'",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(&error)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        self.emit(
+            &l,
+            "dbt_ci_run:finish",
+            json!({"status": status, "cr": l.cr_number}),
+        );
+        Ok(())
+    }
+
+    async fn drive(&self, l: &Loaded) -> (&'static str, Option<String>) {
+        for c in CHECKS {
+            self.outbox
+                .enqueue(
+                    l.project_id,
+                    Some(l.id),
+                    &l.head_sha,
+                    &format!("egret/ci/{c}"),
+                    "pending",
+                    "queued",
+                )
+                .await;
+        }
+        if l.env_id.is_none() || l.run_as.is_none() {
+            let msg = "the project has no environment to run CI in".to_string();
+            self.skip_rest(l, 0, "errored", &msg).await;
+            return ("errored", Some(msg));
+        }
+        let deadline = Instant::now() + self.timeout;
+        let plan = self.plan_row(l, l.id);
+        self.mark_running(l, "parse").await;
+        let started = match self.exec.start(&plan, &l.head_sha).await {
+            Ok(s) => s,
+            Err(e) => {
+                self.exec.abandon(&plan).await;
+                let msg = e
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(300)
+                    .collect::<String>();
+                self.skip_rest(l, 0, "errored", &msg).await;
+                return ("errored", Some(msg));
+            }
+        };
+        let _ = sqlx::query("UPDATE dbt.ci_runs SET pod_ref = $2 WHERE id = $1")
+            .bind(l.id)
+            .bind(&started.pod_ref)
+            .execute(&self.db.pool)
+            .await;
+        let out = self.checks(l, &plan, &started.pod_ref, deadline).await;
+        self.exec.stop(&started.pod_ref).await;
+        out
+    }
+
+    /// Marks `CHECKS[from..]` with `status`.
+    async fn skip_rest(&self, l: &Loaded, from: usize, status: &'static str, why: &str) {
+        for c in &CHECKS[from..] {
+            self.set_check(l, c, &Outcome::new(status, why)).await;
+        }
+    }
+
+    async fn checks(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        pod: &str,
+        deadline: Instant,
+    ) -> (&'static str, Option<String>) {
+        let mut failed = false;
+
+        // parse
+        let (end, log) = self.step(l, plan, pod, 0, "parse", deadline).await;
+        let manifest = self.exec.artifact(pod, "manifest.json").await;
+        if let Some(m) = &manifest {
+            self.store(l.id, "manifest.json", m).await;
+        }
+        let parsed = manifest
+            .as_deref()
+            .and_then(|m| plan::parse_manifest(m).ok());
+        match (&end, &parsed) {
+            (StepEnd::Success, Some(h)) => {
+                let mut o = Outcome::new("passed", format!("{} nodes", h.built())).with_log(log);
+                o.counts = Some(json!({"nodes": h.built()}));
+                self.set_check(l, "parse", &o).await;
+            }
+            (StepEnd::Cancelled, _) => {
+                self.skip_rest(l, 0, "cancelled", "cancelled").await;
+                return ("cancelled", None);
+            }
+            (StepEnd::TimedOut, _) => {
+                self.skip_rest(l, 0, "errored", "the run timed out").await;
+                return ("errored", Some("the run timed out".into()));
+            }
+            (e, _) => {
+                let why = match e {
+                    StepEnd::Failed(w) => {
+                        w.lines().next().unwrap_or("dbt parse failed").to_string()
+                    }
+                    _ => "dbt parse produced no manifest".to_string(),
+                };
+                self.set_check(
+                    l,
+                    "parse",
+                    &Outcome::new("failed", why.clone()).with_log(log),
+                )
+                .await;
+                self.skip_rest(l, 1, "skipped", "parse failed").await;
+                return ("failed", Some(why));
+            }
+        }
+        let head = parsed.unwrap();
+        let head_bytes = manifest.unwrap();
+
+        // lint
+        self.mark_running(l, "lint").await;
+        match plan::lint(&head_bytes) {
+            Ok((models, errors, warnings)) => {
+                let mut log = errors
+                    .iter()
+                    .map(|e| format!("error: {e}"))
+                    .collect::<Vec<_>>();
+                log.extend(warnings.iter().map(|w| format!("warning: {w}")));
+                let status = if errors.is_empty() {
+                    "passed"
+                } else {
+                    "failed"
+                };
+                failed |= !errors.is_empty();
+                let mut o = Outcome::new(
+                    status,
+                    format!("{} errors, {} warnings", errors.len(), warnings.len()),
+                )
+                .with_log(log.join("\n"));
+                o.counts = Some(
+                    json!({"models": models, "errors": errors.len(), "warnings": warnings.len()}),
+                );
+                self.set_check(l, "lint", &o).await;
+            }
+            Err(e) => {
+                failed = true;
+                self.set_check(l, "lint", &Outcome::new("failed", e)).await;
+            }
+        }
+
+        // impact
+        self.mark_running(l, "impact").await;
+        if self.cancelled(l.id).await {
+            self.skip_rest(l, 2, "cancelled", "cancelled").await;
+            return ("cancelled", None);
+        }
+        let (base, why) = self.baseline(l, plan, deadline).await;
+        let base_m = base
+            .as_ref()
+            .and_then(|(_, m)| plan::parse_manifest(m).ok());
+        let dto: DbtPlanDto = plan::build_plan(
+            &l.head_sha,
+            base.as_ref().map(|(b, _)| b.clone()),
+            base_m.as_ref(),
+            &head,
+        );
+        if let Ok(b) = serde_json::to_vec(&dto) {
+            self.store(l.id, "plan.json", &b).await;
+        }
+        let rebuild = dto.models.iter().filter(|m| m.rebuild).count();
+        let breaking = dto
+            .models
+            .iter()
+            .filter(|m| m.breaking == egret_dbt_api::DbtBreaking::Yes)
+            .count();
+        if let Some((b, _)) = &base {
+            let _ = sqlx::query("UPDATE dbt.ci_runs SET baseline_release_id = $2 WHERE id = $1")
+                .bind(l.id)
+                .bind(b.release_id)
+                .execute(&self.db.pool)
+                .await;
+        }
+        let impact_summary = match why {
+            None => format!("{rebuild} to rebuild, {breaking} breaking"),
+            Some("compile_failed") => {
+                "no baseline, full build (the baseline release could not be compiled)".into()
+            }
+            Some(_) => "no baseline, full build".into(),
+        };
+        let masked = self.catalog_masks_reach_ci(&plan.target_catalog).await;
+        let impact_summary = if masked {
+            format!("{impact_summary}; warning: {MASKS_WARNING}")
+        } else {
+            impact_summary
+        };
+        let mut o = Outcome::new("passed", impact_summary);
+        o.counts =
+            Some(json!({"rebuild": rebuild, "breaking": breaking, "models": dto.models.len()}));
+        if why.is_some() {
+            o.log = "warning: no baseline".into();
+        }
+        if masked {
+            if !o.log.is_empty() {
+                o.log.push('\n');
+            }
+            o.log.push_str(&format!(
+                "warning: {MASKS_WARNING}: a mask or row filter on the whole catalog (or on a \
+                 tag) also applies to the CI service account, so the CI schema's data, tests \
+                 and previews can differ from production"
+            ));
+        }
+        self.set_check(l, "impact", &o).await;
+
+        // slim-build and tests need the fence first
+        if failed {
+            self.skip_rest(l, 3, "skipped", "lint failed").await;
+            return ("failed", Some("lint failed".into()));
+        }
+        let no_baseline_skip =
+            why == Some("no_release") && l.no_baseline.as_deref().unwrap_or("skip") == "skip";
+        if no_baseline_skip {
+            self.skip_rest(l, 3, "skipped", "no baseline release (settings: skip)")
+                .await;
+            return ("passed", None);
+        }
+        let to_build = base.is_none() || rebuild > 0;
+        if !to_build {
+            self.skip_rest(l, 3, "skipped", "nothing to rebuild").await;
+            return ("passed", None);
+        }
+        self.mark_running(l, "slim-build").await;
+        let req = CiSchemaRequest {
+            workspace_id: l.workspace_id,
+            engine_database_id: l.engine_database_id,
+            catalog: plan.target_catalog.clone(),
+            schema: l.schema_name.clone(),
+            run_as: plan.run_as_principal.clone(),
+        };
+        if let Err(e) = self.guard.protect(&req).await {
+            let msg = format!(
+                "the CI schema could not be fenced: {}",
+                e.lines().next().unwrap_or("")
+            );
+            tracing::warn!(run = %l.id, error = %e, "ci: protect failed, no build runs");
+            self.emit(
+                l,
+                "dbt_ci_schema:protect_failed",
+                json!({"schema": l.schema_name}),
+            );
+            self.set_check(l, "slim-build", &Outcome::new("errored", msg.clone()))
+                .await;
+            self.set_check(
+                l,
+                "tests",
+                &Outcome::new("skipped", "the build did not run"),
+            )
+            .await;
+            return ("errored", Some(msg));
+        }
+        self.emit(l, "dbt_ci_schema:protect", json!({"schema": l.schema_name}));
+        let _ = sqlx::query(
+            "UPDATE dbt.change_requests SET schema_name = $2, schema_state = 'active', ci_stale = false, \
+                    drop_attempts = 0, drop_next_at = NULL WHERE id = $1",
+        )
+        .bind(l.cr_id)
+        .bind(&l.schema_name)
+        .execute(&self.db.pool)
+        .await;
+
+        let state = match &base {
+            Some((_, m)) => match self.exec.put_state(pod, m).await {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    let msg = e.lines().next().unwrap_or("").to_string();
+                    self.set_check(l, "slim-build", &Outcome::new("errored", msg.clone()))
+                        .await;
+                    self.set_check(
+                        l,
+                        "tests",
+                        &Outcome::new("skipped", "the build did not run"),
+                    )
+                    .await;
+                    return ("errored", Some(msg));
+                }
+            },
+            None => None,
+        };
+        let sel = if state.is_some() {
+            " --select state:modified+"
+        } else {
+            ""
+        };
+        let dir = state.clone().unwrap_or_default();
+        let cmd = |c: &str| {
+            let base = format!("{c}{sel}");
+            if state.is_some() {
+                with_defer(&base, &dir)
+            } else {
+                base
+            }
+        };
+        let (end, log) = self.step(l, plan, pod, 1, &cmd("run"), deadline).await;
+        let r = self.step_outcome(end, log, "build");
+        let ok = r.status == "passed";
+        let cancelled = r.status == "cancelled";
+        self.set_check(l, "slim-build", &r).await;
+        if cancelled {
+            self.set_check(l, "tests", &Outcome::new("cancelled", "cancelled"))
+                .await;
+            return ("cancelled", None);
+        }
+        if !ok {
+            self.set_check(
+                l,
+                "tests",
+                &Outcome::new("skipped", "the build did not pass"),
+            )
+            .await;
+            return (
+                if r.status == "failed" {
+                    "failed"
+                } else {
+                    "errored"
+                },
+                Some(r.summary),
+            );
+        }
+        if let Some(rr) = self.exec.artifact(pod, "run_results.json").await {
+            self.store(l.id, "run_results.json", &rr).await;
+        }
+        self.mark_running(l, "tests").await;
+        let (end, log) = self.step(l, plan, pod, 2, &cmd("test"), deadline).await;
+        let r = self.step_outcome(end, log, "tests");
+        let st = r.status;
+        let msg = r.summary.clone();
+        self.set_check(l, "tests", &r).await;
+        match st {
+            "passed" => ("passed", None),
+            "cancelled" => ("cancelled", None),
+            "failed" => ("failed", Some(msg)),
+            _ => ("errored", Some(msg)),
+        }
+    }
+
+    fn step_outcome(&self, end: StepEnd, log: String, what: &str) -> Outcome {
+        match end {
+            StepEnd::Success => Outcome::new("passed", format!("dbt {what} passed")).with_log(log),
+            StepEnd::Failed(w) => Outcome::new(
+                "failed",
+                w.lines().next().unwrap_or("dbt failed").to_string(),
+            )
+            .with_log(log),
+            StepEnd::TimedOut => Outcome::new("errored", "the run timed out").with_log(log),
+            StepEnd::Cancelled => Outcome::new("cancelled", "cancelled").with_log(log),
+        }
+    }
+
+    /// Test and operator helper: when the run was last beaten.
+    pub async fn last_beat(&self, run: Uuid) -> Option<DateTime<Utc>> {
+        sqlx::query_scalar("SELECT heartbeat_at FROM dbt.ci_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&self.db.pool)
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+fn redact_cap(s: &str) -> String {
+    if s.len() <= LOG_CAP {
+        return s.to_string();
+    }
+    let mut end = LOG_CAP;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… (log truncated)", &s[..end])
+}
+
+#[async_trait::async_trait]
+impl crate::ReleaseHook for CiRunner {
+    async fn release_created(&self, project: Uuid, release: Uuid) {
+        let _ = self.compile_release(project, release).await;
+    }
+}

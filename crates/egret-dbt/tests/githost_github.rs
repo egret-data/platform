@@ -1,0 +1,203 @@
+//! `GitHubHost` against a local fake of the GitHub REST API: the wire shape, the token header,
+//! and that no error text ever carries the token.
+
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use egret_dbt::githost::{GitHost, GitHostError, GitHubHost, NewPr, PrState, StatusState};
+use egret_egress::{SsrfPolicy, SystemResolver};
+use serde_json::{json, Value};
+
+const TOKEN: &str = "ghp_supersecret_token_123";
+
+#[derive(Default)]
+struct Seen {
+    auth: Vec<String>,
+    bodies: Vec<Value>,
+}
+type Shared = Arc<Mutex<Seen>>;
+
+fn pr_json(number: i64, head_repo: &str) -> Value {
+    json!({
+        "number": number, "title": "t", "body": "b", "state": "open", "draft": false,
+        "html_url": "https://github.com/acme/shop/pull/7", "node_id": "PR_x",
+        "mergeable": true, "merged": false,
+        "user": {"login": "alice"},
+        "head": {"ref": "feat", "sha": "a".repeat(40), "repo": {"full_name": head_repo}},
+        "base": {"ref": "main", "sha": "b".repeat(40), "repo": {"full_name": "acme/shop"}},
+    })
+}
+
+async fn serve(app: Router) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+fn host(api: &str) -> GitHubHost {
+    GitHubHost::new(
+        Some(api),
+        TOKEN,
+        SsrfPolicy {
+            allow_hosts: vec!["127.0.0.1".into()],
+        },
+        Arc::new(SystemResolver),
+    )
+}
+
+fn note(seen: &Shared, h: &HeaderMap, b: Option<Value>) {
+    let mut s = seen.lock().unwrap();
+    s.auth.push(
+        h.get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
+    );
+    if let Some(b) = b {
+        s.bodies.push(b);
+    }
+}
+
+#[tokio::test]
+async fn create_get_list_and_status_speak_githubs_wire_format() {
+    let seen: Shared = Default::default();
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop",
+            get(|State(s): State<Shared>, h: HeaderMap| async move {
+                note(&s, &h, None);
+                ([("x-oauth-scopes", "repo, read:org")], Json(json!({})))
+            }),
+        )
+        .route(
+            "/repos/acme/shop/pulls",
+            post(
+                |State(s): State<Shared>, h: HeaderMap, Json(b): Json<Value>| async move {
+                    note(&s, &h, Some(b));
+                    (StatusCode::CREATED, Json(pr_json(7, "acme/shop")))
+                },
+            )
+            .get(|State(s): State<Shared>, h: HeaderMap| async move {
+                note(&s, &h, None);
+                Json(json!([pr_json(7, "acme/shop"), pr_json(8, "evil/shop")]))
+            }),
+        )
+        .route(
+            "/repos/acme/shop/statuses/{sha}",
+            post(
+                |State(s): State<Shared>, h: HeaderMap, Json(b): Json<Value>| async move {
+                    note(&s, &h, Some(b));
+                    (StatusCode::CREATED, Json(json!({})))
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let api = serve(app).await;
+    let h = host(&api);
+
+    let info = h.check("acme/shop").await.unwrap();
+    assert_eq!(info.scopes, ["repo", "read:org"]);
+
+    let pr = h
+        .create_pr(
+            "acme/shop",
+            &NewPr {
+                head: "feat".into(),
+                base: "main".into(),
+                title: "t".into(),
+                body: None,
+                draft: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (pr.number, pr.state, pr.from_fork()),
+        (7, PrState::Open, false)
+    );
+
+    let open = h.list_open_prs("acme/shop", 100).await.unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(
+        open[1].from_fork(),
+        "a PR from another repository is a fork"
+    );
+
+    h.set_status(
+        "acme/shop",
+        &"a".repeat(40),
+        "egret/ci",
+        StatusState::Pending,
+        "running",
+        None,
+    )
+    .await
+    .unwrap();
+
+    let s = seen.lock().unwrap();
+    assert!(s.auth.iter().all(|a| a == &format!("Bearer {TOKEN}")));
+    assert_eq!(s.bodies[0]["draft"], true);
+    assert_eq!(s.bodies[0]["head"], "feat");
+    assert_eq!(s.bodies[1]["state"], "pending");
+    assert_eq!(s.bodies[1]["context"], "egret/ci");
+}
+
+#[tokio::test]
+async fn errors_are_classified_and_never_carry_the_token() {
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop",
+            get(|| async {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"message": "Bad credentials"})),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/gone",
+            get(|| async { (StatusCode::NOT_FOUND, Json(json!({}))) }),
+        )
+        .route(
+            "/repos/acme/odd",
+            get(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"message": format!("token {TOKEN} is not allowed")})),
+                )
+            }),
+        );
+    let api = serve(app).await;
+    let h = host(&api);
+    assert_eq!(
+        h.check("acme/shop").await.unwrap_err(),
+        GitHostError::Unauthorized
+    );
+    assert_eq!(
+        h.check("acme/gone").await.unwrap_err(),
+        GitHostError::NotFound
+    );
+    let e = h.check("acme/odd").await.unwrap_err();
+    assert!(matches!(&e, GitHostError::Host(m) if m.starts_with("422")));
+    assert!(!format!("{e:?}").contains(TOKEN), "{e:?}");
+
+    // Internal address space is refused when the operator did not allow it.
+    let blocked = GitHubHost::new(
+        Some(&api),
+        TOKEN,
+        SsrfPolicy::default(),
+        Arc::new(SystemResolver),
+    );
+    let e = blocked.check("acme/shop").await.unwrap_err();
+    assert_eq!(e, GitHostError::Blocked);
+    assert!(!format!("{e:?}").contains(TOKEN));
+
+    // Nothing listens: unreachable, still no token.
+    let dead = host("http://127.0.0.1:9");
+    let e = dead.check("acme/shop").await.unwrap_err();
+    assert_eq!(e, GitHostError::Unreachable);
+}

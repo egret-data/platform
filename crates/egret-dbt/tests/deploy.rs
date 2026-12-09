@@ -978,6 +978,96 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
             json!({"mode": "manual", "source_env": null, "required_approvals": 1,
                    "allow_self_approval": false, "wait_minutes": 0, "freeze_windows": []}),
         ),
+        // P4.2 (git host, change requests, CI, plan, preview): contract stubs, 501 once allowed.
+        ("GET", "/git-host".into(), "dbt:cr:read", json!({})),
+        ("GET", "/change-requests".into(), "dbt:cr:read", json!({})),
+        (
+            "POST",
+            "/change-requests".into(),
+            "dbt:cr:create",
+            json!({"branch": "feat/x", "title": "t"}),
+        ),
+        ("GET", "/change-requests/1".into(), "dbt:cr:read", json!({})),
+        (
+            "PATCH",
+            "/change-requests/1".into(),
+            "dbt:cr:create",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/change-requests/1/close".into(),
+            "dbt:cr:create",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/change-requests/1/reopen".into(),
+            "dbt:cr:create",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/change-requests/1/sync".into(),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            "/change-requests/1/timeline".into(),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            "/change-requests/1/ci-runs".into(),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            format!("/change-requests/1/ci-runs/{rid}"),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/change-requests/1/ci-runs".into(),
+            "dbt:ci:run",
+            json!({}),
+        ),
+        (
+            "POST",
+            format!("/change-requests/1/ci-runs/{rid}/cancel"),
+            "dbt:ci:run",
+            json!({}),
+        ),
+        (
+            "GET",
+            format!("/change-requests/1/ci-runs/{rid}/checks/parse/log"),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "GET",
+            "/change-requests/1/plan".into(),
+            "dbt:cr:read",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/change-requests/1/preview".into(),
+            "dbt:ci:preview",
+            json!({"model": "m"}),
+        ),
+        ("GET", "/ci-settings".into(), "dbt:cr:read", json!({})),
+        (
+            "PUT",
+            "/ci-settings".into(),
+            "dbt:policy:manage",
+            json!({"environment_id": null, "defer_environment_id": null, "no_baseline": "skip",
+                   "vars": {}, "max_concurrent": 2, "stale_days": 14}),
+        ),
     ];
     let mut users = std::collections::BTreeMap::new();
     for p in DEPLOY_PERMS {
@@ -1023,7 +1113,12 @@ async fn every_deploy_route_needs_dbt_read_and_its_own_permission() {
             let reads = who == "editor"
                 && matches!(
                     *perm,
-                    "dbt:environment:read" | "dbt:job:read" | "dbt:run:read"
+                    "dbt:environment:read"
+                        | "dbt:job:read"
+                        | "dbt:run:read"
+                        | "dbt:cr:read"
+                        | "dbt:cr:create"
+                        | "dbt:ci:run"
                 );
             if reads {
                 assert_ne!(s, StatusCode::FORBIDDEN, "editor {m} {rest}");
@@ -1074,4 +1169,41 @@ async fn session_defer_needs_dbt_develop_and_the_state_route_is_real() {
         (s, b["code"].as_str()),
         (StatusCode::CONFLICT, Some("no_deferral_state"))
     );
+}
+
+/// P4.2 contract stage: an allowed caller reaches the handler, which answers 501; the
+/// `dbt:manage` routes are refused to an editor, and the public webhook route is not part of
+/// this router.
+#[tokio::test]
+async fn p42_routes_answer_501_after_authorisation() {
+    let c = setup().await;
+    let editor = c.fx.member("ws_editor").await;
+    for (m, rest, who, want) in [
+        // /change-requests is real now (tests/change_requests.rs).
+        // /git-host is real now (not connected: 404, 404, 409); see tests/git_host.rs.
+        ("GET", "/git-host", &c.admin, StatusCode::NOT_FOUND),
+        ("DELETE", "/git-host", &c.admin, StatusCode::NOT_FOUND),
+        (
+            "POST",
+            "/git-host/webhook-secret",
+            &c.admin,
+            StatusCode::CONFLICT,
+        ),
+        ("DELETE", "/git-host", &editor, StatusCode::FORBIDDEN),
+        (
+            "POST",
+            "/git-host/webhook-secret",
+            &editor,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "POST",
+            "/change-requests/1/preview",
+            &editor,
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (s, b) = c.fx.send(m, &c.p(rest), Some(who), true).await;
+        assert_eq!(s, want, "{m} {rest}: {b}");
+    }
 }

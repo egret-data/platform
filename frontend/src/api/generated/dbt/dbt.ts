@@ -25,8 +25,19 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  DbtChangeRequestDetailDto,
+  DbtChangeRequestDto,
+  DbtChangeRequestPage,
+  DbtChangeRequestTimelineParams,
+  DbtCiRunDto,
+  DbtCiRunPage,
+  DbtCiSettings,
   DbtCompileRequest,
   DbtCompileResponse,
+  DbtCrEventPage,
+  DbtCrPreviewDto,
+  DbtCrPreviewRequest,
+  DbtCreateChangeRequestRequest,
   DbtCreateDeploymentRequest,
   DbtCreateEnvironmentRequest,
   DbtCreateGitSecretRequest,
@@ -50,6 +61,7 @@ import type {
   DbtGitCreateBranchRequest,
   DbtGitDiffDto,
   DbtGitDiffParams,
+  DbtGitHostDto,
   DbtGitPullRequest,
   DbtGitPushRequest,
   DbtGitRevertRequest,
@@ -63,6 +75,8 @@ import type {
   DbtLineageDto,
   DbtLintRequest,
   DbtLintResponse,
+  DbtListChangeRequestsParams,
+  DbtListCiRunsParams,
   DbtListDeploymentsParams,
   DbtListFilesParams,
   DbtListInvocationsParams,
@@ -74,10 +88,12 @@ import type {
   DbtManifestIndexDto,
   DbtManifestLineageParams,
   DbtMoveFileRequest,
+  DbtPlanDto,
   DbtPreviewRequest,
   DbtPreviewResponse,
   DbtProjectDto,
   DbtPromotionPolicy,
+  DbtPutGitHostRequest,
   DbtReadFileParams,
   DbtRejectDeploymentRequest,
   DbtReleaseDetailDto,
@@ -95,11 +111,14 @@ import type {
   DbtSessionDto,
   DbtStartInvocationRequest,
   DbtTestConnectionResponse,
+  DbtUpdateChangeRequestRequest,
   DbtUpdateEnvironmentRequest,
   DbtUpdateJobRequest,
   DbtUpdateProjectRequest,
   DbtValidateScheduleRequest,
   DbtValidateScheduleResponse,
+  DbtWebhookAck,
+  DbtWebhookSecretDto,
   ErrorBody
 } from '../model';
 
@@ -125,7 +144,120 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   return result;
 };
 
-export type dbtListGitSecretsResponse200 = {
+export type dbtGithubWebhookResponse200 = {
+  data: DbtWebhookAck
+  status: 200
+}
+
+export type dbtGithubWebhookResponse202 = {
+  data: DbtWebhookAck
+  status: 202
+}
+
+export type dbtGithubWebhookResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGithubWebhookResponse413 = {
+  data: ErrorBody
+  status: 413
+}
+
+export type dbtGithubWebhookResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type dbtGithubWebhookResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtGithubWebhookResponseSuccess = (dbtGithubWebhookResponse200 | dbtGithubWebhookResponse202) & {
+  headers: Headers;
+};
+export type dbtGithubWebhookResponseError = (dbtGithubWebhookResponse404 | dbtGithubWebhookResponse413 | dbtGithubWebhookResponse429 | dbtGithubWebhookResponse501) & {
+  headers: Headers;
+};
+
+export type dbtGithubWebhookResponse = (dbtGithubWebhookResponseSuccess | dbtGithubWebhookResponseError)
+
+export const getDbtGithubWebhookUrl = (workspaceSlug: string,
+    projectId: string,) => {
+
+
+
+
+  return `/api/hooks/dbt/${encodeURIComponent(workspaceSlug)}/${encodeURIComponent(projectId)}/github`
+}
+
+/**
+ * Public. Authenticated by `X-Hub-Signature-256` (HMAC-SHA256 of the raw body); a bad signature, an unknown project or a project without a webhook all answer the same 404. Idempotent by `X-GitHub-Delivery`.
+ * @summary Git host webhook (GitHub)
+ */
+export const dbtGithubWebhook = async (workspaceSlug: string,
+    projectId: string,
+    dbtGithubWebhookBody: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGithubWebhookResponse> => {
+
+  return customInstance<dbtGithubWebhookResponse>(getDbtGithubWebhookUrl(workspaceSlug,projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtGithubWebhookBody)
+  }
+);}
+
+
+
+
+
+export const getDbtGithubWebhookMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtGithubWebhook>>, TError,{workspaceSlug: string;projectId: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtGithubWebhook>>, TError,{workspaceSlug: string;projectId: string;data: string}, TContext> => {
+
+const mutationKey = ['dbtGithubWebhook'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtGithubWebhook>>, {workspaceSlug: string;projectId: string;data: string}> = (props) => {
+          const {workspaceSlug,projectId,data} = props ?? {};
+
+          return  dbtGithubWebhook(workspaceSlug,projectId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtGithubWebhookMutationResult = NonNullable<Awaited<ReturnType<typeof dbtGithubWebhook>>>
+    export type DbtGithubWebhookMutationBody = string
+    export type DbtGithubWebhookMutationError = ErrorBody
+
+    /**
+ * @summary Git host webhook (GitHub)
+ */
+export const useDbtGithubWebhook = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtGithubWebhook>>, TError,{workspaceSlug: string;projectId: string;data: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtGithubWebhook>>,
+        TError,
+        {workspaceSlug: string;projectId: string;data: string},
+        TContext
+      > => {
+      return useMutation(getDbtGithubWebhookMutationOptions(options), queryClient);
+    }
+    export type dbtListGitSecretsResponse200 = {
   data: DbtGitSecretDto[]
   status: 200
 }
@@ -1259,6 +1391,2348 @@ export const useDbtUpdateProject = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtUpdateProjectMutationOptions(options), queryClient);
+    }
+    export type dbtListChangeRequestsResponse200 = {
+  data: DbtChangeRequestPage
+  status: 200
+}
+
+export type dbtListChangeRequestsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListChangeRequestsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListChangeRequestsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListChangeRequestsResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtListChangeRequestsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListChangeRequestsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtListChangeRequestsResponseSuccess = (dbtListChangeRequestsResponse200) & {
+  headers: Headers;
+};
+export type dbtListChangeRequestsResponseError = (dbtListChangeRequestsResponse401 | dbtListChangeRequestsResponse403 | dbtListChangeRequestsResponse404 | dbtListChangeRequestsResponse409 | dbtListChangeRequestsResponse500 | dbtListChangeRequestsResponse501) & {
+  headers: Headers;
+};
+
+export type dbtListChangeRequestsResponse = (dbtListChangeRequestsResponseSuccess | dbtListChangeRequestsResponseError)
+
+export const getDbtListChangeRequestsUrl = (workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests`
+}
+
+/**
+ * Most recently updated first, cursor pagination.
+ * @summary List change requests
+ */
+export const dbtListChangeRequests = async (workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtListChangeRequestsResponse> => {
+
+  return customInstance<dbtListChangeRequestsResponse>(getDbtListChangeRequestsUrl(workspace,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListChangeRequestsQueryKey = (workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtListChangeRequestsQueryOptions = <TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListChangeRequestsQueryKey(workspace,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListChangeRequests>>> = ({ signal }) => dbtListChangeRequests(workspace,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListChangeRequestsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListChangeRequests>>>
+export type DbtListChangeRequestsQueryError = ErrorBody
+
+
+export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params: undefined |  DbtListChangeRequestsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListChangeRequests>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListChangeRequests>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListChangeRequests>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListChangeRequests>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List change requests
+ */
+
+export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListChangeRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListChangeRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListChangeRequestsQueryOptions(workspace,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtCreateChangeRequestResponse201 = {
+  data: DbtChangeRequestDto
+  status: 201
+}
+
+export type dbtCreateChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCreateChangeRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateChangeRequestResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtCreateChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtCreateChangeRequestResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
+export type dbtCreateChangeRequestResponseSuccess = (dbtCreateChangeRequestResponse201) & {
+  headers: Headers;
+};
+export type dbtCreateChangeRequestResponseError = (dbtCreateChangeRequestResponse401 | dbtCreateChangeRequestResponse403 | dbtCreateChangeRequestResponse404 | dbtCreateChangeRequestResponse409 | dbtCreateChangeRequestResponse422 | dbtCreateChangeRequestResponse500 | dbtCreateChangeRequestResponse501 | dbtCreateChangeRequestResponse502) & {
+  headers: Headers;
+};
+
+export type dbtCreateChangeRequestResponse = (dbtCreateChangeRequestResponseSuccess | dbtCreateChangeRequestResponseError)
+
+export const getDbtCreateChangeRequestUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests`
+}
+
+/**
+ * Opens a pull request on the git host from a branch that is already on the remote, stores the change request and queues CI.
+ * @summary Open a change request
+ */
+export const dbtCreateChangeRequest = async (workspace: string,
+    id: string,
+    dbtCreateChangeRequestRequest: DbtCreateChangeRequestRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateChangeRequestResponse> => {
+
+  return customInstance<dbtCreateChangeRequestResponse>(getDbtCreateChangeRequestUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCreateChangeRequestRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtCreateChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateChangeRequest>>, TError,{workspace: string;id: string;data: DbtCreateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateChangeRequest>>, TError,{workspace: string;id: string;data: DbtCreateChangeRequestRequest}, TContext> => {
+
+const mutationKey = ['dbtCreateChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateChangeRequest>>, {workspace: string;id: string;data: DbtCreateChangeRequestRequest}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtCreateChangeRequest(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateChangeRequest>>>
+    export type DbtCreateChangeRequestMutationBody = DbtCreateChangeRequestRequest
+    export type DbtCreateChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Open a change request
+ */
+export const useDbtCreateChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateChangeRequest>>, TError,{workspace: string;id: string;data: DbtCreateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateChangeRequest>>,
+        TError,
+        {workspace: string;id: string;data: DbtCreateChangeRequestRequest},
+        TContext
+      > => {
+      return useMutation(getDbtCreateChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtGetChangeRequestResponse200 = {
+  data: DbtChangeRequestDetailDto
+  status: 200
+}
+
+export type dbtGetChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtGetChangeRequestResponseSuccess = (dbtGetChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtGetChangeRequestResponseError = (dbtGetChangeRequestResponse401 | dbtGetChangeRequestResponse403 | dbtGetChangeRequestResponse404 | dbtGetChangeRequestResponse500 | dbtGetChangeRequestResponse501) & {
+  headers: Headers;
+};
+
+export type dbtGetChangeRequestResponse = (dbtGetChangeRequestResponseSuccess | dbtGetChangeRequestResponseError)
+
+export const getDbtGetChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}`
+}
+
+/**
+ * The change request with the newest page of its timeline.
+ * @summary Get a change request
+ */
+export const dbtGetChangeRequest = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetChangeRequestResponse> => {
+
+  return customInstance<dbtGetChangeRequestResponse>(getDbtGetChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetChangeRequestQueryKey = (workspace: string,
+    id: string,
+    n: number,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}`
+    ] as const;
+    }
+
+
+export const getDbtGetChangeRequestQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetChangeRequestQueryKey(workspace,id,n);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetChangeRequest>>> = ({ signal }) => dbtGetChangeRequest(workspace,id,n, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetChangeRequestQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetChangeRequest>>>
+export type DbtGetChangeRequestQueryError = ErrorBody
+
+
+export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetChangeRequest>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetChangeRequest>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetChangeRequest>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetChangeRequest>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a change request
+ */
+
+export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetChangeRequestQueryOptions(workspace,id,n,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtUpdateChangeRequestResponse200 = {
+  data: DbtChangeRequestDto
+  status: 200
+}
+
+export type dbtUpdateChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtUpdateChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtUpdateChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtUpdateChangeRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtUpdateChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtUpdateChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtUpdateChangeRequestResponseSuccess = (dbtUpdateChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtUpdateChangeRequestResponseError = (dbtUpdateChangeRequestResponse401 | dbtUpdateChangeRequestResponse403 | dbtUpdateChangeRequestResponse404 | dbtUpdateChangeRequestResponse409 | dbtUpdateChangeRequestResponse500 | dbtUpdateChangeRequestResponse501) & {
+  headers: Headers;
+};
+
+export type dbtUpdateChangeRequestResponse = (dbtUpdateChangeRequestResponseSuccess | dbtUpdateChangeRequestResponseError)
+
+export const getDbtUpdateChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}`
+}
+
+/**
+ * Title, description and draft flag; the change goes to the host too. Its author, or `dbt:manage`.
+ * @summary Edit a change request
+ */
+export const dbtUpdateChangeRequest = async (workspace: string,
+    id: string,
+    n: number,
+    dbtUpdateChangeRequestRequest: DbtUpdateChangeRequestRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtUpdateChangeRequestResponse> => {
+
+  return customInstance<dbtUpdateChangeRequestResponse>(getDbtUpdateChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtUpdateChangeRequestRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtUpdateChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest}, TContext> => {
+
+const mutationKey = ['dbtUpdateChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>, {workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest}> = (props) => {
+          const {workspace,id,n,data} = props ?? {};
+
+          return  dbtUpdateChangeRequest(workspace,id,n,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtUpdateChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>>
+    export type DbtUpdateChangeRequestMutationBody = DbtUpdateChangeRequestRequest
+    export type DbtUpdateChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Edit a change request
+ */
+export const useDbtUpdateChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtUpdateChangeRequest>>,
+        TError,
+        {workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest},
+        TContext
+      > => {
+      return useMutation(getDbtUpdateChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtListCiRunsResponse200 = {
+  data: DbtCiRunPage
+  status: 200
+}
+
+export type dbtListCiRunsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListCiRunsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListCiRunsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListCiRunsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListCiRunsResponseSuccess = (dbtListCiRunsResponse200) & {
+  headers: Headers;
+};
+export type dbtListCiRunsResponseError = (dbtListCiRunsResponse401 | dbtListCiRunsResponse403 | dbtListCiRunsResponse404 | dbtListCiRunsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtListCiRunsResponse = (dbtListCiRunsResponseSuccess | dbtListCiRunsResponseError)
+
+export const getDbtListCiRunsUrl = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs`
+}
+
+/**
+ * Newest first, cursor pagination.
+ * @summary List CI runs
+ */
+export const dbtListCiRuns = async (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtListCiRunsResponse> => {
+
+  return customInstance<dbtListCiRunsResponse>(getDbtListCiRunsUrl(workspace,id,n,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListCiRunsQueryKey = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtListCiRunsQueryOptions = <TData = Awaited<ReturnType<typeof dbtListCiRuns>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListCiRunsQueryKey(workspace,id,n,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListCiRuns>>> = ({ signal }) => dbtListCiRuns(workspace,id,n,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListCiRunsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListCiRuns>>>
+export type DbtListCiRunsQueryError = ErrorBody
+
+
+export function useDbtListCiRuns<TData = Awaited<ReturnType<typeof dbtListCiRuns>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params: undefined |  DbtListCiRunsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCiRuns>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCiRuns>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCiRuns<TData = Awaited<ReturnType<typeof dbtListCiRuns>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCiRuns>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCiRuns>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCiRuns<TData = Awaited<ReturnType<typeof dbtListCiRuns>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List CI runs
+ */
+
+export function useDbtListCiRuns<TData = Awaited<ReturnType<typeof dbtListCiRuns>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCiRunsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCiRuns>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListCiRunsQueryOptions(workspace,id,n,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtCreateCiRunResponse202 = {
+  data: DbtCiRunDto
+  status: 202
+}
+
+export type dbtCreateCiRunResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateCiRunResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateCiRunResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCreateCiRunResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateCiRunResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateCiRunResponseSuccess = (dbtCreateCiRunResponse202) & {
+  headers: Headers;
+};
+export type dbtCreateCiRunResponseError = (dbtCreateCiRunResponse401 | dbtCreateCiRunResponse403 | dbtCreateCiRunResponse404 | dbtCreateCiRunResponse409 | dbtCreateCiRunResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCreateCiRunResponse = (dbtCreateCiRunResponseSuccess | dbtCreateCiRunResponseError)
+
+export const getDbtCreateCiRunUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs`
+}
+
+/**
+ * Queues a run on the current head. 409 `ci_in_progress` when one is queued or running on it, `ci_not_configured` without a CI environment.
+ * @summary Run CI again
+ */
+export const dbtCreateCiRun = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateCiRunResponse> => {
+
+  return customInstance<dbtCreateCiRunResponse>(getDbtCreateCiRunUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtCreateCiRunMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateCiRun>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateCiRun>>, TError,{workspace: string;id: string;n: number}, TContext> => {
+
+const mutationKey = ['dbtCreateCiRun'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateCiRun>>, {workspace: string;id: string;n: number}> = (props) => {
+          const {workspace,id,n} = props ?? {};
+
+          return  dbtCreateCiRun(workspace,id,n,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateCiRunMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateCiRun>>>
+
+    export type DbtCreateCiRunMutationError = ErrorBody
+
+    /**
+ * @summary Run CI again
+ */
+export const useDbtCreateCiRun = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateCiRun>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateCiRun>>,
+        TError,
+        {workspace: string;id: string;n: number},
+        TContext
+      > => {
+      return useMutation(getDbtCreateCiRunMutationOptions(options), queryClient);
+    }
+    export type dbtGetCiRunResponse200 = {
+  data: DbtCiRunDto
+  status: 200
+}
+
+export type dbtGetCiRunResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetCiRunResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetCiRunResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetCiRunResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetCiRunResponseSuccess = (dbtGetCiRunResponse200) & {
+  headers: Headers;
+};
+export type dbtGetCiRunResponseError = (dbtGetCiRunResponse401 | dbtGetCiRunResponse403 | dbtGetCiRunResponse404 | dbtGetCiRunResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetCiRunResponse = (dbtGetCiRunResponseSuccess | dbtGetCiRunResponseError)
+
+export const getDbtGetCiRunUrl = (workspace: string,
+    id: string,
+    n: number,
+    run: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs/${encodeURIComponent(run)}`
+}
+
+/**
+ * The run with its checks.
+ * @summary Get a CI run
+ */
+export const dbtGetCiRun = async (workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetCiRunResponse> => {
+
+  return customInstance<dbtGetCiRunResponse>(getDbtGetCiRunUrl(workspace,id,n,run),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetCiRunQueryKey = (workspace: string,
+    id: string,
+    n: number,
+    run: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs/${encodeURIComponent(run)}`
+    ] as const;
+    }
+
+
+export const getDbtGetCiRunQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetCiRun>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetCiRunQueryKey(workspace,id,n,run);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetCiRun>>> = ({ signal }) => dbtGetCiRun(workspace,id,n,run, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined && run !== null && run !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetCiRunQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetCiRun>>>
+export type DbtGetCiRunQueryError = ErrorBody
+
+
+export function useDbtGetCiRun<TData = Awaited<ReturnType<typeof dbtGetCiRun>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetCiRun>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetCiRun>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetCiRun<TData = Awaited<ReturnType<typeof dbtGetCiRun>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetCiRun>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetCiRun>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetCiRun<TData = Awaited<ReturnType<typeof dbtGetCiRun>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get a CI run
+ */
+
+export function useDbtGetCiRun<TData = Awaited<ReturnType<typeof dbtGetCiRun>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiRun>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetCiRunQueryOptions(workspace,id,n,run,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtCancelCiRunResponse200 = {
+  data: DbtCiRunDto
+  status: 200
+}
+
+export type dbtCancelCiRunResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCancelCiRunResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCancelCiRunResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCancelCiRunResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCancelCiRunResponseSuccess = (dbtCancelCiRunResponse200) & {
+  headers: Headers;
+};
+export type dbtCancelCiRunResponseError = (dbtCancelCiRunResponse401 | dbtCancelCiRunResponse403 | dbtCancelCiRunResponse404 | dbtCancelCiRunResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCancelCiRunResponse = (dbtCancelCiRunResponseSuccess | dbtCancelCiRunResponseError)
+
+export const getDbtCancelCiRunUrl = (workspace: string,
+    id: string,
+    n: number,
+    run: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs/${encodeURIComponent(run)}/cancel`
+}
+
+/**
+ * Cancels a queued or running run.
+ * @summary Cancel a CI run
+ */
+export const dbtCancelCiRun = async (workspace: string,
+    id: string,
+    n: number,
+    run: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtCancelCiRunResponse> => {
+
+  return customInstance<dbtCancelCiRunResponse>(getDbtCancelCiRunUrl(workspace,id,n,run),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtCancelCiRunMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCancelCiRun>>, TError,{workspace: string;id: string;n: number;run: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCancelCiRun>>, TError,{workspace: string;id: string;n: number;run: string}, TContext> => {
+
+const mutationKey = ['dbtCancelCiRun'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCancelCiRun>>, {workspace: string;id: string;n: number;run: string}> = (props) => {
+          const {workspace,id,n,run} = props ?? {};
+
+          return  dbtCancelCiRun(workspace,id,n,run,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCancelCiRunMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCancelCiRun>>>
+
+    export type DbtCancelCiRunMutationError = ErrorBody
+
+    /**
+ * @summary Cancel a CI run
+ */
+export const useDbtCancelCiRun = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCancelCiRun>>, TError,{workspace: string;id: string;n: number;run: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCancelCiRun>>,
+        TError,
+        {workspace: string;id: string;n: number;run: string},
+        TContext
+      > => {
+      return useMutation(getDbtCancelCiRunMutationOptions(options), queryClient);
+    }
+    export type dbtCiCheckLogResponse200 = {
+  data: string
+  status: 200
+}
+
+export type dbtCiCheckLogResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCiCheckLogResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCiCheckLogResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCiCheckLogResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCiCheckLogResponseSuccess = (dbtCiCheckLogResponse200) & {
+  headers: Headers;
+};
+export type dbtCiCheckLogResponseError = (dbtCiCheckLogResponse401 | dbtCiCheckLogResponse403 | dbtCiCheckLogResponse404 | dbtCiCheckLogResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCiCheckLogResponse = (dbtCiCheckLogResponseSuccess | dbtCiCheckLogResponseError)
+
+export const getDbtCiCheckLogUrl = (workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(check)}/log`
+}
+
+/**
+ * The check's log, redacted.
+ * @summary Log of a CI check
+ */
+export const dbtCiCheckLog = async (workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtCiCheckLogResponse> => {
+
+  return customInstance<dbtCiCheckLogResponse>(getDbtCiCheckLogUrl(workspace,id,n,run,check),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtCiCheckLogQueryKey = (workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/ci-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(check)}/log`
+    ] as const;
+    }
+
+
+export const getDbtCiCheckLogQueryOptions = <TData = Awaited<ReturnType<typeof dbtCiCheckLog>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtCiCheckLogQueryKey(workspace,id,n,run,check);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtCiCheckLog>>> = ({ signal }) => dbtCiCheckLog(workspace,id,n,run,check, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined && run !== null && run !== undefined && check !== null && check !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtCiCheckLogQueryResult = NonNullable<Awaited<ReturnType<typeof dbtCiCheckLog>>>
+export type DbtCiCheckLogQueryError = ErrorBody
+
+
+export function useDbtCiCheckLog<TData = Awaited<ReturnType<typeof dbtCiCheckLog>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtCiCheckLog>>,
+          TError,
+          Awaited<ReturnType<typeof dbtCiCheckLog>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtCiCheckLog<TData = Awaited<ReturnType<typeof dbtCiCheckLog>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtCiCheckLog>>,
+          TError,
+          Awaited<ReturnType<typeof dbtCiCheckLog>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtCiCheckLog<TData = Awaited<ReturnType<typeof dbtCiCheckLog>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Log of a CI check
+ */
+
+export function useDbtCiCheckLog<TData = Awaited<ReturnType<typeof dbtCiCheckLog>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    run: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtCiCheckLog>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtCiCheckLogQueryOptions(workspace,id,n,run,check,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtCloseChangeRequestResponse200 = {
+  data: DbtChangeRequestDto
+  status: 200
+}
+
+export type dbtCloseChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCloseChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCloseChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCloseChangeRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCloseChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCloseChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtCloseChangeRequestResponseSuccess = (dbtCloseChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtCloseChangeRequestResponseError = (dbtCloseChangeRequestResponse401 | dbtCloseChangeRequestResponse403 | dbtCloseChangeRequestResponse404 | dbtCloseChangeRequestResponse409 | dbtCloseChangeRequestResponse500 | dbtCloseChangeRequestResponse501) & {
+  headers: Headers;
+};
+
+export type dbtCloseChangeRequestResponse = (dbtCloseChangeRequestResponseSuccess | dbtCloseChangeRequestResponseError)
+
+export const getDbtCloseChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/close`
+}
+
+/**
+ * Closes the pull request on the host. Its author, or `dbt:manage`.
+ * @summary Close a change request
+ */
+export const dbtCloseChangeRequest = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtCloseChangeRequestResponse> => {
+
+  return customInstance<dbtCloseChangeRequestResponse>(getDbtCloseChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtCloseChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCloseChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCloseChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext> => {
+
+const mutationKey = ['dbtCloseChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCloseChangeRequest>>, {workspace: string;id: string;n: number}> = (props) => {
+          const {workspace,id,n} = props ?? {};
+
+          return  dbtCloseChangeRequest(workspace,id,n,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCloseChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCloseChangeRequest>>>
+
+    export type DbtCloseChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Close a change request
+ */
+export const useDbtCloseChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCloseChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCloseChangeRequest>>,
+        TError,
+        {workspace: string;id: string;n: number},
+        TContext
+      > => {
+      return useMutation(getDbtCloseChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtChangeRequestPlanResponse200 = {
+  data: DbtPlanDto
+  status: 200
+}
+
+export type dbtChangeRequestPlanResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtChangeRequestPlanResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtChangeRequestPlanResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtChangeRequestPlanResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtChangeRequestPlanResponseSuccess = (dbtChangeRequestPlanResponse200) & {
+  headers: Headers;
+};
+export type dbtChangeRequestPlanResponseError = (dbtChangeRequestPlanResponse401 | dbtChangeRequestPlanResponse403 | dbtChangeRequestPlanResponse404 | dbtChangeRequestPlanResponse500) & {
+  headers: Headers;
+};
+
+export type dbtChangeRequestPlanResponse = (dbtChangeRequestPlanResponseSuccess | dbtChangeRequestPlanResponseError)
+
+export const getDbtChangeRequestPlanUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/plan`
+}
+
+/**
+ * What the change would rebuild, from the manifest diff of its head against the baseline. 404 `plan_not_ready` until the `impact` check has run.
+ * @summary Plan of a change request
+ */
+export const dbtChangeRequestPlan = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtChangeRequestPlanResponse> => {
+
+  return customInstance<dbtChangeRequestPlanResponse>(getDbtChangeRequestPlanUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtChangeRequestPlanQueryKey = (workspace: string,
+    id: string,
+    n: number,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/plan`
+    ] as const;
+    }
+
+
+export const getDbtChangeRequestPlanQueryOptions = <TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtChangeRequestPlanQueryKey(workspace,id,n);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtChangeRequestPlan>>> = ({ signal }) => dbtChangeRequestPlan(workspace,id,n, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtChangeRequestPlanQueryResult = NonNullable<Awaited<ReturnType<typeof dbtChangeRequestPlan>>>
+export type DbtChangeRequestPlanQueryError = ErrorBody
+
+
+export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtChangeRequestPlan>>,
+          TError,
+          Awaited<ReturnType<typeof dbtChangeRequestPlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtChangeRequestPlan>>,
+          TError,
+          Awaited<ReturnType<typeof dbtChangeRequestPlan>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Plan of a change request
+ */
+
+export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtChangeRequestPlanQueryOptions(workspace,id,n,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPreviewChangeRequestResponse200 = {
+  data: DbtCrPreviewDto
+  status: 200
+}
+
+export type dbtPreviewChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPreviewChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPreviewChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPreviewChangeRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtPreviewChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPreviewChangeRequestResponse504 = {
+  data: ErrorBody
+  status: 504
+}
+
+export type dbtPreviewChangeRequestResponseSuccess = (dbtPreviewChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtPreviewChangeRequestResponseError = (dbtPreviewChangeRequestResponse401 | dbtPreviewChangeRequestResponse403 | dbtPreviewChangeRequestResponse404 | dbtPreviewChangeRequestResponse409 | dbtPreviewChangeRequestResponse500 | dbtPreviewChangeRequestResponse504) & {
+  headers: Headers;
+};
+
+export type dbtPreviewChangeRequestResponse = (dbtPreviewChangeRequestResponseSuccess | dbtPreviewChangeRequestResponseError)
+
+export const getDbtPreviewChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/preview`
+}
+
+/**
+ * A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.
+ * @summary Preview a model's data
+ */
+export const dbtPreviewChangeRequest = async (workspace: string,
+    id: string,
+    n: number,
+    dbtCrPreviewRequest: DbtCrPreviewRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtPreviewChangeRequestResponse> => {
+
+  return customInstance<dbtPreviewChangeRequestResponse>(getDbtPreviewChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCrPreviewRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtPreviewChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPreviewChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtCrPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPreviewChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtCrPreviewRequest}, TContext> => {
+
+const mutationKey = ['dbtPreviewChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPreviewChangeRequest>>, {workspace: string;id: string;n: number;data: DbtCrPreviewRequest}> = (props) => {
+          const {workspace,id,n,data} = props ?? {};
+
+          return  dbtPreviewChangeRequest(workspace,id,n,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPreviewChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPreviewChangeRequest>>>
+    export type DbtPreviewChangeRequestMutationBody = DbtCrPreviewRequest
+    export type DbtPreviewChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Preview a model's data
+ */
+export const useDbtPreviewChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPreviewChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtCrPreviewRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPreviewChangeRequest>>,
+        TError,
+        {workspace: string;id: string;n: number;data: DbtCrPreviewRequest},
+        TContext
+      > => {
+      return useMutation(getDbtPreviewChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtReopenChangeRequestResponse200 = {
+  data: DbtChangeRequestDto
+  status: 200
+}
+
+export type dbtReopenChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtReopenChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtReopenChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtReopenChangeRequestResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtReopenChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtReopenChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtReopenChangeRequestResponseSuccess = (dbtReopenChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtReopenChangeRequestResponseError = (dbtReopenChangeRequestResponse401 | dbtReopenChangeRequestResponse403 | dbtReopenChangeRequestResponse404 | dbtReopenChangeRequestResponse409 | dbtReopenChangeRequestResponse500 | dbtReopenChangeRequestResponse501) & {
+  headers: Headers;
+};
+
+export type dbtReopenChangeRequestResponse = (dbtReopenChangeRequestResponseSuccess | dbtReopenChangeRequestResponseError)
+
+export const getDbtReopenChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reopen`
+}
+
+/**
+ * 409 `change_request_merged` for a merged one. Its author, or `dbt:manage`.
+ * @summary Reopen a change request
+ */
+export const dbtReopenChangeRequest = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtReopenChangeRequestResponse> => {
+
+  return customInstance<dbtReopenChangeRequestResponse>(getDbtReopenChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtReopenChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtReopenChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtReopenChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext> => {
+
+const mutationKey = ['dbtReopenChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtReopenChangeRequest>>, {workspace: string;id: string;n: number}> = (props) => {
+          const {workspace,id,n} = props ?? {};
+
+          return  dbtReopenChangeRequest(workspace,id,n,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtReopenChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtReopenChangeRequest>>>
+
+    export type DbtReopenChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Reopen a change request
+ */
+export const useDbtReopenChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtReopenChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtReopenChangeRequest>>,
+        TError,
+        {workspace: string;id: string;n: number},
+        TContext
+      > => {
+      return useMutation(getDbtReopenChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtSyncChangeRequestResponse200 = {
+  data: DbtChangeRequestDto
+  status: 200
+}
+
+export type dbtSyncChangeRequestResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtSyncChangeRequestResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtSyncChangeRequestResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtSyncChangeRequestResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtSyncChangeRequestResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtSyncChangeRequestResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
+export type dbtSyncChangeRequestResponseSuccess = (dbtSyncChangeRequestResponse200) & {
+  headers: Headers;
+};
+export type dbtSyncChangeRequestResponseError = (dbtSyncChangeRequestResponse401 | dbtSyncChangeRequestResponse403 | dbtSyncChangeRequestResponse404 | dbtSyncChangeRequestResponse500 | dbtSyncChangeRequestResponse501 | dbtSyncChangeRequestResponse502) & {
+  headers: Headers;
+};
+
+export type dbtSyncChangeRequestResponse = (dbtSyncChangeRequestResponseSuccess | dbtSyncChangeRequestResponseError)
+
+export const getDbtSyncChangeRequestUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/sync`
+}
+
+/**
+ * Reads the pull request from the host and updates state, head, mergeable, title and description.
+ * @summary Sync a change request now
+ */
+export const dbtSyncChangeRequest = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtSyncChangeRequestResponse> => {
+
+  return customInstance<dbtSyncChangeRequestResponse>(getDbtSyncChangeRequestUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtSyncChangeRequestMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSyncChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtSyncChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext> => {
+
+const mutationKey = ['dbtSyncChangeRequest'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtSyncChangeRequest>>, {workspace: string;id: string;n: number}> = (props) => {
+          const {workspace,id,n} = props ?? {};
+
+          return  dbtSyncChangeRequest(workspace,id,n,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtSyncChangeRequestMutationResult = NonNullable<Awaited<ReturnType<typeof dbtSyncChangeRequest>>>
+
+    export type DbtSyncChangeRequestMutationError = ErrorBody
+
+    /**
+ * @summary Sync a change request now
+ */
+export const useDbtSyncChangeRequest = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSyncChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtSyncChangeRequest>>,
+        TError,
+        {workspace: string;id: string;n: number},
+        TContext
+      > => {
+      return useMutation(getDbtSyncChangeRequestMutationOptions(options), queryClient);
+    }
+    export type dbtChangeRequestTimelineResponse200 = {
+  data: DbtCrEventPage
+  status: 200
+}
+
+export type dbtChangeRequestTimelineResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtChangeRequestTimelineResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtChangeRequestTimelineResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtChangeRequestTimelineResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtChangeRequestTimelineResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtChangeRequestTimelineResponseSuccess = (dbtChangeRequestTimelineResponse200) & {
+  headers: Headers;
+};
+export type dbtChangeRequestTimelineResponseError = (dbtChangeRequestTimelineResponse401 | dbtChangeRequestTimelineResponse403 | dbtChangeRequestTimelineResponse404 | dbtChangeRequestTimelineResponse500 | dbtChangeRequestTimelineResponse501) & {
+  headers: Headers;
+};
+
+export type dbtChangeRequestTimelineResponse = (dbtChangeRequestTimelineResponseSuccess | dbtChangeRequestTimelineResponseError)
+
+export const getDbtChangeRequestTimelineUrl = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/timeline?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/timeline`
+}
+
+/**
+ * Newest first, cursor pagination.
+ * @summary Change request timeline
+ */
+export const dbtChangeRequestTimeline = async (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtChangeRequestTimelineResponse> => {
+
+  return customInstance<dbtChangeRequestTimelineResponse>(getDbtChangeRequestTimelineUrl(workspace,id,n,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtChangeRequestTimelineQueryKey = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/timeline`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtChangeRequestTimelineQueryOptions = <TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtChangeRequestTimelineQueryKey(workspace,id,n,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>> = ({ signal }) => dbtChangeRequestTimeline(workspace,id,n,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtChangeRequestTimelineQueryResult = NonNullable<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>>
+export type DbtChangeRequestTimelineQueryError = ErrorBody
+
+
+export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params: undefined |  DbtChangeRequestTimelineParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtChangeRequestTimeline>>,
+          TError,
+          Awaited<ReturnType<typeof dbtChangeRequestTimeline>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtChangeRequestTimeline>>,
+          TError,
+          Awaited<ReturnType<typeof dbtChangeRequestTimeline>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Change request timeline
+ */
+
+export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtChangeRequestTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtChangeRequestTimelineQueryOptions(workspace,id,n,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtGetCiSettingsResponse200 = {
+  data: DbtCiSettings
+  status: 200
+}
+
+export type dbtGetCiSettingsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetCiSettingsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetCiSettingsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetCiSettingsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetCiSettingsResponseSuccess = (dbtGetCiSettingsResponse200) & {
+  headers: Headers;
+};
+export type dbtGetCiSettingsResponseError = (dbtGetCiSettingsResponse401 | dbtGetCiSettingsResponse403 | dbtGetCiSettingsResponse404 | dbtGetCiSettingsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetCiSettingsResponse = (dbtGetCiSettingsResponseSuccess | dbtGetCiSettingsResponseError)
+
+export const getDbtGetCiSettingsUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/ci-settings`
+}
+
+/**
+ * @summary Get the project's CI settings
+ */
+export const dbtGetCiSettings = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetCiSettingsResponse> => {
+
+  return customInstance<dbtGetCiSettingsResponse>(getDbtGetCiSettingsUrl(workspace,id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetCiSettingsQueryKey = (workspace: string,
+    id: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/ci-settings`
+    ] as const;
+    }
+
+
+export const getDbtGetCiSettingsQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetCiSettings>>, TError = ErrorBody>(workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetCiSettingsQueryKey(workspace,id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetCiSettings>>> = ({ signal }) => dbtGetCiSettings(workspace,id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetCiSettingsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetCiSettings>>>
+export type DbtGetCiSettingsQueryError = ErrorBody
+
+
+export function useDbtGetCiSettings<TData = Awaited<ReturnType<typeof dbtGetCiSettings>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetCiSettings>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetCiSettings>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetCiSettings<TData = Awaited<ReturnType<typeof dbtGetCiSettings>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetCiSettings>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetCiSettings>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetCiSettings<TData = Awaited<ReturnType<typeof dbtGetCiSettings>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the project's CI settings
+ */
+
+export function useDbtGetCiSettings<TData = Awaited<ReturnType<typeof dbtGetCiSettings>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetCiSettings>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetCiSettingsQueryOptions(workspace,id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPutCiSettingsResponse200 = {
+  data: DbtCiSettings
+  status: 200
+}
+
+export type dbtPutCiSettingsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtPutCiSettingsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPutCiSettingsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPutCiSettingsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPutCiSettingsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPutCiSettingsResponseSuccess = (dbtPutCiSettingsResponse200) & {
+  headers: Headers;
+};
+export type dbtPutCiSettingsResponseError = (dbtPutCiSettingsResponse400 | dbtPutCiSettingsResponse401 | dbtPutCiSettingsResponse403 | dbtPutCiSettingsResponse404 | dbtPutCiSettingsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtPutCiSettingsResponse = (dbtPutCiSettingsResponseSuccess | dbtPutCiSettingsResponseError)
+
+export const getDbtPutCiSettingsUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/ci-settings`
+}
+
+/**
+ * @summary Update the project's CI settings
+ */
+export const dbtPutCiSettings = async (workspace: string,
+    id: string,
+    dbtCiSettings: DbtCiSettings, options?: Parameters<typeof customInstance>[1]): Promise<dbtPutCiSettingsResponse> => {
+
+  return customInstance<dbtPutCiSettingsResponse>(getDbtPutCiSettingsUrl(workspace,id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCiSettings)
+  }
+);}
+
+
+
+
+
+export const getDbtPutCiSettingsMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutCiSettings>>, TError,{workspace: string;id: string;data: DbtCiSettings}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPutCiSettings>>, TError,{workspace: string;id: string;data: DbtCiSettings}, TContext> => {
+
+const mutationKey = ['dbtPutCiSettings'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPutCiSettings>>, {workspace: string;id: string;data: DbtCiSettings}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtPutCiSettings(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPutCiSettingsMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPutCiSettings>>>
+    export type DbtPutCiSettingsMutationBody = DbtCiSettings
+    export type DbtPutCiSettingsMutationError = ErrorBody
+
+    /**
+ * @summary Update the project's CI settings
+ */
+export const useDbtPutCiSettings = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutCiSettings>>, TError,{workspace: string;id: string;data: DbtCiSettings}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPutCiSettings>>,
+        TError,
+        {workspace: string;id: string;data: DbtCiSettings},
+        TContext
+      > => {
+      return useMutation(getDbtPutCiSettingsMutationOptions(options), queryClient);
     }
     export type dbtListDeploymentsResponse200 = {
   data: DbtDeploymentPage
@@ -2997,7 +5471,507 @@ export function useDbtEnvironmentState<TData = Awaited<ReturnType<typeof dbtEnvi
 
 
 
-export type dbtListJobsResponse200 = {
+export type dbtGetGitHostResponse200 = {
+  data: DbtGitHostDto
+  status: 200
+}
+
+export type dbtGetGitHostResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetGitHostResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetGitHostResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetGitHostResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetGitHostResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtGetGitHostResponseSuccess = (dbtGetGitHostResponse200) & {
+  headers: Headers;
+};
+export type dbtGetGitHostResponseError = (dbtGetGitHostResponse401 | dbtGetGitHostResponse403 | dbtGetGitHostResponse404 | dbtGetGitHostResponse500 | dbtGetGitHostResponse501) & {
+  headers: Headers;
+};
+
+export type dbtGetGitHostResponse = (dbtGetGitHostResponseSuccess | dbtGetGitHostResponseError)
+
+export const getDbtGetGitHostUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/git-host`
+}
+
+/**
+ * The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.
+ * @summary Get the git host connection
+ */
+export const dbtGetGitHost = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetGitHostResponse> => {
+
+  return customInstance<dbtGetGitHostResponse>(getDbtGetGitHostUrl(workspace,id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetGitHostQueryKey = (workspace: string,
+    id: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/git-host`
+    ] as const;
+    }
+
+
+export const getDbtGetGitHostQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetGitHost>>, TError = ErrorBody>(workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetGitHostQueryKey(workspace,id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetGitHost>>> = ({ signal }) => dbtGetGitHost(workspace,id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetGitHostQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetGitHost>>>
+export type DbtGetGitHostQueryError = ErrorBody
+
+
+export function useDbtGetGitHost<TData = Awaited<ReturnType<typeof dbtGetGitHost>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetGitHost>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetGitHost>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetGitHost<TData = Awaited<ReturnType<typeof dbtGetGitHost>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetGitHost>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetGitHost>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetGitHost<TData = Awaited<ReturnType<typeof dbtGetGitHost>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Get the git host connection
+ */
+
+export function useDbtGetGitHost<TData = Awaited<ReturnType<typeof dbtGetGitHost>>, TError = ErrorBody>(
+ workspace: string,
+    id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetGitHost>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetGitHostQueryOptions(workspace,id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPutGitHostResponse200 = {
+  data: DbtGitHostDto
+  status: 200
+}
+
+export type dbtPutGitHostResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPutGitHostResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPutGitHostResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPutGitHostResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtPutGitHostResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPutGitHostResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtPutGitHostResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
+export type dbtPutGitHostResponseSuccess = (dbtPutGitHostResponse200) & {
+  headers: Headers;
+};
+export type dbtPutGitHostResponseError = (dbtPutGitHostResponse401 | dbtPutGitHostResponse403 | dbtPutGitHostResponse404 | dbtPutGitHostResponse422 | dbtPutGitHostResponse500 | dbtPutGitHostResponse501 | dbtPutGitHostResponse502) & {
+  headers: Headers;
+};
+
+export type dbtPutGitHostResponse = (dbtPutGitHostResponseSuccess | dbtPutGitHostResponseError)
+
+export const getDbtPutGitHostUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/git-host`
+}
+
+/**
+ * Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.
+ * @summary Connect the git host
+ */
+export const dbtPutGitHost = async (workspace: string,
+    id: string,
+    dbtPutGitHostRequest: DbtPutGitHostRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtPutGitHostResponse> => {
+
+  return customInstance<dbtPutGitHostResponse>(getDbtPutGitHostUrl(workspace,id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtPutGitHostRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtPutGitHostMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutGitHost>>, TError,{workspace: string;id: string;data: DbtPutGitHostRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPutGitHost>>, TError,{workspace: string;id: string;data: DbtPutGitHostRequest}, TContext> => {
+
+const mutationKey = ['dbtPutGitHost'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPutGitHost>>, {workspace: string;id: string;data: DbtPutGitHostRequest}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtPutGitHost(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPutGitHostMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPutGitHost>>>
+    export type DbtPutGitHostMutationBody = DbtPutGitHostRequest
+    export type DbtPutGitHostMutationError = ErrorBody
+
+    /**
+ * @summary Connect the git host
+ */
+export const useDbtPutGitHost = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutGitHost>>, TError,{workspace: string;id: string;data: DbtPutGitHostRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPutGitHost>>,
+        TError,
+        {workspace: string;id: string;data: DbtPutGitHostRequest},
+        TContext
+      > => {
+      return useMutation(getDbtPutGitHostMutationOptions(options), queryClient);
+    }
+    export type dbtDeleteGitHostResponse204 = {
+  data: void
+  status: 204
+}
+
+export type dbtDeleteGitHostResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDeleteGitHostResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDeleteGitHostResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDeleteGitHostResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDeleteGitHostResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtDeleteGitHostResponseSuccess = (dbtDeleteGitHostResponse204) & {
+  headers: Headers;
+};
+export type dbtDeleteGitHostResponseError = (dbtDeleteGitHostResponse401 | dbtDeleteGitHostResponse403 | dbtDeleteGitHostResponse404 | dbtDeleteGitHostResponse500 | dbtDeleteGitHostResponse501) & {
+  headers: Headers;
+};
+
+export type dbtDeleteGitHostResponse = (dbtDeleteGitHostResponseSuccess | dbtDeleteGitHostResponseError)
+
+export const getDbtDeleteGitHostUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/git-host`
+}
+
+/**
+ * Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).
+ * @summary Disconnect the git host
+ */
+export const dbtDeleteGitHost = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDeleteGitHostResponse> => {
+
+  return customInstance<dbtDeleteGitHostResponse>(getDbtDeleteGitHostUrl(workspace,id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDeleteGitHostMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitHost>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitHost>>, TError,{workspace: string;id: string}, TContext> => {
+
+const mutationKey = ['dbtDeleteGitHost'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDeleteGitHost>>, {workspace: string;id: string}> = (props) => {
+          const {workspace,id} = props ?? {};
+
+          return  dbtDeleteGitHost(workspace,id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDeleteGitHostMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDeleteGitHost>>>
+
+    export type DbtDeleteGitHostMutationError = ErrorBody
+
+    /**
+ * @summary Disconnect the git host
+ */
+export const useDbtDeleteGitHost = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDeleteGitHost>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDeleteGitHost>>,
+        TError,
+        {workspace: string;id: string},
+        TContext
+      > => {
+      return useMutation(getDbtDeleteGitHostMutationOptions(options), queryClient);
+    }
+    export type dbtRotateWebhookSecretResponse200 = {
+  data: DbtWebhookSecretDto
+  status: 200
+}
+
+export type dbtRotateWebhookSecretResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtRotateWebhookSecretResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtRotateWebhookSecretResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtRotateWebhookSecretResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtRotateWebhookSecretResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtRotateWebhookSecretResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type dbtRotateWebhookSecretResponseSuccess = (dbtRotateWebhookSecretResponse200) & {
+  headers: Headers;
+};
+export type dbtRotateWebhookSecretResponseError = (dbtRotateWebhookSecretResponse401 | dbtRotateWebhookSecretResponse403 | dbtRotateWebhookSecretResponse404 | dbtRotateWebhookSecretResponse409 | dbtRotateWebhookSecretResponse500 | dbtRotateWebhookSecretResponse501) & {
+  headers: Headers;
+};
+
+export type dbtRotateWebhookSecretResponse = (dbtRotateWebhookSecretResponseSuccess | dbtRotateWebhookSecretResponseError)
+
+export const getDbtRotateWebhookSecretUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/git-host/webhook-secret`
+}
+
+/**
+ * Needs `dbt:manage`. Returns the secret once. Calling it again rotates it; the previous secret stays valid for 10 minutes.
+ * @summary Create or rotate the webhook secret
+ */
+export const dbtRotateWebhookSecret = async (workspace: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtRotateWebhookSecretResponse> => {
+
+  return customInstance<dbtRotateWebhookSecretResponse>(getDbtRotateWebhookSecretUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtRotateWebhookSecretMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtRotateWebhookSecret>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtRotateWebhookSecret>>, TError,{workspace: string;id: string}, TContext> => {
+
+const mutationKey = ['dbtRotateWebhookSecret'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtRotateWebhookSecret>>, {workspace: string;id: string}> = (props) => {
+          const {workspace,id} = props ?? {};
+
+          return  dbtRotateWebhookSecret(workspace,id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtRotateWebhookSecretMutationResult = NonNullable<Awaited<ReturnType<typeof dbtRotateWebhookSecret>>>
+
+    export type DbtRotateWebhookSecretMutationError = ErrorBody
+
+    /**
+ * @summary Create or rotate the webhook secret
+ */
+export const useDbtRotateWebhookSecret = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtRotateWebhookSecret>>, TError,{workspace: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtRotateWebhookSecret>>,
+        TError,
+        {workspace: string;id: string},
+        TContext
+      > => {
+      return useMutation(getDbtRotateWebhookSecretMutationOptions(options), queryClient);
+    }
+    export type dbtListJobsResponse200 = {
   data: DbtJobDto[]
   status: 200
 }

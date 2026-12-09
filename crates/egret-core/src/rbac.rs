@@ -349,6 +349,30 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Workspace
     ),
     perm!(
+        "dbt:cr:read",
+        "dbt Studio",
+        "View change requests, CI runs and plans",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:cr:create",
+        "dbt Studio",
+        "Open, edit, close and reopen change requests",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:ci:run",
+        "dbt Studio",
+        "Run and cancel CI for a change request",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:ci:preview",
+        "dbt Studio",
+        "Preview model data from a change request's CI schema",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",

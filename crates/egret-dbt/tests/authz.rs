@@ -124,6 +124,10 @@ async fn every_documented_operation_is_mounted() {
     let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
     let mut checked = 0;
     for (path, item) in doc["paths"].as_object().unwrap() {
+        if path.starts_with("/api/hooks/") {
+            // Public webhook: mounted outside this router (see `webhook_stub`).
+            continue;
+        }
         let rest = path
             .strip_prefix("/api/ws/{workspace}/dbt")
             .unwrap_or_else(|| panic!("{path} is not under /dbt"));
@@ -135,6 +139,8 @@ async fn every_documented_operation_is_mounted() {
             .replace("{run}", &Uuid::new_v4().to_string())
             .replace("{release}", &Uuid::new_v4().to_string())
             .replace("{dep}", &Uuid::new_v4().to_string())
+            .replace("{n}", "1")
+            .replace("{check}", "parse")
             .replace("{step}", "0")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
@@ -164,5 +170,5 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 69, "the contract declares 69 operations");
+    assert_eq!(checked, 90, "the contract declares 90 operations");
 }

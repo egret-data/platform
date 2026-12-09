@@ -56,6 +56,24 @@ pub struct DbtState {
     /// The hidden workflow flows of scheduled jobs; `None` when the workflow engine is not part
     /// of this process (a scheduled job is then stored and never fired).
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+    /// Git host connection, change requests and CI (P4.2).
+    pub changes: crate::change_store::ChangeRepo,
+    /// CI runs, settings and the status outbox (P4.2).
+    pub ci: crate::ci_store::CiRepo,
+    /// `dbt.ci_stale_days`: the default of a project's `stale_days`.
+    pub ci_stale_days: i32,
+    /// `dbt.preview_enabled`: data preview of a CI schema, off by default.
+    pub preview_enabled: bool,
+    /// Reads rows of a CI schema for the preview; `None` keeps the preview unavailable.
+    /// Set once at start-up by the process that runs CI (`None` elsewhere).
+    pub release_hook: Arc<std::sync::OnceLock<Arc<dyn crate::ReleaseHook>>>,
+    pub engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
+    /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
+    pub githosts: Arc<dyn crate::githost::GitHostFactory>,
+    /// Public base URL of this egret (`automation.public_url`), for the webhook URL.
+    pub public_url: String,
+    /// The public webhook: kill switch and rate limiter.
+    pub hooks: crate::webhook::Hooks,
 }
 
 impl FromRef<DbtState> for SessionService {
@@ -110,6 +128,7 @@ struct FilesQuery {
 pub fn dbt_router() -> Router<DbtState> {
     crate::deploy_api::deploy_router()
         .merge(crate::release_api::release_router())
+        .merge(crate::change_api::change_router())
         .merge(project_router())
 }
 
@@ -1653,5 +1672,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut api = DbtApi::openapi();
     api.merge(crate::deploy_api::DeployApi::openapi());
     api.merge(crate::release_api::ReleaseApi::openapi());
+    api.merge(crate::change_api::ChangeApi::openapi());
     api
 }

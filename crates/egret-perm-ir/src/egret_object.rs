@@ -303,9 +303,10 @@ mod tests {
             rbac::PERMISSIONS.len(),
             // 69 (incl. `secret:use`) + the seven dbt Studio P3 keys (`dbt:environment:*`, `dbt:job:*`,
             // `dbt:run:read`) + the four P4.1 keys (`dbt:release:read`, `dbt:release:create`,
-            // `dbt:deploy`, `dbt:policy:manage`): workspace-scoped feature permissions like
+            // `dbt:deploy`, `dbt:policy:manage`) + the four P4.2 keys (`dbt:cr:read`, `dbt:cr:create`,
+            // `dbt:ci:run`, `dbt:ci:preview`): workspace-scoped feature permissions like
             // `dbt:manage`, so typed-EP, not object grants.
-            80,
+            84,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

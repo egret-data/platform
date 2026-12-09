@@ -1,0 +1,299 @@
+//! GitHub (and GitHub Enterprise) through the egress guard.
+
+use std::sync::Arc;
+
+use egret_egress::{EgressError, EgressOptions, RequestSpec, Resolver, SsrfPolicy};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+
+use super::{
+    GitHost, GitHostError, GitHostResult, NewPr, PrInfo, PrPatch, PrState, StatusState, TokenInfo,
+};
+
+const DEFAULT_API: &str = "https://api.github.com";
+const PAGE: usize = 100;
+
+pub struct GitHubHost {
+    api: String,
+    token: String,
+    policy: SsrfPolicy,
+    resolver: Arc<dyn Resolver>,
+}
+
+impl GitHubHost {
+    /// `api_base_url` is the REST root (`https://ghe.example/api/v3`); `None` is github.com.
+    pub fn new(
+        api_base_url: Option<&str>,
+        token: &str,
+        policy: SsrfPolicy,
+        resolver: Arc<dyn Resolver>,
+    ) -> Self {
+        Self {
+            api: api_base_url
+                .unwrap_or(DEFAULT_API)
+                .trim_end_matches('/')
+                .into(),
+            token: token.to_string(),
+            policy,
+            resolver,
+        }
+    }
+
+    /// One call. The token never leaves this function: every error is built from a status or a
+    /// fixed phrase, and the host's own message is scrubbed of the token before it is kept.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> GitHostResult<(StatusCode, HeaderMap, Value)> {
+        self.call_url(method, format!("{}{}", self.api, path), body)
+            .await
+    }
+
+    async fn call_url(
+        &self,
+        method: Method,
+        url: String,
+        body: Option<Value>,
+    ) -> GitHostResult<(StatusCode, HeaderMap, Value)> {
+        let mut spec = RequestSpec::new(method, url);
+        let auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
+            .map_err(|_| GitHostError::Unauthorized)?;
+        let mut auth = auth;
+        auth.set_sensitive(true);
+        spec.headers.insert(AUTHORIZATION, auth);
+        spec.headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/vnd.github+json"),
+        );
+        spec.headers
+            .insert(USER_AGENT, HeaderValue::from_static("egret-platform"));
+        if let Some(b) = body {
+            spec.headers
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            spec.body = Some(serde_json::to_vec(&b).unwrap_or_default().into());
+        }
+        let options = EgressOptions {
+            max_redirects: 3,
+            ..EgressOptions::default()
+        };
+        let resp = egret_egress::send(&self.policy, self.resolver.as_ref(), &options, spec)
+            .await
+            .map_err(|e| match e {
+                EgressError::Destination { .. } => GitHostError::Blocked,
+                _ => GitHostError::Unreachable,
+            })?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.bytes().await.map_err(|_| GitHostError::Unreachable)?;
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        match status.as_u16() {
+            200..=299 => Ok((status, headers, value)),
+            401 => Err(GitHostError::Unauthorized),
+            403 if headers
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                != Some("0") =>
+            {
+                Err(GitHostError::Unauthorized)
+            }
+            404 => Err(GitHostError::NotFound),
+            code => {
+                let msg = value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .replace(&self.token, "[redacted]");
+                let msg: String = msg.chars().take(200).collect();
+                Err(GitHostError::Host(
+                    format!("{code} {msg}").trim().to_string(),
+                ))
+            }
+        }
+    }
+}
+
+fn s(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(str::to_string)
+}
+
+fn parse_pr(v: &Value) -> Option<PrInfo> {
+    let head = v.get("head")?;
+    let base = v.get("base")?;
+    Some(PrInfo {
+        number: i32::try_from(v.get("number")?.as_i64()?).ok()?,
+        title: s(v, "title").unwrap_or_default(),
+        body: s(v, "body"),
+        state: if v.get("state").and_then(Value::as_str) == Some("open") {
+            PrState::Open
+        } else {
+            PrState::Closed
+        },
+        merged: v.get("merged").and_then(Value::as_bool).unwrap_or(false)
+            || v.get("merged_at").is_some_and(|m| !m.is_null()),
+        draft: v.get("draft").and_then(Value::as_bool).unwrap_or(false),
+        head_branch: s(head, "ref")?,
+        head_sha: s(head, "sha")?,
+        head_repo: head.get("repo").and_then(|r| s(r, "full_name")),
+        base_branch: s(base, "ref")?,
+        base_sha: s(base, "sha"),
+        base_repo: base.get("repo").and_then(|r| s(r, "full_name"))?,
+        url: s(v, "html_url").unwrap_or_default(),
+        mergeable: v.get("mergeable").and_then(Value::as_bool),
+        merged_sha: s(v, "merge_commit_sha")
+            .filter(|_| v.get("merged").and_then(Value::as_bool).unwrap_or(false)),
+        author_login: v
+            .get("user")
+            .and_then(|u| s(u, "login"))
+            .unwrap_or_default(),
+        node_id: s(v, "node_id"),
+    })
+}
+
+fn pr_or_err(v: &Value) -> GitHostResult<PrInfo> {
+    parse_pr(v).ok_or_else(|| GitHostError::Host("unexpected pull request shape".into()))
+}
+
+#[async_trait::async_trait]
+impl GitHost for GitHubHost {
+    async fn check(&self, repo: &str) -> GitHostResult<TokenInfo> {
+        let (_, headers, _) = self
+            .call(Method::GET, &format!("/repos/{repo}"), None)
+            .await?;
+        let scopes = headers
+            .get("x-oauth-scopes")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| {
+                v.split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(TokenInfo { scopes })
+    }
+
+    async fn create_pr(&self, repo: &str, new: &NewPr) -> GitHostResult<PrInfo> {
+        let (_, _, v) = self
+            .call(
+                Method::POST,
+                &format!("/repos/{repo}/pulls"),
+                Some(json!({
+                    "title": new.title, "head": new.head, "base": new.base,
+                    "body": new.body, "draft": new.draft,
+                })),
+            )
+            .await?;
+        pr_or_err(&v)
+    }
+
+    async fn get_pr(&self, repo: &str, number: i32) -> GitHostResult<PrInfo> {
+        let (_, _, v) = self
+            .call(Method::GET, &format!("/repos/{repo}/pulls/{number}"), None)
+            .await?;
+        pr_or_err(&v)
+    }
+
+    async fn update_pr(&self, repo: &str, number: i32, patch: &PrPatch) -> GitHostResult<PrInfo> {
+        let mut body = serde_json::Map::new();
+        if let Some(t) = &patch.title {
+            body.insert("title".into(), json!(t));
+        }
+        if let Some(b) = &patch.body {
+            body.insert("body".into(), json!(b));
+        }
+        if let Some(st) = patch.state {
+            let st = if st == PrState::Open {
+                "open"
+            } else {
+                "closed"
+            };
+            body.insert("state".into(), json!(st));
+        }
+        let (_, _, v) = self
+            .call(
+                Method::PATCH,
+                &format!("/repos/{repo}/pulls/{number}"),
+                Some(Value::Object(body)),
+            )
+            .await?;
+        pr_or_err(&v)
+    }
+
+    async fn set_draft(&self, node_id: &str, draft: bool) -> GitHostResult<()> {
+        let field = if draft {
+            "convertPullRequestToDraft"
+        } else {
+            "markPullRequestReadyForReview"
+        };
+        let query = format!(
+            "mutation($id: ID!) {{ {field}(input: {{pullRequestId: $id}}) {{ pullRequest {{ id }} }} }}"
+        );
+        // GitHub Enterprise serves GraphQL beside the REST root (`/api/v3` -> `/api/graphql`).
+        let path = if let Some(root) = self.api.strip_suffix("/api/v3") {
+            format!("{root}/api/graphql")
+        } else {
+            format!("{}/graphql", self.api)
+        };
+        let (_, _, v) = self
+            .call_url(
+                Method::POST,
+                path,
+                Some(json!({"query": query, "variables": {"id": node_id}})),
+            )
+            .await?;
+        if v.get("errors").is_some_and(|e| !e.is_null()) {
+            return Err(GitHostError::Host(
+                "graphql refused the draft change".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn list_open_prs(&self, repo: &str, cap: usize) -> GitHostResult<Vec<PrInfo>> {
+        let mut out = Vec::new();
+        let mut page = 1;
+        while out.len() < cap {
+            let (_, _, v) = self
+                .call(
+                    Method::GET,
+                    &format!("/repos/{repo}/pulls?state=open&per_page={PAGE}&page={page}"),
+                    None,
+                )
+                .await?;
+            let items = v.as_array().cloned().unwrap_or_default();
+            let n = items.len();
+            out.extend(items.iter().filter_map(parse_pr));
+            if n < PAGE {
+                break;
+            }
+            page += 1;
+        }
+        out.truncate(cap);
+        Ok(out)
+    }
+
+    async fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: StatusState,
+        description: &str,
+        target_url: Option<&str>,
+    ) -> GitHostResult<()> {
+        let desc: String = description.chars().take(140).collect();
+        self.call(
+            Method::POST,
+            &format!("/repos/{repo}/statuses/{sha}"),
+            Some(json!({
+                "state": state.as_str(), "context": context,
+                "description": desc, "target_url": target_url,
+            })),
+        )
+        .await?;
+        Ok(())
+    }
+}

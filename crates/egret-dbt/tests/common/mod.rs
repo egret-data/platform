@@ -144,7 +144,7 @@ impl egret_egress::Resolver for FakeResolver {
 ///
 /// The P3 permissions, each with two probe roles: `dbt_only_<p>` = `dbt:read` + `<p>` and
 /// `dbt_noread_<p>` = `<p>` alone (every deploy permission implies `dbt:read`).
-pub const DEPLOY_PERMS: [&str; 11] = [
+pub const DEPLOY_PERMS: [&str; 15] = [
     "dbt:environment:read",
     "dbt:environment:manage",
     "dbt:environment:set_run_as",
@@ -156,6 +156,10 @@ pub const DEPLOY_PERMS: [&str; 11] = [
     "dbt:release:create",
     "dbt:deploy",
     "dbt:policy:manage",
+    "dbt:cr:read",
+    "dbt:cr:create",
+    "dbt:ci:run",
+    "dbt:ci:preview",
 ];
 
 pub fn only_role(perm: &str) -> String {
@@ -178,6 +182,15 @@ async fn seed_roles(db: &Db) {
             vec!["dbt:read", "dbt:manage", "secret:use"],
         ),
         ("dbt_bind_only".into(), vec!["dbt:read", "secret:use"]),
+        // P4.2: opens and edits change requests; the second may also manage every one.
+        (
+            "dbt_cr_author".into(),
+            vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
+        ),
+        (
+            "dbt_cr_manager".into(),
+            vec!["dbt:read", "dbt:manage", "dbt:cr:read", "dbt:cr:create"],
+        ),
     ];
     for p in DEPLOY_PERMS {
         roles.push((only_role(p), vec!["dbt:read", p]));
@@ -269,8 +282,24 @@ pub struct Fixture {
     pub audit: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>,
     pub secrets: egret_secrets::WorkspaceSecretStore,
     pub studio: Option<Arc<egret_dbt::SessionManager>>,
+    /// The state the routes run on (for the reconcile pass).
+    pub state: DbtState,
     pdp: Arc<dyn egret_core::authz::Pdp>,
     audit_tx: egret_audit::AuditSink,
+}
+
+/// Mounted as production mounts it: under `/api`, behind the CSRF layer.
+fn router_of(st: &DbtState) -> axum::Router {
+    axum::Router::new()
+        .nest("/api", dbt_router())
+        .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+        .with_state(st.clone())
+        // The webhook is anonymous and outside the CSRF layer, as in egret-server.
+        .merge(
+            axum::Router::new()
+                .nest("/api", egret_dbt::dbt_webhook_router())
+                .with_state(st.clone()),
+        )
 }
 
 /// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
@@ -285,7 +314,11 @@ fn mount(
     exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
     flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
     ws: Uuid,
-) -> (axum::Router, Option<Arc<egret_dbt::SessionManager>>) {
+) -> (
+    axum::Router,
+    Option<Arc<egret_dbt::SessionManager>>,
+    DbtState,
+) {
     let db = db.clone();
     let audit_tx = audit_tx.clone();
     let sink = audit_tx.clone();
@@ -330,13 +363,18 @@ fn mount(
         )
         .for_workspace(ws),
         flows,
+        changes: egret_dbt::ChangeRepo::new(db.clone()),
+        ci: egret_dbt::CiRepo::new(db.clone()),
+        ci_stale_days: 14,
+        preview_enabled: false,
+        engine_sql: None,
+        release_hook: Default::default(),
+        githosts: Arc::new(FakeGitHosts),
+        public_url: "https://egret.example.test".into(),
+        hooks: egret_dbt::Hooks::new(true),
     };
-    // Mounted as production mounts it: under `/api`, behind the CSRF layer.
-    let router = axum::Router::new()
-        .nest("/api", dbt_router())
-        .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-        .with_state(st);
-    (router, manager)
+    let router = router_of(&st);
+    (router, manager, st)
 }
 
 pub fn sessions(db: &Db) -> SessionService {
@@ -410,7 +448,7 @@ impl Fixture {
             Some(egret_secrets::Crypto::new(&[7u8; 32]).expect("test key")),
         );
         let secrets = egret_secrets::WorkspaceSecretStore::new(db.clone(), vault);
-        let (router, manager) = mount(
+        let (router, manager, state) = mount(
             &db,
             &pdp,
             &secrets,
@@ -429,16 +467,26 @@ impl Fixture {
             audit: tokio::sync::Mutex::new(audit_rx),
             secrets,
             studio: manager,
+            state,
             pdp,
             audit_tx,
         }
+    }
+
+    /// The same process with the data preview switched on and `sql` as the engine reader.
+    #[allow(dead_code)]
+    pub fn with_preview(mut self, sql: Arc<dyn egret_dbt::EngineSql>) -> Self {
+        self.state.preview_enabled = true;
+        self.state.engine_sql = Some(sql);
+        self.router = router_of(&self.state);
+        self
     }
 
     /// Another egret process on the same database and workspace: its own session manager (its
     /// own owner id and runtime map) and launcher, behind its own router.
     #[allow(dead_code)]
     pub fn replica(&self, studio: Studio) -> (axum::Router, Arc<egret_dbt::SessionManager>) {
-        let (router, mgr) = mount(
+        let (router, mgr, _) = mount(
             &self.db,
             &self.pdp,
             &self.secrets,
@@ -470,6 +518,37 @@ impl Fixture {
             self.ws.0,
         )
         .0
+    }
+
+    /// POST to the public webhook route with raw headers; no session.
+    #[allow(dead_code)]
+    pub async fn hook(
+        &self,
+        slug: &str,
+        project: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri(format!("/api/hooks/dbt/{slug}/{project}/github"));
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        let resp = self
+            .router
+            .clone()
+            .oneshot(b.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// Send through another replica's router (see `replica`).
@@ -730,4 +809,254 @@ static DISABLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new(
 #[allow(dead_code)]
 pub fn disable_principal(name: &str) {
     DISABLED.lock().unwrap().push(name.to_string());
+}
+
+type Forge = std::collections::HashMap<String, Vec<egret_dbt::githost::PrInfo>>;
+static FORGE: std::sync::LazyLock<std::sync::Mutex<Forge>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn forge_get(repo: &str, n: i32) -> Option<egret_dbt::githost::PrInfo> {
+    FORGE
+        .lock()
+        .unwrap()
+        .get(repo)?
+        .iter()
+        .find(|p| p.number == n)
+        .cloned()
+}
+
+fn forge_edit(
+    repo: &str,
+    n: i32,
+    f: impl FnOnce(&mut egret_dbt::githost::PrInfo),
+) -> Option<egret_dbt::githost::PrInfo> {
+    let mut g = FORGE.lock().unwrap();
+    let pr = g.get_mut(repo)?.iter_mut().find(|p| p.number == n)?;
+    f(pr);
+    Some(pr.clone())
+}
+
+/// Changes a pull request on the stand-in forge as if someone had done it on the host.
+#[allow(dead_code)]
+pub fn forge_change(repo: &str, n: i32, f: impl FnOnce(&mut egret_dbt::githost::PrInfo)) {
+    forge_edit(repo, n, f).expect("pull request on the fake forge");
+}
+
+/// The pull request disappears from the host (every call about it fails afterwards).
+#[allow(dead_code)]
+pub fn forge_remove(repo: &str, n: i32) {
+    FORGE
+        .lock()
+        .unwrap()
+        .get_mut(repo)
+        .unwrap()
+        .retain(|p| p.number != n);
+}
+
+/// A pull request that exists only on the host (opened there, not through egress).
+#[allow(dead_code)]
+pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
+    let mut g = FORGE.lock().unwrap();
+    let list = g.entry(repo.to_string()).or_default();
+    let number = list.len() as i32 + 1;
+    list.push(egret_dbt::githost::PrInfo {
+        number,
+        title: format!("host pr {number}"),
+        body: None,
+        state: egret_dbt::githost::PrState::Open,
+        merged: false,
+        draft: false,
+        head_branch: head.into(),
+        head_sha: format!("{:040x}", number as u128 * 104729),
+        head_repo: Some(if from_fork {
+            "evil/fork".into()
+        } else {
+            repo.to_string()
+        }),
+        base_branch: "main".into(),
+        base_sha: Some(format!("{:040x}", 1u32)),
+        base_repo: repo.to_string(),
+        url: format!("https://git.example.test/{repo}/pull/{number}"),
+        mergeable: Some(true),
+        merged_sha: None,
+        author_login: "someone".into(),
+        node_id: Some(format!("PR_{repo}_{number}")),
+    });
+    number
+}
+
+/// A git host that answers by token: `bad-token` is refused, `down-token` is unreachable,
+/// `err-token` gets a host error, anything else is fine with the `repo` scope.
+pub struct FakeGitHosts;
+
+struct FakeHost(String);
+
+impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
+    fn open(&self, _api: Option<&str>, token: &str) -> Arc<dyn egret_dbt::githost::GitHost> {
+        Arc::new(FakeHost(token.to_string()))
+    }
+}
+
+#[async_trait::async_trait]
+impl egret_dbt::githost::GitHost for FakeHost {
+    async fn check(
+        &self,
+        _repo: &str,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::TokenInfo> {
+        use egret_dbt::githost::GitHostError as E;
+        match self.0.as_str() {
+            "bad-token" => Err(E::Unauthorized),
+            "down-token" => Err(E::Unreachable),
+            "err-token" => Err(E::Host("500 boom".into())),
+            _ => Ok(egret_dbt::githost::TokenInfo {
+                scopes: vec!["repo".into()],
+            }),
+        }
+    }
+    async fn create_pr(
+        &self,
+        repo: &str,
+        n: &egret_dbt::githost::NewPr,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        let mut f = FORGE.lock().unwrap();
+        let list = f.entry(repo.to_string()).or_default();
+        let number = list.len() as i32 + 1;
+        let pr = egret_dbt::githost::PrInfo {
+            number,
+            title: n.title.clone(),
+            body: n.body.clone(),
+            state: egret_dbt::githost::PrState::Open,
+            merged: false,
+            draft: n.draft,
+            head_branch: n.head.clone(),
+            head_sha: format!("{:040x}", number as u128 * 7919),
+            head_repo: Some(repo.to_string()),
+            base_branch: n.base.clone(),
+            base_sha: Some(format!("{:040x}", 1u32)),
+            base_repo: repo.to_string(),
+            url: format!("https://git.example.test/{repo}/pull/{number}"),
+            mergeable: Some(true),
+            merged_sha: None,
+            author_login: "bot".into(),
+            node_id: Some(format!("PR_{repo}_{number}")),
+        };
+        list.push(pr.clone());
+        Ok(pr)
+    }
+    async fn get_pr(
+        &self,
+        repo: &str,
+        n: i32,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        forge_get(repo, n).ok_or(egret_dbt::githost::GitHostError::NotFound)
+    }
+    async fn update_pr(
+        &self,
+        repo: &str,
+        n: i32,
+        p: &egret_dbt::githost::PrPatch,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        forge_edit(repo, n, |pr| {
+            if let Some(t) = &p.title {
+                pr.title = t.clone();
+            }
+            if let Some(b) = &p.body {
+                pr.body = Some(b.clone());
+            }
+            if let Some(s) = p.state {
+                pr.state = s;
+            }
+        })
+        .ok_or(egret_dbt::githost::GitHostError::NotFound)
+    }
+    async fn set_draft(&self, node: &str, draft: bool) -> egret_dbt::githost::GitHostResult<()> {
+        let mut f = FORGE.lock().unwrap();
+        for pr in f.values_mut().flatten() {
+            if pr.node_id.as_deref() == Some(node) {
+                pr.draft = draft;
+            }
+        }
+        Ok(())
+    }
+    async fn list_open_prs(
+        &self,
+        repo: &str,
+        _: usize,
+    ) -> egret_dbt::githost::GitHostResult<Vec<egret_dbt::githost::PrInfo>> {
+        Ok(FORGE
+            .lock()
+            .unwrap()
+            .get(repo)
+            .map(|l| {
+                l.iter()
+                    .filter(|p| p.state == egret_dbt::githost::PrState::Open)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+    async fn set_status(
+        &self,
+        repo: &str,
+        sha: &str,
+        context: &str,
+        state: egret_dbt::githost::StatusState,
+        _: &str,
+        target: Option<&str>,
+    ) -> egret_dbt::githost::GitHostResult<()> {
+        TARGETS
+            .lock()
+            .unwrap()
+            .push((repo.to_string(), target.map(str::to_string)));
+        if STATUS_DOWN.lock().unwrap().iter().any(|r| r == repo) {
+            return Err(egret_dbt::githost::GitHostError::NotFound);
+        }
+        STATUSES.lock().unwrap().push((
+            repo.to_string(),
+            sha.to_string(),
+            context.to_string(),
+            state.as_str().to_string(),
+        ));
+        Ok(())
+    }
+}
+
+/// (repo, sha, context, state) of every status the fake host accepted.
+type StatusLog = Vec<(String, String, String, String)>;
+static STATUSES: std::sync::Mutex<StatusLog> = std::sync::Mutex::new(Vec::new());
+static TARGETS: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+static STATUS_DOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The statuses the fake host accepted for `repo`.
+#[allow(dead_code)]
+pub fn statuses(repo: &str) -> StatusLog {
+    STATUSES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.0 == repo)
+        .cloned()
+        .collect()
+}
+
+/// The target URL of every status the fake host was sent for `repo`.
+#[allow(dead_code)]
+pub fn targets(repo: &str) -> Vec<Option<String>> {
+    TARGETS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| t.0 == repo)
+        .map(|t| t.1.clone())
+        .collect()
+}
+
+/// While `down`, the fake host refuses `set_status` for `repo`.
+#[allow(dead_code)]
+pub fn statuses_down(repo: &str, down: bool) {
+    let mut g = STATUS_DOWN.lock().unwrap();
+    g.retain(|r| r != repo);
+    if down {
+        g.push(repo.to_string());
+    }
 }

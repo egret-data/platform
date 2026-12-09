@@ -4398,6 +4398,11 @@ export type permCreateRuleResponse409 = {
   status: 409
 }
 
+export type permCreateRuleResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type permCreateRuleResponse500 = {
   data: ErrorBody
   status: 500
@@ -4406,7 +4411,7 @@ export type permCreateRuleResponse500 = {
 export type permCreateRuleResponseSuccess = (permCreateRuleResponse201) & {
   headers: Headers;
 };
-export type permCreateRuleResponseError = (permCreateRuleResponse400 | permCreateRuleResponse401 | permCreateRuleResponse403 | permCreateRuleResponse409 | permCreateRuleResponse500) & {
+export type permCreateRuleResponseError = (permCreateRuleResponse400 | permCreateRuleResponse401 | permCreateRuleResponse403 | permCreateRuleResponse409 | permCreateRuleResponse422 | permCreateRuleResponse500) & {
   headers: Headers;
 };
 
@@ -4763,6 +4768,11 @@ export type permPatchRuleResponse409 = {
   status: 409
 }
 
+export type permPatchRuleResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type permPatchRuleResponse500 = {
   data: ErrorBody
   status: 500
@@ -4771,7 +4781,7 @@ export type permPatchRuleResponse500 = {
 export type permPatchRuleResponseSuccess = (permPatchRuleResponse200) & {
   headers: Headers;
 };
-export type permPatchRuleResponseError = (permPatchRuleResponse400 | permPatchRuleResponse401 | permPatchRuleResponse403 | permPatchRuleResponse404 | permPatchRuleResponse409 | permPatchRuleResponse500) & {
+export type permPatchRuleResponseError = (permPatchRuleResponse400 | permPatchRuleResponse401 | permPatchRuleResponse403 | permPatchRuleResponse404 | permPatchRuleResponse409 | permPatchRuleResponse422 | permPatchRuleResponse500) & {
   headers: Headers;
 };
 
