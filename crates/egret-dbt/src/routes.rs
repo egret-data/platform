@@ -70,7 +70,8 @@ pub struct DbtState {
     pub engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
     /// Opens the project's git host with its token (GitHub through egress; a fake in tests).
     pub githosts: Arc<dyn crate::githost::GitHostFactory>,
-    /// Public base URL of this egret (`automation.public_url`), for the webhook URL.
+    /// Base URL a person or a git host reaches this egret on (`automation.browser_url`, else
+    /// `automation.public_url`), for the webhook URL and the links in commit statuses.
     pub public_url: String,
     /// The public webhook: kill switch and rate limiter.
     pub hooks: crate::webhook::Hooks,
