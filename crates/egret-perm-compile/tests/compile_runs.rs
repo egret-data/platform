@@ -738,3 +738,85 @@ async fn masks_and_row_filters_on_wap_schemas_are_refused_with_422() {
         assert_eq!(status, StatusCode::CREATED, "{schema}: {body}");
     }
 }
+
+/// Rules written before `refuse_rule_on_ci_schema` existed can still point at a CI or WAP
+/// schema. The scan lists them (and only them) so an admin can delete them; it deletes
+/// nothing and leaves an audit event.
+#[tokio::test]
+async fn stale_rules_on_ci_and_wap_schemas_are_listed_by_the_scan() {
+    let Some(e) = env().await else { return };
+    let p = profile(&e).await;
+    let mut stale = Vec::new();
+    for (schema, kind) in [("ci_abcdef12_3", "mask"), ("sales__r7", "row_filter")] {
+        let name = unique("stale");
+        let id: Uuid = if kind == "mask" {
+            sqlx::query_scalar(
+                "INSERT INTO perm.rules (name, kind, mask_type, selector_kind, catalog_id, \
+                 schema_name, table_name, column_name) \
+                 VALUES ($1,'mask','MASK','path',$2,$3,'orders','email') RETURNING id",
+            )
+        } else {
+            sqlx::query_scalar(
+                "INSERT INTO perm.rules (name, kind, filter_expr, selector_kind, catalog_id, \
+                 schema_name, table_name) \
+                 VALUES ($1,'row_filter','1 = 1','path',$2,$3,'orders') RETURNING id",
+            )
+        }
+        .bind(&name)
+        .bind(p.catalog_id)
+        .bind(schema)
+        .fetch_one(&e.db.pool)
+        .await
+        .expect("insert stale rule");
+        stale.push((id, schema));
+    }
+    let ok = send(
+        &e,
+        "POST",
+        "/perm/rules",
+        Some(path_mask(&unique("fine"), &p, "email", "MASK")),
+    )
+    .await
+    .1;
+    let ok_id = ok["id"].as_str().expect("created rule id").to_string();
+
+    let (status, body) = send(&e, "GET", "/perm/rules/reserved-schemas", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed: Vec<String> = body
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    for (id, schema) in &stale {
+        assert!(
+            listed.contains(&id.to_string()),
+            "{schema} is listed: {body}"
+        );
+    }
+    assert!(!listed.contains(&ok_id), "a normal schema is not listed");
+    let reason = |schema: &str| {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["schema"] == schema)
+            .map(|r| r["reason"].clone())
+    };
+    assert_eq!(reason("ci_abcdef12_3"), Some(json!("ci_schema")));
+    assert_eq!(reason("sales__r7"), Some(json!("wap_schema")));
+
+    // Nothing was deleted, and the scan is audited.
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM perm.rules WHERE id = ANY($1)")
+        .bind(stale.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        .fetch_one(&e.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 2);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log WHERE action = 'perm_rule:scan_reserved'",
+    )
+    .fetch_one(&e.db.pool)
+    .await
+    .unwrap();
+    assert!(audited >= 1, "the scan leaves an audit event");
+}

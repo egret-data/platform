@@ -13797,6 +13797,69 @@
         ]
       }
     },
+    "/api/control-plane/perm/rules/reserved-schemas": {
+      "get": {
+        "tags": [
+          "perm"
+        ],
+        "summary": "Scan for rules on CI / WAP schemas",
+        "description": "Lists masks and row filters written before CI and WAP schemas were fenced off that still point at `ci_*` or `<schema>__r<n>`. It changes nothing: an admin deletes each rule with `DELETE /perm/rules/{id}`. Each scan is audited.",
+        "operationId": "scan_reserved_schemas",
+        "responses": {
+          "200": {
+            "description": "The stale rules, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReservedSchemaRule"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing policy:read permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/control-plane/perm/rules/{id}": {
       "delete": {
         "tags": [
@@ -87937,6 +88000,67 @@
           "csv",
           "text"
         ]
+      },
+      "ReservedSchemaKind": {
+        "type": "string",
+        "description": "Why a stored rule is on the scan's list.",
+        "enum": [
+          "ci_schema",
+          "wap_schema"
+        ]
+      },
+      "ReservedSchemaRule": {
+        "type": "object",
+        "description": "A mask or row filter that already points at a CI or WAP schema.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "catalog_id",
+          "schema",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`mask` | `row_filter`"
+          },
+          "catalog_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "catalog_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "column": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReservedSchemaKind"
+          }
+        }
       },
       "ResetPasswordInput": {
         "type": "object",

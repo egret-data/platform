@@ -809,6 +809,8 @@ export * from './renderDatasetColumn';
 export * from './renderDatasetMetric';
 export * from './renderPayload';
 export * from './reportFormat';
+export * from './reservedSchemaKind';
+export * from './reservedSchemaRule';
 export * from './resetPasswordInput';
 export * from './resourceLevel';
 export * from './resourceTagBody';

@@ -57,6 +57,7 @@ import type {
   PreviewRequest,
   PreviewResponse,
   ProfileWarnings,
+  ReservedSchemaRule,
   RolePrincipal,
   RolePrincipalMigration,
   RuleEffect,
@@ -4618,6 +4619,136 @@ export function usePermRulesEnforcement<TData = Awaited<ReturnType<typeof permRu
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getPermRulesEnforcementQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type permScanReservedSchemasResponse200 = {
+  data: ReservedSchemaRule[]
+  status: 200
+}
+
+export type permScanReservedSchemasResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type permScanReservedSchemasResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type permScanReservedSchemasResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type permScanReservedSchemasResponseSuccess = (permScanReservedSchemasResponse200) & {
+  headers: Headers;
+};
+export type permScanReservedSchemasResponseError = (permScanReservedSchemasResponse401 | permScanReservedSchemasResponse403 | permScanReservedSchemasResponse500) & {
+  headers: Headers;
+};
+
+export type permScanReservedSchemasResponse = (permScanReservedSchemasResponseSuccess | permScanReservedSchemasResponseError)
+
+export const getPermScanReservedSchemasUrl = () => {
+
+
+
+
+  return `/api/control-plane/perm/rules/reserved-schemas`
+}
+
+/**
+ * Lists masks and row filters written before CI and WAP schemas were fenced off that still point at `ci_*` or `<schema>__r<n>`. It changes nothing: an admin deletes each rule with `DELETE /perm/rules/{id}`. Each scan is audited.
+ * @summary Scan for rules on CI / WAP schemas
+ */
+export const permScanReservedSchemas = async ( options?: Parameters<typeof customInstance>[1]): Promise<permScanReservedSchemasResponse> => {
+
+  return customInstance<permScanReservedSchemasResponse>(getPermScanReservedSchemasUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getPermScanReservedSchemasQueryKey = () => {
+    return [
+    `/api/control-plane/perm/rules/reserved-schemas`
+    ] as const;
+    }
+
+
+export const getPermScanReservedSchemasQueryOptions = <TData = Awaited<ReturnType<typeof permScanReservedSchemas>>, TError = ErrorBody>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getPermScanReservedSchemasQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof permScanReservedSchemas>>> = ({ signal }) => permScanReservedSchemas({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type PermScanReservedSchemasQueryResult = NonNullable<Awaited<ReturnType<typeof permScanReservedSchemas>>>
+export type PermScanReservedSchemasQueryError = ErrorBody
+
+
+export function usePermScanReservedSchemas<TData = Awaited<ReturnType<typeof permScanReservedSchemas>>, TError = ErrorBody>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof permScanReservedSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof permScanReservedSchemas>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function usePermScanReservedSchemas<TData = Awaited<ReturnType<typeof permScanReservedSchemas>>, TError = ErrorBody>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof permScanReservedSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof permScanReservedSchemas>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function usePermScanReservedSchemas<TData = Awaited<ReturnType<typeof permScanReservedSchemas>>, TError = ErrorBody>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Scan for rules on CI / WAP schemas
+ */
+
+export function usePermScanReservedSchemas<TData = Awaited<ReturnType<typeof permScanReservedSchemas>>, TError = ErrorBody>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof permScanReservedSchemas>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getPermScanReservedSchemasQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

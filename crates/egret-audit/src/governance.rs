@@ -57,6 +57,8 @@ pub mod action {
     pub const GRANT_MOVE: &str = "perm_grant:move";
     pub const GRANT_COPY: &str = "perm_grant:copy";
     pub const RULE_COPY: &str = "perm_rule:copy";
+    /// An admin ran the scan for masks and row filters left on CI / WAP schemas (P4.3-0).
+    pub const RULE_SCAN_RESERVED: &str = "perm_rule:scan_reserved";
     /// An allow pattern that covered a renamed table and no longer does:
     /// nothing written, the event is the record (spec D4, D9).
     pub const GRANT_LEFT: &str = "perm_grant:left";
@@ -109,6 +111,11 @@ pub const FAMILIES: &[(&str, &str, Family)] = &[
     (action::RULE_CREATE, resource::PERM_RULE, Family::Policy),
     (action::RULE_UPDATE, resource::PERM_RULE, Family::Policy),
     (action::RULE_DELETE, resource::PERM_RULE, Family::Policy),
+    (
+        action::RULE_SCAN_RESERVED,
+        resource::PERM_RULE,
+        Family::Policy,
+    ),
     (action::CLEARANCE_SET, resource::TAG, Family::Tag),
     (action::CLEARANCE_CLEAR, resource::TAG, Family::Tag),
     (
@@ -233,6 +240,7 @@ pub const GOVERNANCE_ACTIONS: &[&str] = &[
     action::GRANT_MOVE,
     action::GRANT_COPY,
     action::RULE_COPY,
+    action::RULE_SCAN_RESERVED,
     action::GRANT_LEFT,
     action::RANGER_POLICY_LEFT,
     action::CATALOG_GRANT_MOVE,

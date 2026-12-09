@@ -243,6 +243,7 @@ const EXPECTED: &[(&str, &str, Family)] = &[
     (action::GRANT_MOVE, "perm_grant", Family::Policy),
     (action::GRANT_COPY, "perm_grant", Family::Policy),
     (action::RULE_COPY, "perm_rule", Family::Policy),
+    (action::RULE_SCAN_RESERVED, "perm_rule", Family::Policy),
     (action::GRANT_LEFT, "perm_grant", Family::Policy),
     (action::RANGER_POLICY_LEFT, "ranger_policy", Family::Policy),
     (action::CATALOG_GRANT_MOVE, "catalog_grant", Family::Catalog),
