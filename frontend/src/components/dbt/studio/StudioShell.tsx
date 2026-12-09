@@ -308,6 +308,8 @@ function StudioShellBody({
         </Panel>
       </Group>
       <StatusBar
+        ws={ws}
+        projectId={projectId}
         session={session}
         project={project}
         engineName={engineName}

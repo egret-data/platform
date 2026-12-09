@@ -1,3 +1,4 @@
+import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import { useState } from "react";
 import { NavLink, useLocation, useParams } from "react-router-dom";
 import {
@@ -39,7 +40,7 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type DbtSection = "home" | "develop" | "deploy" | "settings";
+type DbtSection = "home" | "develop" | "changes" | "deploy" | "settings";
 
 /**
  * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
@@ -53,11 +54,31 @@ export function dbtSection(pathname: string, base: string): DbtSection | null {
   const [first, second] = pathname.slice(prefix.length).split("/").filter(Boolean);
   if (first === undefined) return "develop";
   if (first === "home") return "home";
+  if (first === "changes") return "changes";
   if (first === "deploy") return "deploy";
   if (first === "settings") return "settings";
   if (second === undefined) return "settings";
   // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
   return second === "runs" || second === "studio" || second === "docs" || second === "settings" ? "develop" : null;
+}
+
+/**
+ * How many change requests of the first project are open, from the list endpoint (there is no
+ * count route). Says nothing while it loads or when the server cannot answer.
+ */
+function OpenChangesCount({ ws }: { ws: string }) {
+  const projects = useDbtListProjects(ws, { query: { retry: false, staleTime: 30_000 } });
+  const first = projects.data?.status === 200 ? projects.data.data[0]?.id : undefined;
+  const crs = useDbtListChangeRequests(ws, first ?? "", { status: "open", limit: 100 }, { query: { retry: false, enabled: !!first, staleTime: 30_000 } });
+  const page = crs.data?.status === 200 ? crs.data.data : undefined;
+  if (!page || page.items.length === 0) return null;
+  const text = `${page.items.length}${page.next_cursor ? "+" : ""}`;
+  return (
+    <span data-testid="sidebar-changes-count" className="ml-auto rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">
+      {text}
+      <span className="sr-only"> open</span>
+    </span>
+  );
 }
 
 type NavGroup = { heading: string; items: NavItem[] };
@@ -103,12 +124,12 @@ const EXPLORE_GROUPS: NavGroup[] = [
     // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
     // a reader without it sees the project's read-only page instead.
     // P4: the order follows the prototype. Develop is the dbt Studio that was here
-    // before; Pipelines and Runs open the Workflows screens; Changes, Sources and
+    // before; Pipelines and Runs open the Workflows screens; Sources and
     // Destinations have no backend yet, so they are listed disabled with the reason.
     items: [
       { label: "Home", icon: Home, to: "dbt/home", section: "home", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Develop", icon: TerminalSquare, to: "dbt", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Changes", icon: GitPullRequest, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Change requests are not available yet." },
+      { label: "Changes", icon: GitPullRequest, to: "dbt/changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
       { label: "Deploy", icon: Rocket, to: "dbt/deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
       { label: "Pipelines", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
@@ -351,6 +372,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
       >
         <Icon className="h-4 w-4 shrink-0" />
         {label}
+        {section === "changes" && workspace ? <OpenChangesCount ws={workspace} /> : null}
       </NavLink>
     );
   };

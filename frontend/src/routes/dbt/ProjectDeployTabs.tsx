@@ -1,13 +1,15 @@
 import type { ProjectTabId } from "@/routes/dbt/projectTabs";
 import { EnvironmentsTab } from "@/routes/dbt/deploy/EnvironmentsTab";
 import { JobsTab } from "@/routes/dbt/deploy/JobsTab";
+import { GitConnectionTab } from "@/routes/dbt/deploy/GitConnectionTab";
 import { RunsTab } from "@/routes/dbt/deploy/RunsTab";
 
 /**
- * The deploy sections of the project page: Environments, Jobs and Runs.
+ * The deploy sections of the project page: Environments, Jobs, Runs and Git connection.
  */
 export function DeployTabPanel({ id, ws, projectId }: { id: Exclude<ProjectTabId, "overview">; ws: string; projectId: string }) {
   if (id === "environments") return <EnvironmentsTab ws={ws} projectId={projectId} />;
   if (id === "jobs") return <JobsTab ws={ws} projectId={projectId} />;
+  if (id === "git") return <GitConnectionTab ws={ws} projectId={projectId} />;
   return <RunsTab ws={ws} projectId={projectId} />;
 }

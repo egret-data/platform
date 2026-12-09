@@ -418,6 +418,27 @@ describe("RuleDialog — full-body PATCH and verbatim refusals", () => {
     ).toBeInTheDocument();
   });
 
+  test("a rule aimed at a CI schema is refused in plain words, not with the server's text (guard: ci_schema_rule_forbidden)", async () => {
+    const user = userEvent.setup();
+    patchMutateAsync.mockRejectedValueOnce(
+      new ApiError(422, "mask on schema 'ci_ab12cd34_7' (ci_*) is not allowed", "ci_schema_rule_forbidden"),
+    );
+    renderDialog({ entry: { kind: "edit", rule: EXISTING } });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const saveBtn = await screen.findByRole("button", { name: "Save changes" });
+    await waitFor(() => expect(saveBtn).toHaveAttribute("aria-disabled", "false"));
+    await user.click(saveBtn);
+
+    expect(
+      await screen.findByText(
+        "CI schemas are temporary and blocked for everyone; put masks and row filters on the published table instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ci_ab12cd34_7/)).toBeNull();
+    expect(screen.queryByText(/ci_schema_rule_forbidden/)).toBeNull();
+  });
+
   /**
    * J-F3: an exemption naming nobody egret knows is refused by the PREVIEW
    * (it runs the same `write_rule`), so that is where the author first sees it.

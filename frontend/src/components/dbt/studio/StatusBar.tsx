@@ -3,6 +3,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { DbtProjectDto, DbtSessionDto } from "@/api/generated/model";
+import { StudioChangeRequest } from "@/components/dbt/changes/StudioChangeRequest";
 
 const DOT: Record<string, string> = {
   ready: "bg-success",
@@ -14,6 +15,8 @@ const DOT: Record<string, string> = {
 };
 
 export function StatusBar({
+  ws,
+  projectId,
   session,
   project,
   engineName,
@@ -22,6 +25,8 @@ export function StatusBar({
   onClean,
   busy,
 }: {
+  ws: string;
+  projectId: string;
   session: DbtSessionDto;
   project: DbtProjectDto | null;
   engineName: string | null;
@@ -64,6 +69,7 @@ export function StatusBar({
           </span>
         ) : null}
       </span>
+      <StudioChangeRequest ws={ws} projectId={projectId} project={project} branch={branch} />
       <span title="Engine of this project">Engine: <span className="text-foreground">{engineName ?? project?.engine_database_id ?? "—"}</span></span>
       <span title="The dbt-core version the session server is running" data-testid="dbt-status-version">
         dbt {session.dbt_version ?? "—"}

@@ -150,6 +150,25 @@ export class FakeDbtServer {
   releases: Record<string, any>[] = [];
   deployments: Record<string, any>[] = [];
   inbox: Record<string, any>[] = [];
+  /** P4.2: change requests (newest first), their CI runs, plans and the Git host connection; `seedChangeRequests()` fills them. */
+  changeRequests: Record<string, any>[] = [];
+  ciRuns: Record<string, any>[] = [];
+  /** Plan of a change request by number; one without answers 409 plan_not_ready. */
+  plans = new Map<number, Record<string, any>>();
+  /** Timeline events of a change request by number. */
+  crEvents = new Map<number, Record<string, any>[]>();
+  /** `null` = the project has no Git host (409 git_host_not_connected on every CR route). */
+  gitHost: Record<string, any> | null = null;
+  /** Branches the Git host knows: creating a change request from any other answers 422 branch_not_on_remote. */
+  remoteBranches = new Set<string>(["main"]);
+  /** `dbt.preview_enabled`: off, the preview route answers a plain 404 (no code), like the real server. */
+  previewEnabled = true;
+  /** The preview answers with this status and code (504 preview_timeout, 409 preview_failed), like the real server. */
+  previewFailure: { status: number; code: string; message: string } | null = null;
+  /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
+  lastWebhookSecret: string | null = null;
+  /** Log text of a check by `"<run>/<check>"`. */
+  checkLogs = new Map<string, string>();
   /** Like `failNext`, but the route keeps failing. */
   failAlways = new Map<string, Reply>();
   calls: { method: string; path: string; body: unknown; query: URLSearchParams }[] = [];
@@ -381,6 +400,191 @@ export class FakeDbtServer {
       if (i < 0) return err(404, "not_found", "environment not found");
       this.environments[i] = { ...this.environments[i], promotion_policy: b };
       return { status: 200, body: { release_id: null, ...this.environments[i] } };
+    }
+    return null;
+  }
+
+  /** The permissions → buttons rule of a change request, as the server sends it. */
+  private crViewerCan() {
+    const create = this.permissions.includes("dbt:cr:create");
+    return {
+      edit: create,
+      close: create,
+      reopen: create,
+      rerun_ci: this.permissions.includes("dbt:ci:run"),
+      preview: this.permissions.includes("dbt:ci:preview"),
+    };
+  }
+
+  private crDto(c: Record<string, any>) {
+    return { description: null, draft: false, base_sha: null, merged_at: null, merged_sha: null, closed_at: null, closed_by: null, release_ids: [], ...c, viewer_can: this.crViewerCan() };
+  }
+
+  /** A change request with CI runs, a plan and a timeline, so a screen has something to show. */
+  seedChangeRequests() {
+    this.gitHost = {
+      kind: "github",
+      api_base_url: null,
+      repo: "acme/shop",
+      token_secret_id: "sec1",
+      webhook: { configured: true, url: `https://egret.example.com/api/ws/${WS}/dbt/projects/${PROJECT}/git-host/webhook`, last_delivery_at: "2026-12-08T07:41:00Z", last_delivery_status: "200 pull_request.synchronize" },
+      status_publish: "ok",
+      token_check: { ok: true, scopes: ["repo:status", "pull_requests:write"], checked_at: "2026-12-08T07:00:00Z" },
+    };
+    const base = { host: { kind: "github", url: "https://github.com/acme/shop/pull/", mergeable: true }, base_branch: "main", created_at: "2026-12-07T09:00:00Z", updated_at: "2026-12-08T07:40:00Z", sync: { state: "ok", last_synced_at: "2026-12-08T07:40:00Z" } };
+    const mk = (n: number, o: Record<string, any>) => ({ id: `cr${n}`, number: n, ...base, host: { ...base.host, url: `${base.host.url}${n}` }, ...o });
+    this.changeRequests = [
+      mk(12, { title: "Add orders_daily model", status: "open", head_branch: "feature/orders-daily", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", author: { user: { id: this.userId, display_name: "Linh Tran" }, host_login: "linhtran" }, ci: { state: "passed", run_id: "run12b", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", finished_at: "2026-12-08T07:40:00Z" }, schema: { name: "ci_cr12", state: "active" }, description: "Daily rollup of orders for finance." }),
+      mk(11, { title: "Rename customer_id to account_id", status: "open", head_branch: "fix/account-id", head_sha: "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334", author: { user: { id: "u2", display_name: "Minh Pham" }, host_login: "minhpham" }, ci: { state: "failed", run_id: "run11a", head_sha: "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334", finished_at: "2026-12-08T06:10:00Z" }, schema: { name: "ci_cr11", state: "active" } }),
+      mk(10, { title: "Drop unused staging models", status: "merged", head_branch: "chore/cleanup", head_sha: "9a8b7c6d5e4f30211203f4e5d6c7b8a990817263", author: { user: { id: this.userId, display_name: "Linh Tran" }, host_login: "linhtran" }, ci: { state: "passed", run_id: null, head_sha: null, finished_at: null }, schema: { name: "ci_cr10", state: "dropped" }, merged_at: "2026-12-06T10:00:00Z", merged_sha: "9a8b7c6d5e4f30211203f4e5d6c7b8a990817263" }),
+      mk(9, { title: "Try incremental orders", status: "closed", head_branch: "exp/incremental", head_sha: "1122334455667788990011223344556677889900", author: { user: { id: "u2", display_name: "Minh Pham" }, host_login: "minhpham" }, ci: { state: "none", run_id: null, head_sha: null, finished_at: null }, schema: { name: null, state: "none" }, closed_at: "2026-12-05T10:00:00Z" }),
+    ];
+    const chk = (name: string, status: string, summary: string, counts: Record<string, any> | null = null) => ({ name, status, started_at: "2026-12-08T07:35:00Z", finished_at: status === "queued" || status === "running" ? null : "2026-12-08T07:38:00Z", summary, log_url: null, counts });
+    this.ciRuns = [
+      { id: "run12b", change_request: 12, head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", base_sha: "ffee0011", trigger: "webhook", status: "passed", queued_at: "2026-12-08T07:34:00Z", started_at: "2026-12-08T07:35:00Z", finished_at: "2026-12-08T07:40:00Z", schema: "ci_cr12", baseline: { release_id: "rel1", release_label: "r1" }, status_publish: "ok", error: null, checks: [chk("parse", "passed", "42 nodes parsed"), chk("lint", "passed", "No issues"), chk("impact", "passed", "1 added, 2 modified"), chk("slim-build", "passed", "3 models built, 5 deferred"), chk("tests", "passed", "18 tests passed", { models: 3, tests: 18, pass: 18, fail: 0, warn: 0, skipped: 0 })] },
+      { id: "run11a", change_request: 11, head_sha: "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334", base_sha: "ffee0011", trigger: "webhook", status: "failed", queued_at: "2026-12-08T06:00:00Z", started_at: "2026-12-08T06:01:00Z", finished_at: "2026-12-08T06:10:00Z", schema: "ci_cr11", baseline: { release_id: "rel1", release_label: "r1" }, status_publish: "ok", error: null, checks: [chk("parse", "passed", "42 nodes parsed"), chk("lint", "passed", "No issues"), chk("impact", "passed", "0 added, 4 modified"), chk("slim-build", "failed", "stg_orders failed to build"), chk("tests", "skipped", "Skipped: the build failed")] },
+    ];
+    this.checkLogs.set("run11a/slim-build", "12:03:01  Running with dbt=1.9.4\n12:03:04  1 of 3 START sql view model ci_cr11.stg_orders\n12:03:05  1 of 3 ERROR creating sql view model ci_cr11.stg_orders\n12:03:05  Database Error: column \"customer_id\" does not exist\n");
+    this.checkLogs.set("run12b/slim-build", "12:03:01  Running with dbt=1.9.4\n12:03:04  1 of 3 OK created sql table model ci_cr12.orders_daily\n12:03:09  Finished running 3 models in 5.2s.\n");
+    const model = (name: string, change: string, breaking: string, reasons: string[], down: number) => ({ unique_id: `model.shop.${name}`, name, resource_type: "model", change, materialization: "table", breaking, reasons, rebuild: change !== "removed", downstream_count: down, prod_last_duration_s: null });
+    const plan = (summary: Record<string, number>, models: Record<string, any>[]) => ({
+      head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", baseline: { release_id: "rel1", release_label: "r1" }, summary, models,
+      downstream: [{ unique_id: "model.shop.orders_weekly", name: "orders_weekly", via: "orders_daily" }, { unique_id: "model.shop.revenue", name: "revenue", via: "orders_daily" }],
+      exposures: [{ name: "finance_dashboard", type: "dashboard", owner: "finance@example.com", via: "revenue" }], sources_changed: [], cost_estimate: null,
+    });
+    this.plans.set(12, plan({ added: 1, modified: 2, removed: 0, rebuild_total: 3, downstream_total: 2, breaking: 1, unknown_breaking: 1, exposures_affected: 1 }, [model("orders_daily", "added", "no", [], 2), model("stg_orders", "modified", "yes", ["Column customer_id removed"], 4), model("revenue", "modified", "unknown", ["The model uses a macro that changed"], 1)]));
+    this.plans.set(11, plan({ added: 0, modified: 4, removed: 0, rebuild_total: 4, downstream_total: 0, breaking: 0, unknown_breaking: 0, exposures_affected: 0 }, [model("stg_orders", "modified", "no", [], 0)]));
+    const ev = (id: string, kind: string, at: string, data: unknown = {}, actor: Record<string, any> | null = null) => ({ id, kind, at, data, actor });
+    this.crEvents.set(12, [ev("e5", "ci_passed", "2026-12-08T07:40:00Z"), ev("e4", "ci_started", "2026-12-08T07:35:00Z"), ev("e3", "head_updated", "2026-12-08T07:34:00Z", { sha: "a1b2c3d4e5f6" }), ev("e2", "ci_failed", "2026-12-07T10:00:00Z"), ev("e1", "opened", "2026-12-07T09:00:00Z", {}, { id: this.userId, display_name: "Linh Tran" })]);
+    this.crEvents.set(11, [ev("f2", "ci_failed", "2026-12-08T06:10:00Z"), ev("f1", "opened", "2026-12-07T12:00:00Z", {}, { id: "u2", display_name: "Minh Pham" })]);
+    this.inbox = [
+      ...this.inbox,
+      { kind: "change_request", title: "#11 Rename customer_id to account_id", status: "ci_failed", waiting_on: null, updated_at: "2026-12-08T06:10:00Z", href: `/explore/${WS}/dbt/changes/${PROJECT}/11` },
+      { kind: "change_request", title: "#10 Drop unused staging models", status: "merged", waiting_on: null, updated_at: "2026-12-06T10:00:00Z", href: `/explore/${WS}/dbt/changes/${PROJECT}/10` },
+    ];
+  }
+
+  /** The P4.2 routes: Git host, change requests, CI runs, plan and preview. `null` when `rel` is none of them. */
+  private cr(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
+    const need = (perm: string): Reply | null =>
+      this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
+    const notConnected = () => err(409, "git_host_not_connected", "This project has no Git host connected.");
+
+    if (rel === "/git-host" || rel === "/git-host/webhook-secret") {
+      if (method === "GET" && rel === "/git-host") return need("dbt:manage") ?? (this.gitHost ? { status: 200, body: this.gitHost } : notConnected());
+      const denied = need("dbt:manage");
+      if (denied) return denied;
+      if (rel === "/git-host" && method === "PUT") {
+        if (!this.gitSecrets.some((x) => x.id === b.token_secret_id)) return err(404, "not_found", "No such secret.");
+        this.gitHost = { kind: "github", api_base_url: b.api_base_url ?? null, repo: "acme/shop", status_publish: "unknown", token_check: { ok: true, scopes: ["repo:status"], checked_at: "2026-12-08T08:00:00Z" }, webhook: { configured: false, url: `https://egret.example.com/api/ws/${WS}/dbt/projects/${PROJECT}/git-host/webhook`, last_delivery_at: null, last_delivery_status: null }, ...(this.gitHost ?? {}), token_secret_id: b.token_secret_id };
+        return { status: 200, body: this.gitHost };
+      }
+      if (rel === "/git-host" && method === "DELETE") {
+        this.gitHost = null;
+        return { status: 204 };
+      }
+      if (rel === "/git-host/webhook-secret" && method === "POST") {
+        if (!this.gitHost) return notConnected();
+        this.lastWebhookSecret = `whsec_${(this.nextId++).toString(16).padStart(8, "0")}c0ffee5eed`;
+        this.gitHost = { ...this.gitHost, webhook: { ...this.gitHost.webhook, configured: true } };
+        return { status: 200, body: { webhook_url: this.gitHost.webhook.url, secret: this.lastWebhookSecret } };
+      }
+      return null;
+    }
+    if (!rel.startsWith("/change-requests")) return null;
+    const denied = need("dbt:cr:read");
+    if (denied) return denied;
+    if (!this.gitHost) return notConnected();
+    const crPerm = (): Reply | null => need("dbt:cr:create");
+
+    if (rel === "/change-requests" && method === "GET") {
+      const status = query.get("status");
+      const branch = query.get("branch");
+      const mine = query.get("mine") === "true";
+      const items = this.changeRequests
+        .filter((c) => (!status || c.status === status) && (!branch || c.head_branch === branch) && (!mine || c.author.user?.id === this.userId))
+        .map((c) => this.crDto(c));
+      return { status: 200, body: { items, next_cursor: null } };
+    }
+    if (rel === "/change-requests" && method === "POST") {
+      const d = crPerm();
+      if (d) return d;
+      if (!String(b.title ?? "").trim()) return err(400, "invalid_request", "title is required");
+      const base = String(b.base ?? this.defaultBranch);
+      if (b.branch === base) return err(422, "base_equals_head", "The branch is the base branch.");
+      if (!this.remoteBranches.has(String(b.branch))) return err(422, "branch_not_on_remote", "The branch is not on the Git host. Push it first.");
+      if (this.changeRequests.some((c) => c.head_branch === b.branch && c.status === "open")) return err(409, "change_request_exists", "This branch already has an open change request.");
+      const n = Math.max(0, ...this.changeRequests.map((c) => c.number)) + 1;
+      const created = { id: `cr${n}`, number: n, title: b.title, description: b.description ?? null, status: "open", draft: !!b.draft, head_branch: b.branch, base_branch: base, head_sha: "c0ffee0123456789abcdef0123456789abcdef01", host: { kind: "github", url: `https://github.com/acme/shop/pull/${n}`, mergeable: true }, author: { user: { id: this.userId, display_name: "You" }, host_login: "you" }, created_at: "2026-12-08T08:00:00Z", updated_at: "2026-12-08T08:00:00Z", ci: { state: "queued", run_id: `run${n}a`, head_sha: null, finished_at: null }, schema: { name: null, state: "none" }, sync: { state: "ok", last_synced_at: "2026-12-08T08:00:00Z" } };
+      this.changeRequests.unshift(created);
+      this.crEvents.set(n, [{ id: `n${n}`, kind: "opened", at: created.created_at, data: {}, actor: created.author.user }]);
+      this.ciRuns.unshift({ id: `run${n}a`, change_request: n, head_sha: created.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: created.created_at, started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] });
+      return { status: 201, body: this.crDto(created) };
+    }
+    const m = /^\/change-requests\/(\d+)(?:\/(.+))?$/.exec(rel);
+    if (!m) return null;
+    const n = Number(m[1]);
+    const c = this.changeRequests.find((x) => x.number === n);
+    if (!c) return err(404, "change_request_not_found", "change request not found");
+    const sub = m[2] ?? "";
+    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crEvents.get(n) ?? [], next_cursor: null } } };
+    if (sub === "" && method === "PATCH") {
+      const d = crPerm();
+      if (d) return d;
+      Object.assign(c, Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined && v !== null)));
+      return { status: 200, body: this.crDto(c) };
+    }
+    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crEvents.get(n) ?? [], next_cursor: null } };
+    if (sub === "close" || sub === "reopen" || sub === "sync") {
+      const d = crPerm();
+      if (d) return d;
+      if (c.status === "merged") return err(409, "change_request_merged", "The change request is merged.");
+      if (sub === "close") Object.assign(c, { status: "closed", closed_at: "2026-12-08T08:05:00Z" });
+      if (sub === "reopen") Object.assign(c, { status: "open", closed_at: null });
+      return { status: 200, body: this.crDto(c) };
+    }
+    if (sub === "plan" && method === "GET") {
+      const plan = this.plans.get(n);
+      return plan ? { status: 200, body: plan } : err(404, "plan_not_ready", "The plan is not ready: CI has not parsed this commit yet.");
+    }
+    if (sub === "preview" && method === "POST") {
+      if (!this.previewEnabled) return { status: 404, body: { error: "preview not found" } };
+      const d = need("dbt:ci:preview");
+      if (d) return d;
+      const pb = b as Record<string, any>;
+      if (pb.limit != null && !(Number.isInteger(pb.limit) && pb.limit >= 1 && pb.limit <= 100)) return { status: 400, body: { error: "invalid input: limit must be between 1 and 100" } };
+      if (this.previewFailure) return err(this.previewFailure.status, this.previewFailure.code, this.previewFailure.message);
+      if (!this.ciRuns.some((r) => r.change_request === n && r.status === "passed")) return err(409, "ci_not_ready", "CI has not passed yet.");
+      if (!(this.plans.get(n)?.models ?? []).some((m: any) => m.name === pb.model && m.rebuild)) return err(404, "model_not_built", "The model was not built by this CI run.");
+      return { status: 200, body: { columns: [{ name: "order_day", type: "date" }, { name: "orders", type: "bigint" }, { name: "revenue", type: "decimal" }], rows: [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]], truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
+    }
+    if (sub === "ci-runs" && method === "GET") return { status: 200, body: { items: this.ciRuns.filter((r) => r.change_request === n), next_cursor: null } };
+    if (sub === "ci-runs" && method === "POST") {
+      const d = need("dbt:ci:run");
+      if (d) return d;
+      if (c.status !== "open") return err(409, "change_request_merged", "Only an open change request can run CI.");
+      if (this.ciRuns.some((r) => r.change_request === n && (r.status === "queued" || r.status === "running"))) return err(409, "ci_in_progress", "A CI run is already in progress.");
+      const run = { id: `run${n}${this.nextId++}`, change_request: n, head_sha: c.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: "2026-12-08T08:10:00Z", started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] };
+      this.ciRuns.unshift(run);
+      c.ci = { state: "queued", run_id: run.id, head_sha: c.head_sha, finished_at: null };
+      return { status: 202, body: run };
+    }
+    const rm = /^ci-runs\/([^/]+)(?:\/(cancel)|\/checks\/([^/]+)\/log)?$/.exec(sub);
+    if (rm) {
+      const run = this.ciRuns.find((r) => r.id === rm[1] && r.change_request === n);
+      if (!run) return err(404, "not_found", "CI run not found");
+      if (rm[2]) {
+        const d = need("dbt:ci:run");
+        if (d) return d;
+        run.status = "cancelled";
+        c.ci = { ...c.ci, state: "cancelled" };
+        return { status: 200, body: run };
+      }
+      if (rm[3]) {
+        const text = this.checkLogs.get(`${run.id}/${rm[3]}`);
+        return text === undefined ? err(404, "not_found", "no log for this check") : { status: 200, body: text, text };
+      }
+      return { status: 200, body: run };
     }
     return null;
   }
@@ -667,6 +871,8 @@ export class FakeDbtServer {
     if (deploy) return deploy;
     const release = this.release(method, rel, query, b);
     if (release) return release;
+    const cr = this.cr(method, rel, query, b);
+    if (cr) return cr;
 
     if (rel === "" && method === "GET") return { status: 200, body: this.project() };
     if (rel === "" && method === "PATCH") {
@@ -790,6 +996,7 @@ export class FakeDbtServer {
     if (rel === "/session/git/push") {
       if (this.pushError) return { status: 500, body: { error: this.pushError } };
       this.ahead = 0;
+      this.remoteBranches.add(this.branch);
       return { status: 200, body: { status: this.statusDto() } };
     }
     if (rel === "/session/git/pull") return { status: 200, body: { status: this.statusDto() } };
