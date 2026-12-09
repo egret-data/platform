@@ -658,6 +658,46 @@ async fn masks_and_row_filters_on_ci_schemas_are_refused_with_422() {
     }
 }
 
+/// A path that names a level but not the one above it (`column` with no `table`, `table` with no
+/// `schema`) violates a CHECK of `perm.rules`; it used to come back as a 500.
+#[tokio::test]
+async fn a_rule_scope_that_skips_a_level_is_refused_with_422() {
+    let Some(e) = env().await else { return };
+    let p = profile(&e).await;
+    for (schema, table, column) in [
+        (json!("sales"), json!(null), json!("v")),
+        (json!(null), json!(null), json!("v")),
+        (json!(null), json!("orders"), json!(null)),
+        (json!(null), json!("orders"), json!("email")),
+    ] {
+        let mut mask = path_mask(&unique("gap mask"), &p, "email", "MASK");
+        mask["selector"]["schema"] = schema.clone();
+        mask["selector"]["table"] = table.clone();
+        mask["selector"]["column"] = column.clone();
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;
+        let what = format!("{schema} {table} {column}: {body}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{what}");
+        assert_eq!(body["code"], "rule_scope_skips_a_level", "{what}");
+        let msg = body["error"].as_str().unwrap();
+        let missing = if schema.is_null() {
+            "no schema"
+        } else {
+            "no table"
+        };
+        assert!(msg.contains(missing), "{what}");
+    }
+    // A whole table is still fine (a mask above table level reads the lakekeeper schema, which
+    // the test database does not have).
+    for (schema, table, column) in [(json!("sales"), json!("orders"), json!(null))] {
+        let mut mask = path_mask(&unique("gap ok"), &p, "email", "MASK_NULL");
+        mask["selector"]["schema"] = schema.clone();
+        mask["selector"]["table"] = table.clone();
+        mask["selector"]["column"] = column.clone();
+        let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;
+        assert_eq!(status, StatusCode::CREATED, "{schema} {table}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn masks_and_row_filters_on_wap_schemas_are_refused_with_422() {
     let Some(e) = env().await else { return };

@@ -27,11 +27,26 @@ export EGRET_WAP_CATALOG="${EGRET_WAP_CATALOG:?the Iceberg catalog the guard pro
 export EGRET_WAP_DENY_SCHEMA="${EGRET_WAP_DENY_SCHEMA:?the __r<n> schema the guard protected}"
 export EGRET_WAP_RUN_AS="${EGRET_WAP_RUN_AS:-wap_run}" EGRET_WAP_OTHER="${EGRET_WAP_OTHER:-wap_other}"
 # Turn Ranger enforcement on in the FE (idempotent) and restart it; EGRET_WAP_FE is its container.
+# The conf file is not at one path across images (`/opt/starrocks/fe/conf/fe.conf` in the stock FE
+# image, `/data/deploy/starrocks/fe/conf/fe.conf` in the all-in-one one), so it is looked up inside
+# the container; EGRET_WAP_FE_CONF overrides the search.
 : "${EGRET_WAP_FE:=egret-wap-fe}"
-docker exec "$EGRET_WAP_FE" sh -c 'grep -q "^access_control *= *ranger" /opt/starrocks/fe/conf/fe.conf || echo "access_control = ranger" >> /opt/starrocks/fe/conf/fe.conf'
+FE_CONF="${EGRET_WAP_FE_CONF:-}"
+if [ -z "$FE_CONF" ]; then
+  FE_CONF="$(docker exec "$EGRET_WAP_FE" sh -c 'for f in /opt/starrocks/fe/conf/fe.conf /data/deploy/starrocks/fe/conf/fe.conf; do [ -f "$f" ] && { echo "$f"; exit 0; }; done; find / -path /proc -prune -o -name fe.conf -path "*fe/conf*" -print 2>/dev/null | head -n 1')"
+fi
+[ -n "$FE_CONF" ] || { echo "no fe.conf found in container $EGRET_WAP_FE; set EGRET_WAP_FE_CONF" >&2; exit 1; }
+echo "fe.conf: $FE_CONF"
+docker exec "$EGRET_WAP_FE" sh -c "grep -q '^access_control *= *ranger' '$FE_CONF' || echo 'access_control = ranger' >> '$FE_CONF'"
 docker restart "$EGRET_WAP_FE" >/dev/null
+# `mysql` runs inside the container (the host needs no client); the FE listens on 9030 there.
+ready=0
 for _ in $(seq 1 60); do
-  mysql -h 127.0.0.1 -P "${EGRET_WAP_FE_PORT:-19330}" -u root -e 'select 1' >/dev/null 2>&1 && break
+  if docker exec "$EGRET_WAP_FE" mysql -h 127.0.0.1 -P 9030 -u root -e 'select 1' >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
   sleep 2
 done
+[ "$ready" = 1 ] || { echo "the FE in $EGRET_WAP_FE did not answer on 9030 after the restart" >&2; exit 1; }
 cargo test -p egret-engine-mgmt --test wap_deny_starrocks_live -- --ignored --nocapture

@@ -1778,6 +1778,36 @@ fn is_wap_pattern(schema: &str) -> bool {
     })
 }
 
+/// A path selector must not skip a level: a column implies a table implies a schema
+/// (`perm.rules` CHECKs it, and a violation used to surface as a 500).
+fn refuse_rule_scope_with_a_gap(r: &Rule) -> Result<(), PermHttpError> {
+    let Selector::Path(scope) = &r.selector else {
+        return Ok(());
+    };
+    let (missing, named) = match (&scope.schema, &scope.table, &scope.column) {
+        (None, Some(_), _) => ("schema", "table"),
+        (None, None, Some(_)) | (Some(_), None, Some(_)) => (
+            if scope.schema.is_none() {
+                "schema"
+            } else {
+                "table"
+            },
+            "column",
+        ),
+        _ => return Ok(()),
+    };
+    Err(PermHttpError::Coded {
+        status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        body: serde_json::json!({
+            "error": format!(
+                "the selector names a {named} but no {missing}: name the {missing} too, or \
+                 drop the {named} to cover every {named} under it"
+            ),
+            "code": "rule_scope_skips_a_level",
+        }),
+    })
+}
+
 fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
     let Selector::Path(scope) = &r.selector else {
         return Ok(());
@@ -1876,6 +1906,7 @@ pub(crate) async fn write_rule(
     };
     // Same reason as the grant path: an empty affected set validates nothing.
     validate_rule_shape(&r)?;
+    refuse_rule_scope_with_a_gap(&r)?;
     refuse_rule_on_ci_schema(&r)?;
     // **The one shape that makes a table UNREADABLE instead of masked** — SP4d
     // debt Task 5. A tag-addressed MASK plus a table-level attachment of that
