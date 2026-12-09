@@ -4220,6 +4220,30 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .await
     .map_err(anyhow::Error::msg)?;
     let dbt_tokens_ci = dbt_tokens.clone();
+    // Write-audit-publish deployments: the build and the tests run in the same pod executor as
+    // jobs, as the environment's run-as account. Without an executor there is nothing to build
+    // with, and a deployment of a WAP environment waits in `granting`.
+    let wap = dbt_exec.clone().map(|exec| egret_dbt::WapWiring {
+        sql: std::sync::Arc::new(egret_dbt::TrinoEngineSql::new(
+            egret_dbt::EngineDirectory::new(db.clone()),
+            dbt_tokens.clone(),
+        )),
+        guard: std::sync::Arc::new(egret_dbt::RangerCiGuard::new(
+            db.clone(),
+            Some(audit_sink.clone()),
+            // `grant_not_effective` after the engine has had this long to load the policy.
+            std::time::Duration::from_secs(120),
+        )),
+        builder: std::sync::Arc::new(egret_dbt::PodWapBuilder::new(
+            db.clone(),
+            exec,
+            dbt_tokens.clone(),
+            egret_dbt::EngineDirectory::new(db.clone()),
+            std::time::Duration::from_secs(60 * 60),
+        )),
+        retry: egret_dbt::Retry::default(),
+        lost_after: std::time::Duration::from_secs(15 * 60),
+    });
     let dbt = Some(egret_dbt::DbtState {
         sessions: sessions.clone(),
         workspaces: WorkspaceRepo::new(db.clone()),
@@ -4251,6 +4275,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             audit_sink.clone(),
         )
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
+        .with_wap_opt(wap)
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
                 db.clone(),

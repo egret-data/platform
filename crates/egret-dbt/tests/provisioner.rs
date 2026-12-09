@@ -1233,3 +1233,95 @@ async fn a_plugin_that_polled_but_holds_an_older_version_does_not_confirm() {
         .unwrap_err();
     assert!(e.contains("trino-1"), "{e}");
 }
+
+// ---- WAP schema fence (spec 17.3): deny on exactly <schema>__r<n> ----------------------------
+
+#[tokio::test]
+async fn wap_schema_is_denied_except_for_run_as_and_only_on_the_exact_name() {
+    use egret_perm::model::Action;
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    let svc = svc_user(&w).await;
+    let reader = username(&w, w.user).await;
+    grant_catalog_read(&w, &reader).await;
+    grant_catalog_read(&w, &svc).await;
+    let wap = "analytics__r7";
+    assert!(
+        can(&w, &reader, wap, Action::Read).await,
+        "before: raw read"
+    );
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, wap))
+        .await
+        .unwrap();
+    assert!(!can(&w, &reader, wap, Action::Read).await, "__r* is denied");
+    assert!(
+        can(&w, &reader, "analytics", Action::Read).await,
+        "published schema stays open"
+    );
+    assert!(
+        can(&w, &reader, "analytics__r8", Action::Read).await,
+        "exact name only, no wildcard"
+    );
+    assert!(can(&w, &svc, wap, Action::Create).await);
+    assert!(guard(&w, 5000)
+        .release(&ci_req(&w, &svc, wap))
+        .await
+        .unwrap());
+    assert!(can(&w, &reader, wap, Action::Read).await);
+    for bad in [
+        "analytics__r0",
+        "analytics__r07",
+        "analytics__r",
+        "__r1",
+        "analytics__rx",
+        "analytics_r1",
+    ] {
+        let e = guard(&w, 300)
+            .protect(&ci_req(&w, &svc, bad))
+            .await
+            .unwrap_err();
+        assert!(e.contains("WAP schema name"), "{bad}: {e}");
+    }
+    p.abort();
+}
+
+#[tokio::test]
+async fn a_release_schema_grant_the_engine_never_loads_is_grant_not_effective() {
+    // No plugin confirms the policy version: the wait times out, and the deployment's error is
+    // the contract's `grant_not_effective`, not a free-text message.
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    let e = guard(&w, 200)
+        .protect(&ci_req(&w, &svc, "mart__r9"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.starts_with(egret_dbt::wap_deploy::GRANT_NOT_EFFECTIVE),
+        "{e}"
+    );
+    // The grant stays: the next attempt only has to wait for the plugin.
+    assert!(grants(&w, "mart__r9").await > 0);
+}
+
+/// P4.2 known limit (F1): a database made through the API on an external engine has no engine row
+/// of ours, so the guard cannot protect it. It fails closed with a message that says why, not the
+/// generic "no access-control profile".
+#[tokio::test]
+async fn a_database_on_an_external_engine_gets_a_clear_refusal() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    sqlx::query("UPDATE query.databases SET engine_id = NULL WHERE id = $1")
+        .bind(w.database)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let e = guard(&w, 200)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_20"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.contains("external engine") && e.contains("not supported"),
+        "{e}"
+    );
+}

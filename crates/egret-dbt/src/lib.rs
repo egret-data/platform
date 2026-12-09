@@ -57,16 +57,27 @@ mod sessions;
 mod sessions_api;
 mod store;
 mod validate;
+mod wap;
+mod wap_adopt;
+mod wap_build;
+pub mod wap_deploy;
+mod wap_gc;
 
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
 pub use ci::CiRunner;
 pub use ci_cleanup::{CiCleaner, Dropped};
 pub use ci_guard::{
-    ci_schema_name, is_ci_schema_name, CiSchemaGuard, CiSchemaRequest, RangerCiGuard,
+    ci_schema_name, is_ci_schema_name, is_wap_schema_name, wap_schema_name, CiSchemaGuard,
+    CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
 pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
+pub use wap_adopt::{
+    adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
+};
+pub use wap_build::PodWapBuilder;
+pub use wap_gc::{collect as collect_wap_schemas, sweep_red_wap_schemas, GcEnv, GcOutcome};
 
 /// Attempts before a commit status is given up.
 pub fn ci_status_max_attempts() -> i32 {
@@ -85,8 +96,9 @@ pub use invocation_store::{Finish, InvocationRepo};
 pub use job_flows::{reconcile, remove_job, spawn_reconciler, sync_job, ScheduledJobs};
 pub use job_runner::{
     artifact_content_type, orphan_pods, read_artifact_file, JobExecutor, JobRunner, Limits,
-    LogLine, RunNotice, RunNotifier, Started, StepEnd, ARTIFACT_NAMES, DEFAULT_KEEP_RUNS,
-    DEFAULT_LEASE, MAX_ARTIFACT_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES, MAX_LOG_LINE_BYTES,
+    LogLine, RunNotice, RunNotifier, Started, StepEnd, WapWiring, ARTIFACT_NAMES,
+    DEFAULT_KEEP_RUNS, DEFAULT_LEASE, MAX_ARTIFACT_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES,
+    MAX_LOG_LINE_BYTES,
 };
 pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,

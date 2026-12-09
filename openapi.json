@@ -13682,7 +13682,7 @@
             }
           },
           "422": {
-            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
+            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
             "content": {
               "application/json": {
                 "schema": {
@@ -13973,7 +13973,7 @@
             }
           },
           "422": {
-            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included); code `ci_schema_rule_forbidden`. CI schemas are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
+            "description": "A mask or row filter on a CI schema (`ci_*`, wildcards included; code `ci_schema_rule_forbidden`) or a WAP schema (`<schema>__r<n>`; code `wap_schema_rule_forbidden`). Both are fenced by a deny, a rule there would suggest a protection a copy table does not carry",
             "content": {
               "application/json": {
                 "schema": {
@@ -39670,6 +39670,137 @@
             "session_cookie": []
           },
           {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/wap": {
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Turn write-audit-publish on or off for an environment",
+        "description": "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+        "operationId": "set_wap",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtSetWapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtEnvironmentDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
             "session_cookie_host": []
           }
         ]
@@ -73609,6 +73740,13 @@
               "string",
               "null"
             ]
+          },
+          "confirm_adopt": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Must be `true` for the first deployment of a WAP environment whose tables were not\nadopted yet: the tables in the published schema are renamed into the release schema and\nthe published names become views. Without it that deployment is refused with 409\n`wap_adoption_required`."
           }
         }
       },
@@ -74026,6 +74164,47 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "phase": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentPhase",
+                "description": "Set while `status` is `deploying` in an environment with `wap.enabled`; `null` otherwise.\nThe statuses themselves are unchanged."
+              }
+            ]
+          },
+          "failed_phase": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentPhase",
+                "description": "The phase a `failed` deployment stopped in."
+              }
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The run that built the release schema (its log)."
+          },
+          "wap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentWap",
+                "description": "`null` for an environment without write-audit-publish."
+              }
+            ]
           }
         }
       },
@@ -74084,6 +74263,41 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtDeploymentPhase": {
+        "type": "string",
+        "description": "The phase of a write-audit-publish deployment.",
+        "enum": [
+          "granting",
+          "writing",
+          "auditing",
+          "publishing",
+          "gc"
+        ]
+      },
+      "DbtDeploymentPhaseEvent": {
+        "type": "object",
+        "description": "One step of a write-audit-publish deployment.",
+        "required": [
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One line, e.g. the audit's failing tests or the engine's error."
           }
         }
       },
@@ -74175,6 +74389,13 @@
                 "description": "Who rejected it and the reason they gave. Set when the status is `rejected`."
               }
             ]
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDeploymentPhaseEvent"
+            },
+            "description": "The write-audit-publish steps of an environment with `wap.enabled`, in order (empty\notherwise): `grants_requested`, `grants_effective`, `write_started`, `audit_passed` or\n`audit_failed`, `publish_started`, `publish_finished`, `gc_done` or `gc_failed`."
           }
         }
       },
@@ -74206,6 +74427,73 @@
           }
         }
       },
+      "DbtDeploymentWap": {
+        "type": "object",
+        "description": "What a write-audit-publish deployment did, as far as it got.",
+        "required": [
+          "schema_suffix",
+          "schemas",
+          "models_rebuilt",
+          "models_reused"
+        ],
+        "properties": {
+          "schema_suffix": {
+            "type": "string",
+            "description": "`__r<release number>`."
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "grants_ready_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "models_rebuilt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models_reused": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "audit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapAudit"
+              }
+            ]
+          },
+          "publish": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapPublish"
+              }
+            ]
+          },
+          "gc": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtWapGcState"
+              }
+            ]
+          }
+        }
+      },
       "DbtEnvironmentDto": {
         "type": "object",
         "description": "A deployment environment of a project. The development environment is the IDE session and is\nnot listed here.",
@@ -74222,6 +74510,7 @@
           "run_as",
           "job_count",
           "promotion_policy",
+          "wap",
           "created_at",
           "updated_at"
         ],
@@ -74287,6 +74576,10 @@
           },
           "promotion_policy": {
             "$ref": "#/components/schemas/DbtPromotionPolicy"
+          },
+          "wap": {
+            "$ref": "#/components/schemas/DbtWapState",
+            "description": "Write-audit-publish state (P4.2)."
           },
           "state": {
             "oneOf": [
@@ -76812,6 +77105,18 @@
           "failed"
         ]
       },
+      "DbtSetWapRequest": {
+        "type": "object",
+        "description": "Body of `PUT .../environments/{env}/wap`.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "DbtStartInvocationRequest": {
         "type": "object",
         "required": [
@@ -77243,6 +77548,108 @@
               "format": "date-time"
             },
             "description": "The next 5 start times in UTC; empty when not valid."
+          }
+        }
+      },
+      "DbtWapAudit": {
+        "type": "object",
+        "required": [
+          "passed",
+          "failed",
+          "skipped",
+          "tests"
+        ],
+        "properties": {
+          "passed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtWapAuditTest"
+            }
+          }
+        }
+      },
+      "DbtWapAuditTest": {
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pass`, `fail`, `error` or `skipped`."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtWapGcState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "done",
+          "failed"
+        ]
+      },
+      "DbtWapPublish": {
+        "type": "object",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "views": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtWapState": {
+        "type": "object",
+        "description": "Whether the environment builds into `<schema>__r<release number>` and publishes views.",
+        "required": [
+          "enabled",
+          "adopted"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "adopted": {
+            "type": "boolean",
+            "description": "The tables that lived in the published schema were moved into the first release schema.\nThe first deployment of a WAP environment that is not adopted yet needs `confirm_adopt`."
           }
         }
       },

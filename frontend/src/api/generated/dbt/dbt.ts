@@ -109,6 +109,7 @@ import type {
   DbtSaveFileResponse,
   DbtSessionDeferRequest,
   DbtSessionDto,
+  DbtSetWapRequest,
   DbtStartInvocationRequest,
   DbtTestConnectionResponse,
   DbtUpdateChangeRequestRequest,
@@ -5471,7 +5472,122 @@ export function useDbtEnvironmentState<TData = Awaited<ReturnType<typeof dbtEnvi
 
 
 
-export type dbtGetGitHostResponse200 = {
+export type dbtSetWapResponse200 = {
+  data: DbtEnvironmentDto
+  status: 200
+}
+
+export type dbtSetWapResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtSetWapResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtSetWapResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtSetWapResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtSetWapResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtSetWapResponseSuccess = (dbtSetWapResponse200) & {
+  headers: Headers;
+};
+export type dbtSetWapResponseError = (dbtSetWapResponse400 | dbtSetWapResponse401 | dbtSetWapResponse403 | dbtSetWapResponse404 | dbtSetWapResponse500) & {
+  headers: Headers;
+};
+
+export type dbtSetWapResponse = (dbtSetWapResponseSuccess | dbtSetWapResponseError)
+
+export const getDbtSetWapUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/wap`
+}
+
+/**
+ * With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.
+ * @summary Turn write-audit-publish on or off for an environment
+ */
+export const dbtSetWap = async (workspace: string,
+    id: string,
+    env: string,
+    dbtSetWapRequest: DbtSetWapRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtSetWapResponse> => {
+
+  return customInstance<dbtSetWapResponse>(getDbtSetWapUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtSetWapRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtSetWapMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSetWap>>, TError,{workspace: string;id: string;env: string;data: DbtSetWapRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtSetWap>>, TError,{workspace: string;id: string;env: string;data: DbtSetWapRequest}, TContext> => {
+
+const mutationKey = ['dbtSetWap'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtSetWap>>, {workspace: string;id: string;env: string;data: DbtSetWapRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtSetWap(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtSetWapMutationResult = NonNullable<Awaited<ReturnType<typeof dbtSetWap>>>
+    export type DbtSetWapMutationBody = DbtSetWapRequest
+    export type DbtSetWapMutationError = ErrorBody
+
+    /**
+ * @summary Turn write-audit-publish on or off for an environment
+ */
+export const useDbtSetWap = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSetWap>>, TError,{workspace: string;id: string;env: string;data: DbtSetWapRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtSetWap>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtSetWapRequest},
+        TContext
+      > => {
+      return useMutation(getDbtSetWapMutationOptions(options), queryClient);
+    }
+    export type dbtGetGitHostResponse200 = {
   data: DbtGitHostDto
   status: 200
 }

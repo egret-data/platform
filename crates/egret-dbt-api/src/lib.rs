@@ -58,6 +58,10 @@ pub mod codes {
     /// 409: the environment already has a deployment that is `deploying`, `pending_approval` or
     /// `approved` and waiting (one at a time per environment).
     pub const DEPLOY_IN_PROGRESS: &str = "deploy_in_progress";
+    pub const WAP_ADOPTION_REQUIRED: &str = "wap_adoption_required";
+    pub const WAP_MACRO_CONFLICT: &str = "wap_macro_conflict";
+    pub const WAP_CATALOG_MISMATCH: &str = "wap_catalog_mismatch";
+    pub const RELEASE_DATA_GONE: &str = "release_data_gone";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";
     /// 403: the approver is the requester or an author of the release's commits.

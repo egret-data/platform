@@ -84,6 +84,15 @@ pub enum DbtHttpError {
     RunAsNotAllowed,
     /// 409: the environment already has an open deployment.
     DeployInProgress,
+    /// 409: the first deployment of a WAP environment needs `confirm_adopt: true`.
+    WapAdoptionRequired,
+    /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
+    /// needs to own.
+    WapMacroConflict,
+    /// 422: the environment's catalog is not attached to the engine under that name.
+    WapCatalogMismatch,
+    /// 409: the release schema a rollback needs was already garbage-collected.
+    ReleaseDataGone,
     /// 409: the open deployment is `approved` and activates by itself at this time.
     DeployWaiting(chrono::DateTime<chrono::Utc>),
     /// 423: the environment is in a freeze window.
@@ -146,12 +155,16 @@ impl DbtHttpError {
             | Self::JobOverlapSkipped
             | Self::NoDeferralState
             | Self::DeployInProgress
+            | Self::WapAdoptionRequired
+            | Self::ReleaseDataGone
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
             | Self::NotPinned
             | Self::SecretInUse
-            | Self::SecretNameTaken => StatusCode::CONFLICT,
-            Self::GitHostUnauthorized
+            | Self::SecretNameTaken
+            | Self::WapMacroConflict => StatusCode::CONFLICT,
+            Self::WapCatalogMismatch
+            | Self::GitHostUnauthorized
             | Self::BranchNotOnRemote
             | Self::BaseEqualsHead
             | Self::ProtectedBranch
@@ -205,6 +218,10 @@ impl DbtHttpError {
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
             Self::DeployInProgress | Self::DeployWaiting(_) => codes::DEPLOY_IN_PROGRESS,
+            Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
+            Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
+            Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
+            Self::ReleaseDataGone => codes::RELEASE_DATA_GONE,
             Self::FreezeWindow => codes::FREEZE_WINDOW,
             Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
             Self::Validation(_) => codes::VALIDATION,
@@ -289,6 +306,22 @@ impl DbtHttpError {
             }
             Self::DeployInProgress | Self::DeployWaiting(_) => {
                 "the environment already has a deployment in progress"
+            }
+            Self::WapAdoptionRequired => {
+                "this environment publishes through write-audit-publish and its tables are not \
+                 adopted yet: send confirm_adopt: true to rename them into the release schema"
+            }
+            Self::WapMacroConflict => {
+                "the repository defines its own generate_schema_name macro; write-audit-publish \
+                 supplies it, so remove yours"
+            }
+            Self::WapCatalogMismatch => {
+                "the environment's catalog is not attached to the engine under that name; \
+                 write-audit-publish needs the same Iceberg catalog name on every engine"
+            }
+            Self::ReleaseDataGone => {
+                "the data of this release was already removed (only the active release and the \
+                 two before it are kept)"
             }
             Self::FreezeWindow => "the environment is in a freeze window",
             Self::SelfApproval => "you cannot approve your own deployment",
@@ -422,6 +455,18 @@ mod tests {
             (DbtHttpError::NoDeferralState, 409, "no_deferral_state"),
             (DbtHttpError::RunAsNotAllowed, 422, "run_as_not_allowed"),
             (DbtHttpError::DeployInProgress, 409, "deploy_in_progress"),
+            (
+                DbtHttpError::WapAdoptionRequired,
+                409,
+                "wap_adoption_required",
+            ),
+            (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
+            (
+                DbtHttpError::WapCatalogMismatch,
+                422,
+                "wap_catalog_mismatch",
+            ),
+            (DbtHttpError::ReleaseDataGone, 409, "release_data_gone"),
             (DbtHttpError::FreezeWindow, 423, "freeze_window"),
             (DbtHttpError::SelfApproval, 403, "self_approval"),
             (DbtHttpError::SelfApprovalAuthor, 403, "self_approval"),

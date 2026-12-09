@@ -249,6 +249,19 @@ pub struct JobRunner {
     max_concurrent: i64,
     /// Where a finished run's notifications go; none means they are not sent.
     notifier: Option<Arc<dyn RunNotifier>>,
+    /// What the write-audit-publish phase machine runs on; none leaves WAP deployments waiting.
+    wap: Option<WapWiring>,
+}
+
+/// The engine, the access guard and the dbt build behind write-audit-publish deployments.
+#[derive(Clone)]
+pub struct WapWiring {
+    pub sql: Arc<dyn crate::WapSql>,
+    pub guard: Arc<dyn crate::CiSchemaGuard>,
+    pub builder: Arc<dyn crate::wap_deploy::WapBuilder>,
+    pub retry: crate::Retry,
+    /// A deployment that has not changed phase for this long lost its worker.
+    pub lost_after: Duration,
 }
 
 /// What a notification says about a run that ended.
@@ -357,6 +370,7 @@ impl JobRunner {
             limits: Limits::default(),
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             notifier: None,
+            wap: None,
         }
     }
 
@@ -397,6 +411,18 @@ impl JobRunner {
 
     pub fn with_retention(mut self, keep: i64) -> Self {
         self.keep = keep.max(1);
+        self
+    }
+
+    /// Runs the phases of write-audit-publish deployments (see [`crate::wap_deploy`]).
+    pub fn with_wap(mut self, wap: WapWiring) -> Self {
+        self.wap = Some(wap);
+        self
+    }
+
+    /// [`Self::with_wap`] when there is something to wire.
+    pub fn with_wap_opt(mut self, wap: Option<WapWiring>) -> Self {
+        self.wap = wap.or(self.wap);
         self
     }
 
@@ -466,6 +492,39 @@ impl JobRunner {
                 }
             }
             Err(e) => tracing::warn!(error = ?e, "settling due deployments failed"),
+        }
+        if let Some(w) = self.wap.clone() {
+            // A build takes minutes: it runs on its own task so the loop keeps ticking. The
+            // claim in `drive` keeps two ticks from running the same deployment.
+            let me = self.clone();
+            tokio::spawn(async move {
+                let deps = crate::wap_deploy::DeployDeps {
+                    pool: &me.repo.db().pool,
+                    sql: &*w.sql,
+                    guard: &*w.guard,
+                    builder: &*w.builder,
+                    audit: Some(&me.audit),
+                    retry: w.retry,
+                };
+                if let Err(e) =
+                    crate::wap_deploy::drive_due(&deps, me.only_workspace, w.lost_after).await
+                {
+                    tracing::warn!(error = ?e, "write-audit-publish deployments failed to run");
+                }
+                // A red run keeps its schema for a day, then the sweeper drops it.
+                if let Err(e) = crate::wap_gc::sweep_red_wap_schemas(
+                    deps.pool,
+                    deps.sql,
+                    deps.guard,
+                    deps.audit,
+                    std::time::Duration::from_secs(24 * 3600),
+                    me.only_workspace,
+                )
+                .await
+                {
+                    tracing::warn!(error = ?e, "sweeping red write-audit-publish schemas failed");
+                }
+            });
         }
     }
 

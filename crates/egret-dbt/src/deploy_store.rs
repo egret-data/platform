@@ -50,6 +50,7 @@ struct EnvRow {
     job_count: i64,
     release_id: Option<Uuid>,
     promotion_policy: serde_json::Value,
+    wap: serde_json::Value,
     state_run_id: Option<Uuid>,
     state_at: Option<DateTime<Utc>>,
     created_by: Option<Uuid>,
@@ -75,7 +76,7 @@ macro_rules! env_select {
     () => {
         "SELECT e.id, e.project_id, e.name, e.deployment_type, e.git_ref, \
      e.target_catalog, e.target_schema, e.dbt_version, e.env_vars, e.run_as_principal, \
-     e.release_id, e.promotion_policy, \
+     e.release_id, e.promotion_policy, e.wap, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
      e.created_by, e.created_at, e.updated_at \
@@ -136,6 +137,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             release_id: r.release_id,
             promotion_policy: serde_json::from_value(r.promotion_policy)
                 .unwrap_or_else(|_| default_promotion_policy()),
+            wap: crate::wap::wap_state(&r.wap),
             state: r
                 .state_run_id
                 .zip(r.state_at)

@@ -59,11 +59,28 @@ pub struct DbtEnvironmentDto {
     /// on the branch head, `not pinned`).
     pub release_id: Option<Uuid>,
     pub promotion_policy: crate::release::DbtPromotionPolicy,
+    /// Write-audit-publish state (P4.2).
+    pub wap: DbtWapState,
     /// `null` until a run has produced state (not available yet).
     pub state: Option<DbtEnvironmentState>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Whether the environment builds into `<schema>__r<release number>` and publishes views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtWapState {
+    pub enabled: bool,
+    /// The tables that lived in the published schema were moved into the first release schema.
+    /// The first deployment of a WAP environment that is not adopted yet needs `confirm_adopt`.
+    pub adopted: bool,
+}
+
+/// Body of `PUT .../environments/{env}/wap`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSetWapRequest {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

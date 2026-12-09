@@ -6,8 +6,10 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtDeploymentKind } from './dbtDeploymentKind';
+import type { DbtDeploymentPhase } from './dbtDeploymentPhase';
 import type { DbtDeploymentStatus } from './dbtDeploymentStatus';
 import type { DbtDeploymentViewerCan } from './dbtDeploymentViewerCan';
+import type { DbtDeploymentWap } from './dbtDeploymentWap';
 import type { DbtUserRef } from './dbtUserRef';
 
 export interface DbtDeploymentDto {
@@ -33,4 +35,12 @@ export interface DbtDeploymentDto {
   activates_at?: string | null;
   viewer_can: DbtDeploymentViewerCan;
   updated_at: string;
+  phase?: null | DbtDeploymentPhase;
+  failed_phase?: null | DbtDeploymentPhase;
+  /**
+     * The run that built the release schema (its log).
+     * @nullable
+     */
+  run_id?: string | null;
+  wap?: null | DbtDeploymentWap;
 }

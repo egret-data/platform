@@ -6,7 +6,7 @@
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, RawQuery, State};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::WorkspacePath;
@@ -158,6 +158,7 @@ pub fn release_router() -> Router<DbtState> {
             &format!("{P}/environments/{{env}}/promotion-policy"),
             patch(update_promotion_policy),
         )
+        .route(&format!("{P}/environments/{{env}}/wap"), put(set_wap))
         .route(
             &format!("{P}/environments/{{env}}/deployments"),
             post(create_deployment),
@@ -393,6 +394,45 @@ async fn update_promotion_policy(
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
     let notes = repo(&st).update_policy(ws, id, env, &req).await?;
+    emit(&st, &ctx, notes);
+    Ok(Json(
+        crate::deploy_store::DeployRepo::new(st.projects.db())
+            .get_environment(ws, id, env)
+            .await?,
+    ))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/wap",
+    summary = "Turn write-audit-publish on or off for an environment",
+    description = "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtSetWapRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtEnvironmentDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "Invalid body", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn set_wap(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtSetWapRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtEnvironmentDto>> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "change write-audit-publish").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let notes = repo(&st).set_wap(ws, id, env, req.enabled).await?;
     emit(&st, &ctx, notes);
     Ok(Json(
         crate::deploy_store::DeployRepo::new(st.projects.db())
@@ -739,6 +779,7 @@ async fn inbox(
         create_release,
         get_release,
         update_promotion_policy,
+        set_wap,
         list_deployments,
         get_deployment,
         create_deployment,
@@ -758,6 +799,8 @@ async fn inbox(
         DbtPromotionMode,
         DbtFreezeWindow,
         DbtPromotionPolicy,
+        DbtSetWapRequest,
+        DbtWapState,
         DbtDeploymentStatus,
         DbtDeploymentKind,
         DbtApprovalDecision,
@@ -766,6 +809,13 @@ async fn inbox(
         DbtDeploymentViewerCan,
         DbtDeploymentEvent,
         DbtDeploymentTimeline,
+        DbtDeploymentPhaseEvent,
+        DbtDeploymentPhase,
+        DbtDeploymentWap,
+        DbtWapAudit,
+        DbtWapAuditTest,
+        DbtWapPublish,
+        DbtWapGcState,
         DbtDeploymentDto,
         DbtDeploymentDetailDto,
         DbtDeploymentPage,

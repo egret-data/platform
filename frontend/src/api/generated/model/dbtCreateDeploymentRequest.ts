@@ -15,4 +15,12 @@ export interface DbtCreateDeploymentRequest {
   kind: DbtDeploymentKind;
   /** @nullable */
   note?: string | null;
+  /**
+     * Must be `true` for the first deployment of a WAP environment whose tables were not
+     * adopted yet: the tables in the published schema are renamed into the release schema and
+     * the published names become views. Without it that deployment is refused with 409
+     * `wap_adoption_required`.
+     * @nullable
+     */
+  confirm_adopt?: boolean | null;
 }

@@ -205,6 +205,76 @@ pub struct DbtDeploymentTimeline {
     pub cancelled: Option<DbtDeploymentEvent>,
     /// Who rejected it and the reason they gave. Set when the status is `rejected`.
     pub rejected: Option<DbtDeploymentEvent>,
+    /// The write-audit-publish steps of an environment with `wap.enabled`, in order (empty
+    /// otherwise): `grants_requested`, `grants_effective`, `write_started`, `audit_passed` or
+    /// `audit_failed`, `publish_started`, `publish_finished`, `gc_done` or `gc_failed`.
+    #[serde(default)]
+    pub phases: Vec<DbtDeploymentPhaseEvent>,
+}
+
+/// One step of a write-audit-publish deployment.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentPhaseEvent {
+    pub kind: String,
+    pub at: DateTime<Utc>,
+    /// One line, e.g. the audit's failing tests or the engine's error.
+    pub detail: Option<String>,
+}
+
+/// The phase of a write-audit-publish deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtDeploymentPhase {
+    Granting,
+    Writing,
+    Auditing,
+    Publishing,
+    Gc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtWapGcState {
+    Pending,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtWapAuditTest {
+    pub name: String,
+    /// `pass`, `fail`, `error` or `skipped`.
+    pub status: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtWapAudit {
+    pub passed: i32,
+    pub failed: i32,
+    pub skipped: i32,
+    pub tests: Vec<DbtWapAuditTest>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtWapPublish {
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub views: i32,
+}
+
+/// What a write-audit-publish deployment did, as far as it got.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentWap {
+    /// `__r<release number>`.
+    pub schema_suffix: String,
+    pub schemas: Vec<String>,
+    pub grants_ready_at: Option<DateTime<Utc>>,
+    pub models_rebuilt: i32,
+    pub models_reused: i32,
+    pub audit: Option<DbtWapAudit>,
+    pub publish: Option<DbtWapPublish>,
+    pub gc: Option<DbtWapGcState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -225,6 +295,15 @@ pub struct DbtDeploymentDto {
     pub activates_at: Option<DateTime<Utc>>,
     pub viewer_can: DbtDeploymentViewerCan,
     pub updated_at: DateTime<Utc>,
+    /// Set while `status` is `deploying` in an environment with `wap.enabled`; `null` otherwise.
+    /// The statuses themselves are unchanged.
+    pub phase: Option<DbtDeploymentPhase>,
+    /// The phase a `failed` deployment stopped in.
+    pub failed_phase: Option<DbtDeploymentPhase>,
+    /// The run that built the release schema (its log).
+    pub run_id: Option<Uuid>,
+    /// `null` for an environment without write-audit-publish.
+    pub wap: Option<DbtDeploymentWap>,
 }
 
 /// A deployment with its timeline (the detail view).
@@ -248,6 +327,12 @@ pub struct DbtCreateDeploymentRequest {
     pub release_id: Uuid,
     pub kind: DbtDeploymentKind,
     pub note: Option<String>,
+    /// Must be `true` for the first deployment of a WAP environment whose tables were not
+    /// adopted yet: the tables in the published schema are renamed into the release schema and
+    /// the published names become views. Without it that deployment is refused with 409
+    /// `wap_adoption_required`.
+    #[serde(default)]
+    pub confirm_adopt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

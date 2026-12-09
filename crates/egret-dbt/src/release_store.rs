@@ -299,6 +299,22 @@ struct DeploymentRow {
     /// approval rules read.
     commit_author: Option<String>,
     policy: Value,
+    phase: Option<String>,
+    failed_phase: Option<String>,
+    run_id: Option<Uuid>,
+    wap: Value,
+    release_number: i32,
+}
+
+fn phase_of(s: Option<&str>) -> Option<DbtDeploymentPhase> {
+    Some(match s? {
+        "granting" => DbtDeploymentPhase::Granting,
+        "writing" => DbtDeploymentPhase::Writing,
+        "auditing" => DbtDeploymentPhase::Auditing,
+        "publishing" => DbtDeploymentPhase::Publishing,
+        "gc" => DbtDeploymentPhase::Gc,
+        _ => return None,
+    })
 }
 
 macro_rules! deployment_select {
@@ -309,7 +325,8 @@ macro_rules! deployment_select {
          d.superseded_at, \
          COALESCE(NULLIF(ru.name, ''), ru.email::text) AS requested_by_name, \
          COALESCE(NULLIF(cu.name, ''), cu.email::text) AS cancelled_by_name, \
-         lower(r.commit_author) AS commit_author, e.promotion_policy AS policy \
+         lower(r.commit_author) AS commit_author, e.promotion_policy AS policy, \
+         d.phase, d.failed_phase, d.run_id, d.wap, r.number AS release_number \
          FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
          JOIN dbt.releases r ON r.id = d.release_id \
          JOIN dbt.environments e ON e.id = d.environment_id \
@@ -393,7 +410,15 @@ impl DeploymentRow {
                 .filter(|_| status == DbtDeploymentStatus::Approved),
             viewer_can,
             updated_at: self.updated_at,
+            phase: phase_of(self.phase.as_deref()),
+            failed_phase: phase_of(self.failed_phase.as_deref()),
+            run_id: self.run_id,
+            wap: crate::wap_deploy::wap_dto(&self.wap, self.release_number),
         }
+    }
+
+    fn phases(&self) -> Vec<DbtDeploymentPhaseEvent> {
+        crate::wap_deploy::phase_events(&self.wap)
     }
 }
 
@@ -666,6 +691,90 @@ impl ReleaseRepo {
 
     // ── deployments ─────────────────────────────────────────────────────────
 
+    /// Turns write-audit-publish on or off for an environment. `None` when nothing changed.
+    pub async fn set_wap(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        enabled: bool,
+    ) -> DbtResult<Vec<AuditNote>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let cur = env_lite(&mut tx, project, env).await?;
+        if enabled {
+            // The Iceberg catalog name must be the same on every engine: a catalog the engine
+            // knows under another name would make the published views unreadable there.
+            let attached: Vec<String> = sqlx::query_scalar(
+                "SELECT c.name FROM dbt.projects p \
+                   JOIN query.databases d ON d.id = p.engine_database_id \
+                   JOIN registry.engine_catalog_attachments a ON a.engine_id = d.engine_id \
+                   JOIN registry.catalogs c ON c.id = a.catalog_id \
+                  WHERE p.id = $1",
+            )
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            let catalog: String =
+                sqlx::query_scalar("SELECT target_catalog FROM dbt.environments WHERE id = $1")
+                    .bind(env)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+            // Fail closed: an engine that reports no attachment at all proves nothing.
+            if !attached.contains(&catalog) {
+                return Err(domain(DbtHttpError::WapCatalogMismatch));
+            }
+            // The build supplies its own `generate_schema_name`: a project's own override of it
+            // (in the latest release's manifest) cannot be combined with that. A project with no
+            // manifest yet is checked again by the build, from the manifest it compiles.
+            let manifest: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT m.content FROM dbt.release_manifests m \
+                  WHERE m.project_id = $1 ORDER BY m.created_at DESC LIMIT 1",
+            )
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if manifest
+                .as_deref()
+                .is_some_and(|m| crate::wap_deploy::manifest_macro_conflict(m).is_some())
+            {
+                return Err(domain(DbtHttpError::WapMacroConflict));
+            }
+        }
+        let was: Value = sqlx::query_scalar(
+            "SELECT wap FROM dbt.environments WHERE id = $1 AND project_id = $2 FOR UPDATE",
+        )
+        .bind(env)
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let before = crate::wap::wap_state(&was);
+        if before.enabled == enabled {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "UPDATE dbt.environments SET wap = jsonb_set(wap, '{enabled}', to_jsonb($3::bool)), \
+             updated_at = now() WHERE id = $1 AND project_id = $2",
+        )
+        .bind(env)
+        .bind(project)
+        .bind(enabled)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(vec![note(
+            "dbt_environment:wap",
+            env,
+            json!({"project_id": project, "environment": cur.name,
+                   "from": before.enabled, "to": enabled, "adopted": before.adopted}),
+        )])
+    }
+
     pub async fn create_deployment(
         &self,
         ws: Uuid,
@@ -677,6 +786,29 @@ impl ReleaseRepo {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let cur = env_lite(&mut tx, project, env).await?;
+        let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        if crate::wap::needs_adoption_confirmation(crate::wap::wap_state(&wap), req.confirm_adopt) {
+            return Err(domain(DbtHttpError::WapAdoptionRequired));
+        }
+        if req.kind == DbtDeploymentKind::Rollback && crate::wap::wap_state(&wap).enabled {
+            // The data of a release is only kept while the GC needs it for a published view.
+            let gone: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
+                  WHERE release_id = $1 AND environment_id = $2 AND dropped_at IS NOT NULL)",
+            )
+            .bind(req.release_id)
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if gone {
+                return Err(domain(DbtHttpError::ReleaseDataGone));
+            }
+        }
         let mut notes = Vec::new();
         let (dep, ready) = insert_request(
             &mut tx,
@@ -699,6 +831,105 @@ impl ReleaseRepo {
             deployment: dep,
             notes,
         })
+    }
+
+    /// The last step of a write-audit-publish deployment, once its views are published: records
+    /// which release schema each published view points into (the reference ledger the GC reads),
+    /// pins the release, and promotes onward like a plain activation.
+    pub async fn finish_wap(
+        &self,
+        project: Uuid,
+        deployment: Uuid,
+        schemas: &[String],
+        published: &[(String, String)],
+    ) -> DbtResult<(Uuid, Vec<AuditNote>)> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let (ws, env, release): (Uuid, Uuid, Uuid) = sqlx::query_as(
+            "SELECT p.workspace_id, d.environment_id, d.release_id FROM dbt.deployments d \
+             JOIN dbt.projects p ON p.id = d.project_id \
+             WHERE d.id = $1 AND d.project_id = $2 AND d.status = 'deploying' FOR UPDATE OF d",
+        )
+        .bind(deployment)
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let mut views: Value = sqlx::query_scalar(
+            "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1 FOR UPDATE",
+        )
+        .bind(env)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        for s in schemas {
+            sqlx::query(
+                "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            )
+            .bind(release)
+            .bind(env)
+            .bind(s)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
+        for (key, schema) in published {
+            let old = views.get(key).and_then(Value::as_str).map(str::to_string);
+            if old.as_deref() == Some(schema.as_str()) {
+                continue;
+            }
+            if let Some(old) = old {
+                sqlx::query(
+                    "UPDATE dbt.release_schema_refs SET \
+                     published_view_count = GREATEST(published_view_count - 1, 0) \
+                     WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
+                )
+                .bind(env)
+                .bind(old)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+            }
+            sqlx::query(
+                "UPDATE dbt.release_schema_refs SET published_view_count = published_view_count + 1 \
+                 WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
+            )
+            .bind(env)
+            .bind(schema)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+            views[key] = Value::String(schema.clone());
+        }
+        sqlx::query(
+            "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
+        )
+        .bind(env)
+        .bind(&views)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        // What every published view pointed at once this deployment was live: a rollback to
+        // this release republishes exactly this.
+        sqlx::query(
+            "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{views_after}', $2) WHERE id = $1",
+        )
+        .bind(deployment)
+        .bind(&views)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        pin(&mut tx, env, release, deployment).await?;
+        let mut notes = vec![note(
+            "dbt_deployment:activate",
+            deployment,
+            json!({"project_id": project, "environment_id": env, "release_id": release,
+                   "wap": true}),
+        )];
+        drain(&mut tx, project, vec![env], &mut notes).await?;
+        tx.commit().await.map_err(internal)?;
+        Ok((ws, notes))
     }
 
     pub async fn approve(
@@ -960,6 +1191,7 @@ impl ReleaseRepo {
         let deployment = dtos_for(&self.db, std::slice::from_ref(&row), viewer)
             .await?
             .remove(0);
+        let phases = row.phases();
         Ok(DbtDeploymentDetailDto {
             deployment,
             timeline: DbtDeploymentTimeline {
@@ -987,6 +1219,7 @@ impl ReleaseRepo {
                 superseded_at: row.superseded_at,
                 cancelled,
                 rejected,
+                phases,
             },
         })
     }
@@ -1433,6 +1666,33 @@ async fn insert_request(
     ))
 }
 
+/// Supersedes the active deployment of `env`, pins `release` on it and marks `deployment` active.
+async fn pin(tx: &mut Tx<'_>, env: Uuid, release: Uuid, deployment: Uuid) -> DbtResult<()> {
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'superseded', updated_at = now(), \
+         superseded_at = now() WHERE environment_id = $1 AND status = 'active'",
+    )
+    .bind(env)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    sqlx::query("UPDATE dbt.environments SET release_id = $2, updated_at = now() WHERE id = $1")
+        .bind(env)
+        .bind(release)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'active', phase = NULL, finished_at = now(), \
+         updated_at = now() WHERE id = $1",
+    )
+    .bind(deployment)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
 /// `approved → deploying → active`: pins the release on the environment and supersedes the
 /// former active deployment. Environments that follow this one are pushed on `stack`.
 async fn activate(
@@ -1452,28 +1712,28 @@ async fn activate(
     .fetch_one(&mut **tx)
     .await
     .map_err(internal)?;
-    sqlx::query(
-        "UPDATE dbt.deployments SET status = 'superseded', updated_at = now(), \
-         superseded_at = now() WHERE environment_id = $1 AND status = 'active'",
-    )
-    .bind(env)
-    .execute(&mut **tx)
-    .await
-    .map_err(internal)?;
-    sqlx::query("UPDATE dbt.environments SET release_id = $2, updated_at = now() WHERE id = $1")
+    let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
         .bind(env)
-        .bind(release)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(internal)?;
-    sqlx::query(
-        "UPDATE dbt.deployments SET status = 'active', finished_at = now(), updated_at = now() \
-         WHERE id = $1",
-    )
-    .bind(r.deployment)
-    .execute(&mut **tx)
-    .await
-    .map_err(internal)?;
+    if crate::wap::wap_state(&wap).enabled {
+        // Write-audit-publish: the deployment stays `deploying` and the phase machine
+        // (`wap_deploy::drive`) pins the release only once the views are published.
+        sqlx::query("UPDATE dbt.deployments SET phase = 'granting' WHERE id = $1")
+            .bind(r.deployment)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal)?;
+        notes.push(note(
+            "dbt_deployment:phase",
+            r.deployment,
+            json!({"project_id": project, "environment_id": env, "release_id": release,
+                   "phase": "granting"}),
+        ));
+        return Ok(());
+    }
+    pin(tx, env, release, r.deployment).await?;
     notes.push(note(
         "dbt_deployment:activate",
         r.deployment,
