@@ -104,8 +104,10 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
     }
   }
 
-  const openReqs = gate.requirements.filter((r) => r.status !== "met");
-  const metReqs = gate.requirements.filter((r) => r.status === "met");
+  // A merged or closed change has no next step: its rules are a record, kept behind the fold with no fix buttons.
+  const settled = merged || closed;
+  const openReqs = settled ? [] : gate.requirements.filter((r) => r.status !== "met");
+  const metReqs = settled ? gate.requirements : gate.requirements.filter((r) => r.status === "met");
   const renderReq = (r: DbtGateRequirement) => (
     <li key={r.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between" data-testid={`req-${r.id}`}>
       <div className="min-w-0 space-y-1">
@@ -127,9 +129,9 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
             Waiting on {r.waiting_on.map(waitingText).join(", ")}
           </p>
         ) : null}
-        {r.fix && r.status !== "met" && r.fix.text !== gate.next_step?.text ? <p className="text-sm">{r.fix.text}</p> : null}
+        {r.fix && r.status !== "met" && !settled && r.fix.text !== gate.next_step?.text ? <p className="text-sm">{r.fix.text}</p> : null}
       </div>
-      {r.fix && r.status !== "met" ? (
+      {r.fix && r.status !== "met" && !settled ? (
         <div className="shrink-0">
           <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} canRerun={cr.viewer_can.rerun_ci} rerun={() => void doRerun()} onTab={onTab} ws={ws} projectId={projectId} />
         </div>
@@ -160,9 +162,9 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
         {openReqs.map((r) => renderReq(r))}
       </ul>
       {metReqs.length > 0 ? (
-        <details className="group border-t" open={openReqs.length === 0} data-testid="met-rules">
+        <details className="group border-t" open={openReqs.length === 0 && !settled} data-testid="met-rules">
           <summary className="cursor-pointer px-4 py-3 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-            {metReqs.length} rule{metReqs.length === 1 ? "" : "s"} met
+            {settled ? `Rules when the change was ${merged ? "merged" : "closed"}: ${met} of ${total} met` : `${metReqs.length} rule${metReqs.length === 1 ? "" : "s"} met`}
           </summary>
           <ul className="divide-y border-t" aria-label="Met rules">
             {metReqs.map((r) => renderReq(r))}

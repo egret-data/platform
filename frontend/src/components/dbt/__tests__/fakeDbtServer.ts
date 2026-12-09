@@ -174,6 +174,8 @@ export class FakeDbtServer {
   wapFailure: { status: number; code: string; message: string } | null = null;
   /** The preview answers with this status and code (504 preview_timeout, 409 preview_failed), like the real server. */
   previewFailure: { status: number; code: string; message: string } | null = null;
+  /** Columns a mask applies to for the caller: flagged `masked`, every cell null (as the real endpoint does). */
+  previewMasked: string[] = [];
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
   lastWebhookSecret: string | null = null;
   /** Log text of a check by `"<run>/<check>"`. */
@@ -582,7 +584,9 @@ export class FakeDbtServer {
       if (this.previewFailure) return err(this.previewFailure.status, this.previewFailure.code, this.previewFailure.message);
       if (!this.ciRuns.some((r) => r.change_request === n && r.status === "passed")) return err(409, "ci_not_ready", "CI has not passed yet.");
       if (!(this.plans.get(n)?.models ?? []).some((m: any) => m.name === pb.model && m.rebuild)) return err(404, "model_not_built", "The model was not built by this CI run.");
-      return { status: 200, body: { columns: [{ name: "order_day", type: "date" }, { name: "orders", type: "bigint" }, { name: "revenue", type: "decimal" }], rows: [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]], truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
+      const cols: { name: string; type: string; masked?: boolean }[] = [{ name: "order_day", type: "date" }, { name: "orders", type: "bigint" }, { name: "revenue", type: "decimal" }].map((col) => (this.previewMasked.includes(col.name) ? { ...col, masked: true } : col));
+      const rows = [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]].map((r) => r.map((v, i) => (cols[i].masked ? null : v)));
+      return { status: 200, body: { columns: cols, rows, truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
     }
     if (sub === "ci-runs" && method === "GET") return { status: 200, body: { items: this.ciRuns.filter((r) => r.change_request === n), next_cursor: null } };
     if (sub === "ci-runs" && method === "POST") {

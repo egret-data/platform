@@ -262,6 +262,16 @@ describe("merge", () => {
     expect(screen.queryByTestId("merge-disabled")).toBeNull();
   });
 
+  it("keeps the rules of a merged change request behind the fold, with no fix buttons (guard: settled)", async () => {
+    setup(crPath(13), MERGER, (s) => { s.changeRequests.find((c) => c.number === 13)!.status = "merged"; });
+    expect((await screen.findByTestId("gate-headline", undefined, LONG)).textContent).toBe("Merged");
+    const rules = screen.getByTestId("met-rules") as HTMLDetailsElement;
+    expect(rules.open).toBe(false);
+    expect(rules.textContent).toContain("Rules when the change was merged");
+    expect(screen.queryByRole("button", { name: "Request review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
+  });
+
   it("says no access when the user cannot read change requests", async () => {
     setup(crPath(13), ["dbt:read"]);
     expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
