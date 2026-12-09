@@ -163,6 +163,8 @@ export class FakeDbtServer {
   remoteBranches = new Set<string>(["main"]);
   /** `dbt.preview_enabled`: off, the preview route answers a plain 404 (no code), like the real server. */
   previewEnabled = true;
+  /** A WAP error the next `PUT /wap` or deployment answers with (422 wap_macro_conflict, 422 wap_catalog_mismatch, 409 release_data_gone). */
+  wapFailure: { status: number; code: string; message: string } | null = null;
   /** The preview answers with this status and code (504 preview_timeout, 409 preview_failed), like the real server. */
   previewFailure: { status: number; code: string; message: string } | null = null;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
@@ -389,6 +391,7 @@ export class FakeDbtServer {
       const denied = need("dbt:deploy");
       if (denied) return denied;
       const target = this.environments.find((e) => e.id === cm[1]);
+      if (this.wapFailure) return err(this.wapFailure.status, this.wapFailure.code, this.wapFailure.message);
       if (target?.wap?.enabled && !target.wap.adopted && b.kind === "promote") {
         if (b.confirm_adopt !== true) return err(409, "wap_adoption_required", "The first deployment of this environment must be confirmed to adopt its tables.");
         target.wap = { enabled: true, adopted: true };
@@ -400,6 +403,7 @@ export class FakeDbtServer {
     const wm = /^\/environments\/([^/]+)\/wap$/.exec(rel);
     if (wm && method === "PUT") {
       const denied = need("dbt:policy:manage");
+      if (!denied && this.wapFailure) return err(this.wapFailure.status, this.wapFailure.code, this.wapFailure.message);
       if (denied) return denied;
       const i = this.environments.findIndex((e) => e.id === wm[1]);
       if (i < 0) return err(404, "not_found", "environment not found");

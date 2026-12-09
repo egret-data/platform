@@ -95,6 +95,42 @@ test.describe("dbt safe publish on the mock API", () => {
     expect(deployCalls(server)[1].body).toMatchObject({ confirm_adopt: true });
   });
 
+  const dep = (over: Record<string, unknown>) => ({
+    id: "dep1", environment_id: "env1", release_id: "rel2", from_release_id: "rel1", kind: "promote", status: "active", note: null,
+    required_approvals: 0, updated_at: "2026-12-06T07:00:00Z", ...over,
+  });
+  const wapInfo = { schema_suffix: "__r2", schemas: ["marts__r2"], models_rebuilt: 3, models_reused: 1 };
+  const tl = (extra: Record<string, unknown>) => ({ requested_at: "2026-12-06T07:00:00Z", approvals: [], ...extra });
+  const STEPS = ["granting", "writing", "auditing", "publishing", "gc"];
+  const stepStates = (page: Page) => Promise.all(STEPS.map((p) => page.getByTestId(`phase-${p}`).getAttribute("data-state")));
+  function withDeployment(over: Record<string, unknown>) {
+    const server = fresh();
+    server.environments[0] = prod({ wap: { enabled: true, adopted: true } });
+    server.deployments.push(dep(over));
+    return server;
+  }
+  const OK = { status: "active", phase: "gc", wap: wapInfo, timeline: tl({ phases: [{ kind: "audit_passed", at: "2026-12-06T07:01:00Z" }, { kind: "gc_done", at: "2026-12-06T07:02:00Z" }] }) };
+  const RED = {
+    status: "failed", failed_phase: "auditing", wap: wapInfo,
+    timeline: tl({ error: "audit_failed", phases: [{ kind: "audit_failed", at: "2026-12-06T07:01:00Z", detail: "unique_orders_id: 3 rows failed" }] }),
+  };
+
+  test("a deployment that went through shows all five steps done", async ({ page }) => {
+    await mockApi(page, withDeployment(OK));
+    await go(page, `deploy/${PROJECT}/deployments/dep1`);
+    await expect(page.getByTestId("phase-stepper")).toBeVisible();
+    expect(await stepStates(page)).toEqual(["done", "done", "done", "done", "done"]);
+    await expect(page.getByTestId("phase-failed")).toHaveCount(0);
+  });
+
+  test("a failed audit is red at auditing and says readers still see the previous release", async ({ page }) => {
+    await mockApi(page, withDeployment(RED));
+    await go(page, `deploy/${PROJECT}/deployments/dep1`);
+    expect(await stepStates(page)).toEqual(["done", "done", "failed", "pending", "pending"]);
+    await expect(page.getByTestId("phase-failed")).toContainText("Audit failed: tests did not pass, readers still see the previous release.");
+    await expect(page.getByTestId("phase-failed")).toContainText("unique_orders_id: 3 rows failed");
+  });
+
   test("without dbt:policy:manage the state shows but there is no switch", async ({ page }) => {
     const server = fresh(PERMS.filter((p) => p !== "dbt:policy:manage"));
     await mockApi(page, server);
@@ -118,6 +154,13 @@ test.describe("dbt safe publish on the mock API", () => {
       await startDeploy(page);
       await expect(page.getByTestId("adopt-consequences")).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/wap-adopt-${tag}.png` });
+      for (const [name, over] of [["ok", OK], ["audit-failed", RED]] as const) {
+        const s2 = withDeployment(over);
+        await mockApi(page, s2);
+        await go(page, `deploy/${PROJECT}/deployments/dep1`, theme, width);
+        await expect(page.getByTestId("phase-stepper")).toBeVisible();
+        await page.screenshot({ path: `${SHOTS}/wap-steps-${name}-${tag}.png` });
+      }
       await go(page, "changes/p1/12?tab=preview", theme, width);
       await expect(page.getByLabel("Rows")).toBeVisible();
       await page.screenshot({ path: `${SHOTS}/preview-rows-${tag}.png` });

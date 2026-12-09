@@ -30,7 +30,8 @@ import {
 import type { DbtDeploymentDetailDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
-import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, deploymentFailureText } from "@/components/dbt/dbtErrors";
+import PhaseStepper from "@/routes/dbt/deploy/PhaseStepper";
 import {
   DEPLOYMENT_STATUS_LABEL,
   DEPLOYMENT_STATUS_TONE,
@@ -269,9 +270,9 @@ export default function DeploymentPage() {
           You cannot approve or reject this deployment. Approvers must have the dbt:deploy permission and cannot be its requester or have written commits in the release.
         </p>
       ) : null}
-      {dep.status === "failed" && dep.timeline.error ? (
+      {dep.status === "failed" && dep.timeline.error && !(dep.failed_phase && /^[a-z_]+$/.test(dep.timeline.error)) ? (
         <Alert variant="destructive" className="mb-4">
-          <AlertDescription>Failed: {dep.timeline.error}</AlertDescription>
+          <AlertDescription>Failed: {deploymentFailureText(dep.timeline.error)}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -378,6 +379,8 @@ export default function DeploymentPage() {
             </ul>
           )}
         </section>
+
+        <PhaseStepper dep={dep} />
 
         <section aria-labelledby="dep-timeline" className="space-y-3">
           <h2 id="dep-timeline" className="text-base font-semibold">

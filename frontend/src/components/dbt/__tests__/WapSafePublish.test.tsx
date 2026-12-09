@@ -46,6 +46,18 @@ const env = (over: Record<string, unknown> = {}) => ({
   promotion_policy: { mode: "manual", source_env: null, required_approvals: 2, allow_self_approval: false, wait_minutes: 0, freeze_windows: [] },
   ...over,
 });
+const deployment = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  environment_id: "env1",
+  release_id: "rel2",
+  from_release_id: "rel1",
+  kind: "promote",
+  status: "active",
+  note: null,
+  required_approvals: 0,
+  updated_at: "2026-12-06T07:00:00Z",
+  ...over,
+});
 const release = (n: number, over: Record<string, unknown> = {}) => ({
   id: `rel${n}`,
   number: n,
@@ -167,5 +179,100 @@ describe("Deploying into a safe-publish environment", () => {
     await startDeploy();
     expect(await screen.findByText("Timeline", undefined, LONG)).toBeTruthy();
     expect(sent("POST", "/environments/env1/deployments")).toHaveLength(1);
+  });
+});
+
+describe("Safe publish steps on the deployment page", () => {
+  const seed = (dep: Record<string, unknown>) => (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: true } }));
+    s.releases.push(release(2), release(1));
+    s.deployments.push(deployment("dep1", dep));
+  };
+  const states = () => ["granting", "writing", "auditing", "publishing", "gc"].map((p) => screen.getByTestId(`phase-${p}`).getAttribute("data-state"));
+  const wapInfo = { schema_suffix: "__r2", schemas: ["marts__r2"], models_rebuilt: 3, models_reused: 1 };
+
+  it("shows all five steps done for a deployment that went through", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, seed({ status: "active", phase: "gc", wap: wapInfo, timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], phases: [{ kind: "audit_passed", at: "2026-12-06T07:01:00Z" }, { kind: "gc_done", at: "2026-12-06T07:02:00Z" }] } }));
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    expect(states()).toEqual(["done", "done", "done", "done", "done"]);
+    expect(screen.queryByTestId("phase-failed")).toBeNull();
+  });
+
+  it("marks the running step and leaves the later ones pending", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, seed({ status: "deploying", phase: "writing", wap: wapInfo }));
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    expect(states()).toEqual(["done", "active", "pending", "pending", "pending"]);
+  });
+
+  it("marks a failed audit red and says readers still see the previous release (guard: failed_phase)", async () => {
+    open(
+      `deploy/${PROJECT}/deployments/dep1`,
+      READ,
+      seed({
+        status: "failed",
+        failed_phase: "auditing",
+        wap: wapInfo,
+        timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], error: "audit_failed", phases: [{ kind: "audit_failed", at: "2026-12-06T07:01:00Z", detail: "unique_orders_id: 3 rows failed" }] },
+      }),
+    );
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    expect(states()).toEqual(["done", "done", "failed", "pending", "pending"]);
+    const alert = screen.getByTestId("phase-failed");
+    expect(alert.textContent).toContain("Audit failed: tests did not pass, readers still see the previous release.");
+    expect(alert.textContent).toContain("unique_orders_id: 3 rows failed");
+    // A bare code in `timeline.error` is not shown next to the explanation the step already gives.
+    expect(document.body.textContent).not.toContain("audit_failed");
+  });
+
+  it("shows no steps for a deployment without safe publish (guard: hasPhases)", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, (s) => {
+      s.environments.push(env({ release_id: "rel1" }));
+      s.releases.push(release(2), release(1));
+      s.deployments.push(deployment("dep1"));
+    });
+    await screen.findByText("Timeline", undefined, LONG);
+    expect(screen.queryByTestId("phase-stepper")).toBeNull();
+  });
+
+  it("says grant_not_effective in words on a failed deployment", async () => {
+    open(`deploy/${PROJECT}/deployments/dep1`, READ, seed({ status: "failed", failed_phase: "granting", wap: wapInfo, timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], error: "grant_not_effective: the engine has not loaded the policy" } }));
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    expect(screen.getAllByText(/The engine has not loaded the access rules/).length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain("grant_not_effective");
+  });
+});
+
+describe("New safe-publish errors read as sentences", () => {
+  it("wap_macro_conflict on the switch (guard: its message)", async () => {
+    open(`${PROJECT}?tab=environments`, POLICY, (s) => {
+      s.environments.push(env({ release_id: "rel1" }));
+      s.wapFailure = { status: 422, code: "wap_macro_conflict", message: "the repository defines its own generate_schema_name macro" };
+    });
+    await userEvent.click(await screen.findByRole("switch", { name: /Safe publish/ }, LONG));
+    expect(await screen.findByText("This project overrides generate_schema_name; safe publish can't be enabled.", undefined, LONG)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("wap_macro_conflict");
+  });
+
+  it("wap_catalog_mismatch on the switch", async () => {
+    open(`${PROJECT}?tab=environments`, POLICY, (s) => {
+      s.environments.push(env({ release_id: "rel1" }));
+      s.wapFailure = { status: 422, code: "wap_catalog_mismatch", message: "not attached" };
+    });
+    await userEvent.click(await screen.findByRole("switch", { name: /Safe publish/ }, LONG));
+    expect(await screen.findByText(/catalog is not attached to the engine under that name/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("release_data_gone on a rollback, in the dialog", async () => {
+    open("deploy", DEPLOYER, (s) => {
+      s.environments.push(env({ release_id: "rel2", wap: { enabled: true, adopted: true } }));
+      s.releases.push(release(2), release(1), release(0));
+      s.deployments.push(deployment("dep2", { status: "active", from_release_id: "rel0" }));
+      s.wapFailure = { status: 409, code: "release_data_gone", message: "the data of this release was already removed" };
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
+    expect(await within(dialog).findByText(/only the active release and the 2 before it are kept/, undefined, LONG)).toBeTruthy();
+    expect(dialog.textContent).not.toContain("release_data_gone");
   });
 });

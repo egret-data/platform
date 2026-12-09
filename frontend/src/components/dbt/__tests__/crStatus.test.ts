@@ -50,14 +50,15 @@ describe("every P4.2 error reads as a sentence, never as its code", () => {
   const codes = [
     "git_host_not_connected", "git_host_unauthorized", "git_host_unreachable", "git_host_error", "branch_not_on_remote", "base_equals_head",
     "change_request_exists", "change_request_not_found", "change_request_merged", "ci_not_configured", "ci_in_progress", "ci_not_ready",
-    "plan_not_ready", "model_not_built", "preview_forbidden", "preview_timeout", "preview_failed", "no_baseline_release", "wap_adoption_required",
+    "plan_not_ready", "model_not_built", "preview_forbidden", "preview_timeout", "preview_failed", "no_baseline_release", "wap_adoption_required", "grant_not_effective", "wap_macro_conflict", "wap_catalog_mismatch", "release_data_gone",
   ];
   it.each(codes)("%s", (code) => {
     const e = new ApiError(422, "server text", code);
     expect(dbtErrorKind(e)).toBe(code);
     const msg = dbtErrorMessage(e, "fallback");
     expect(msg).not.toContain(code);
-    expect(msg).not.toContain("_");
+    // `generate_schema_name` is the macro's own name, not a code.
+    expect(msg.replace("generate_schema_name", "")).not.toContain("_");
     expect(msg.length).toBeGreaterThan(30);
   });
   it("says the plan is ready after CI passes", () => {
