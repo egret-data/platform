@@ -301,7 +301,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "self_review":
       return "You wrote this change, so you cannot approve it or request changes. You can still leave a comment.";
     case "override_disabled":
-      return "Override is off for this workspace, or you do not have the dbt:gate:override permission.";
+      return "This workspace does not allow merging past unmet rules, or you do not have the dbt:gate:override permission. Meet the rules, or ask an admin.";
     case "self_override":
       return "You cannot override the rules on your own change request. Ask another admin.";
     case "override_reason_required":

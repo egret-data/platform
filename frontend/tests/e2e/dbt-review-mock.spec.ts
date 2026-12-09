@@ -116,6 +116,7 @@ test.describe("dbt review UI on the mock API", () => {
 
   for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 768], ["dark", 768]] as const) {
     test(`screenshots ${theme} ${width}`, async ({ page }) => {
+      test.setTimeout(240_000); // about a dozen full-page captures and route changes in one test
       const server = fresh(MERGER, { platformPermissions: ["dbt:gate:override"] });
       server.rg.allowOverride = true;
       await mockApi(page, server);

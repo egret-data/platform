@@ -91,6 +91,11 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
         void qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) });
         return;
       }
+      if (kind === "override_disabled" || kind === "self_override") {
+        // The page offered an override the server will not take: drop the reason form and re-read what this person may do.
+        setOverride(false);
+        void qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) });
+      }
       if (kind === "merge_head_changed") void qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) });
       setError(dbtErrorMessage(e, "Could not merge."));
     }

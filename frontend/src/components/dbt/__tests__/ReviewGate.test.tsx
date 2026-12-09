@@ -211,6 +211,19 @@ describe("merge", () => {
     expect(mergeCalls()[0].body).toMatchObject({ override: { reason: "too short and now long enough" } });
   });
 
+  it("explains override_disabled when the server refuses an override the page offered", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.allowOverride = true; }, { platformPermissions: ["dbt:gate:override"] });
+    await screen.findByTestId("gate-bar", undefined, LONG);
+    await userEvent.click(screen.getByTestId("merge-open"));
+    await userEvent.type(screen.getByLabelText("Why is this safe to merge?"), "Hotfix reviewed offline");
+    server.rg.allowOverride = false; // the workspace floor changed after the page loaded
+    await userEvent.click(screen.getByTestId("merge-confirm"));
+    const alert = await screen.findByText(/does not allow merging past unmet rules/, undefined, LONG);
+    expect(alert.textContent).toContain("dbt:gate:override");
+    expect(cr13().status).toBe("open");
+    await waitFor(() => expect(screen.queryByLabelText("Why is this safe to merge?")).toBeNull());
+  });
+
   it("goes from 409 to override: the refusal lists the gaps, then the override is available", async () => {
     setup(crPath(13, "reviews"), MERGER, (s) => { ready(s); s.rg.allowOverride = true; }, { platformPermissions: ["dbt:gate:override"] });
     await screen.findByTestId("reviews-empty", undefined, LONG);
