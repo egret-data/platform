@@ -117,6 +117,7 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
                   {dto ? "Save" : "Connect"}
                 </Button>
               </div>
+              {dto && tokenSecret !== "" && tokenSecret === dto.token_secret_id ? <p className="text-xs text-muted-foreground">This is the secret in use. Pick another one to change the token.</p> : null}
               {secretList.length === 0 && !secrets.isLoading ? <p className="text-sm text-muted-foreground">The workspace has no secret yet. Create one in Workspace settings, then pick it here.</p> : null}
             </div>
           ) : (

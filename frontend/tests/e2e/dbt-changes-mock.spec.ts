@@ -103,4 +103,33 @@ test.describe("dbt change requests on the mock API", () => {
       await page.screenshot({ path: `${SHOTS}/git-connection-${tag}.png` });
     });
   }
+
+  // QA notes on a narrow screen. EGRET_E2E_TAG=before|after names the screenshots for a before/after pair.
+  test("changes list, preview retry and Git Save on 768px", async ({ page }) => {
+    const tag = process.env.EGRET_E2E_TAG ?? "after";
+    const server = fresh();
+    await mockApi(page, server);
+    await go(page, "changes", "light", 768);
+    await expect(page.getByTestId("cr-row-12")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/ux-changes-768-${tag}.png`, fullPage: true });
+    if (tag === "after") {
+      await expect(page.getByTestId("cr-meta-12")).toBeVisible();
+      const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      expect(sideways, "the Changes list scrolls sideways at 768px").toBe(false);
+      expect(await page.getByRole("table").evaluate((t) => t.parentElement!.scrollWidth <= t.parentElement!.clientWidth + 1), "the table is cut at 768px").toBe(true);
+    }
+    server.previewFailure = { status: 409, code: "preview_failed", message: "engine down" };
+    await go(page, "changes/p1/12?tab=preview", "light", 768);
+    await page.getByRole("button", { name: "Show first rows" }).click();
+    await expect(page.getByTestId("preview-error")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/ux-preview-error-768-${tag}.png`, fullPage: true });
+    if (tag === "after") {
+      server.previewFailure = null;
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect(page.getByText("10432.50")).toBeVisible();
+    }
+    await go(page, "p1?tab=git", "light", 768);
+    await expect(page.getByTestId("git-connection")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/ux-git-save-768-${tag}.png`, fullPage: true });
+  });
 });
