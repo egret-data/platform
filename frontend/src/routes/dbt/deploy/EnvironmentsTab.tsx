@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, Layers, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Layers, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -22,6 +22,7 @@ import { useAuth } from "@/auth/useAuth";
 import { principalUrl } from "@/routes/governance/people/peopleUrl";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { EnvironmentAccessDialog } from "@/components/dbt/review/EnvironmentAccess";
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
 import { PromotionPolicyDialog } from "@/routes/dbt/deploy/PromotionPolicyDialog";
 import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
@@ -37,12 +38,13 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
   const canGrant =
     !!me && (me.platform_roles.includes("platform_admin") || (me.permissions.includes("policy:read") && me.permissions.includes("policy:update")));
   const canPolicy = can("dbt:policy:manage");
-  const actions = canManage || canPolicy;
+  const actions = true;
   const qc = useQueryClient();
   const { data: envelope, isLoading, isError, error } = useDbtListEnvironments(ws, projectId, { query: { retry: false } });
   const envs = useMemo(() => (envelope?.status === 200 ? envelope.data : []), [envelope]);
   const [editing, setEditing] = useState<DbtEnvironmentDto | "new" | null>(null);
   const [policyFor, setPolicyFor] = useState<DbtEnvironmentDto | null>(null);
+  const [accessFor, setAccessFor] = useState<DbtEnvironmentDto | null>(null);
   const releasesQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: can("dbt:release:read") } });
   const releases = useMemo(() => (releasesQuery.data?.status === 200 ? releasesQuery.data.data.items : []), [releasesQuery.data]);
   const [deleting, setDeleting] = useState<DbtEnvironmentDto | null>(null);
@@ -156,6 +158,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   {actions ? (
                     <TableCell>
                       <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon" aria-label={`Who can deploy to ${e.name}`} onClick={() => setAccessFor(e)}>
+                          <KeyRound className="h-4 w-4" />
+                        </Button>
                         {canPolicy ? (
                           <Button variant="ghost" size="icon" aria-label={`Edit promotion policy of ${e.name}`} onClick={() => setPolicyFor(e)}>
                             <ShieldCheck className="h-4 w-4" />
@@ -192,6 +197,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           onClose={() => setEditing(null)}
         />
       ) : null}
+      {accessFor ? <EnvironmentAccessDialog ws={ws} projectId={projectId} envId={accessFor.id} envName={accessFor.name} onClose={() => setAccessFor(null)} /> : null}
       {policyFor ? (
         <PromotionPolicyDialog ws={ws} projectId={projectId} env={policyFor} environments={envs} onClose={() => setPolicyFor(null)} />
       ) : null}

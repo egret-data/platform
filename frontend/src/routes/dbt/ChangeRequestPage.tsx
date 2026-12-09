@@ -18,6 +18,7 @@ import {
   useDbtChangeRequestPlan,
   useDbtCloseChangeRequest,
   useDbtGetChangeRequest,
+  useDbtGetGate,
   useDbtGetCiRun,
   useDbtReopenChangeRequest,
   useDbtSyncChangeRequest,
@@ -28,6 +29,11 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { ChecksPanel } from "@/components/dbt/changes/ChecksPanel";
 import { PlanPanel } from "@/components/dbt/changes/PlanPanel";
+import { FilesPanel } from "@/components/dbt/review/FilesPanel";
+import { GateBar } from "@/components/dbt/review/GateBar";
+import type { CrTab } from "@/components/dbt/review/GateBar";
+import { ImpactPanel } from "@/components/dbt/review/ImpactPanel";
+import { ReviewsPanel } from "@/components/dbt/review/ReviewsPanel";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import {
@@ -46,7 +52,7 @@ import {
   safeHostUrl,
 } from "@/routes/dbt/changes/crStatus";
 
-const TABS = ["overview", "checks", "plan", "preview"] as const;
+const TABS: readonly CrTab[] = ["overview", "files", "impact", "reviews", "checks", "plan", "preview"];
 
 function Timeline({ cr }: { cr: DbtChangeRequestDetailDto }) {
   const events = cr.timeline.items;
@@ -100,6 +106,8 @@ export default function ChangeRequestPage() {
     query: { retry: false, enabled: runId !== "", refetchInterval: (q) => (q.state.data?.status === 200 && isCiActive(q.state.data.data.status) ? 4000 : false) },
   });
   const run = runQuery.data?.status === 200 ? runQuery.data.data : undefined;
+  const gateQuery = useDbtGetGate(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
+  const gate = gateQuery.data?.status === 200 ? gateQuery.data.data : undefined;
   const planQuery = useDbtChangeRequestPlan(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
   const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
   const back = { to: changesPath(ws, projectId), label: "Changes" };
@@ -202,9 +210,14 @@ export default function ChangeRequestPage() {
         </Alert>
       ) : null}
 
+      <GateBar ws={ws} projectId={projectId} cr={cr} hostUrl={hostUrl} onTab={(t) => setTab(t)} />
+
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
         <TabsList variant="underline" aria-label="Change request sections">
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="files">Files</TabsTrigger>
+          <TabsTrigger value="impact">Impact</TabsTrigger>
+          <TabsTrigger value="reviews">Reviews</TabsTrigger>
           <TabsTrigger value="checks">
             Checks <StatusBadge tone={CI_STATE_TONE[cr.ci.state]} className="ml-2">{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
           </TabsTrigger>
@@ -245,6 +258,15 @@ export default function ChangeRequestPage() {
             </h2>
             <Timeline cr={cr as DbtChangeRequestDetailDto} />
           </section>
+        </TabsContent>
+        <TabsContent value="files" className="pt-4">
+          <FilesPanel ws={ws} projectId={projectId} n={n} hostUrl={hostUrl} />
+        </TabsContent>
+        <TabsContent value="impact" className="pt-4">
+          <ImpactPanel ws={ws} projectId={projectId} n={n} />
+        </TabsContent>
+        <TabsContent value="reviews" className="pt-4">
+          <ReviewsPanel ws={ws} projectId={projectId} cr={cr} gate={gate} />
         </TabsContent>
         <TabsContent value="checks" className="pt-4">
           <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} />

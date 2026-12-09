@@ -7,6 +7,8 @@
  * Pure: `handle(method, url, body)` returns a reply. `installFetch` wires it
  * into `fetch` (vitest); the Playwright spec routes requests into it.
  */
+import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeReviewGate";
+
 export interface Reply {
   status: number;
   body?: unknown;
@@ -155,6 +157,11 @@ export class FakeDbtServer {
   ciRuns: Record<string, any>[] = [];
   /** Plan of a change request by number; one without answers 409 plan_not_ready. */
   plans = new Map<number, Record<string, any>>();
+  /** P4.3 review and merge gate state; `seedReviewGate()` fills it (see `fakeReviewGate.ts`). */
+  rg = newReviewGateState();
+  seedReviewGate() {
+    seedReviewGate(this);
+  }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
   /** `null` = the project has no Git host (409 git_host_not_connected on every CR route). */
@@ -886,6 +893,8 @@ export class FakeDbtServer {
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 
+    const rgReply = handleReviewGate(this, method, rel, query, b);
+    if (rgReply) return rgReply;
     const deploy = this.deploy(method, rel, query, b);
     if (deploy) return deploy;
     const release = this.release(method, rel, query, b);
