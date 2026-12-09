@@ -588,6 +588,22 @@ impl Fixture {
         )
     }
 
+    /// A `ws_admin` who also holds the platform `platform_admin` role (a direct grant).
+    #[allow(dead_code)]
+    pub async fn platform_admin(&self) -> User {
+        let u = self.member("ws_admin").await;
+        sqlx::query(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+             SELECT 'user', $1, id, 'platform', NULL FROM roles \
+             WHERE scope = 'platform' AND name = 'platform_admin' ON CONFLICT DO NOTHING",
+        )
+        .bind(u.id)
+        .execute(&self.db.pool)
+        .await
+        .expect("platform grant");
+        u
+    }
+
     pub async fn member(&self, role: &str) -> User {
         let email = format!("dbt-u-{}@egret.test", Uuid::new_v4().simple());
         let id = UserRepo::new(self.db.clone())

@@ -1237,9 +1237,14 @@ async fn p43_routes_answer_501_after_authorisation() {
         assert_eq!(s, StatusCode::FORBIDDEN, "viewer GET {rest}: {b}");
     }
     for (m, rest, perm) in &writes {
-        let (s, b) = c.fx.send(m, &c.p(rest), Some(&c.admin), true).await;
+        let body = r#"{"head_sha":"abc"}"#;
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&c.admin), true, body)
+                .await;
         assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{m} {rest}: {b}");
-        let (s, b) = c.fx.send(m, &c.p(rest), Some(&viewer), true).await;
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&viewer), true, body)
+                .await;
         assert_eq!(s, StatusCode::FORBIDDEN, "viewer {m} {rest}: {b}");
         assert!(
             b["error"].as_str().unwrap_or_default().contains("dbt:"),
@@ -1248,7 +1253,9 @@ async fn p43_routes_answer_501_after_authorisation() {
     }
     // The editor reviews and merges (never reloads the policy).
     for (m, rest, perm) in &writes {
-        let (s, b) = c.fx.send(m, &c.p(rest), Some(&editor), true).await;
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&editor), true, r#"{"head_sha":"abc"}"#)
+                .await;
         let want = if *perm == "dbt:policy:manage" {
             StatusCode::FORBIDDEN
         } else {
@@ -1264,5 +1271,6 @@ async fn p43_routes_answer_501_after_authorisation() {
             true,
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{b}");
+    // Raising a class is `dbt:policy:manage` (QA #1055 D1), so the editor is refused.
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
 }

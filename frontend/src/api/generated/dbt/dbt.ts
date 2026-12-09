@@ -3349,7 +3349,7 @@ export const getDbtRaiseClassificationUrl = (workspace: string,
 }
 
 /**
- * Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.
+ * Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.
  * @summary Raise the class of a change request
  */
 export const dbtRaiseClassification = async (workspace: string,

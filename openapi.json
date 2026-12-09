@@ -37533,7 +37533,7 @@
           "dbt"
         ],
         "summary": "Raise the class of a change request",
-        "description": "Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
+        "description": "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
         "operationId": "raise_classification",
         "parameters": [
           {
@@ -37606,7 +37606,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read, dbt:review or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {

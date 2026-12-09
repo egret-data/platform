@@ -580,7 +580,7 @@ async fn dismiss_review(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification",
     summary = "Raise the class of a change request",
-    description = "Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
+    description = "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -591,7 +591,7 @@ async fn dismiss_review(
     responses(
         (status = 200, description = "OK", body = DbtCrClassification),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read, dbt:review or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request not found", body = ErrorBody),
         (status = 422, description = "`classification_downgrade`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -604,7 +604,21 @@ async fn raise_classification(
     Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
     _body: Result<Json<DbtRaiseClassificationRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCrClassification>> {
-    need_to(&st, &ctx, DBT_REVIEW, "raise the class of a change request").await?;
+    // §8: raising the class belongs to `dbt:policy:manage`, not to every reviewer.
+    need_to(
+        &st,
+        &ctx,
+        DBT_POLICY_MANAGE,
+        "raise the class of a change request",
+    )
+    .await?;
+    need_to(
+        &st,
+        &ctx,
+        DBT_CR_READ,
+        "raise the class of a change request",
+    )
+    .await?;
     Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
 
@@ -668,9 +682,18 @@ async fn merge_change_request(
     body: Result<Json<DbtMergeRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtMergeResult>> {
     need_to(&st, &ctx, DBT_MERGE, "merge change requests").await?;
-    // An override is a second, platform-level right on top of `dbt:merge`.
-    if matches!(&body, Ok(Json(req)) if req.r#override.is_some()) {
-        need_to(&st, &ctx, DBT_GATE_OVERRIDE, "override the merge gate").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "merge change requests").await?;
+    // A body that does not parse is refused; it is never read as "no override".
+    let body = body.map_err(crate::change_api::body_error)?;
+    // An override is a second, platform-level right on top of `dbt:merge`; without it the
+    // answer is `override_disabled`, so the UI can tell it from a missing `dbt:merge`.
+    if body.r#override.is_some() {
+        match egret_core::authz::require(&*st.pdp, &ctx, DBT_GATE_OVERRIDE).await {
+            Err(egret_core::Error::Forbidden) => {
+                return Err(ApiError::Domain(DbtHttpError::OverrideDisabled));
+            }
+            other => other?,
+        }
     }
     Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
