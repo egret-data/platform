@@ -1066,3 +1066,170 @@ async fn an_admin_made_after_the_fence_is_excepted_from_the_deny() {
     );
     p.abort();
 }
+
+// ---- one catalog on two engines with different profiles (F2, F3) -------------------------------
+
+/// A second engine with its own Ranger profile over the same catalog.
+async fn second_engine(w: &World) -> i64 {
+    let tag = Uuid::new_v4().simple().to_string();
+    let tag_svc = format!("prov2_tag_{tag}");
+    w.policy
+        .create_service(&tag_svc, "tag", &serde_json::json!({}))
+        .await
+        .unwrap();
+    let profile = w
+        .policy
+        .create_service(
+            &format!("prov2_trino_{tag}"),
+            "trino",
+            &serde_json::json!({ "tagService": tag_svc }),
+        )
+        .await
+        .unwrap();
+    let engine: Uuid = sqlx::query_scalar(
+        "INSERT INTO engine_mgmt.engines (name, type, namespace, spec, authz_service_id) \
+         VALUES ($1,'trino','egret', '{\"trinoConfig\": {\"delegationMode\": \"jwt\"}}'::jsonb,$2) \
+         RETURNING id",
+    )
+    .bind(format!("prov2-eng-{tag}"))
+    .bind(profile.id)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) VALUES ($1,$2)",
+    )
+    .bind(engine)
+    .bind(catalog_id(w).await)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    profile.id
+}
+
+/// What a plugin polling `service` reports: it holds whatever version is compiled.
+fn plugin_of(w: &World, service: i64) -> tokio::task::JoinHandle<()> {
+    let (pool, policy) = (w.fx.db.pool.clone(), w.policy.clone());
+    tokio::spawn(async move {
+        loop {
+            let v: i64 =
+                sqlx::query_scalar("SELECT policy_version FROM policy.authz_services WHERE id=$1")
+                    .bind(service)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            policy
+                .record_plugin_download(
+                    service,
+                    "plugin-2",
+                    DownloadKind::Policies,
+                    Some(v),
+                    Some(v),
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
+
+async fn deny_compiled(w: &World, service: i64, schema: &str) -> bool {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM policy.authz_policies \
+          WHERE service_id = $1 AND policy_jsonb::text LIKE '%' || $2 || '%' \
+            AND jsonb_array_length(COALESCE(policy_jsonb->'denyPolicyItems','[]'::jsonb)) > 0",
+    )
+    .bind(service)
+    .bind(schema)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    n > 0
+}
+
+#[tokio::test]
+async fn a_catalog_on_two_engines_is_denied_on_both_and_released_from_both() {
+    let w = world("ranger", true).await;
+    let other = second_engine(&w).await;
+    let (a, b) = (plugin(&w), plugin_of(&w, other));
+    let svc = svc_user(&w).await;
+    let schema = "ci_abcdef12_11";
+    guard(&w, 5000)
+        .protect(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap();
+    assert!(deny_compiled(&w, w.service, schema).await, "first engine");
+    assert!(deny_compiled(&w, other, schema).await, "second engine");
+    assert!(guard(&w, 5000)
+        .release(&ci_req(&w, &svc, schema))
+        .await
+        .unwrap());
+    assert!(!deny_compiled(&w, w.service, schema).await);
+    assert!(
+        !deny_compiled(&w, other, schema).await,
+        "no deny left hanging"
+    );
+    a.abort();
+    b.abort();
+}
+
+#[tokio::test]
+async fn protect_fails_closed_while_any_engine_has_not_loaded_the_policy() {
+    let w = world("ranger", true).await;
+    let other = second_engine(&w).await;
+    let a = plugin(&w); // nothing polls the second engine's profile
+    let svc = svc_user(&w).await;
+    let e = guard(&w, 400)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_12"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not loaded it yet"), "{e}");
+    assert!(
+        e.contains(&format!("service {other}")),
+        "names the engine: {e}"
+    );
+    a.abort();
+}
+
+#[tokio::test]
+async fn existing_grants_do_not_let_protect_skip_an_engine_that_has_not_compiled_them() {
+    let w = world("ranger", true).await;
+    let a = plugin(&w);
+    let svc = svc_user(&w).await;
+    let r = ci_req(&w, &svc, "ci_abcdef12_13");
+    guard(&w, 5000).protect(&r).await.unwrap(); // the grants exist now
+    let late = second_engine(&w).await; // a second engine over the catalog, never compiled
+    assert!(!deny_compiled(&w, late, "ci_abcdef12_13").await);
+    let e = guard(&w, 400).protect(&r).await.unwrap_err();
+    assert!(e.contains(&format!("service {late}")), "{e}");
+    assert!(
+        deny_compiled(&w, late, "ci_abcdef12_13").await,
+        "protect compiled it, grants or not"
+    );
+    let b = plugin_of(&w, late);
+    guard(&w, 5000).protect(&r).await.unwrap();
+    a.abort();
+    b.abort();
+}
+
+/// F5: a plugin that polled a moment ago but reports an older version has not loaded the policy.
+#[tokio::test]
+async fn a_plugin_that_polled_but_holds_an_older_version_does_not_confirm() {
+    let w = world("ranger", true).await;
+    let svc = svc_user(&w).await;
+    w.policy
+        .record_plugin_download(
+            w.service,
+            "trino-1",
+            DownloadKind::Policies,
+            Some(-1),
+            Some(-1),
+        )
+        .await
+        .unwrap();
+    let e = guard(&w, 400)
+        .protect(&ci_req(&w, &svc, "ci_abcdef12_14"))
+        .await
+        .unwrap_err();
+    assert!(e.contains("trino-1"), "{e}");
+}

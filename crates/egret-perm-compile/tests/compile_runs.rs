@@ -621,7 +621,18 @@ async fn the_incomplete_migration_count_rises_only_for_an_incomplete_ep() {
 async fn masks_and_row_filters_on_ci_schemas_are_refused_with_422() {
     let Some(e) = env().await else { return };
     let p = profile(&e).await;
-    for schema in ["ci_abcdef12_3", "ci_*", "CI_abcdef12_3"] {
+    // A wildcard that can match a CI schema name is refused as well: `c*` and `ci*` reach
+    // `ci_<project8>_<n>` just as `ci_*` does.
+    for schema in [
+        "ci_abcdef12_3",
+        "ci_*",
+        "CI_abcdef12_3",
+        "ci*",
+        "c*",
+        "C*",
+        "ci_abcdef12_*",
+        "c?_*",
+    ] {
         let mut mask = path_mask(&unique("ci mask"), &p, "email", "MASK");
         mask["selector"]["schema"] = json!(schema);
         let (status, body) = send(&e, "POST", "/perm/rules", Some(mask)).await;

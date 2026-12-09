@@ -102,7 +102,9 @@ pub struct RangerCiGuard {
 }
 
 struct Target {
-    service: i64,
+    /// Every authz service of every engine the catalog is attached to, ascending: the deny has
+    /// to reach all of them, whichever engine the build goes through.
+    services: Vec<i64>,
     catalog_id: Uuid,
     engine_id: Uuid,
 }
@@ -186,13 +188,39 @@ impl RangerCiGuard {
                 Ok(None)
             };
         };
+        // The catalog can be on several engines with different profiles (a Trino and a StarRocks
+        // over the same Iceberg catalog): a deny compiled for one is not a deny on the other.
+        let others: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT s.id, s.mechanism FROM registry.engine_catalog_attachments a \
+               JOIN engine_mgmt.engines e ON e.id = a.engine_id \
+               JOIN policy.authz_services s ON s.id = e.authz_service_id \
+              WHERE a.catalog_id = $1 ORDER BY s.id",
+        )
+        .bind(catalog_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        if need_ranger {
+            if let Some((_, m)) = others.iter().find(|(_, m)| m != "ranger") {
+                return Err(format!(
+                    "catalog {} is also on an engine whose access control is {m}, which the \
+                     guard cannot confirm; the schema is not protected",
+                    req.catalog
+                ));
+            }
+        }
+        let mut services: Vec<i64> = others.into_iter().map(|(id, _)| id).collect();
+        if !services.contains(&service) {
+            services.push(service);
+            services.sort_unstable();
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("dbt-ci-schema:{catalog_id}:{}", req.schema))
             .execute(&mut **tx)
             .await
             .map_err(db)?;
         Ok(Some(Target {
-            service,
+            services,
             catalog_id,
             engine_id,
         }))
@@ -225,6 +253,12 @@ impl CiSchemaGuard for RangerCiGuard {
         let t = Self::target(&mut tx, req, true)
             .await?
             .ok_or("the engine has no access-control profile")?;
+        // Profiles first, then rows (the order every other compile takes): writing a grant
+        // takes `perm.compiled` rows, and a background recompile that holds the service lock
+        // and wants those rows would otherwise deadlock with this transaction.
+        egret_perm_compile::trigger::lock_services_in_tx(&mut tx, &t.services)
+            .await
+            .map_err(|e| format!("could not lock the access policy: {e}"))?;
         // The run-as account must exist by that exact engine name: a deny exception that names
         // nobody would deny the account the build runs as, and a typo would never be noticed.
         let run_as: Option<String> =
@@ -314,37 +348,56 @@ impl CiSchemaGuard for RangerCiGuard {
             .map_err(|e| format!("could not record the grant: {e}"))?;
             created.push((id, "dbt_ci:grant"));
         }
-        if !created.is_empty() {
-            egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, t.service)
-                .await
-                .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        // Always: the grants may exist already (made through another engine, or by an earlier
+        // run) while an engine's compiled policy does not carry them. A recompile that changes
+        // nothing does not move the version, so this costs nothing when all is in place.
+        egret_perm_compile::trigger::recompile_services_in_tx(&mut tx, &t.services)
+            .await
+            .map_err(|e| format!("could not compile the access policy: {e}"))?;
+        let mut versions: Vec<(i64, i64)> = Vec::new();
+        for svc in &t.services {
+            let v: i64 = sqlx::query_scalar(
+                "SELECT policy_version FROM policy.authz_services WHERE id = $1",
+            )
+            .bind(svc)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            versions.push((*svc, v));
         }
-        let version: i64 =
-            sqlx::query_scalar("SELECT policy_version FROM policy.authz_services WHERE id = $1")
-                .bind(t.service)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
         tx.commit().await.map_err(db)?;
         for (id, action) in &created {
             self.emit(req, action, &[*id], t.engine_id);
         }
+        // Every service must report that it holds the version just compiled (the plugins'
+        // reported `lastKnownVersion` is compared with it, not merely that they polled lately);
+        // one that has not by the deadline fails the whole call.
         let deadline = tokio::time::Instant::now() + self.wait;
         loop {
-            let held = plugins_hold_policy_version(&self.policy, t.service, version, self.recent)
-                .await
-                .map_err(|e| {
-                    tracing::error!(error = %e, "ci schema guard: ledger read");
-                    "database error".to_string()
-                })?;
-            if held.confirmed {
+            let mut waiting: Vec<String> = Vec::new();
+            for (svc, version) in &versions {
+                let held = plugins_hold_policy_version(&self.policy, *svc, *version, self.recent)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!(error = %e, "ci schema guard: ledger read");
+                        "database error".to_string()
+                    })?;
+                if !held.confirmed {
+                    waiting.extend(
+                        held.waiting_on
+                            .iter()
+                            .map(|p| format!("{p} of service {svc}")),
+                    );
+                }
+            }
+            if waiting.is_empty() {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
                     "the CI schema's access policy was written but the engine has not loaded it \
                      yet (waiting on {}); the build does not start",
-                    held.waiting_on.join(", ")
+                    waiting.join(", ")
                 ));
             }
             tokio::time::sleep(self.poll).await;
@@ -356,6 +409,12 @@ impl CiSchemaGuard for RangerCiGuard {
         let Some(t) = Self::target(&mut tx, req, false).await? else {
             return Ok(false); // the engine or catalog is gone and took its grants with it
         };
+        // Profiles first, then rows (the order every other compile takes): writing a grant
+        // takes `perm.compiled` rows, and a background recompile that holds the service lock
+        // and wants those rows would otherwise deadlock with this transaction.
+        egret_perm_compile::trigger::lock_services_in_tx(&mut tx, &t.services)
+            .await
+            .map_err(|e| format!("could not lock the access policy: {e}"))?;
         let mut ids: Vec<Uuid> = sqlx::query_scalar(DENY_SQL)
             .bind(t.catalog_id)
             .bind(&req.schema)
@@ -379,7 +438,7 @@ impl CiSchemaGuard for RangerCiGuard {
                 .await
                 .map_err(|e| format!("could not remove the grant: {e}"))?;
         }
-        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, t.service)
+        egret_perm_compile::trigger::recompile_services_in_tx(&mut tx, &t.services)
             .await
             .map_err(|e| format!("could not compile the access policy: {e}"))?;
         tx.commit().await.map_err(db)?;

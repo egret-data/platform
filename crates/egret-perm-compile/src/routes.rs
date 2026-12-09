@@ -1724,6 +1724,27 @@ async fn ensure_rule_still_covered(
 /// here for a second reason: a patch can turn a path selector into a tag
 /// selector or the other way round, so the two sets can differ by the whole
 /// installation rather than by one profile.
+/// Whether a schema pattern can match a CI schema name (`ci_<project8>_<n>`): `ci_...`, or a
+/// wildcard pattern that agrees with `ci_` up to its first `*` (`c*`, `ci*`, `c?_*`). A pattern
+/// that opens with `*` has nothing to judge by and is left to the deny that fences every CI
+/// schema.
+fn could_match_ci_schema(pattern: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    if p.starts_with('*') {
+        return false;
+    }
+    let mut ci = "ci_".chars();
+    for c in p.chars() {
+        match ci.next() {
+            None => return true,
+            Some(_) if c == '*' => return true,
+            Some(w) if c != '?' && c != w => return false,
+            Some(_) => {}
+        }
+    }
+    ci.next().is_none()
+}
+
 /// A mask or row filter on a CI schema (`ci_*`) is refused (dbt Studio P4.2, spike S2): the CI
 /// schema is fenced by a deny, and a rule there would suggest a protection it does not give (a
 /// copy table carries no policy of its own). Anything whose schema level starts with `ci_`,
@@ -1735,7 +1756,7 @@ fn refuse_rule_on_ci_schema(r: &Rule) -> Result<(), PermHttpError> {
     let Some(schema) = scope.schema.as_deref() else {
         return Ok(());
     };
-    if schema.to_ascii_lowercase().starts_with("ci_") {
+    if could_match_ci_schema(schema) {
         return Err(PermHttpError::Coded {
             status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             body: serde_json::json!({
@@ -7016,4 +7037,39 @@ async fn undo_ws_assignments(
     crate::ws_assignment_migrate::undo_ws_assignments_in_tx(&mut tx, body.id).await?;
     tx.commit().await.map_err(PermHttpError::db)?;
     Ok(axum::http::StatusCode::OK)
+}
+
+#[cfg(test)]
+mod ci_pattern_tests {
+    use super::could_match_ci_schema as m;
+
+    #[test]
+    fn patterns_that_can_reach_a_ci_schema_name() {
+        for yes in [
+            "ci_abcdef12_3",
+            "CI_x",
+            "ci_*",
+            "ci*",
+            "c*",
+            "C*",
+            "c?_*",
+            "?i_*",
+            "ci_",
+        ] {
+            assert!(m(yes), "{yes}");
+        }
+        for no in [
+            "sales",
+            "sales_*",
+            "cx*",
+            "ci",
+            "c",
+            "*",
+            "*_1",
+            "customers",
+            "ca*",
+        ] {
+            assert!(!m(no), "{no}");
+        }
+    }
 }
