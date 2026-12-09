@@ -88,72 +88,124 @@ fn ident(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Whether the caller may read `<catalog>.<schema>.<table>` themselves, by the perm-* model
-/// evaluator (`egret_perm::eval::evaluate`) over the stored grants: the same model Ranger's
+/// What the caller may see of `<catalog>.<schema>.<table>`, by the perm-* model evaluator
+/// (`egret_perm::eval::evaluate`) over the stored grants and rules: the same model Ranger's
 /// policies are compiled from. A schema- or catalog-level Read covers a table that was never
 /// published, so a new model needs Read on its target schema, as asked. Fails closed: an unknown
 /// catalog or a caller without a username reads nothing.
-async fn caller_can_read(
-    st: &DbtState,
-    ctx: &WorkspaceContext,
-    catalog: &str,
-    schema: &str,
-    table: &str,
-) -> DbtResult<bool> {
-    let pool = st.ci.pool();
-    let p = &ctx.principal;
-    let username: Option<String> =
-        sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
-            .bind(p.user_id.0)
-            .fetch_optional(pool)
+///
+/// The rows are read as the run-as account, which sees everything raw, so the preview is refused
+/// when ANY policy would change what the caller sees: no Read (at the table, or a column deny),
+/// a mask or row filter the caller is not exempt from. A tag rule is assumed to hit (the tags on
+/// the table are not known here), so only an exemption lets the caller past it.
+struct CallerView {
+    subject: egret_perm::Subject,
+    catalog_id: Uuid,
+    schema: String,
+    table: String,
+    grants: Vec<egret_perm::Grant>,
+    rules: Vec<egret_perm::Rule>,
+    tags: Vec<String>,
+}
+
+impl CallerView {
+    /// `None` when the caller has no username or the catalog is unknown (nothing is readable).
+    async fn load(
+        st: &DbtState,
+        ctx: &WorkspaceContext,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> DbtResult<Option<Self>> {
+        let pool = st.ci.pool();
+        let p = &ctx.principal;
+        let username: Option<String> =
+            sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
+                .bind(p.user_id.0)
+                .fetch_optional(pool)
+                .await
+                .map_err(internal)?
+                .flatten();
+        let Some(username) = username else {
+            return Ok(None);
+        };
+        let catalog_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+                .bind(catalog)
+                .fetch_optional(pool)
+                .await
+                .map_err(internal)?;
+        let Some(catalog_id) = catalog_id else {
+            return Ok(None);
+        };
+        let gids: Vec<Uuid> = p.group_ids.iter().map(|g| g.0).collect();
+        let mut groups: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM groups WHERE id = ANY($1)")
+                .bind(&gids)
+                .fetch_all(pool)
+                .await
+                .map_err(internal)?;
+        groups.push(egret_perm::PUBLIC_GROUP.to_string());
+        let mut conn = pool.acquire().await.map_err(internal)?;
+        let perm = |e: egret_perm::PermError| {
+            ApiError::Auth(egret_core::Error::Internal(anyhow::anyhow!(e.to_string())))
+        };
+        let grants = egret_perm::store::list_grants_via(&mut conn)
             .await
-            .map_err(internal)?
-            .flatten();
-    let Some(username) = username else {
-        return Ok(false);
-    };
-    let catalog_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
-            .bind(catalog)
-            .fetch_optional(pool)
+            .map_err(perm)?;
+        let rules = egret_perm::store::list_rules_via(&mut conn)
             .await
-            .map_err(internal)?;
-    let Some(catalog_id) = catalog_id else {
-        return Ok(false);
-    };
-    let gids: Vec<Uuid> = p.group_ids.iter().map(|g| g.0).collect();
-    let mut groups: Vec<String> = sqlx::query_scalar("SELECT name FROM groups WHERE id = ANY($1)")
-        .bind(&gids)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?;
-    groups.push(egret_perm::PUBLIC_GROUP.to_string());
-    let mut conn = pool.acquire().await.map_err(internal)?;
-    let grants = egret_perm::store::list_grants_via(&mut conn)
-        .await
-        .map_err(|e| ApiError::Auth(egret_core::Error::Internal(anyhow::anyhow!(e.to_string()))))?;
-    let subject = egret_perm::Subject {
-        user: username,
-        groups,
-        roles: p.platform_roles.clone(),
-        workspaces: vec![ctx.workspace_id.0],
-    };
-    let target = egret_perm::Scope {
-        catalog_id,
-        schema: Some(schema.to_string()),
-        table: Some(table.to_string()),
-        column: None,
-    };
-    Ok(egret_perm::eval::evaluate(
-        &subject,
-        egret_perm::Action::Read,
-        &target,
-        &grants,
-        &[],
-        &[],
-        &[],
-    )
-    .allowed)
+            .map_err(perm)?;
+        let tags = rules
+            .iter()
+            .filter_map(|r| match &r.selector {
+                egret_perm::Selector::Tag { key } => Some(key.clone()),
+                egret_perm::Selector::Path(_) => None,
+            })
+            .collect();
+        Ok(Some(Self {
+            subject: egret_perm::Subject {
+                user: username,
+                groups,
+                roles: p.platform_roles.clone(),
+                workspaces: vec![ctx.workspace_id.0],
+            },
+            catalog_id,
+            schema: schema.to_string(),
+            table: table.to_string(),
+            grants,
+            rules,
+            tags,
+        }))
+    }
+
+    /// Whether the caller sees `column` (the whole table when `None`) exactly as the run-as
+    /// account does: allowed, and no mask or row filter applies to them.
+    fn sees_raw(&self, column: Option<&str>) -> bool {
+        let target = egret_perm::Scope {
+            catalog_id: self.catalog_id,
+            schema: Some(self.schema.clone()),
+            table: Some(self.table.clone()),
+            column: column.map(str::to_string),
+        };
+        let d = egret_perm::eval::evaluate(
+            &self.subject,
+            egret_perm::Action::Read,
+            &target,
+            &self.grants,
+            &self.rules,
+            &self.tags,
+            &[],
+        );
+        d.allowed
+            && !d.reasons.iter().any(|r| {
+                matches!(
+                    r,
+                    egret_perm::Reason::MaskedByRule { .. }
+                        | egret_perm::Reason::FilteredByRule { .. }
+                )
+            })
+    }
 }
 
 const SELECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -234,32 +286,26 @@ pub async fn preview(
         return Err(ApiError::Domain(DbtHttpError::CiNotReady));
     };
     // The rows are read as the run-as account, which sees everything, so the caller must
-    // themselves be allowed to read what the model publishes to: `<target_schema>.<model>`.
-    let may_read = caller_can_read(st, ctx, &catalog, &target_schema, &req.model).await?;
-    // Masks and row filters (and the Read check above): any rule that could reach this catalog (a tag rule could reach
-    // anything) refuses the preview, because the rows are read as the run-as account.
-    let masked_by_rule: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM perm.rules r WHERE r.selector_kind = 'tag' \
-            OR r.catalog_id IN (SELECT id FROM registry.catalogs WHERE name = $1))",
-    )
-    .bind(&catalog)
-    .fetch_one(st.ci.pool())
-    .await
-    .map_err(internal)?;
-    let masked = !may_read || masked_by_rule;
-    st.audit.emit(egret_audit::mutation_for(
-        &ctx.principal,
-        Some(ws),
-        if masked {
-            "dbt_cr:preview_denied"
-        } else {
-            "dbt_cr:preview"
-        },
-        "dbt_change_request",
-        Some(cr.id.to_string()),
-        serde_json::json!({ "model": req.model, "limit": limit, "ci_run_id": run }),
-    ));
+    // themselves see the model raw: `<target_schema>.<model>` as a table here, and each column
+    // of what the engine returns below.
+    let view = CallerView::load(st, ctx, &catalog, &target_schema, &req.model).await?;
+    let masked = !view.as_ref().is_some_and(|v| v.sees_raw(None));
+    let audit = |denied: bool| {
+        st.audit.emit(egret_audit::mutation_for(
+            &ctx.principal,
+            Some(ws),
+            if denied {
+                "dbt_cr:preview_denied"
+            } else {
+                "dbt_cr:preview"
+            },
+            "dbt_change_request",
+            Some(cr.id.to_string()),
+            serde_json::json!({ "model": req.model, "limit": limit, "ci_run_id": run }),
+        ));
+    };
     if masked {
+        audit(true);
         return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
     }
     let q = format!(
@@ -280,6 +326,15 @@ pub async fn preview(
         ),
     )
     .await?;
+    // The columns the engine really returned, each checked on its own: a column deny or a mask
+    // on one column refuses the whole preview, and nothing of the read is returned.
+    if let Some(v) = &view {
+        if out.columns.iter().any(|(name, _)| !v.sees_raw(Some(name))) {
+            audit(true);
+            return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
+        }
+    }
+    audit(false);
     let mut truncated = out.truncated;
     let mut cols = out.columns;
     if cols.len() > MAX_COLUMNS {

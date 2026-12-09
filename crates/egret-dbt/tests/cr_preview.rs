@@ -585,3 +585,161 @@ async fn an_engine_failure_is_preview_failed_without_the_engines_text() {
     assert_eq!(b["code"], "preview_failed");
     assert!(!b.to_string().contains("secret detail"), "{b}");
 }
+
+// ── F1-bis: column-level policy ─────────────────────────────────────────────────────────
+
+/// A passed run that built `orders` (one column, `id`), a member with Read on the target schema,
+/// the catalog id and the preview URL.
+async fn column_ready() -> (Ctx, Arc<Rows>, User, Uuid, String) {
+    let (c, _admin, pid, cr, head) = seeded().await;
+    let rows = Arc::new(Rows {
+        seen: Default::default(),
+    });
+    let c = Ctx {
+        fx: c.fx.with_preview(rows.clone()),
+        ..c
+    };
+    let run = add_run(&c, pid, cr, &head, "passed").await;
+    sqlx::query("UPDATE dbt.change_requests SET schema_name = 'ci_x', schema_state = 'active' WHERE id = $1")
+        .bind(cr)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let rr = json!({"results": [{"unique_id": "model.shop.orders", "status": "success"}]});
+    sqlx::query(
+        "INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ($1,'run_results.json',$2)",
+    )
+    .bind(run)
+    .bind(rr.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let cat: Uuid = sqlx::query_scalar(
+        "SELECT c.id FROM registry.catalogs c JOIN dbt.environments e ON e.target_catalog = c.name \
+          WHERE e.project_id = $1",
+    )
+    .bind(pid)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let who = c.fx.member("ws_admin").await;
+    grant_read(&c, cat, Some("ci_base"), &who).await;
+    let url = format!("/projects/{pid}/change-requests/1/preview");
+    (c, rows, who, cat, url)
+}
+
+async fn username(c: &Ctx, who: &User) -> String {
+    sqlx::query_scalar("SELECT username::text FROM users WHERE id = $1")
+        .bind(who.id)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// A mask on `ci_base.orders.id` of the catalog, with the given exempt users.
+async fn mask_on_id(c: &Ctx, cat: Uuid, exempt: &[String]) -> Uuid {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO perm.rules (name, kind, mask_type, selector_kind, catalog_id, schema_name, table_name, column_name) \
+         VALUES ($1, 'mask', 'MASK_NULL', 'path', $2, 'ci_base', 'orders', 'id') RETURNING id",
+    )
+    .bind(format!("m{}", Uuid::new_v4().simple()))
+    .bind(cat)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    for u in exempt {
+        sqlx::query(
+            "INSERT INTO perm.rule_exemptions (rule_id, kind, ref, mode) VALUES ($1,'user',$2,'include')",
+        )
+        .bind(id)
+        .bind(u)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+async fn preview_status(c: &Ctx, who: &User, url: &str) -> (StatusCode, Value) {
+    c.fx.send_json(
+        "POST",
+        url,
+        Some(who),
+        true,
+        &json!({"model": "orders", "limit": 5}).to_string(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_column_with_no_policy_previews() {
+    let (c, _rows, who, _cat, url) = column_ready().await;
+    let (s, b) = preview_status(&c, &who, &url).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_column_the_caller_may_not_read_refuses_the_preview_and_is_audited() {
+    use egret_perm::model::{
+        Action, Effect, Grant, GrantOrigin, Principal, PrincipalKind, PrincipalSet, Scope,
+    };
+    let (c, rows, who, cat, url) = column_ready().await;
+    let mut tx = c.fx.db.pool.begin().await.unwrap();
+    egret_perm::store::create_grant_in_tx(
+        &mut tx,
+        &Grant {
+            id: Uuid::nil(),
+            effect: Effect::Deny,
+            actions: vec![Action::Read],
+            scope: Scope {
+                catalog_id: cat,
+                schema: Some("ci_base".into()),
+                table: Some("orders".into()),
+                column: Some("id".into()),
+            },
+            principals: PrincipalSet {
+                include: vec![Principal {
+                    kind: PrincipalKind::User,
+                    r#ref: username(&c, &who).await,
+                }],
+                exclude: Vec::new(),
+            },
+            origin: GrantOrigin::Explicit,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let (s, b) = preview_status(&c, &who, &url).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "preview_forbidden");
+    assert!(b.get("rows").is_none() && b.get("columns").is_none(), "{b}");
+    let _ = rows;
+    let denied =
+        c.fx.drain_audit()
+            .await
+            .into_iter()
+            .any(|e| format!("{e:?}").contains("dbt_cr:preview_denied"));
+    assert!(denied, "the refusal is audited");
+}
+
+#[tokio::test]
+async fn a_mask_on_a_column_refuses_the_preview_unless_the_caller_is_exempt() {
+    let (c, _rows, who, cat, url) = column_ready().await;
+    let rule = mask_on_id(&c, cat, &[]).await;
+    let (s, b) = preview_status(&c, &who, &url).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["code"], "preview_forbidden");
+    sqlx::query("INSERT INTO perm.rule_exemptions (rule_id, kind, ref, mode) VALUES ($1,'user',$2,'include')")
+        .bind(rule)
+        .bind(username(&c, &who).await)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = preview_status(&c, &who, &url).await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "an exempt caller sees the raw column: {b}"
+    );
+}
