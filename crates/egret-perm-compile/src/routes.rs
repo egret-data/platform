@@ -141,6 +141,7 @@ pub fn perm_router() -> Router<PermState> {
         )
         .route("/perm/rules", get(list_rules).post(create_rule))
         .route("/perm/rules/enforcement", get(rules_enforcement))
+        .route("/perm/rules/reserved-schemas", get(scan_reserved_schemas))
         .route("/perm/rules/{id}/effect", get(rule_effect))
         .route(
             "/perm/rules/{id}",
@@ -249,6 +250,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         list_rules,
         rule_effect,
         rules_enforcement,
+        scan_reserved_schemas,
         create_rule,
         patch_rule,
         delete_rule,
@@ -433,6 +435,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         GrantView,
         Rule,
         RuleView,
+        ReservedSchemaRule,
+        ReservedSchemaKind,
         Scope,
         Selector,
         RuleKind,
@@ -2532,6 +2536,116 @@ async fn patch_rule(
         .into_compile_response();
     tx.commit().await.map_err(PermHttpError::db)?;
     Ok(Json(compile))
+}
+
+/// Why a stored rule is on the scan's list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReservedSchemaKind {
+    /// The schema level can match a CI schema (`ci_<project8>_<n>`).
+    CiSchema,
+    /// The schema level can match a WAP schema (`<schema>__r<n>`).
+    WapSchema,
+}
+
+/// A mask or row filter that already points at a CI or WAP schema.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ReservedSchemaRule {
+    pub id: Uuid,
+    pub name: String,
+    /// `mask` | `row_filter`
+    pub kind: String,
+    pub catalog_id: Uuid,
+    pub catalog_name: Option<String>,
+    pub schema: String,
+    pub table: Option<String>,
+    pub column: Option<String>,
+    pub reason: ReservedSchemaKind,
+}
+
+/// The reason a stored schema level is reserved, `None` for an ordinary one. Same predicate as
+/// the write-time refusal, so the scan lists exactly what a new write would be refused for.
+fn reserved_schema_reason(schema: &str) -> Option<ReservedSchemaKind> {
+    if is_wap_pattern(schema) {
+        Some(ReservedSchemaKind::WapSchema)
+    } else if could_match_ci_schema(schema) {
+        Some(ReservedSchemaKind::CiSchema)
+    } else {
+        None
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/control-plane/perm/rules/reserved-schemas",
+    summary = "Scan for rules on CI / WAP schemas",
+    description = "Lists masks and row filters written before CI and WAP schemas were fenced off \
+                   that still point at `ci_*` or `<schema>__r<n>`. It changes nothing: an admin \
+                   deletes each rule with `DELETE /perm/rules/{id}`. Each scan is audited.",
+    tag = "perm",
+    responses(
+        (status = 200, description = "The stale rules, oldest first", body = Vec<ReservedSchemaRule>),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing policy:read permission", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn scan_reserved_schemas(
+    State(st): State<PermState>,
+    Auth(p): Auth,
+) -> Result<Json<Vec<ReservedSchemaRule>>, PermHttpError> {
+    egret_core::authz::require(&*st.pdp, &p, "policy:read").await?;
+    let mut tx = st.perm.pool().begin().await.map_err(PermHttpError::db)?;
+    let rules = list_rules_via(&mut tx).await?;
+    let names = catalog_names(
+        &mut tx,
+        rules.iter().filter_map(|r| match &r.selector {
+            Selector::Path(s) => Some(s.catalog_id),
+            Selector::Tag { .. } => None,
+        }),
+    )
+    .await?;
+    let mut found = Vec::new();
+    for r in rules {
+        let Selector::Path(scope) = &r.selector else {
+            continue;
+        };
+        let Some(schema) = scope.schema.as_deref() else {
+            continue;
+        };
+        let Some(reason) = reserved_schema_reason(schema) else {
+            continue;
+        };
+        found.push(ReservedSchemaRule {
+            id: r.id,
+            name: r.name.clone(),
+            kind: match r.kind {
+                RuleKind::Mask { .. } => "mask",
+                RuleKind::RowFilter { .. } => "row_filter",
+            }
+            .to_string(),
+            catalog_id: scope.catalog_id,
+            catalog_name: names.get(&scope.catalog_id).cloned(),
+            schema: schema.to_string(),
+            table: scope.table.clone(),
+            column: scope.column.clone(),
+            reason,
+        });
+    }
+    crate::governance_events::record(
+        &mut tx,
+        egret_audit::governance::action::RULE_SCAN_RESERVED,
+        egret_audit::governance::resource::PERM_RULE,
+        "reserved-schemas".to_string(),
+        serde_json::json!({
+            "count": found.len(),
+            "rule_ids": found.iter().map(|r| r.id).collect::<Vec<_>>(),
+        }),
+        &p,
+    )
+    .await?;
+    tx.commit().await.map_err(PermHttpError::db)?;
+    Ok(Json(found))
 }
 
 #[utoipa::path(
