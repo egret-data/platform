@@ -91,8 +91,17 @@ export function isCiSchemaRuleForbidden(e: unknown): boolean {
   return e instanceof ApiError && e.status === 422 && e.code === "ci_schema_rule_forbidden";
 }
 
+/** 422 `wap_schema_rule_forbidden`: a mask or row filter aimed at a release schema `<schema>__r<n>` of a safe-publish environment. */
+export const WAP_SCHEMA_RULE_FORBIDDEN_MESSAGE =
+  "Release schemas (named like marts__r12) hold temporary copies that only the build account and platform admins can read; put masks and row filters on the published table instead.";
+
+export function isWapSchemaRuleForbidden(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 422 && e.code === "wap_schema_rule_forbidden";
+}
+
 /** The sentence to show for a failed save: ours for the refusals we know, otherwise the server's. */
 export function ruleSaveMessage(e: unknown, fallback: string): string {
   if (isCiSchemaRuleForbidden(e)) return CI_SCHEMA_RULE_FORBIDDEN_MESSAGE;
+  if (isWapSchemaRuleForbidden(e)) return WAP_SCHEMA_RULE_FORBIDDEN_MESSAGE;
   return (e as ApiError).message || fallback;
 }

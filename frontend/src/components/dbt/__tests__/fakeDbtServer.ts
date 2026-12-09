@@ -163,6 +163,8 @@ export class FakeDbtServer {
   remoteBranches = new Set<string>(["main"]);
   /** `dbt.preview_enabled`: off, the preview route answers a plain 404 (no code), like the real server. */
   previewEnabled = true;
+  /** A WAP error the next `PUT /wap` or deployment answers with (422 wap_macro_conflict, 422 wap_catalog_mismatch, 409 release_data_gone). */
+  wapFailure: { status: number; code: string; message: string } | null = null;
   /** The preview answers with this status and code (504 preview_timeout, 409 preview_failed), like the real server. */
   previewFailure: { status: number; code: string; message: string } | null = null;
   /** The webhook secret the last `POST /git-host/webhook-secret` handed out (shown once). */
@@ -388,9 +390,26 @@ export class FakeDbtServer {
     if (cm && method === "POST") {
       const denied = need("dbt:deploy");
       if (denied) return denied;
+      const target = this.environments.find((e) => e.id === cm[1]);
+      if (this.wapFailure) return err(this.wapFailure.status, this.wapFailure.code, this.wapFailure.message);
+      if (target?.wap?.enabled && !target.wap.adopted && b.kind === "promote") {
+        if (b.confirm_adopt !== true) return err(409, "wap_adoption_required", "The first deployment of this environment must be confirmed to adopt its tables.");
+        target.wap = { enabled: true, adopted: true };
+      }
       const dep = { id: `dep${this.deployments.length + 1}`, environment_id: cm[1], release_id: b.release_id, from_release_id: null, kind: b.kind, status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z" };
       this.deployments.unshift(dep);
       return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
+    }
+    const wm = /^\/environments\/([^/]+)\/wap$/.exec(rel);
+    if (wm && method === "PUT") {
+      const denied = need("dbt:policy:manage");
+      if (!denied && this.wapFailure) return err(this.wapFailure.status, this.wapFailure.code, this.wapFailure.message);
+      if (denied) return denied;
+      const i = this.environments.findIndex((e) => e.id === wm[1]);
+      if (i < 0) return err(404, "not_found", "environment not found");
+      const prev = this.environments[i].wap ?? { enabled: false, adopted: false };
+      this.environments[i] = { ...this.environments[i], wap: { enabled: !!b.enabled, adopted: prev.adopted } };
+      return { status: 200, body: { release_id: null, promotion_policy: DEFAULT_POLICY, ...this.environments[i] } };
     }
     const pm = /^\/environments\/([^/]+)\/promotion-policy$/.exec(rel);
     if (pm && method === "PATCH") {
@@ -600,7 +619,7 @@ export class FakeDbtServer {
       if (method === "GET") {
         const d = need("dbt:environment:read");
         if (d) return d;
-        const withP4 = (e: Record<string, any>) => ({ release_id: null, promotion_policy: DEFAULT_POLICY, ...e });
+        const withP4 = (e: Record<string, any>) => ({ release_id: null, promotion_policy: DEFAULT_POLICY, wap: { enabled: false, adopted: false }, ...e });
         if (!id) return { status: 200, body: this.environments.map((e) => withP4({ ...e, job_count: this.jobs.filter((j) => j.environment_id === e.id).length })) };
         const e = this.environments.find((x) => x.id === id);
         return e ? { status: 200, body: withP4(e) } : err(404, "not_found", "environment not found");

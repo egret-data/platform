@@ -1,0 +1,51 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
+import { getDbtListEnvironmentsQueryKey, useDbtSetWap } from "@/api/generated/dbt/dbt";
+import type { DbtEnvironmentDto } from "@/api/generated/model";
+import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+
+/** What the state of an environment's safe publish reads as. */
+export function wapLabel(wap: DbtEnvironmentDto["wap"] | undefined): string {
+  if (!wap?.enabled) return "Off";
+  return wap.adopted ? "On" : "On, not adopted yet";
+}
+
+/** The plain-words explanation shown under the table. */
+export const WAP_EXPLAINER =
+  "Safe publish (write–audit–publish): a new release is built into its own schema first, the build's tests run as an audit, and only then do the published views switch to it. Readers never see half-built data, and a failed audit leaves the current release in place.";
+
+/**
+ * The Safe publish switch of one environment. The state is visible to everyone who sees the
+ * environments; changing it needs `dbt:policy:manage`, so without it there is no switch at all.
+ */
+export function WapSwitch({ ws, projectId, env, canChange }: { ws: string; projectId: string; env: DbtEnvironmentDto; canChange: boolean }) {
+  const qc = useQueryClient();
+  const set = useDbtSetWap();
+  const enabled = env.wap?.enabled ?? false;
+
+  async function change(next: boolean) {
+    try {
+      await set.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { enabled: next } });
+      await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
+      toast.success(next ? `Safe publish is on for ${env.name}` : `Safe publish is off for ${env.name}`);
+    } catch (err) {
+      toast.error(dbtErrorMessage(err, "Could not change safe publish."));
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <div className="flex items-center gap-2">
+        {canChange ? (
+          <Switch checked={enabled} disabled={set.isPending} onCheckedChange={(v) => void change(v)} aria-label={`Safe publish (write–audit–publish) for ${env.name}`} />
+        ) : null}
+        <Badge variant={enabled ? "default" : "secondary"} data-testid={`wap-state-${env.name}`}>
+          {wapLabel(env.wap)}
+        </Badge>
+      </div>
+      {enabled && !env.wap.adopted ? <span className="text-xs text-muted-foreground">The first deployment moves the existing tables.</span> : null}
+    </div>
+  );
+}

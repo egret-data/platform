@@ -24,6 +24,7 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { EnvironmentFormDialog } from "@/routes/dbt/deploy/EnvironmentFormDialog";
 import { PromotionPolicyDialog } from "@/routes/dbt/deploy/PromotionPolicyDialog";
+import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
 import { RUNNING_HEAD, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 /** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
@@ -77,7 +78,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
         error={dbtErrorKind(error) === "not_implemented" ? new Error("Environments are not available on this server yet.") : error}
         errorText="Could not load environments."
         hasData={envs.length > 0}
-        skeletonCols={9}
+        skeletonCols={10}
         empty={
           <EmptyState
             icon={Layers}
@@ -102,6 +103,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                 <TableHead>Runs as</TableHead>
                 <TableHead>Release</TableHead>
                 <TableHead>Policy</TableHead>
+                <TableHead>Safe publish</TableHead>
                 <TableHead>Jobs</TableHead>
                 <TableHead>State</TableHead>
                 {actions ? <TableHead className="w-32" /> : null}
@@ -144,6 +146,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     )}
                   </TableCell>
                   <TableCell className="text-sm">{policySummary(e.promotion_policy, envs)}</TableCell>
+                  <TableCell>
+                    <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} />
+                  </TableCell>
                   <TableCell>{e.job_count}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {e.state ? <RelativeTime iso={e.state.at} /> : "No successful run yet"}
@@ -174,6 +179,9 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
             </TableBody>
           </Table>
         </ScrollX>
+        <p className="text-sm text-muted-foreground" data-testid="wap-explainer">
+          {WAP_EXPLAINER}
+        </p>
       </ListStates>
       {editing ? (
         <EnvironmentFormDialog
