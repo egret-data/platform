@@ -86,7 +86,7 @@ pub enum DbtHttpError {
     DeployInProgress,
     /// 409: the first deployment of a WAP environment needs `confirm_adopt: true`.
     WapAdoptionRequired,
-    /// 422: the repository defines its own `generate_schema_name`, which write-audit-publish
+    /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
     /// needs to own.
     WapMacroConflict,
     /// 422: the environment's catalog is not attached to the engine under that name.
@@ -161,9 +161,9 @@ impl DbtHttpError {
             | Self::ReleaseExists
             | Self::NotPinned
             | Self::SecretInUse
-            | Self::SecretNameTaken => StatusCode::CONFLICT,
-            Self::WapMacroConflict
-            | Self::WapCatalogMismatch
+            | Self::SecretNameTaken
+            | Self::WapMacroConflict => StatusCode::CONFLICT,
+            Self::WapCatalogMismatch
             | Self::GitHostUnauthorized
             | Self::BranchNotOnRemote
             | Self::BaseEqualsHead
@@ -460,7 +460,7 @@ mod tests {
                 409,
                 "wap_adoption_required",
             ),
-            (DbtHttpError::WapMacroConflict, 422, "wap_macro_conflict"),
+            (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
             (
                 DbtHttpError::WapCatalogMismatch,
                 422,

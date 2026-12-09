@@ -29,7 +29,25 @@ async fn setup() -> Ctx {
         .send_json("POST", "/projects", Some(&admin), true, &body.to_string())
         .await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
-    let project = p["id"].as_str().unwrap().parse().unwrap();
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    // The engine reports the environments' catalog as attached, by that name.
+    let cat: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config) VALUES ('analytics', 'iceberg', '{}'::jsonb) \
+         ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+         SELECT d.engine_id, $2 FROM dbt.projects p JOIN query.databases d \
+           ON d.id = p.engine_database_id WHERE p.id = $1 ON CONFLICT DO NOTHING",
+    )
+    .bind(project)
+    .bind(cat)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
     Ctx { fx, admin, project }
 }
 

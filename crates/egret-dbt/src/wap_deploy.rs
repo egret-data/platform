@@ -63,6 +63,21 @@ pub fn macro_conflict(files: &[(&str, &str)]) -> Option<String> {
     })
 }
 
+/// The unique id of the first macro in a compiled `manifest.json` that is a
+/// `generate_schema_name` of the project or of a package (anything but dbt's own): the build
+/// supplies this macro itself, so another one conflicts (`wap_macro_conflict`). A manifest that
+/// does not parse is a conflict too (fail closed).
+pub fn manifest_macro_conflict(manifest: &[u8]) -> Option<String> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(manifest) else {
+        return Some("manifest.json is not JSON".into());
+    };
+    v.get("macros")?.as_object()?.iter().find_map(|(id, m)| {
+        let name = m.get("name").and_then(|n| n.as_str());
+        let pkg = m.get("package_name").and_then(|n| n.as_str());
+        (name == Some("generate_schema_name") && pkg != Some("dbt")).then(|| id.clone())
+    })
+}
+
 impl DeployJob {
     /// `<base>__r<number>`.
     pub fn release_schema(&self, base: &str) -> String {

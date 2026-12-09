@@ -154,8 +154,31 @@ impl Ctx {
             .await
     }
 
+    /// The engine reports `catalog` as attached, by that name.
+    async fn attach(&self, catalog: &str) {
+        let cat: Uuid = sqlx::query_scalar(
+            "INSERT INTO registry.catalogs (name, kind, config) VALUES ($1, 'iceberg', '{}'::jsonb) \
+             ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+        )
+        .bind(catalog)
+        .fetch_one(&self.fx.db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+             SELECT d.engine_id, $2 FROM dbt.projects p JOIN query.databases d \
+               ON d.id = p.engine_database_id WHERE p.id = $1 ON CONFLICT DO NOTHING",
+        )
+        .bind(self.project)
+        .bind(cat)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+    }
+
     /// A WAP environment (adopted unless `adopted` is false) and a release, deployed.
     async fn deployment(&self, adopted: bool) -> (Uuid, Uuid, Uuid) {
+        self.attach("analytics").await;
         let (s, e) = self
             .call(
                 "POST",
@@ -744,4 +767,99 @@ async fn the_sweeper_leaves_a_schema_that_a_live_release_still_refers_to() {
     c.age(dep, 48).await;
     assert_eq!(c.sweep().await, 0);
     assert!(!c.log.all().contains(&format!("drop:{schema}")));
+}
+
+// ── enabling WAP: macro conflict (409) and a catalog the engine does not report (422) ──
+
+impl Ctx {
+    async fn plain_env(&self, name: &str, catalog: &str) -> Uuid {
+        let (s, e) = self
+            .call(
+                "POST",
+                "/environments",
+                json!({"name": name, "deployment_type": "staging",
+                "target_catalog": catalog, "target_schema": "mart"}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        e["id"].as_str().unwrap().parse().unwrap()
+    }
+
+    async fn enable(&self, env: Uuid) -> (StatusCode, Value) {
+        self.call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": true}),
+        )
+        .await
+    }
+
+    /// A release whose compiled manifest defines these macros (unique id -> package).
+    async fn release_with_macros(&self, sha: char, macros: &[(&str, &str)]) {
+        let (s, r) = self
+            .call(
+                "POST",
+                "/releases",
+                json!({"sha": sha.to_string().repeat(40)}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        let rel: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+        let m: serde_json::Map<String, Value> = macros
+            .iter()
+            .map(|(id, pkg)| {
+                (
+                    id.to_string(),
+                    json!({"package_name": pkg, "name": "generate_schema_name"}),
+                )
+            })
+            .collect();
+        sqlx::query(
+            "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+        )
+        .bind(self.project)
+        .bind(rel)
+        .bind(json!({"nodes": {}, "macros": m}).to_string().into_bytes())
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn enabling_wap_is_409_when_the_project_has_its_own_generate_schema_name() {
+    let c = setup().await;
+    c.attach("analytics").await;
+    c.release_with_macros('b', &[("macro.shop.generate_schema_name", "shop")])
+        .await;
+    let env = c.plain_env("qa", "analytics").await;
+    let (s, b) = c.enable(env).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "wap_macro_conflict");
+    let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+        .bind(env)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_ne!(wap["enabled"], true, "nothing was switched on");
+}
+
+#[tokio::test]
+async fn dbts_own_generate_schema_name_is_no_conflict() {
+    let c = setup().await;
+    c.attach("analytics").await;
+    c.release_with_macros('c', &[("macro.dbt.generate_schema_name", "dbt")])
+        .await;
+    let env = c.plain_env("qa", "analytics").await;
+    let (s, b) = c.enable(env).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn enabling_wap_fails_closed_when_the_engine_reports_no_attachments() {
+    let c = setup().await;
+    let env = c.plain_env("qa", "analytics").await;
+    let (s, b) = c.enable(env).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "wap_catalog_mismatch");
 }

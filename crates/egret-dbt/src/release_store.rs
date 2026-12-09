@@ -722,8 +722,26 @@ impl ReleaseRepo {
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(internal)?;
-            if !attached.is_empty() && !attached.contains(&catalog) {
+            // Fail closed: an engine that reports no attachment at all proves nothing.
+            if !attached.contains(&catalog) {
                 return Err(domain(DbtHttpError::WapCatalogMismatch));
+            }
+            // The build supplies its own `generate_schema_name`: a project's own override of it
+            // (in the latest release's manifest) cannot be combined with that. A project with no
+            // manifest yet is checked again by the build, from the manifest it compiles.
+            let manifest: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT m.content FROM dbt.release_manifests m \
+                  WHERE m.project_id = $1 ORDER BY m.created_at DESC LIMIT 1",
+            )
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if manifest
+                .as_deref()
+                .is_some_and(|m| crate::wap_deploy::manifest_macro_conflict(m).is_some())
+            {
+                return Err(domain(DbtHttpError::WapMacroConflict));
             }
         }
         let was: Value = sqlx::query_scalar(
