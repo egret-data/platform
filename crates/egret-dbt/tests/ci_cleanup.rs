@@ -373,6 +373,59 @@ async fn trino_drop_sends_one_statement_as_the_run_as_account_and_reports_an_eng
     assert_eq!(seen.0.lock().unwrap().sql.len(), before);
 }
 
+/// The engine's scheme is the database's own `options.http_scheme`: a preview read follows it,
+/// and a database that says nothing is spoken to over https (a service token travels on it).
+#[tokio::test]
+async fn a_preview_read_follows_the_databases_http_scheme_and_defaults_to_https() {
+    let r = rig(false).await;
+    let (port, seen) = fake_trino().await;
+    let set = |options: &'static str| {
+        let pool = r.c.fx.db.pool.clone();
+        let pid = r.pid;
+        async move {
+            sqlx::query(
+                "UPDATE query.databases SET host = '127.0.0.1', port = $2, options = $3::jsonb \
+                  WHERE id = (SELECT engine_database_id FROM dbt.projects WHERE id = $1)",
+            )
+            .bind(pid)
+            .bind(port as i32)
+            .bind(options)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let (db, run_as): (Uuid, String) = sqlx::query_as(
+        "SELECT p.engine_database_id, e.run_as_principal FROM dbt.projects p \
+           JOIN dbt.environments e ON e.project_id = p.id WHERE p.id = $1 LIMIT 1",
+    )
+    .bind(r.pid)
+    .fetch_one(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    let t = TrinoEngineSql::new(
+        egret_dbt::EngineDirectory::new(r.c.fx.db.clone()),
+        Arc::new(common::FakeTokens),
+    );
+    let schema = format!("ci_{}_1", &r.pid.simple().to_string()[..8]);
+    let sql = format!("SELECT * FROM \"analytics\".\"{schema}\".\"orders\" LIMIT 3");
+    let sql = sql.as_str();
+
+    set("{}").await;
+    let e = t
+        .select(r.c.fx.ws.0, db, "analytics", &schema, &run_as, sql, 2)
+        .await
+        .unwrap_err();
+    assert!(e.contains("unreachable"), "{e}");
+    assert!(seen.0.lock().unwrap().sql.is_empty());
+
+    set("{\"http_scheme\":\"http\"}").await;
+    t.select(r.c.fx.ws.0, db, "analytics", &schema, &run_as, sql, 2)
+        .await
+        .unwrap();
+    assert_eq!(seen.0.lock().unwrap().sql, vec![sql.to_string()]);
+}
+
 #[tokio::test]
 async fn a_merged_change_request_loses_its_schema_then_its_grants_in_that_order() {
     let r = rig(false).await;
