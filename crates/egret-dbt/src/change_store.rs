@@ -251,12 +251,22 @@ pub(crate) fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
     Ok((at, id.parse().map_err(|_| bad())?))
 }
 
+/// Filters of the change request list; every field is optional and they combine with AND.
+#[derive(Default, Clone, Copy)]
+pub struct CrFilter<'a> {
+    pub status: Option<&'a str>,
+    /// The head branch.
+    pub branch: Option<&'a str>,
+    /// Only change requests opened by this user.
+    pub author: Option<Uuid>,
+}
+
 impl ChangeRepo {
     pub async fn list_crs(
         &self,
         ws: Uuid,
         project: Uuid,
-        status: Option<&str>,
+        filter: &CrFilter<'_>,
         limit: i64,
         cursor: Option<&str>,
     ) -> Result<Vec<CrRow>> {
@@ -271,14 +281,18 @@ impl ChangeRepo {
             "{CR_SELECT} WHERE p.workspace_id = $1 AND cr.project_id = $2 \
              AND ($3::text IS NULL OR cr.status = $3) \
              AND ($4::timestamptz IS NULL OR (cr.updated_at, cr.id) < ($4, $5)) \
+             AND ($7::text IS NULL OR cr.head_branch = $7) \
+             AND ($8::uuid IS NULL OR cr.author_user_id = $8) \
              ORDER BY cr.updated_at DESC, cr.id DESC LIMIT $6"
         )))
         .bind(ws)
         .bind(project)
-        .bind(status)
+        .bind(filter.status)
         .bind(at)
         .bind(id)
         .bind(limit)
+        .bind(filter.branch)
+        .bind(filter.author)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)

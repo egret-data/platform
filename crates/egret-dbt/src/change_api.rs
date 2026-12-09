@@ -47,6 +47,17 @@ async fn need_to(
     }
 }
 
+/// `GET .../change-requests`: the page and the filters.
+#[derive(serde::Deserialize)]
+struct ListCrQuery {
+    limit: Option<u32>,
+    cursor: Option<String>,
+    status: Option<DbtChangeRequestStatus>,
+    branch: Option<String>,
+    #[serde(default)]
+    mine: bool,
+}
+
 /// Pagination of the list routes.
 #[derive(serde::Deserialize)]
 struct PageQuery {
@@ -315,11 +326,16 @@ async fn list_change_requests(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path((_ws, id)): Path<(String, Uuid)>,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<ListCrQuery>,
 ) -> DbtResult<Json<DbtChangeRequestPage>> {
     need_to(&st, &ctx, DBT_CR_READ, "list change requests").await?;
+    let filter = crate::cr_api::ListQuery {
+        status: q.status,
+        branch: q.branch.as_deref(),
+        mine: q.mine,
+    };
     Ok(Json(
-        crate::cr_api::list(&st, &ctx, id, q.limit, q.cursor.as_deref()).await?,
+        crate::cr_api::list(&st, &ctx, id, filter, q.limit, q.cursor.as_deref()).await?,
     ))
 }
 

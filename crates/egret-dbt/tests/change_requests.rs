@@ -89,6 +89,12 @@ impl Ctx {
         ))
         .await
     }
+    async fn list(&self, q: &str, who: &User) -> Value {
+        let url = format!("/projects/{}/change-requests{q}", self.pid);
+        let (s, p) = self.fx.send("GET", &url, Some(who), false).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        p
+    }
     fn url(&self, n: i64, tail: &str) -> String {
         format!("/projects/{}/change-requests/{n}{tail}", self.pid)
     }
@@ -284,4 +290,72 @@ async fn change_requests_do_not_cross_workspaces() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(b.crs().await, 0);
+}
+
+#[tokio::test]
+async fn the_list_filters_by_status_mine_and_branch_and_keeps_its_cursor() {
+    let c = setup().await;
+    let au = c.fx.member("dbt_cr_author").await;
+    let other = c.fx.member("dbt_cr_author").await;
+    for (who, branch) in [(&au, "feat-a"), (&au, "feat-b"), (&other, "feat-c")] {
+        let (s, b) = c.open(who, branch).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+    }
+    let (s, b) =
+        c.fx.send_json("POST", &c.url(2, "/close"), Some(&au), true, "{}")
+            .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let numbers = |p: &Value| -> Vec<i64> {
+        let mut v: Vec<i64> = p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["number"].as_i64().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+
+    // The badge counts `status=open`: two are open, one is closed, none merged.
+    assert_eq!(numbers(&c.list("", &au).await), vec![1, 2, 3]);
+    assert_eq!(numbers(&c.list("?status=open", &au).await), vec![1, 3]);
+    assert_eq!(numbers(&c.list("?status=closed", &au).await), vec![2]);
+    assert_eq!(
+        numbers(&c.list("?status=merged", &au).await),
+        Vec::<i64>::new()
+    );
+
+    // `mine` is the caller's own, whoever the caller is.
+    assert_eq!(numbers(&c.list("?mine=true", &au).await), vec![1, 2]);
+    assert_eq!(numbers(&c.list("?mine=true", &other).await), vec![3]);
+    assert_eq!(numbers(&c.list("?mine=false", &other).await), vec![1, 2, 3]);
+    assert_eq!(
+        numbers(&c.list("?mine=true&status=open", &au).await),
+        vec![1]
+    );
+
+    // `branch` is the head branch.
+    assert_eq!(numbers(&c.list("?branch=feat-c", &au).await), vec![3]);
+    assert_eq!(
+        numbers(&c.list("?branch=nope", &au).await),
+        Vec::<i64>::new()
+    );
+
+    // The cursor survives a filter: page through the open ones one by one.
+    let p1 = c.list("?status=open&limit=1", &au).await;
+    assert_eq!(p1["items"].as_array().unwrap().len(), 1);
+    let c1 = p1["next_cursor"]
+        .as_str()
+        .expect("a second page")
+        .to_string();
+    let p2 = c
+        .list(&format!("?status=open&limit=1&cursor={c1}"), &au)
+        .await;
+    assert_eq!(p2["items"].as_array().unwrap().len(), 1);
+    assert!(p2["next_cursor"].is_null(), "{p2}");
+    let mut seen = numbers(&p1);
+    seen.extend(numbers(&p2));
+    seen.sort();
+    assert_eq!(seen, vec![1, 3]);
 }
