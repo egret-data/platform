@@ -14,7 +14,7 @@ import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { useDbtListChangeRequests } from "@/api/generated/dbt/dbt";
-import type { DbtChangeRequestStatus } from "@/api/generated/model";
+import type { DbtChangeRequestDto, DbtChangeRequestStatus } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
@@ -28,6 +28,8 @@ import {
   crLabel,
   crPath,
 } from "@/routes/dbt/changes/crStatus";
+
+const authorName = (cr: DbtChangeRequestDto) => cr.author.user?.display_name?.trim() || cr.author.host_login;
 
 /** Count shown beside a tab: the server's answer for that status, capped by the page size. */
 function useCount(ws: string, projectId: string, status: DbtChangeRequestStatus, mine: boolean, branch: string, enabled: boolean) {
@@ -168,8 +170,8 @@ export default function ChangesPage() {
                     <TableHead>Branch</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>CI</TableHead>
-                    <TableHead>Author</TableHead>
-                    <TableHead>Updated</TableHead>
+                    <TableHead className="hidden min-[900px]:table-cell">Author</TableHead>
+                    <TableHead className="hidden min-[900px]:table-cell">Updated</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -180,6 +182,10 @@ export default function ChangesPage() {
                           <span className="font-mono text-xs text-muted-foreground">{crLabel(cr.number)}</span> {cr.title}
                         </Link>
                         {cr.draft ? <span className="ml-2 text-xs text-muted-foreground">Draft</span> : null}
+                        {/* Below 900px the Author and Updated columns are hidden; the same facts sit under the title. */}
+                        <p className="mt-0.5 text-xs text-muted-foreground min-[900px]:hidden" data-testid={`cr-meta-${cr.number}`}>
+                          {authorName(cr)} · <RelativeTime iso={cr.updated_at} />
+                        </p>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {cr.head_branch} → {cr.base_branch}
@@ -190,8 +196,8 @@ export default function ChangesPage() {
                       <TableCell>
                         {cr.status === "open" ? <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge> : <span className="text-muted-foreground">—</span>}
                       </TableCell>
-                      <TableCell className="text-sm">{cr.author.user?.display_name?.trim() || cr.author.host_login}</TableCell>
-                      <TableCell className="text-sm">
+                      <TableCell className="hidden text-sm min-[900px]:table-cell">{authorName(cr)}</TableCell>
+                      <TableCell className="hidden text-sm min-[900px]:table-cell">
                         <RelativeTime iso={cr.updated_at} />
                       </TableCell>
                     </TableRow>

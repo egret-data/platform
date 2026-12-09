@@ -8,7 +8,7 @@ import { ScrollX } from "@/components/ui/scroll-cue";
 import { useDbtPreviewChangeRequest } from "@/api/generated/dbt/dbt";
 import type { DbtCrPreviewDto, DbtPlanDto } from "@/api/generated/model";
 import { Input } from "@/components/ui/input";
-import { dbtErrorMessage, isPreviewSwitchedOff, PREVIEW_LIMIT_MESSAGE, PREVIEW_MAX_ROWS } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isPreviewSwitchedOff, PREVIEW_LIMIT_MESSAGE, PREVIEW_MAX_ROWS } from "@/components/dbt/dbtErrors";
 
 const cell = (v: unknown) => (v === null || v === undefined ? "null" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
@@ -86,7 +86,15 @@ export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: st
       ) : null}
       {error ? (
         <Alert variant="destructive" role="alert" data-testid="preview-error">
-          <AlertDescription>{dbtErrorMessage(error, "Could not load the preview.")}</AlertDescription>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{dbtErrorMessage(error, "Could not load the preview.")}</span>
+            {/* Trying again cannot fix a refusal, only a failure or a timeout. */}
+            {dbtErrorKind(error) !== "preview_forbidden" ? (
+              <Button variant="outline" size="sm" disabled={preview.isPending || !limitOk} onClick={() => void run()}>
+                Try again
+              </Button>
+            ) : null}
+          </AlertDescription>
         </Alert>
       ) : null}
       {result ? (

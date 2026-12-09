@@ -64,6 +64,18 @@ describe("Changes page", () => {
     expect(screen.getByTestId("changes-count-closed").textContent).toBe("1");
   });
 
+  it("keeps author and update time visible under the title when the columns are hidden on a narrow screen (guard: cr-meta)", async () => {
+    setup("changes");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    const row = screen.getByTestId("cr-row-11");
+    expect(within(row).getByTestId("cr-meta-11").textContent).toMatch(/ · /);
+    expect(within(row).getByTestId("cr-meta-11").className).toContain("min-[900px]:hidden");
+    const headers = screen.getAllByRole("columnheader", { hidden: true });
+    for (const name of ["Author", "Updated"]) {
+      expect(headers.find((h) => h.textContent === name)?.className).toContain("hidden");
+    }
+  });
+
   it("filters by status, by mine and by branch, and keeps them in the URL", async () => {
     setup("changes");
     await screen.findByText("Add orders_daily model", undefined, LONG);
@@ -204,6 +216,27 @@ describe("Change request page", () => {
     expect(screen.getByRole("tab", { name: "Preview" })).toBeTruthy();
   });
 
+  it("offers Try again after a failed preview and shows the rows once it works (guard: retry)", async () => {
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.previewFailure = { status: 409, code: "preview_failed", message: "server detail" };
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    const alert = await screen.findByTestId("preview-error");
+    server.previewFailure = null;
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("10432.50")).toBeTruthy();
+    expect(screen.queryByTestId("preview-error")).toBeNull();
+  });
+
+  it("does not offer Try again for a refusal (guard: preview_forbidden)", async () => {
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.previewFailure = { status: 403, code: "preview_forbidden", message: "server detail" };
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    const alert = await screen.findByTestId("preview-error");
+    expect(within(alert).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("hides the Preview tab, with no error, when the server has it switched off (guard: 404 hides the tab)", async () => {
     sessionStorage.clear();
     setup("changes/p1/12?tab=preview", ALL, (s) => {
@@ -272,6 +305,13 @@ describe("Git connection tab", () => {
     expect(screen.getByTestId("git-last-delivery").textContent).toContain("200 pull_request.synchronize");
     expect(screen.getByTestId("git-webhook-url").textContent).toContain("/git-host/webhook");
     expect(screen.queryByTestId("git-webhook-secret")).toBeNull();
+  });
+
+  it("says why Save is off while the secret in use is selected (guard: helper text)", async () => {
+    setup("p1?tab=git");
+    await screen.findByTestId("git-connection", undefined, LONG);
+    expect(await screen.findByText("This is the secret in use. Pick another one to change the token.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows the webhook secret once: after Rotate it is there, after dismissing it is gone for good (guard: one-time)", async () => {
