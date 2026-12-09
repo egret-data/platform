@@ -271,15 +271,23 @@ pub async fn preview(
     let Some(schema) = cr.schema_name.clone() else {
         return Err(ApiError::Domain(DbtHttpError::CiNotReady));
     };
-    let (catalog, run_as, target_schema): (Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT e.target_catalog, e.run_as_principal, e.target_schema FROM dbt.ci_runs r \
+    // A run with no environment (or one that was deleted since) has nothing to read from: the
+    // change request is not ready, not a server error.
+    let Some((catalog, run_as, target_schema)): Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT e.target_catalog, e.run_as_principal, e.target_schema FROM dbt.ci_runs r \
            JOIN dbt.environments e ON e.id = r.environment_id WHERE r.id = $1",
-        )
-        .bind(run)
-        .fetch_one(st.ci.pool())
-        .await
-        .map_err(internal)?;
+    )
+    .bind(run)
+    .fetch_optional(st.ci.pool())
+    .await
+    .map_err(internal)?
+    else {
+        return Err(ApiError::Domain(DbtHttpError::CiNotReady));
+    };
     let (Some(catalog), Some(run_as), Some(target_schema), Some(sql)) =
         (catalog, run_as, target_schema, st.engine_sql.clone())
     else {
