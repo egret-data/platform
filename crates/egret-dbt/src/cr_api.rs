@@ -373,8 +373,7 @@ pub async fn create(
         .map_err(host_error)?;
     let user = ctx.principal.user_id.0;
     let applied = st
-        .changes
-        .apply_pr(ws, project, &pr, Some(user), Some(user))
+        .apply_pr_settled(ws, project, &pr, Some(user), Some(user))
         .await
         .map_err(|e| match e {
             Error::Conflict(_) => ApiError::Domain(DbtHttpError::ChangeRequestExists),
@@ -446,8 +445,7 @@ pub async fn update(
         host.set_draft(&node, d).await.map_err(host_error)?;
         pr = host.get_pr(&repo, n).await.map_err(host_error)?;
     }
-    st.changes
-        .apply_pr(ws, project, &pr, None, Some(v.user))
+    st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
         .await?;
     audit(
         st,
@@ -495,8 +493,7 @@ pub async fn set_open(
             )
             .await
             .map_err(host_error)?;
-        st.changes
-            .apply_pr(ws, project, &pr, None, Some(v.user))
+        st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
             .await?;
         if !open {
             st.changes.set_closed_by(cur.id, v.user).await?;
@@ -528,7 +525,7 @@ pub async fn sync(
     let (host, repo, _) = open_host(st, ws, project).await?;
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
-            st.changes.apply_pr(ws, project, &pr, None, None).await?;
+            st.apply_pr_settled(ws, project, &pr, None, None).await?;
         }
         Err(e) => {
             st.changes.set_sync_state(project, "stale").await?;
@@ -558,10 +555,22 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
             .map_err(|e| format!("{e:?}"))?;
         let seen: std::collections::HashSet<i32> = open.iter().map(|p| p.number).collect();
         for pr in open.iter().filter(|p| !p.from_fork()) {
-            st.changes
-                .apply_pr(ws, project, pr, None, None)
+            let a = st
+                .apply_pr_settled(ws, project, pr, None, None)
                 .await
                 .map_err(|e| e.to_string())?;
+            // Reviews are read on every pass, so a lost webhook never leaves the gate stale.
+            crate::review_api::sync_reviews(
+                st,
+                ws,
+                project,
+                &*host,
+                &repo,
+                a.id,
+                pr.number,
+                &pr.head_sha,
+            )
+            .await;
         }
         for n in st
             .changes
@@ -573,8 +582,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
                 continue;
             }
             let pr: PrInfo = host.get_pr(&repo, n).await.map_err(|e| format!("{e:?}"))?;
-            st.changes
-                .apply_pr(ws, project, &pr, None, None)
+            st.apply_pr_settled(ws, project, &pr, None, None)
                 .await
                 .map_err(|e| e.to_string())?;
         }

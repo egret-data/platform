@@ -118,8 +118,6 @@ async fn mutating_routes_require_the_csrf_header() {
 /// and forgotten in the other.
 /// P4.3 routes that answer 501 until their handlers land (see `deploy.rs`).
 const P43_STUBS: &[&str] = &[
-    "/change-requests/{n}/reviews",
-    "/change-requests/{n}/reviews/{review}/dismiss",
     "/change-requests/{n}/classification",
     "/change-requests/{n}/gate",
     "/change-requests/{n}/merge",
@@ -129,8 +127,6 @@ const P43_STUBS: &[&str] = &[
     "/projects/{id}/policy",
     "/projects/{id}/policy/reload",
     "/dbt/policy-floor",
-    "/dbt/host-identities",
-    "/dbt/host-identities/{login}",
 ];
 
 #[tokio::test]

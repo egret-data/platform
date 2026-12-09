@@ -22,6 +22,7 @@ mod deploy_validate;
 mod engine;
 mod engine_sql;
 mod review_api;
+mod review_store;
 
 /// Called after a release is made, off the request: it can prepare things (the baseline
 /// manifest) and never decides whether the release exists.

@@ -21,7 +21,7 @@ use crate::{
     DBT_CI_PREVIEW, DBT_CI_RUN, DBT_CR_CREATE, DBT_CR_READ, DBT_MANAGE, DBT_POLICY_MANAGE, DBT_READ,
 };
 
-fn body_error(e: JsonRejection) -> DbtApiError {
+pub(crate) fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 

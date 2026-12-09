@@ -8,11 +8,14 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{
-    GitHost, GitHostError, GitHostResult, NewPr, PrInfo, PrPatch, PrState, StatusState, TokenInfo,
+    GitHost, GitHostError, GitHostResult, HostReview, HostReviewState, NewPr, PrInfo, PrPatch,
+    PrState, StatusState, TokenInfo,
 };
 
 const DEFAULT_API: &str = "https://api.github.com";
 const PAGE: usize = 100;
+/// Pages of reviews read for one pull request (1000 reviews).
+const REVIEW_PAGES: usize = 10;
 
 pub struct GitHubHost {
     api: String,
@@ -152,6 +155,33 @@ fn parse_pr(v: &Value) -> Option<PrInfo> {
     })
 }
 
+fn parse_review(v: &Value) -> Option<HostReview> {
+    let id = v.get("id")?.as_i64()?.to_string();
+    let state = match v
+        .get("state")
+        .and_then(Value::as_str)?
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "APPROVED" => HostReviewState::Approved,
+        "CHANGES_REQUESTED" => HostReviewState::ChangesRequested,
+        "COMMENTED" => HostReviewState::Commented,
+        "DISMISSED" => HostReviewState::Dismissed,
+        _ => HostReviewState::Pending,
+    };
+    Some(HostReview {
+        id,
+        // A review by a deleted account has no user.
+        login: v.get("user").and_then(|u| s(u, "login"))?,
+        state,
+        commit_id: s(v, "commit_id").unwrap_or_default(),
+        submitted_at: s(v, "submitted_at")
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+            .map(|t| t.with_timezone(&chrono::Utc)),
+        body: s(v, "body").filter(|b| !b.is_empty()),
+    })
+}
+
 fn pr_or_err(v: &Value) -> GitHostResult<PrInfo> {
     parse_pr(v).ok_or_else(|| GitHostError::Host("unexpected pull request shape".into()))
 }
@@ -272,6 +302,26 @@ impl GitHost for GitHubHost {
             page += 1;
         }
         out.truncate(cap);
+        Ok(out)
+    }
+
+    async fn list_reviews(&self, repo: &str, number: i32) -> GitHostResult<Vec<HostReview>> {
+        let mut out = Vec::new();
+        for page in 1..=REVIEW_PAGES {
+            let (_, _, v) = self
+                .call(
+                    Method::GET,
+                    &format!("/repos/{repo}/pulls/{number}/reviews?per_page={PAGE}&page={page}"),
+                    None,
+                )
+                .await?;
+            let items = v.as_array().cloned().unwrap_or_default();
+            let n = items.len();
+            out.extend(items.iter().filter_map(parse_review));
+            if n < PAGE {
+                break;
+            }
+        }
         Ok(out)
     }
 

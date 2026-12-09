@@ -1218,20 +1218,14 @@ async fn p43_routes_answer_501_after_authorisation() {
     let viewer = c.fx.member("ws_viewer").await;
     let rid = Uuid::new_v4();
     let reads = [
-        "/change-requests/1/reviews",
         "/change-requests/1/gate",
         "/change-requests/1/files",
         "/change-requests/1/diff?path=models/a.sql",
         "/change-requests/1/manifest-diff",
         "/policy",
     ];
-    let writes: [(&str, String, &str); 4] = [
-        ("POST", "/change-requests/1/reviews".into(), "dbt:review"),
-        (
-            "POST",
-            format!("/change-requests/1/reviews/{rid}/dismiss"),
-            "dbt:review",
-        ),
+    let _ = rid; // reviews and host identities are real since P4.3-A (tests/reviews.rs)
+    let writes: [(&str, String, &str); 2] = [
         ("POST", "/change-requests/1/merge".into(), "dbt:merge"),
         ("POST", "/policy/reload".into(), "dbt:policy:manage"),
     ];

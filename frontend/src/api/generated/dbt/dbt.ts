@@ -650,15 +650,10 @@ export type dbtListHostIdentitiesResponse500 = {
   status: 500
 }
 
-export type dbtListHostIdentitiesResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListHostIdentitiesResponseSuccess = (dbtListHostIdentitiesResponse200) & {
   headers: Headers;
 };
-export type dbtListHostIdentitiesResponseError = (dbtListHostIdentitiesResponse401 | dbtListHostIdentitiesResponse403 | dbtListHostIdentitiesResponse500 | dbtListHostIdentitiesResponse501) & {
+export type dbtListHostIdentitiesResponseError = (dbtListHostIdentitiesResponse401 | dbtListHostIdentitiesResponse403 | dbtListHostIdentitiesResponse500) & {
   headers: Headers;
 };
 
@@ -795,15 +790,10 @@ export type dbtPutHostIdentityResponse500 = {
   status: 500
 }
 
-export type dbtPutHostIdentityResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPutHostIdentityResponseSuccess = (dbtPutHostIdentityResponse200) & {
   headers: Headers;
 };
-export type dbtPutHostIdentityResponseError = (dbtPutHostIdentityResponse400 | dbtPutHostIdentityResponse401 | dbtPutHostIdentityResponse403 | dbtPutHostIdentityResponse404 | dbtPutHostIdentityResponse500 | dbtPutHostIdentityResponse501) & {
+export type dbtPutHostIdentityResponseError = (dbtPutHostIdentityResponse400 | dbtPutHostIdentityResponse401 | dbtPutHostIdentityResponse403 | dbtPutHostIdentityResponse404 | dbtPutHostIdentityResponse500) & {
   headers: Headers;
 };
 
@@ -906,15 +896,10 @@ export type dbtDeleteHostIdentityResponse500 = {
   status: 500
 }
 
-export type dbtDeleteHostIdentityResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtDeleteHostIdentityResponseSuccess = (dbtDeleteHostIdentityResponse200) & {
   headers: Headers;
 };
-export type dbtDeleteHostIdentityResponseError = (dbtDeleteHostIdentityResponse401 | dbtDeleteHostIdentityResponse403 | dbtDeleteHostIdentityResponse404 | dbtDeleteHostIdentityResponse500 | dbtDeleteHostIdentityResponse501) & {
+export type dbtDeleteHostIdentityResponseError = (dbtDeleteHostIdentityResponse401 | dbtDeleteHostIdentityResponse403 | dbtDeleteHostIdentityResponse404 | dbtDeleteHostIdentityResponse500) & {
   headers: Headers;
 };
 
@@ -4732,15 +4717,10 @@ export type dbtListReviewsResponse500 = {
   status: 500
 }
 
-export type dbtListReviewsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListReviewsResponseSuccess = (dbtListReviewsResponse200) & {
   headers: Headers;
 };
-export type dbtListReviewsResponseError = (dbtListReviewsResponse401 | dbtListReviewsResponse403 | dbtListReviewsResponse404 | dbtListReviewsResponse500 | dbtListReviewsResponse501) & {
+export type dbtListReviewsResponseError = (dbtListReviewsResponse401 | dbtListReviewsResponse403 | dbtListReviewsResponse404 | dbtListReviewsResponse500) & {
   headers: Headers;
 };
 
@@ -4898,15 +4878,10 @@ export type dbtSubmitReviewResponse500 = {
   status: 500
 }
 
-export type dbtSubmitReviewResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtSubmitReviewResponseSuccess = (dbtSubmitReviewResponse200) & {
   headers: Headers;
 };
-export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500 | dbtSubmitReviewResponse501) & {
+export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500) & {
   headers: Headers;
 };
 
@@ -5013,15 +4988,10 @@ export type dbtDismissReviewResponse500 = {
   status: 500
 }
 
-export type dbtDismissReviewResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtDismissReviewResponseSuccess = (dbtDismissReviewResponse200) & {
   headers: Headers;
 };
-export type dbtDismissReviewResponseError = (dbtDismissReviewResponse401 | dbtDismissReviewResponse403 | dbtDismissReviewResponse404 | dbtDismissReviewResponse500 | dbtDismissReviewResponse501) & {
+export type dbtDismissReviewResponseError = (dbtDismissReviewResponse401 | dbtDismissReviewResponse403 | dbtDismissReviewResponse404 | dbtDismissReviewResponse500) & {
   headers: Headers;
 };
 

@@ -1001,6 +1001,19 @@ impl egret_dbt::githost::GitHost for FakeHost {
             })
             .unwrap_or_default())
     }
+    async fn list_reviews(
+        &self,
+        repo: &str,
+        n: i32,
+    ) -> egret_dbt::githost::GitHostResult<Vec<egret_dbt::githost::HostReview>> {
+        Ok(REVIEWS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.0 == repo && r.1 == n)
+            .map(|r| r.2.clone())
+            .collect())
+    }
     async fn set_status(
         &self,
         repo: &str,
@@ -1025,6 +1038,33 @@ impl egret_dbt::githost::GitHost for FakeHost {
         ));
         Ok(())
     }
+}
+
+type ReviewLog = Vec<(String, i32, egret_dbt::githost::HostReview)>;
+static REVIEWS: std::sync::Mutex<ReviewLog> = std::sync::Mutex::new(Vec::new());
+
+/// A review left on the host (by someone on GitHub, not through egret).
+#[allow(dead_code)]
+pub fn forge_review(
+    repo: &str,
+    n: i32,
+    id: &str,
+    login: &str,
+    state: egret_dbt::githost::HostReviewState,
+    commit: &str,
+) {
+    REVIEWS.lock().unwrap().push((
+        repo.to_string(),
+        n,
+        egret_dbt::githost::HostReview {
+            id: id.to_string(),
+            login: login.to_string(),
+            state,
+            commit_id: commit.to_string(),
+            submitted_at: Some(chrono::Utc::now()),
+            body: Some("from the host".into()),
+        },
+    ));
 }
 
 /// (repo, sha, context, state) of every status the fake host accepted.

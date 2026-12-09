@@ -454,10 +454,14 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
     assert_eq!(st, "active");
     // Five checks, pending then final: only the final one of each context goes out.
     let pid = Uuid::parse_str(&r.c.pid).unwrap();
-    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 5);
+    // Plus the pending `egret/review` status queued when the change request opened.
+    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 6);
     let sent = common::statuses(&r.c.repo);
+    let (review, ci): (Vec<_>, Vec<_>) = sent.iter().partition(|s| s.2 == "egret/review");
+    assert_eq!(review.len(), 1, "{sent:?}");
+    assert_eq!(review[0].3, "pending");
     assert!(
-        sent.iter()
+        ci.iter()
             .all(|s| s.3 == "success" && s.2.starts_with("egret/ci/")),
         "{sent:?}"
     );
@@ -472,9 +476,11 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
         r.c.fx.slug
     );
     let t = common::targets(&r.c.repo);
-    assert_eq!(t.len(), 5);
+    assert_eq!(t.len(), 6);
+    // The review status has no run, so no link; the five checks all link to the page.
+    assert_eq!(t.iter().filter(|u| u.is_none()).count(), 1, "{t:?}");
     assert!(
-        t.iter().all(|u| u.as_deref() == Some(want.as_str())),
+        t.iter().flatten().all(|u| u.as_str() == want.as_str()),
         "{t:?}"
     );
 }

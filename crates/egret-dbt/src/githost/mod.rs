@@ -75,6 +75,31 @@ pub struct TokenInfo {
     pub scopes: Vec<String>,
 }
 
+/// What a host review says (GitHub's `state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    /// Dismissed on the host.
+    Dismissed,
+    /// Started and not submitted: never read as a verdict.
+    Pending,
+}
+
+/// One review as the host reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostReview {
+    /// The host's id of the review (makes the sync idempotent).
+    pub id: String,
+    pub login: String,
+    pub state: HostReviewState,
+    /// The commit the reviewer looked at.
+    pub commit_id: String,
+    pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub body: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusState {
     Pending,
@@ -122,6 +147,8 @@ pub trait GitHost: Send + Sync {
     async fn set_draft(&self, node_id: &str, draft: bool) -> GitHostResult<()>;
     /// Every open pull request (for the reconcile pass), capped at `cap`.
     async fn list_open_prs(&self, repo: &str, cap: usize) -> GitHostResult<Vec<PrInfo>>;
+    /// The reviews of a pull request, oldest first (capped; the host pages).
+    async fn list_reviews(&self, repo: &str, number: i32) -> GitHostResult<Vec<HostReview>>;
     async fn set_status(
         &self,
         repo: &str,
