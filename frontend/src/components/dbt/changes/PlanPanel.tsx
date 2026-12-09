@@ -5,7 +5,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useDbtChangeRequestPlan } from "@/api/generated/dbt/dbt";
 import type { DbtPlanDto } from "@/api/generated/model";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import type { DbtCiState } from "@/api/generated/model";
+import { Button } from "@/components/ui/button";
 
 const Stat = ({ label, value, testId }: { label: string; value: number; testId: string }) => (
   <div className="rounded-md border px-3 py-2">
@@ -120,10 +122,28 @@ export function PlanView({ plan }: { plan: DbtPlanDto }) {
   );
 }
 
-export function PlanPanel({ ws, projectId, n }: { ws: string; projectId: string; n: number }) {
+/** CI ended without producing a plan: it failed, could not run or was cancelled. */
+const CI_ENDED_WITHOUT_PLAN: DbtCiState[] = ["failed", "errored", "cancelled"];
+
+export function PlanPanel({ ws, projectId, n, ciState, onOpenChecks }: { ws: string; projectId: string; n: number; ciState?: DbtCiState; onOpenChecks?: () => void }) {
   const q = useDbtChangeRequestPlan(ws, projectId, n, { query: { retry: false } });
   if (q.isLoading) return <p className="text-sm text-muted-foreground">Loading the plan…</p>;
   if (q.isError || q.data?.status !== 200) {
+    if (dbtErrorKind(q.error) === "plan_not_ready" && ciState && CI_ENDED_WITHOUT_PLAN.includes(ciState)) {
+      const text = ciState === "failed" ? "CI failed, so there is no plan yet. Fix the errors, then re-run the checks." : ciState === "errored" ? "CI could not run, so there is no plan yet. Open the checks to see why, then re-run them." : "CI was cancelled, so there is no plan yet. Re-run the checks.";
+      return (
+        <Alert role="status" data-testid="plan-ci-ended">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{text}</span>
+            {onOpenChecks ? (
+              <Button variant="outline" size="sm" onClick={onOpenChecks}>
+                Open checks
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      );
+    }
     return (
       <Alert role="status">
         <AlertDescription>{dbtErrorMessage(q.error, "Could not load the plan.")}</AlertDescription>

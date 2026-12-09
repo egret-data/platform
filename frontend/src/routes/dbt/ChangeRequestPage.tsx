@@ -250,7 +250,7 @@ export default function ChangeRequestPage() {
           <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} />
         </TabsContent>
         <TabsContent value="plan" className="pt-4">
-          <PlanPanel ws={ws} projectId={projectId} n={n} />
+          <PlanPanel ws={ws} projectId={projectId} n={n} ciState={cr.ci.state} onOpenChecks={() => setTab("checks")} />
         </TabsContent>
         {showPreview ? (
           <TabsContent value="preview" className="pt-4">

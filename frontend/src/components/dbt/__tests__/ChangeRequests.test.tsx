@@ -157,6 +157,26 @@ describe("Change request page", () => {
     expect(await screen.findByText(/The plan is ready after CI passes/, undefined, LONG)).toBeTruthy();
   });
 
+  it("says CI failed, not 'wait', when the plan is missing because CI failed (guard: ci.state)", async () => {
+    // CR 11 has a failed CI run; the server has no plan for it.
+    setup("changes/p1/11?tab=plan", ALL, (s) => s.plans.delete(11));
+    const box = await screen.findByTestId("plan-ci-ended", undefined, LONG);
+    expect(box.textContent).toContain("CI failed, so there is no plan yet. Fix the errors, then re-run the checks.");
+    expect(screen.queryByText(/wait for CI/i)).toBeNull();
+    await userEvent.click(within(box).getByRole("button", { name: "Open checks" }));
+    expect(screen.getByTestId("where").textContent).toContain("tab=checks");
+  });
+
+  it("still says the plan is not ready while CI is running (guard: ci.state)", async () => {
+    setup("changes/p1/12?tab=plan", ALL, (s) => {
+      s.plans.delete(12);
+      const cr = s.changeRequests.find((c) => c.number === 12)!;
+      cr.ci.state = "running";
+    });
+    expect(await screen.findByText(/The plan is ready after CI passes/, undefined, LONG)).toBeTruthy();
+    expect(screen.queryByTestId("plan-ci-ended")).toBeNull();
+  });
+
   it("shows Preview only when the server allows it (guard: viewer_can.preview)", async () => {
     setup("changes/p1/12", ["dbt:read", "dbt:cr:read"]);
     await screen.findByText("#12 Add orders_daily model", undefined, LONG);
