@@ -55,7 +55,7 @@ export function BackfillWizard(p: Props) {
     mutationFn: async () => {
       const r = await dbtPlanBackfill(p.ws, p.projectId, p.name, req);
       if (r.status !== 200) throw new ApiError(r.status, "Could not preview.");
-      return r.data as DbtBackfillDto;
+      return r.data;
     },
     onSuccess: (d) => { setPlan(d); setStep("plan"); },
   });
