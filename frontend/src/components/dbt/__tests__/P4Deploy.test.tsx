@@ -162,7 +162,17 @@ describe("timeline and policy helpers", () => {
       },
     } as never);
     expect(steps.map((s) => s.title)).toEqual(["Requested by aaaaaaaa", "Approved by bbbbbbbb", "Deploy started", "Deploy failed"]);
-    expect(steps.at(-1)?.detail).toBe("warehouse refused");
+    // The red banner already says "Failed: warehouse refused", so the step does not repeat it.
+    expect(steps.at(-1)?.detail).toBeUndefined();
+  });
+
+  it("keeps a bare phase code on the step when the banner stays hidden", () => {
+    const steps = timelineSteps({
+      ...deployment("d1", { status: "failed" }),
+      failed_phase: "auditing",
+      timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], finished_at: "2026-12-06T07:09:00Z", error: "audit_failed" },
+    } as never);
+    expect(steps.at(-1)?.detail).toBe("audit_failed");
   });
 
   it("says how many approvals are missing while it waits", () => {

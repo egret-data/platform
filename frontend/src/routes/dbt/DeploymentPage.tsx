@@ -81,11 +81,17 @@ export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
     steps.push({
       icon: d.status === "failed" ? AlertTriangle : CheckCircle2,
       title: d.status === "failed" ? "Deploy failed" : d.status === "cancelled" ? "Cancelled" : d.status === "rejected" ? "Rejected" : d.status === "superseded" ? "Superseded" : "Finished",
-      detail: t.error ?? undefined,
+      detail: failureBanner(d) ? undefined : (t.error ?? undefined),
       at: t.finished_at,
     });
   }
   return steps;
+}
+
+/** The red banner says why a deployment failed; the timeline then leaves the message out so it shows once. A bare phase code is left to the step row. */
+function failureBanner(d: DbtDeploymentDetailDto): boolean {
+  const e = d.timeline.error;
+  return d.status === "failed" && !!e && !(d.failed_phase && /^[a-z_]+$/.test(e));
 }
 
 /** One deployment: status, the release move, the timeline, and Approve, Reject or Cancel for who may. */
@@ -276,9 +282,9 @@ export default function DeploymentPage() {
           You cannot approve or reject this deployment. Approvers must have the dbt:deploy permission and cannot be its requester or have written commits in the release.
         </p>
       ) : null}
-      {dep.status === "failed" && dep.timeline.error && !(dep.failed_phase && /^[a-z_]+$/.test(dep.timeline.error)) ? (
+      {failureBanner(dep) ? (
         <Alert variant="destructive" className="mb-4">
-          <AlertDescription>Failed: {deploymentFailureText(dep.timeline.error)}</AlertDescription>
+          <AlertDescription>Failed: {deploymentFailureText(dep.timeline.error ?? "")}</AlertDescription>
         </Alert>
       ) : null}
 
