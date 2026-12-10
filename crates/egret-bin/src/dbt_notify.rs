@@ -3,6 +3,7 @@
 
 use egret_automation::deliver::email::{self, EmailMessage};
 use egret_automation::deliver::smtp_config::SmtpConfigRepo;
+use egret_dbt::pipeline_notify::notify_code;
 use egret_dbt::{RunNotice, RunNotifier};
 use egret_dbt_api::{DbtNotifyKind, DbtNotifyTarget};
 use egret_egress::{EgressOptions, RequestSpec, Resolver, SsrfPolicy};
@@ -51,17 +52,18 @@ impl RunNotifier for DbtNotifier {
     ) -> Result<(), String> {
         match target.kind {
             DbtNotifyKind::Email => {
+                let unavailable = |_| notify_code::SMTP_UNAVAILABLE.to_string();
                 let config = self
                     .smtp
                     .get(workspace)
                     .await
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "the workspace has no SMTP settings".to_string())?;
+                    .map_err(unavailable)?
+                    .ok_or_else(|| notify_code::SMTP_UNAVAILABLE.to_string())?;
                 let password = self
                     .smtp
                     .resolve_password(&config)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(unavailable)?;
                 let to = [target.target.clone()];
                 email::send(
                     &config,
@@ -75,7 +77,7 @@ impl RunNotifier for DbtNotifier {
                     },
                 )
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|_| notify_code::SEND_FAILED.to_string())
             }
             DbtNotifyKind::Webhook => {
                 if !target.target.starts_with("https://") {

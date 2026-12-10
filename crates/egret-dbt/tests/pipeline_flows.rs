@@ -65,8 +65,10 @@ const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: slow\n";
 
 const RAW: &str = "name: raw\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    publish_assets: [raw.orders]\n";
-const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ops@example.test\n      message: all good\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: oncall@example.test\n";
-const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: broken@example.test\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: 00000000-0000-0000-0000-0000000000aa\n";
+const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: all good\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n";
+const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: BROKEN_ADDR\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: GONE_ID\n";
+const PINGDUP: &str = "name: pingdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_UPPER\n      when: always\n  - id: g\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: again\n      when: always\n";
+const PINGOUT: &str = "name: pingout\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: outsider@example.test\n";
 const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
 const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
@@ -114,6 +116,10 @@ struct W {
     release: Uuid,
     staging: Uuid,
     production: Uuid,
+    /// Members of the workspace the notify tests name.
+    ops: String,
+    oncall: String,
+    broken: String,
 }
 
 async fn world() -> (W, Arc<Rec>) {
@@ -136,7 +142,28 @@ async fn world() -> (W, Arc<Rec>) {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
-    let sha = "c".repeat(40);
+    let tag = Uuid::new_v4().simple().to_string();
+    let ops = format!("ops-{tag}@egret.test");
+    let oncall = format!("oncall-{tag}@egret.test");
+    let broken = format!("broken-{tag}@egret.test");
+    for e in [&ops, &oncall, &broken] {
+        fx.member_with_email("ws_admin", e).await;
+    }
+    // Someone who was a member when the release was made and has left since.
+    let gone = fx
+        .member_with_email("ws_admin", &format!("gone-{tag}@egret.test"))
+        .await;
+    let fill = |y: &str| {
+        y.replace("OPS_UPPER", &ops.to_uppercase())
+            .replace("OPS_ADDR", &ops)
+            .replace("ONCALL_ADDR", &oncall)
+            .replace("BROKEN_ADDR", &broken)
+            .replace("GONE_ID", &gone.id.to_string())
+    };
+    let (pingok, pingbad, pingdup) = (fill(PINGOK), fill(PINGBAD), fill(PINGDUP));
+    // The registry of files is keyed by sha and shared by every test, and these files name
+    // members that exist only in this world.
+    let sha = tag.clone() + &"c".repeat(8);
     set_pipelines(
         &sha,
         &[
@@ -147,8 +174,10 @@ async fn world() -> (W, Arc<Rec>) {
             ("rawbad.yml", RAWBAD),
             ("mart.yml", MART),
             ("waiter.yml", WAITER),
-            ("pingok.yml", PINGOK),
-            ("pingbad.yml", PINGBAD),
+            ("pingok.yml", &pingok),
+            ("pingbad.yml", &pingbad),
+            ("pingdup.yml", &pingdup),
+            ("pingout.yml", PINGOUT),
         ],
     );
     let (s, r) = fx
@@ -162,6 +191,11 @@ async fn world() -> (W, Arc<Rec>) {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{r}");
     let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1 AND scope_type = 'workspace'")
+        .bind(gone.id)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
     let mut w = W {
         fx,
         admin,
@@ -169,6 +203,9 @@ async fn world() -> (W, Arc<Rec>) {
         release,
         staging: Uuid::nil(),
         production: Uuid::nil(),
+        ops,
+        oncall,
+        broken,
     };
     w.staging = w.env("staging", "staging", true).await;
     w.production = w.env("prod", "production", true).await;
@@ -631,7 +668,7 @@ async fn a_notify_step_emails_when_the_run_ends() {
     assert_eq!(
         mail_for(w.fx.ws.0, "pingok"),
         [(
-            "ops@example.test".to_string(),
+            w.ops.clone(),
             "success".to_string(),
             Some("all good".to_string())
         )]
@@ -666,7 +703,7 @@ async fn a_notify_step_runs_after_a_failure_and_a_bad_recipient_fails_only_itsel
         mail.iter()
             .map(|m| (m.0.as_str(), m.1.as_str()))
             .collect::<Vec<_>>(),
-        [("broken@example.test", "error")]
+        [(w.broken.as_str(), "error")]
     );
     assert_eq!(
         steps_of(&w, run).await,
@@ -679,10 +716,12 @@ async fn a_notify_step_runs_after_a_failure_and_a_bad_recipient_fails_only_itsel
     assert_eq!(status(&w, run).await, "error");
     let audit = format!("{:?}", w.fx.drain_audit().await);
     assert!(audit.contains("dbt.run.notify_failed"), "{audit}");
+    assert!(!audit.contains(&w.broken), "no address in the audit");
     assert!(
-        !audit.contains("broken@example.test"),
-        "no address in the audit"
+        audit.contains("send_failed") && audit.contains("invalid_recipient"),
+        "fixed codes, not what the server said: {audit}"
     );
+    assert!(!audit.contains("550"), "{audit}");
 }
 
 /// `to` as a user id means a member of THIS workspace and nobody else.
@@ -705,10 +744,145 @@ async fn a_user_id_recipient_must_be_a_member_of_the_workspace() {
             .unwrap(),
         None
     );
+    // An address is a member's own (any case), never one written freely.
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &w.ops.to_uppercase())
+            .await
+            .unwrap(),
+        Some(w.ops.clone())
+    );
     assert_eq!(
         repo.recipient_email(w.fx.ws.0, "a@b.test").await.unwrap(),
-        Some("a@b.test".to_string())
+        None
     );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &w.ops).await.unwrap(),
+        Some(w.ops.clone())
+    );
+    // A member of another workspace is not one of this one's.
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &stranger.email)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+/// A failed notification is logged and audited by a fixed code: not the address, not what the
+/// mail server answered.
+#[tokio::test]
+async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() {
+    let buf = LogBuf::default();
+    let _g = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish(),
+    );
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingbad", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("notification failed"), "{log}");
+    assert!(
+        log.contains("send_failed") && log.contains("invalid_recipient"),
+        "{log}"
+    );
+    assert!(!log.contains(&w.broken) && !log.contains("550"), "{log}");
+    let audit = format!("{:?}", w.fx.drain_audit().await);
+    assert!(
+        !audit.contains(&w.broken) && !audit.contains("550"),
+        "{audit}"
+    );
+}
+
+/// One mail per person per run, however many steps name them and in whatever case.
+#[tokio::test]
+async fn a_person_named_by_several_notify_steps_is_told_once() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mail = mail_for(w.fx.ws.0, "pingdup");
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].0, w.ops);
+}
+
+/// An address that no member of the workspace owns is refused where the pipeline is checked: the
+/// validate endpoint and the release that stamps the file.
+#[tokio::test]
+async fn a_notify_to_an_outsider_is_refused_at_validate_and_in_the_release() {
+    let (w, _rec) = world().await;
+    let check = |yaml: String| {
+        let w = &w;
+        async move {
+            let (s, r) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{}/pipelines/validate", w.project),
+                    Some(&w.admin),
+                    true,
+                    &json!({ "yaml": yaml }).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let r = check(PINGOUT.into()).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(r["errors"][0]["code"], "recipient_not_member", "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[1].params.to", "{r}");
+    let yaml = PINGOUT.replace("outsider@example.test", &w.oncall.to_uppercase());
+    let r = check(yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    // The release made in `world()` stamped the same finding on the file.
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'pingout'",
+    )
+    .bind(w.release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors[0]["code"], "recipient_not_member", "{errors}");
+    let ok: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'pingok'",
+    )
+    .bind(w.release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(ok, json!([]));
 }
 
 #[tokio::test]

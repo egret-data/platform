@@ -18,6 +18,11 @@ pub const MAX_STEPS: usize = 30;
 pub const MAX_TRIGGERS: usize = 5;
 pub const MAX_DESCRIPTION: usize = 500;
 pub const MAX_SELECTOR: usize = 500;
+/// A pipeline has at most this many `notify` steps, tells at most this many distinct people, and
+/// a message is at most this long (characters).
+pub const MAX_NOTIFY_STEPS: usize = 5;
+pub const MAX_NOTIFY_RECIPIENTS: usize = 10;
+pub const MAX_NOTIFY_MESSAGE: usize = 2000;
 
 fn ident_ok(s: &str, max_len: usize) -> bool {
     let mut it = s.chars();
@@ -55,7 +60,7 @@ fn issue(path: impl Into<String>, code: &str, message: impl Into<String>) -> Dbt
     }
 }
 
-fn step_issue(
+pub(crate) fn step_issue(
     i: usize,
     step: &DbtPipelineStepDto,
     sub: &str,
@@ -387,6 +392,19 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 ));
             }
         } else {
+            if s.params
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.chars().count() > MAX_NOTIFY_MESSAGE)
+            {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.message",
+                    code::LIMIT_EXCEEDED,
+                    format!("a notify message is at most {MAX_NOTIFY_MESSAGE} characters"),
+                ));
+            }
             let ch = s
                 .params
                 .get("channel")
@@ -417,6 +435,26 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                 ));
             }
         }
+    }
+
+    let notify: Vec<&DbtPipelineStepDto> = spec
+        .steps
+        .iter()
+        .filter(|s| s.step_type == DbtStepType::Notify)
+        .collect();
+    if notify.len() > MAX_NOTIFY_STEPS {
+        errors.push(issue(
+            "steps",
+            code::LIMIT_EXCEEDED,
+            format!("a pipeline has at most {MAX_NOTIFY_STEPS} notify steps"),
+        ));
+    }
+    if crate::pipeline_notify::recipients(spec).len() > MAX_NOTIFY_RECIPIENTS {
+        errors.push(issue(
+            "steps",
+            code::LIMIT_EXCEEDED,
+            format!("a pipeline tells at most {MAX_NOTIFY_RECIPIENTS} different people"),
+        ));
     }
 
     let (order, cyclic) = topo_order(&spec.steps);
@@ -886,5 +924,40 @@ steps:
             .collect();
         assert_eq!(all.len(), 8);
         assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
+    }
+
+    fn notify_step(id: &str, to: &str, message: Option<&str>) -> DbtPipelineStepDto {
+        let mut params = json!({"channel": "email", "to": to});
+        if let Some(m) = message {
+            params["message"] = json!(m);
+        }
+        DbtPipelineStepDto {
+            step_type: DbtStepType::Notify,
+            params,
+            ..step(id, &[])
+        }
+    }
+
+    #[test]
+    fn notify_steps_recipients_and_messages_are_limited() {
+        let mut s = good();
+        // Five steps to five people is fine; the same person twice counts once.
+        s.steps = (0..5)
+            .map(|i| notify_step(&format!("n{i}"), &format!("p{i}@x.test"), None))
+            .collect();
+        assert!(check(&s, None).errors.is_empty());
+        s.steps.push(notify_step("n5", "p0@X.test", None));
+        assert_eq!(codes_of(&check(&s, None)), [code::LIMIT_EXCEEDED]);
+        assert_eq!(check(&s, None).errors[0].path, "steps");
+        // Eleven different people over five steps cannot happen (one `to` per step), so the
+        // recipient cap is what a later multi-recipient `to` would hit; the helper counts them.
+        assert_eq!(crate::pipeline_notify::recipients(&s).len(), 5);
+        s.steps.truncate(1);
+        s.steps[0] = notify_step("n0", "p@x.test", Some(&"m".repeat(2000)));
+        assert!(check(&s, None).errors.is_empty());
+        s.steps[0] = notify_step("n0", "p@x.test", Some(&"m".repeat(2001)));
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        assert_eq!(c.errors[0].path, "steps[0].params.message");
     }
 }

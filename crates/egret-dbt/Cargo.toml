@@ -46,6 +46,7 @@ croner.workspace = true
 chrono-tz.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 tower.workspace = true
 egret-test-db.workspace = true
 egret-events.workspace = true

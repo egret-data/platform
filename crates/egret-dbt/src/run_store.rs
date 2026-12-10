@@ -720,21 +720,24 @@ impl RunRepo {
         Ok(name.flatten())
     }
 
-    /// The address a `notify` step's `to` means in this workspace: an address as written, or the
-    /// email of an active user who is a member of the workspace. `None` when the id is nobody's
-    /// there, so a step cannot reach into another workspace's users.
+    /// The address a `notify` step's `to` means in this workspace: the stored email of an active
+    /// user who holds a grant in it, named by id or by that email (any case). `None` when it is
+    /// nobody's there, so a step cannot reach into another workspace's users or mail an outsider.
     pub async fn recipient_email(&self, workspace: Uuid, to: &str) -> Result<Option<String>> {
-        let Ok(user) = Uuid::parse_str(to.trim()) else {
-            return Ok(Some(to.trim().to_string()));
+        let to = to.trim();
+        let (id, email): (Option<Uuid>, Option<String>) = match Uuid::parse_str(to) {
+            Ok(u) => (Some(u), None),
+            Err(_) => (None, Some(to.to_lowercase())),
         };
         sqlx::query_scalar(
             "SELECT u.email::text FROM users u JOIN access_grants g \
                ON g.principal_type = 'user' AND g.principal_id = u.id \
-              WHERE u.id = $2 AND g.scope_type = 'workspace' AND g.scope_id = $1 \
-                AND u.status = 'active' LIMIT 1",
+              WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND u.status = 'active' \
+                AND (u.id = $2 OR lower(u.email::text) = $3) LIMIT 1",
         )
         .bind(workspace)
-        .bind(user)
+        .bind(id)
+        .bind(email)
         .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)

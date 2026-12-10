@@ -11974,7 +11974,7 @@ export const getDbtValidatePipelineUrl = (workspace: string,
 }
 
 /**
- * Pure: nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.
+ * Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.
  * @summary Validate a pipeline
  */
 export const dbtValidatePipeline = async (workspace: string,

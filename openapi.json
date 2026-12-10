@@ -45874,7 +45874,7 @@
           "dbt"
         ],
         "summary": "Validate a pipeline",
-        "description": "Pure: nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
+        "description": "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
         "operationId": "validate_pipeline",
         "parameters": [
           {

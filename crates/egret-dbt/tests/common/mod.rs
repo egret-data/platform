@@ -359,7 +359,8 @@ impl egret_dbt::RunNotifier for MailRecorder {
             notice.message.clone(),
         ));
         if target.target.contains("broken") {
-            return Err("smtp is down".into());
+            // What a real SMTP server says: it names the address. None of it may reach a log.
+            return Err(format!("550 mailbox unavailable for {}", target.target));
         }
         Ok(())
     }
@@ -685,6 +686,13 @@ impl Fixture {
 
     pub async fn member(&self, role: &str) -> User {
         let email = format!("dbt-u-{}@egret.test", Uuid::new_v4().simple());
+        self.member_with_email(role, &email).await
+    }
+
+    /// A member whose email is the one given (unique across the database).
+    #[allow(dead_code)]
+    pub async fn member_with_email(&self, role: &str, email: &str) -> User {
+        let email = email.to_string();
         let id = UserRepo::new(self.db.clone())
             .insert_local(&email, "U", "x")
             .await

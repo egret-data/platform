@@ -35,6 +35,9 @@ pub mod issue_codes {
     /// Warning: no manifest for the ref yet, so selectors were not counted.
     pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
     pub const LIMIT_EXCEEDED: &str = "limit_exceeded";
+    /// A `notify` step's `to` is not a member of the workspace (an email must be the address of
+    /// a member who holds a grant in it; checked where the workspace is known).
+    pub const RECIPIENT_NOT_MEMBER: &str = "recipient_not_member";
     pub const YAML_SYNTAX: &str = "yaml_syntax";
 }
 
