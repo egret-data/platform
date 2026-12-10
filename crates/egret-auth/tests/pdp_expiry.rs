@@ -71,6 +71,7 @@ async fn expired_ws_grant_denies() {
 
     let pdp = CedarPdp::build(db.clone(), &EventBus::new()).await.unwrap();
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };
@@ -100,6 +101,7 @@ async fn future_and_null_ws_grants_allow() {
     let d1 = pdp
         .authorize(
             &Subject {
+                impersonator: None,
                 user_id: u1,
                 group_ids: vec![],
             },
@@ -120,6 +122,7 @@ async fn future_and_null_ws_grants_allow() {
     let d2 = pdp
         .authorize(
             &Subject {
+                impersonator: None,
                 user_id: u2,
                 group_ids: vec![],
             },
@@ -175,6 +178,7 @@ async fn expired_platform_admin_not_in_session_roles() {
     let d = pdp
         .authorize(
             &Subject {
+                impersonator: None,
                 user_id: uid,
                 group_ids: vec![],
             },

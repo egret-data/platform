@@ -282,6 +282,7 @@ async fn cedar_pdp_reproduces_legacy_decisions() {
         for action in actions {
             for (rlabel, resource) in &resources {
                 let subject = Subject {
+                    impersonator: None,
                     user_id,
                     group_ids: group_ids.clone(),
                 };

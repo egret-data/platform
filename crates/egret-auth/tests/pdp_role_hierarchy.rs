@@ -60,6 +60,7 @@ async fn child_role_inherits_parent_permissions() {
     .unwrap();
 
     let subject = Subject {
+        impersonator: None,
         user_id: user,
         group_ids: vec![],
     };

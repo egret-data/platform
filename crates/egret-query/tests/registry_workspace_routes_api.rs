@@ -1505,6 +1505,7 @@ async fn platform_grant_never_satisfies_workspace_scope_check() {
         .expect("build CedarPdp");
     use egret_core::authz::{Pdp, Resource, Subject};
     let subject = Subject {
+        impersonator: None,
         user_id: uid,
         group_ids: vec![],
     };

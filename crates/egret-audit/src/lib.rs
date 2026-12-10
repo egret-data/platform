@@ -11,6 +11,8 @@ use uuid::Uuid;
 pub enum AuditEvent {
     Decision {
         actor: Option<Uuid>,
+        /// The real admin when `actor` is being impersonated (KI-205).
+        impersonator: Option<Uuid>,
         workspace_id: Option<Uuid>,
         action: String,
         resource_type: String,
@@ -27,6 +29,30 @@ pub enum AuditEvent {
         resource_id: Option<String>,
         detail: serde_json::Value,
     },
+}
+
+/// KI-205: name the real admin in `detail.impersonated_by` of an impersonated
+/// event. Merges into an existing object `detail` (never replaces a key the
+/// handler set); a non-object detail is wrapped under `value`. Applied at the
+/// single insert point so literal-built events are covered too.
+fn stamp_impersonator(detail: &serde_json::Value, impersonator: Option<Uuid>) -> serde_json::Value {
+    let Some(admin) = impersonator else {
+        return detail.clone();
+    };
+    let mut obj = match detail {
+        serde_json::Value::Object(m) => m.clone(),
+        serde_json::Value::Null => serde_json::Map::new(),
+        other => {
+            let mut m = serde_json::Map::new();
+            m.insert("value".into(), other.clone());
+            m
+        }
+    };
+    obj.insert(
+        "impersonated_by".into(),
+        serde_json::Value::String(admin.to_string()),
+    );
+    serde_json::Value::Object(obj)
 }
 
 /// Build a `Mutation` event from a request principal, stamping the impersonator
@@ -90,6 +116,8 @@ pub struct AuditRow {
     /// The actor's current email (KI-018); `None` for a system event or a
     /// deleted user. Read at query time, not stored in the row.
     pub actor_email: Option<String>,
+    /// The real admin's current email when `impersonator` is set (KI-205).
+    pub impersonator_email: Option<String>,
 }
 
 /// Filters for the query API. `None` = unfiltered.
@@ -132,6 +160,7 @@ impl AuditStore {
         qb.push_values(events, |mut b, ev| match ev {
             AuditEvent::Decision {
                 actor,
+                impersonator,
                 workspace_id,
                 action,
                 resource_type,
@@ -141,14 +170,14 @@ impl AuditStore {
             } => {
                 b.push_bind("decision")
                     .push_bind(*actor)
-                    .push_bind(Option::<Uuid>::None) // impersonator
+                    .push_bind(*impersonator)
                     .push_bind(*workspace_id)
                     .push_bind(action)
                     .push_bind(resource_type)
                     .push_bind(resource_id)
                     .push_bind(if *allow { "allow" } else { "deny" })
                     .push_bind(reasons)
-                    .push_bind(serde_json::json!({}));
+                    .push_bind(stamp_impersonator(&serde_json::json!({}), *impersonator));
             }
             AuditEvent::Mutation {
                 actor,
@@ -168,7 +197,7 @@ impl AuditStore {
                     .push_bind(resource_id)
                     .push_bind(Option::<String>::None) // decision
                     .push_bind(Option::<Vec<String>>::None) // reasons
-                    .push_bind(detail);
+                    .push_bind(stamp_impersonator(detail, *impersonator));
             }
         });
         qb.build().execute(&self.db.pool).await?;
@@ -178,8 +207,10 @@ impl AuditStore {
     /// Filtered, keyset-paginated, newest-first query.
     pub async fn query(&self, q: &AuditQuery) -> Result<Vec<AuditRow>, sqlx::Error> {
         let mut qb = sqlx::QueryBuilder::new(
-            "SELECT a.*, u.email::text AS actor_email FROM audit.audit_log a \
-             LEFT JOIN public.users u ON u.id = a.actor_user_id WHERE 1=1",
+            "SELECT a.*, u.email::text AS actor_email, i.email::text AS impersonator_email \
+             FROM audit.audit_log a \
+             LEFT JOIN public.users u ON u.id = a.actor_user_id \
+             LEFT JOIN public.users i ON i.id = a.impersonator WHERE 1=1",
         );
         if let Some(a) = q.actor {
             qb.push(" AND a.actor_user_id = ").push_bind(a);

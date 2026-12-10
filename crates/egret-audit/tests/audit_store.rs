@@ -16,6 +16,7 @@ async fn insert_query_prune_roundtrip() {
     let actor = uuid::Uuid::new_v4();
     let ev = AuditEvent::Decision {
         actor: Some(actor),
+        impersonator: None,
         workspace_id: None,
         action: "dashboard:read".into(),
         resource_type: "workspace".into(),
@@ -34,9 +35,27 @@ async fn insert_query_prune_roundtrip() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].action, "dashboard:read");
     assert_eq!(rows[0].decision.as_deref(), Some("deny"));
-    // prune with retention 0 days deletes everything older than now
-    let n = store.prune(0).await.unwrap();
+    // Prune with a 1-day retention against a row aged 2 days. Pruning at 0 days
+    // would delete every other test's fresh rows in this shared database.
+    let old_actor = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO audit.audit_log (ts, kind, actor_user_id, action, resource_type, detail) \
+         VALUES (now() - interval '2 days', 'mutation', $1, 'old.row', 'x', '{}')",
+    )
+    .bind(old_actor)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let n = store.prune(1).await.unwrap();
     assert!(n >= 1);
+    let left = store
+        .query(&AuditQuery {
+            actor: Some(old_actor),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(left.is_empty());
 }
 
 /// The sink is best-effort: with a capacity-1 channel and no consumer, three
@@ -56,4 +75,73 @@ async fn sink_emit_is_non_blocking_and_drops_when_full() {
         });
     }
     // Reaching here without hanging proves emit never blocks on a full channel.
+}
+
+/// KI-205: a decision made while impersonating names the real admin, in the
+/// `impersonator` column and in `detail.impersonated_by`; the admin's email
+/// is resolved at query time. The impersonated user stays the actor.
+#[tokio::test]
+async fn impersonated_decision_names_the_admin() {
+    let db = db().await;
+    let store = AuditStore::new(db.clone());
+    let admin = uuid::Uuid::new_v4();
+    let target = uuid::Uuid::new_v4();
+    store
+        .insert_batch(&[AuditEvent::Decision {
+            actor: Some(target),
+            impersonator: Some(admin),
+            workspace_id: None,
+            action: "dashboard:read".into(),
+            resource_type: "workspace".into(),
+            resource_id: None,
+            allow: true,
+            reasons: vec![],
+        }])
+        .await
+        .unwrap();
+    let rows = store
+        .query(&AuditQuery {
+            actor: Some(target),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor_user_id, Some(target));
+    assert_eq!(rows[0].impersonator, Some(admin));
+    assert_eq!(rows[0].detail["impersonated_by"], admin.to_string());
+}
+
+/// KI-205: the admin id is merged into an existing `detail`, never replacing
+/// it, and an ordinary (non-impersonated) mutation's detail is untouched.
+#[tokio::test]
+async fn impersonated_mutation_merges_detail_and_ordinary_is_unchanged() {
+    let db = db().await;
+    let store = AuditStore::new(db.clone());
+    let admin = uuid::Uuid::new_v4();
+    let target = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let mutation = |actor, impersonator| AuditEvent::Mutation {
+        actor: Some(actor),
+        impersonator,
+        workspace_id: None,
+        action: "x.update".into(),
+        resource_type: "x".into(),
+        resource_id: None,
+        detail: serde_json::json!({"name": "n"}),
+    };
+    store
+        .insert_batch(&[mutation(target, Some(admin)), mutation(other, None)])
+        .await
+        .unwrap();
+    let q = |a| AuditQuery {
+        actor: Some(a),
+        ..Default::default()
+    };
+    let imp = store.query(&q(target)).await.unwrap();
+    assert_eq!(imp[0].detail["name"], "n");
+    assert_eq!(imp[0].detail["impersonated_by"], admin.to_string());
+    let plain = store.query(&q(other)).await.unwrap();
+    assert_eq!(plain[0].detail, serde_json::json!({"name": "n"}));
+    assert_eq!(plain[0].impersonator, None);
 }

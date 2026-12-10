@@ -105,6 +105,7 @@ async fn arc_dyn_pdp_hot_reloads_from_the_shared_bus() {
     .unwrap();
 
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

@@ -74035,6 +74035,21 @@
             ],
             "description": "The actor's email, when the actor is a user who still exists."
           },
+          "impersonatorUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set when `actorUserId` was being impersonated: the real admin who\nacted. The Activity tab shows this person as the one who did it."
+          },
+          "impersonatorEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin's email, when that user still exists."
+          },
           "workspaceId": {
             "type": [
               "string",

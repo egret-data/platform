@@ -26,6 +26,7 @@ async fn emits_a_decision_event() {
     let (sink, mut rx) = AuditSink::new(16);
     let pdp = AuditingPdp::new(Arc::new(FixedPdp(false)), sink);
     let subject = Subject {
+        impersonator: None,
         user_id: UserId::new(),
         group_ids: vec![],
     };
@@ -56,6 +57,7 @@ async fn a_probe_returns_the_decision_without_emitting_one() {
     let (sink, mut rx) = AuditSink::new(16);
     let pdp = AuditingPdp::new(Arc::new(FixedPdp(false)), sink);
     let subject = Subject {
+        impersonator: None,
         user_id: UserId::new(),
         group_ids: vec![],
     };

@@ -33,7 +33,11 @@ import {
 import type { EngineDto } from "@/api/generated/model/engineDto";
 import { listUsers } from "@/api/access";
 import { listStorage, listWarehouses } from "@/api/controlPlane";
-import { useApproveRequest, useDenyRequest, useWorkspaceRequests } from "@/api/accessRequests";
+import {
+  useApproveRequest,
+  useDenyRequest,
+  useWorkspaceRequests,
+} from "@/api/accessRequests";
 import { MembersPanel } from "@/components/access/MembersPanel";
 import { WorkspaceFeaturesTab } from "@/components/control-plane/WorkspaceFeaturesTab";
 import { SummaryStrip } from "@/components/explore/SummaryStrip";
@@ -80,7 +84,14 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { BackLink, DetailHeader } from "@/components/layout/DetailHeader";
 import { StatusBadge } from "@/components/ui/status-badge";
 
-const TABS = ["overview", "members", "resources", "features", "requests", "activity"] as const;
+const TABS = [
+  "overview",
+  "members",
+  "resources",
+  "features",
+  "requests",
+  "activity",
+] as const;
 type TabKey = (typeof TABS)[number];
 
 /**
@@ -99,7 +110,9 @@ export default function WorkspaceDetail() {
 
   const wsQ = useAdminWorkspacesGetWs(id, { query: { retry: false } });
   const ws = wsQ.data?.status === 200 ? wsQ.data.data : undefined;
-  const statsQ = useAdminWorkspacesWorkspaceStats(id, { query: { retry: false } });
+  const statsQ = useAdminWorkspacesWorkspaceStats(id, {
+    query: { retry: false },
+  });
   const stats = statsQ.data?.status === 200 ? statsQ.data.data : undefined;
 
   const [renameOpen, setRenameOpen] = useState(false);
@@ -120,7 +133,9 @@ export default function WorkspaceDetail() {
     qc.invalidateQueries({ queryKey: getAdminWorkspacesGetWsQueryKey(id) });
     qc.invalidateQueries({ queryKey: getAdminWorkspacesListWsQueryKey() });
     // Transfer adds the new owner as a member, so the Overview member stat must refresh too.
-    qc.invalidateQueries({ queryKey: getAdminWorkspacesWorkspaceStatsQueryKey(id) });
+    qc.invalidateQueries({
+      queryKey: getAdminWorkspacesWorkspaceStatsQueryKey(id),
+    });
   };
 
   const archiveMut = useAdminWorkspacesArchiveWs({
@@ -143,7 +158,9 @@ export default function WorkspaceDetail() {
   });
 
   if (wsQ.isLoading) {
-    return <p className="p-6 text-sm text-muted-foreground">Loading workspace…</p>;
+    return (
+      <p className="p-6 text-sm text-muted-foreground">Loading workspace…</p>
+    );
   }
   if (!ws) {
     return (
@@ -178,14 +195,26 @@ export default function WorkspaceDetail() {
         }
         actions={
           <>
-            <Button size="sm" variant="outline" onClick={() => setRenameOpen(true)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setRenameOpen(true)}
+            >
               <Pencil className="mr-1 h-4 w-4" /> Rename
             </Button>
-            <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setTransferOpen(true)}
+            >
               <UserCog className="mr-1 h-4 w-4" /> Transfer owner
             </Button>
             {isArchived ? (
-              <Button size="sm" variant="outline" onClick={() => restoreMut.mutate({ id })}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => restoreMut.mutate({ id })}
+              >
                 <ArchiveRestore className="mr-1 h-4 w-4" /> Restore
               </Button>
             ) : (
@@ -264,8 +293,8 @@ export default function WorkspaceDetail() {
           <AlertDialogHeader>
             <AlertDialogTitle>Archive workspace?</AlertDialogTitle>
             <AlertDialogDescription>
-              <span className="font-medium">{ws.name}</span> will be archived and hidden from active
-              lookups. You can restore it later.
+              <span className="font-medium">{ws.name}</span> will be archived
+              and hidden from active lookups. You can restore it later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -309,17 +338,23 @@ function OverviewTab({
       />
       <dl className="grid grid-cols-1 gap-4 rounded-md border p-4 sm:grid-cols-3">
         <div className="space-y-1">
-          <dt className="text-xs uppercase tracking-wide text-muted-foreground">Owner</dt>
+          <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+            Owner
+          </dt>
           <dd className="text-sm">{owner ?? "—"}</dd>
         </div>
         <div className="space-y-1">
-          <dt className="text-xs uppercase tracking-wide text-muted-foreground">Created</dt>
+          <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+            Created
+          </dt>
           <dd className="text-sm" title={fullTimestamp(createdAt)}>
             {timeAgo(createdAt)}
           </dd>
         </div>
         <div className="space-y-1">
-          <dt className="text-xs uppercase tracking-wide text-muted-foreground">Status</dt>
+          <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+            Status
+          </dt>
           <dd className="text-sm capitalize">{status}</dd>
         </div>
       </dl>
@@ -336,7 +371,8 @@ function ResourcesTab({ workspaceId }: { workspaceId: string }) {
       <WarehousesSection workspaceId={workspaceId} />
       <AssignedEnginesSection workspaceId={workspaceId} />
       <p className="text-xs text-muted-foreground">
-        Storage connections and secrets are managed platform-wide in the Infrastructure section.
+        Storage connections and secrets are managed platform-wide in the
+        Infrastructure section.
       </p>
     </div>
   );
@@ -355,21 +391,28 @@ function WarehousesSection({ workspaceId }: { workspaceId: string }) {
     queryFn: listStorage,
     retry: false,
   });
-  const warehouses = (whQ.data ?? []).filter((w) => w.workspaceId === workspaceId);
-  const storageName = (id: string) => storageQ.data?.find((s) => s.id === id)?.name ?? "—";
+  const warehouses = (whQ.data ?? []).filter(
+    (w) => w.workspaceId === workspaceId,
+  );
+  const storageName = (id: string) =>
+    storageQ.data?.find((s) => s.id === id)?.name ?? "—";
 
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-base font-semibold">Warehouses</h2>
-          <p className="text-sm text-muted-foreground">Iceberg catalogs owned by this workspace.</p>
+          <p className="text-sm text-muted-foreground">
+            Iceberg catalogs owned by this workspace.
+          </p>
         </div>
         <Button asChild size="sm" variant="outline">
           {/* The Warehouses LIST is gone (SP3c-2 Task 8); Catalogs supports
               the same `?workspace=` filter server-side (`Catalogs.tsx`'s own
               `searchParams.get("workspace")`). */}
-          <Link to={`/control-plane/catalogs?workspace=${workspaceId}`}>Manage</Link>
+          <Link to={`/control-plane/catalogs?workspace=${workspaceId}`}>
+            Manage
+          </Link>
         </Button>
       </div>
       {whQ.isLoading ? (
@@ -412,7 +455,11 @@ function WarehousesSection({ workspaceId }: { workspaceId: string }) {
                     {storageName(w.storageConnId)}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Badge variant={w.lakekeeperWarehouseId ? "secondary" : "outline"}>
+                    <Badge
+                      variant={
+                        w.lakekeeperWarehouseId ? "secondary" : "outline"
+                      }
+                    >
                       {w.lakekeeperWarehouseId ? "Provisioned" : "Pending"}
                     </Badge>
                   </TableCell>
@@ -494,7 +541,9 @@ function AssignedEnginesSection({ workspaceId }: { workspaceId: string }) {
                   <TableCell>
                     <div className="flex min-w-0 items-center gap-2.5">
                       <Cpu className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate font-mono font-medium">{e.name}</span>
+                      <span className="truncate font-mono font-medium">
+                        {e.name}
+                      </span>
                     </div>
                   </TableCell>
                   <TableCell>
@@ -509,7 +558,9 @@ function AssignedEnginesSection({ workspaceId }: { workspaceId: string }) {
                       variant="ghost"
                       className="text-muted-foreground hover:text-destructive"
                       disabled={unassignMut.isPending}
-                      onClick={() => unassignMut.mutate({ id: workspaceId, engineId: e.id })}
+                      onClick={() =>
+                        unassignMut.mutate({ id: workspaceId, engineId: e.id })
+                      }
                     >
                       <Trash2 className="mr-1 h-4 w-4" /> Remove
                     </Button>
@@ -535,9 +586,9 @@ function AssignedEnginesSection({ workspaceId }: { workspaceId: string }) {
 /** An engine is assignable only when its Trino spec enables JWT auth (mirrors the
  * backend guard on `spec.trinoConfig.auth.jwt`). */
 function engineHasJwt(e: EngineDto): boolean {
-  const auth = (e.spec.trinoConfig as Record<string, unknown> | undefined)?.["auth"] as
-    | Record<string, unknown>
-    | undefined;
+  const auth = (e.spec.trinoConfig as Record<string, unknown> | undefined)?.[
+    "auth"
+  ] as Record<string, unknown> | undefined;
   return typeof auth?.["jwt"] === "object" && auth?.["jwt"] !== null;
 }
 
@@ -555,7 +606,9 @@ function AssignEngineDialog({
   onDone: () => void;
 }) {
   const [engineId, setEngineId] = useState("");
-  const enginesQ = useControlPlaneEnginesListEngines({ query: { retry: false } });
+  const enginesQ = useControlPlaneEnginesListEngines({
+    query: { retry: false },
+  });
   const allEngines = enginesQ.data?.status === 200 ? enginesQ.data.data : [];
   // Only offer JWT-enabled engines — the backend rejects the rest with a 400, so
   // showing them here would just lead to a guaranteed error.
@@ -583,8 +636,8 @@ function AssignEngineDialog({
         <DialogHeader>
           <DialogTitle>Assign engine</DialogTitle>
           <DialogDescription>
-            Assign an egret-provisioned engine to this workspace. Only JWT-enabled
-            engines can be assigned.
+            Assign an egret-provisioned engine to this workspace. Only
+            JWT-enabled engines can be assigned.
           </DialogDescription>
         </DialogHeader>
         <div className="my-4 space-y-1.5">
@@ -610,13 +663,19 @@ function AssignEngineDialog({
           )}
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+          >
             Cancel
           </Button>
           <Button
             type="button"
             disabled={!engineId || assignMut.isPending}
-            onClick={() => assignMut.mutate({ id: workspaceId, data: { engineId } })}
+            onClick={() =>
+              assignMut.mutate({ id: workspaceId, data: { engineId } })
+            }
           >
             Assign
           </Button>
@@ -651,7 +710,9 @@ function RequestsTab({ slug }: { slug: string }) {
           className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
         >
           <div className="min-w-0">
-            <p className="text-sm font-medium">{r.requester_name ?? r.requester_id}</p>
+            <p className="text-sm font-medium">
+              {r.requester_name ?? r.requester_id}
+            </p>
             <p className="text-xs text-muted-foreground">
               Requested <span className="font-medium">{r.requested_role}</span>
               {r.reason ? ` — ${r.reason}` : ""}
@@ -740,7 +801,9 @@ function ActivityTab({ workspaceId }: { workspaceId: string }) {
         </TableHeader>
         <TableBody>
           {entries.map((e) => {
-            const actorEmail = e.actorUserId ? emailById.get(e.actorUserId) : undefined;
+            const actorEmail = e.actorUserId
+              ? emailById.get(e.actorUserId)
+              : undefined;
             return (
               <TableRow key={e.id}>
                 <TableCell
@@ -749,7 +812,9 @@ function ActivityTab({ workspaceId }: { workspaceId: string }) {
                 >
                   {timeAgo(e.ts)}
                 </TableCell>
-                <TableCell className="font-mono text-xs font-medium">{e.action}</TableCell>
+                <TableCell className="font-mono text-xs font-medium">
+                  {e.action}
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   {e.resourceType}
                   {/* The resourceId is often this workspace's own UUID; truncate it
@@ -765,7 +830,20 @@ function ActivityTab({ workspaceId }: { workspaceId: string }) {
                   {e.actorUserId ? (
                     <span title={e.actorUserId}>
                       {actorEmail ?? (
-                        <span className="font-mono text-xs">{e.actorUserId.slice(0, 8)}</span>
+                        <span className="font-mono text-xs">
+                          {e.actorUserId.slice(0, 8)}
+                        </span>
+                      )}
+                      {e.impersonatorUserId && (
+                        <span
+                          className="ml-1 text-xs text-muted-foreground"
+                          data-testid="impersonator"
+                        >
+                          (by{" "}
+                          {e.impersonatorEmail ??
+                            e.impersonatorUserId.slice(0, 8)}
+                          )
+                        </span>
                       )}
                     </span>
                   ) : (
@@ -831,7 +909,8 @@ function RenameDialog({
           <DialogHeader>
             <DialogTitle>Rename workspace</DialogTitle>
             <DialogDescription>
-              Update the display name for <span className="font-medium">{slug}</span>.
+              Update the display name for{" "}
+              <span className="font-medium">{slug}</span>.
             </DialogDescription>
           </DialogHeader>
           <div className="my-4 space-y-1.5">
@@ -845,10 +924,17 @@ function RenameDialog({
             />
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
               Cancel
             </Button>
-            <Button type="submit" disabled={updateMut.isPending || name.trim().length === 0}>
+            <Button
+              type="submit"
+              disabled={updateMut.isPending || name.trim().length === 0}
+            >
               Save
             </Button>
           </DialogFooter>
@@ -869,7 +955,11 @@ function TransferOwnerDialog({
   id: string;
   onDone: () => void;
 }) {
-  const usersQ = useQuery({ queryKey: ["control-plane", "access", "users"], queryFn: listUsers, retry: false });
+  const usersQ = useQuery({
+    queryKey: ["control-plane", "access", "users"],
+    queryFn: listUsers,
+    retry: false,
+  });
   const [newOwnerId, setNewOwnerId] = useState("");
   const transferMut = useAdminWorkspacesTransferOwner();
 
@@ -897,8 +987,8 @@ function TransferOwnerDialog({
         <DialogHeader>
           <DialogTitle>Transfer ownership</DialogTitle>
           <DialogDescription>
-            Reassign this workspace to another user. They will be added as a workspace admin if they
-            aren&apos;t already a member.
+            Reassign this workspace to another user. They will be added as a
+            workspace admin if they aren&apos;t already a member.
           </DialogDescription>
         </DialogHeader>
         <div className="my-4 space-y-1.5">
@@ -917,10 +1007,18 @@ function TransferOwnerDialog({
           </Select>
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+          >
             Cancel
           </Button>
-          <Button type="button" onClick={handleSubmit} disabled={!newOwnerId || transferMut.isPending}>
+          <Button
+            type="button"
+            onClick={handleSubmit}
+            disabled={!newOwnerId || transferMut.isPending}
+          >
             Transfer
           </Button>
         </DialogFooter>

@@ -273,6 +273,7 @@ pub(crate) async fn subject_for(db: &Db, user: UserId) -> Result<Subject> {
             .await
             .map_err(anyhow::Error::from)?;
     Ok(Subject {
+        impersonator: None,
         user_id: user,
         group_ids: group_ids.into_iter().map(GroupId).collect(),
     })

@@ -92,6 +92,7 @@ pub(crate) async fn author_users(st: &DbtState, ws: Uuid, cr: &CrRow) -> DbtResu
 async fn holds_review(st: &DbtState, ws: Uuid, user: Uuid) -> bool {
     let groups = st.changes.group_ids_of(user).await.unwrap_or_default();
     let subject = egret_core::authz::Subject {
+        impersonator: None,
         user_id: UserId(user),
         group_ids: groups.into_iter().map(GroupId).collect(),
     };

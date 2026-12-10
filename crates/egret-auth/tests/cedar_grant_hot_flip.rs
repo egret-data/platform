@@ -176,6 +176,7 @@ async fn grant_source_hot_flips_stays_live_and_rolls_back() {
 
     let pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

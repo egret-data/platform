@@ -17,6 +17,17 @@ export interface AuditEntryDto {
      * @nullable
      */
   actorEmail?: string | null;
+  /**
+     * Set when `actorUserId` was being impersonated: the real admin who
+     * acted. The Activity tab shows this person as the one who did it.
+     * @nullable
+     */
+  impersonatorUserId?: string | null;
+  /**
+     * The admin's email, when that user still exists.
+     * @nullable
+     */
+  impersonatorEmail?: string | null;
   /** @nullable */
   workspaceId?: string | null;
   action: string;

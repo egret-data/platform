@@ -9,6 +9,9 @@ pub struct Subject {
     pub user_id: UserId,
     /// Group ids the user belongs to (direct memberships).
     pub group_ids: Vec<crate::ids::GroupId>,
+    /// The real admin when this subject is being impersonated. Audit-only:
+    /// authorization decisions never read it (KI-205).
+    pub impersonator: Option<UserId>,
 }
 
 /// A specific BI content object being acted on, plus the ancestry (folder →
@@ -101,6 +104,7 @@ impl AuthTarget for crate::Principal {
         Subject {
             user_id: self.user_id,
             group_ids: self.group_ids.clone(),
+            impersonator: self.impersonator.as_ref().map(|i| i.user_id),
         }
     }
     fn resource(&self) -> Resource {
