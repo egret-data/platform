@@ -65,16 +65,41 @@ export interface CardMapInput {
   cardTabKey?: string | null;
 }
 
+/** What `columnsForParam` needs to know about one dataset column. */
+export interface MappableDatasetColumn { column_name: string; type_generic: string; is_temporal: boolean }
+
 /** The columns a chart card can offer for one parameter type. A `temporal_unit` parameter re-grids
- *  a column the chart ALREADY buckets, so it can only attach to a key of `spec.temporal_units`;
- *  everything else attaches to any dimension or column. Lifted out of the route (it was inline in
- *  the overlay's JSX) so every input to `cardMapState` is pure. */
+ *  a column the chart ALREADY buckets, so it can only attach to a key of `spec.temporal_units`.
+ *
+ *  Everything else filters the card's DATASET, not the chart's output, so it may attach to ANY
+ *  column of that dataset (KI-062): a single-number, gauge or other metric-only card has no
+ *  dimensions of its own, and a time-series can be cut by a column it does not group on. The
+ *  chart's own dimensions and columns come first, then the rest of the dataset in its order. When
+ *  the dataset has not loaded (`datasetColumns` undefined) only the chart's own columns are
+ *  offered, as before.
+ *
+ *  The list narrows by filter type where the type says something certain: a number filter offers
+ *  numeric columns and a date filter offers temporal ones; text, category, id, boolean and
+ *  location can sit on any column. A chart column the dataset does not describe (a saved
+ *  expression, say) is kept, since there is no type to judge it by.
+ *  Lifted out of the route so every input to `cardMapState` is pure. */
 export function columnsForParam(
   spec: { dimensions: string[]; columns: string[]; temporal_units?: Record<string, string> },
   paramType: ParamType,
+  datasetColumns?: readonly MappableDatasetColumn[],
 ): string[] {
   if (paramType === "temporal_unit") return Object.keys(spec.temporal_units ?? {});
-  return [...spec.dimensions, ...spec.columns];
+  const own = [...spec.dimensions, ...spec.columns];
+  if (!datasetColumns) return own;
+  const byName = new Map(datasetColumns.map((c) => [c.column_name, c]));
+  const fits = (name: string) => {
+    const c = byName.get(name);
+    if (!c) return true;
+    if (paramType === "number") return c.type_generic === "numeric";
+    if (paramType === "date") return c.is_temporal;
+    return true;
+  };
+  return [...new Set([...own, ...datasetColumns.map((c) => c.column_name)])].filter(fits);
 }
 
 /** Decide what the overlay shows. The order of the branches mirrors Metabase's

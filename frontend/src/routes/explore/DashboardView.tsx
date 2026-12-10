@@ -6,7 +6,7 @@ import { type LayoutItem } from "react-grid-layout";
 import { useDashboard, useDashboardMutations, useDashboardRevisions, type DashboardCard as Card, type DashboardParameter } from "@/api/dashboards";
 import { useCharts, type Chart, type ChartFilter } from "@/api/charts";
 import { useChartData } from "@/api/useChartData";
-import { useDataset, useDatasetDetails, useDatasetsFilterOff } from "@/api/datasets";
+import { useDataset, useDatasetDetails, useDatasetsColumns, filterOffOf } from "@/api/datasets";
 import { datasetColumnDefaults, withDatasetDefaults } from "@/components/dataset/columnDefaults";
 import { shellSettings } from "@/components/chart/viz/renderConfig";
 import { filterableColumns } from "@/components/dataset/pickableColumns";
@@ -194,14 +194,20 @@ export default function DashboardView() {
 
   // A dashboard filter maps only onto card columns whose dataset has Filter ON (KI-096). Loaded
   // only while a filter's mapping is being edited, since that is the only reader.
-  const filterOffByDataset = useDatasetsFilterOff(
+  const datasetColumnsById = useDatasetsColumns(
     ws,
     (dash?.cards ?? []).map((c) => chartById.get(c.chart_id ?? "")?.dataset_id).filter((x): x is string => !!x),
     editing && editPanel?.kind === "filter",
   );
-  /** `columnsForParam` for one chart, without the columns its dataset marks not filterable. */
-  const mappableColumns = (chart: Chart, paramType: DashboardParameter["type"], current?: string | null) =>
-    filterableColumns(columnsForParam(chart.params.spec, paramType), filterOffByDataset.get(chart.dataset_id), current);
+  const filterOffByDataset = filterOffOf(datasetColumnsById);
+  /** `columnsForParam` for one chart: any column of its dataset (KI-062), narrowed by the filter's
+   *  type, without the columns the dataset marks not filterable. The column the filter is mapped to
+   *  now stays offered even if the type no longer fits, so an existing mapping still shows. */
+  const mappableColumns = (chart: Chart, paramType: DashboardParameter["type"], current?: string | null) => {
+    const cols = columnsForParam(chart.params.spec, paramType, datasetColumnsById.get(chart.dataset_id));
+    const kept = filterableColumns(cols, filterOffByDataset.get(chart.dataset_id), current);
+    return current && !kept.includes(current) && paramType !== "temporal_unit" ? [...kept, current] : kept;
+  };
 
   // The value-source picker names a card first, then one of ITS columns — so the labels follow
   // the card the user picked, not the card whose settings are open.
