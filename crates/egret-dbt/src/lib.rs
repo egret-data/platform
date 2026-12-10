@@ -30,6 +30,7 @@ mod gate_store;
 mod pipeline_api;
 pub mod pipeline_run;
 pub mod pipeline_spec;
+pub mod pipeline_state;
 pub mod pipeline_store;
 mod policy;
 mod review_api;

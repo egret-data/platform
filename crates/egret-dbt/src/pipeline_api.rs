@@ -8,6 +8,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use chrono::NaiveDate;
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::WorkspacePath;
 use egret_dbt_api::*;
@@ -365,7 +366,7 @@ async fn run_pipeline(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/partitions",
     summary = "Partition grid of a pipeline",
-    description = "Latest state per key in an environment. `missing` keys are generated. At most 400 keys. P4.4 contract: 501 until its PR lands.",
+    description = "Latest state per key in an environment, kept from the runs. `missing` keys are generated, from the pipeline's `start`. At most 400 keys (`range_too_large`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -382,24 +383,53 @@ async fn run_pipeline(
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
         (status = 422, description = "`range_too_large` or `partition_not_supported`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_pipeline_partitions(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _name)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, name)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtPartitionList>> {
     need_to(&st, &ctx, DBT_RUN_READ, "read partitions").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let (mut env, mut from, mut to) = (None, None, None);
+    for (k, v) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "env" => env = Some(v.parse::<Uuid>().map_err(|_| bad("invalid env"))?),
+            "from" => from = Some(v.parse::<NaiveDate>().map_err(|_| bad("invalid from"))?),
+            "to" => to = Some(v.parse::<NaiveDate>().map_err(|_| bad("invalid to"))?),
+            _ => {}
+        }
+    }
+    let env = env.ok_or_else(|| bad("env is required"))?;
+    let (_, stored) = pinned(&st, &ctx, id, env, &name).await?;
+    let not_found = || ApiError::Domain(DbtHttpError::PipelineNotFound);
+    let spec = stored.and_then(|s| s.spec).ok_or_else(not_found)?;
+    let part = spec
+        .partition
+        .ok_or(ApiError::Domain(DbtHttpError::PartitionNotSupported))?;
+    let tz: chrono_tz::Tz = part.timezone.parse().map_err(|_| not_found())?;
+    let to = to.unwrap_or_else(|| chrono::Utc::now().with_timezone(&tz).date_naive());
+    let from = from.unwrap_or(to - chrono::Duration::days(13));
+    let keys = crate::pipeline_state::keys(from, to, part.start)?;
+    let items = crate::pipeline_state::PipelineStateRepo::new(st.projects.db())
+        .grid(env, &name, &keys)
+        .await?;
+    Ok(Json(DbtPartitionList {
+        items,
+        range: DbtDateRange { from, to },
+        pipeline: DbtPartitionPipeline {
+            name,
+            partition: part,
+        },
+    }))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/pause",
     summary = "Pause a pipeline's triggers in an environment",
-    description = "Turns the triggers off without deleting anything. Run now and backfills still work. Idempotent. Send `{}` for no reason. P4.4 contract: 501 until its PR lands.",
+    description = "Records that the pipeline's triggers are off in this environment, without deleting anything. Run now and backfills still work. Idempotent: pausing a paused pipeline keeps who and when. Send `{}` for no reason; a reason is cut at 200 characters. Audited as `dbt.pipeline.pause` when it changes the state.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -415,25 +445,104 @@ async fn list_pipeline_partitions(
         (status = 409, description = "`pipeline_not_deployed`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn pause_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _env, _name)): Path<(String, Uuid, Uuid, String)>,
+    Path((_ws, id, env, name)): Path<(String, Uuid, Uuid, String)>,
     body: Result<Json<DbtPausePipelineRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtPipelinePauseState>> {
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "pause pipelines").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    deployed(&st, &ctx, id, env, &name).await?;
+    let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
+    let was = state.state(env, &name).await?;
+    let now = state
+        .pause(
+            env,
+            id,
+            &name,
+            ctx.principal.user_id.0,
+            req.reason.as_deref(),
+        )
+        .await?;
+    if !was.paused {
+        audit_pause(&st, &ctx, "dbt.pipeline.pause", &name, env);
+    }
+    Ok(Json(now))
+}
+
+fn audit_pause(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    action: &str,
+    name: &str,
+    env: Uuid,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_pipeline",
+        Some(name.to_string()),
+        serde_json::json!({"pipeline": name, "environment_id": env}),
+    ));
+}
+
+/// The environment and, when its pinned release has the file, the stored pipeline. 404 when the
+/// environment is not this project's (or workspace's).
+async fn pinned(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    env: Uuid,
+    name: &str,
+) -> DbtResult<(crate::pipeline_store::EnvPin, Option<Stored>)> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let repo = PipelineRepo::new(st.projects.db());
+    let pin = repo
+        .envs(ws, id)
+        .await?
+        .into_iter()
+        .find(|p| p.env.id == env)
+        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
+    let stored = match pin.release_id {
+        Some(r) => repo.get(r, name).await?,
+        None => None,
+    };
+    Ok((pin, stored))
+}
+
+/// 409 `pipeline_not_deployed` when the environment's release lacks the file, 404 when no
+/// release of the project ever had it.
+async fn deployed(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    env: Uuid,
+    name: &str,
+) -> DbtResult<()> {
+    let (_, stored) = pinned(st, ctx, id, env, name).await?;
+    if stored.is_some() {
+        return Ok(());
+    }
+    let known = crate::pipeline_run::PipelineRunRepo::new(st.projects.db())
+        .known(id, name)
+        .await?;
+    Err(ApiError::Domain(if known {
+        DbtHttpError::PipelineNotDeployed
+    } else {
+        DbtHttpError::PipelineNotFound
+    }))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/resume",
     summary = "Resume a pipeline's triggers in an environment",
-    description = "Idempotent. P4.4 contract: 501 until its PR lands.",
+    description = "Idempotent. Audited as `dbt.pipeline.resume` when it changes the state.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -448,16 +557,22 @@ async fn pause_pipeline(
         (status = 409, description = "`pipeline_not_deployed`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn resume_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _env, _name)): Path<(String, Uuid, Uuid, String)>,
+    Path((_ws, id, env, name)): Path<(String, Uuid, Uuid, String)>,
 ) -> DbtResult<Json<DbtPipelinePauseState>> {
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "resume pipelines").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    deployed(&st, &ctx, id, env, &name).await?;
+    let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
+    let was = state.state(env, &name).await?;
+    let now = state.resume(env, &name).await?;
+    if was.paused {
+        audit_pause(&st, &ctx, "dbt.pipeline.resume", &name, env);
+    }
+    Ok(Json(now))
 }
 
 #[utoipa::path(

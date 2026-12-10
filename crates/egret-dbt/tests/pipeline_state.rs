@@ -1,0 +1,525 @@
+//! P4.4 state of a pipeline in an environment: pause/resume and the partition grid.
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, set_pipelines, Fixture, User};
+use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+/// A pod that is a counter: a command containing `slow` waits for its deadline.
+#[derive(Default)]
+struct Exec {
+    commands: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl JobExecutor for Exec {
+    async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+        Ok(Started {
+            pod_ref: format!("pod-{}", run.id),
+            git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        })
+    }
+    async fn run_step(
+        &self,
+        _pod: &str,
+        _i: usize,
+        command: &str,
+        _engine: &Value,
+        timeout: Duration,
+        _logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.commands.lock().unwrap().push(command.to_string());
+        if command.contains("boom") {
+            return StepEnd::Failed("model orders failed".into());
+        }
+        if command.contains("slow") {
+            tokio::time::sleep(timeout.min(Duration::from_secs(30))).await;
+            return StepEnd::TimedOut;
+        }
+        StepEnd::Success
+    }
+    async fn artifact(&self, _pod: &str, _name: &str) -> Option<Vec<u8>> {
+        None
+    }
+    async fn abandon(&self, _run: &RunPlanRow) {}
+    async fn cancel(&self, _pod: &str) {}
+    async fn stop(&self, _pod: &str) {}
+    async fn pods(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+const DAILY: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:daily\n  - id: b\n    type: dbt.test\n    after: [a]\n";
+const SLOW_SKIP: &str = "name: slow\non_overlap: skip\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const OKPART: &str = "name: okpart\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const BOOM: &str = "name: boom\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:boom\n";
+const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: string\n  - name: days\n    type: int\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
+
+struct W {
+    fx: Fixture,
+    admin: User,
+    project: Uuid,
+    release: Uuid,
+    staging: Uuid,
+    production: Uuid,
+}
+
+async fn world() -> W {
+    let exec = Arc::new(Exec::default());
+    let fx = Fixture::with_executor(exec.clone()).await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&admin),
+            true,
+            &json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let sha = "c".repeat(40);
+    set_pipelines(
+        &sha,
+        &[
+            ("daily.yml", DAILY),
+            ("slow.yml", SLOW_SKIP),
+            ("slowq.yml", SLOW_QUEUE),
+            ("part.yml", PART),
+            ("boom.yml", BOOM),
+            ("okpart.yml", OKPART),
+            ("ping.yml", NOTIFY),
+            ("withvars.yml", WITH_VARS),
+        ],
+    );
+    let (s, r) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{project}/releases"),
+            Some(&admin),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let mut w = W {
+        fx,
+        admin,
+        project,
+        release,
+        staging: Uuid::nil(),
+        production: Uuid::nil(),
+    };
+    w.staging = w.env("staging", "staging", true).await;
+    w.production = w.env("prod", "production", true).await;
+    w
+}
+
+impl W {
+    async fn env(&self, name: &str, kind: &str, pin: bool) -> Uuid {
+        let (s, e) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/environments", self.project),
+                Some(&self.admin),
+                true,
+                &json!({"name": name, "deployment_type": kind,
+                        "target_catalog": "analytics", "target_schema": name})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        let id: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+        if pin {
+            sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+                .bind(self.release)
+                .bind(id)
+                .execute(&self.fx.db.pool)
+                .await
+                .unwrap();
+        }
+        id
+    }
+
+    async fn run(&self, who: &User, env: Uuid, name: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!(
+                    "/projects/{}/environments/{env}/pipelines/{name}/runs",
+                    self.project
+                ),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+
+    async fn status_of(&self, run: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+            .bind(run.parse::<Uuid>().unwrap())
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+async fn until(w: &W, run: &str, want: &str) {
+    for _ in 0..100 {
+        if w.status_of(run).await == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("run {run} never reached {want}: {}", w.status_of(run).await);
+}
+
+impl W {
+    async fn post(
+        &self,
+        who: &User,
+        env: Uuid,
+        name: &str,
+        verb: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!(
+                    "/projects/{}/environments/{env}/pipelines/{name}/{verb}",
+                    self.project
+                ),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+    async fn grid(&self, who: &User, name: &str, query: &str) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "GET",
+                &format!(
+                    "/projects/{}/pipelines/{name}/partitions?{query}",
+                    self.project
+                ),
+                Some(who),
+                true,
+                "",
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn pause_and_resume_are_idempotent_and_audited_once() {
+    let w = world().await;
+    let _ = w.fx.drain_audit().await;
+    let (s, b) = w
+        .post(
+            &w.admin,
+            w.staging,
+            "daily",
+            "pause",
+            json!({"reason": "bad data upstream"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["paused"], true);
+    assert_eq!(b["paused_by"]["id"], w.admin.id.to_string());
+    let at = b["paused_at"].clone();
+    assert!(at.is_string());
+
+    // A second pause by someone else changes nothing: who and when stay.
+    let other = w.fx.member("ws_admin").await;
+    let (s, b2) = w.post(&other, w.staging, "daily", "pause", json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{b2}");
+    assert_eq!(b2["paused_by"]["id"], w.admin.id.to_string());
+    assert_eq!(b2["paused_at"], at);
+
+    // Pausing staging leaves production alone, and Run now still works while paused.
+    let (_, prod) = w
+        .post(&w.admin, w.production, "daily", "resume", json!({}))
+        .await;
+    assert_eq!(prod["paused"], false);
+    let (s, r) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+
+    let (s, b) = w
+        .post(&w.admin, w.staging, "daily", "resume", json!({}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["paused"], false);
+    assert!(b["paused_by"].is_null() && b["paused_at"].is_null());
+    let (s, b) = w
+        .post(&w.admin, w.staging, "daily", "resume", json!({}))
+        .await;
+    assert_eq!((s, &b["paused"]), (StatusCode::OK, &json!(false)));
+
+    let actions: Vec<String> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|e| match e {
+                egret_audit::AuditEvent::Mutation { action, .. } => Some(action.to_string()),
+                _ => None,
+            })
+            .filter(|a| a.contains("pause") || a.contains("resume"))
+            .collect();
+    assert_eq!(
+        actions,
+        vec!["dbt.pipeline.pause", "dbt.pipeline.resume"],
+        "once each"
+    );
+}
+
+#[tokio::test]
+async fn pause_says_why_it_cannot() {
+    let w = world().await;
+    let code = |b: &Value| b["code"].as_str().unwrap_or_default().to_string();
+    let (s, b) = w
+        .post(&w.admin, w.staging, "nope", "pause", json!({}))
+        .await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::NOT_FOUND, "pipeline_not_found"),
+        "{b}"
+    );
+    let unpinned = w.env("empty", "staging", false).await;
+    let (s, b) = w
+        .post(&w.admin, unpinned, "daily", "pause", json!({}))
+        .await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::CONFLICT, "pipeline_not_deployed"),
+        "{b}"
+    );
+    let (s, _) = w
+        .post(&w.admin, Uuid::new_v4(), "daily", "resume", json!({}))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let editor = w.fx.member("ws_editor").await;
+    let (s, _) = w
+        .post(&editor, w.staging, "daily", "pause", json!({}))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = w
+        .post(&editor, w.staging, "daily", "resume", json!({}))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // A long reason is cut, not refused.
+    let long = "x".repeat(500);
+    let (s, _) = w
+        .post(
+            &w.admin,
+            w.staging,
+            "daily",
+            "pause",
+            json!({"reason": long}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let n: i32 = sqlx::query_scalar(
+        "SELECT length(reason) FROM dbt.pipeline_env_state WHERE environment_id = $1",
+    )
+    .bind(w.staging)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 200);
+}
+
+#[tokio::test]
+async fn pause_in_another_workspace_is_not_found() {
+    let w = world().await;
+    // An admin of a different workspace names this project and environment.
+    let other = Fixture::with_executor(Arc::new(Exec::default())).await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    for verb in ["pause", "resume"] {
+        let (s, _) = other
+            .send_json(
+                "POST",
+                &format!(
+                    "/projects/{}/environments/{}/pipelines/daily/{verb}",
+                    w.project, w.staging
+                ),
+                Some(&stranger),
+                true,
+                "{}",
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{verb}");
+    }
+    let (s, _) = other
+        .send_json(
+            "GET",
+            &format!(
+                "/projects/{}/pipelines/okpart/partitions?env={}",
+                w.project, w.staging
+            ),
+            Some(&stranger),
+            false,
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let paused: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.pipeline_env_state WHERE project_id = $1")
+            .bind(w.project)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(paused, 0);
+}
+
+#[tokio::test]
+async fn the_partition_grid_follows_the_runs() {
+    let w = world().await;
+    let (s, g) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &format!("env={}&from=2026-03-01&to=2026-03-04", w.staging),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    let status = |g: &Value| {
+        g["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["status"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(status(&g), ["missing"; 4]);
+    assert_eq!(g["range"]["from"], "2026-03-01");
+    assert_eq!(g["pipeline"]["name"], "okpart");
+    assert_eq!(g["pipeline"]["partition"]["timezone"], "UTC");
+
+    let (s, r) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "okpart",
+            json!({"partition": "2026-03-02"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let run = r["id"].as_str().unwrap();
+    until(&w, run, "success").await;
+    let (_, g) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &format!("env={}&from=2026-03-01&to=2026-03-04", w.staging),
+        )
+        .await;
+    assert_eq!(status(&g), ["missing", "ready", "missing", "missing"]);
+    let cell = &g["items"][1];
+    assert_eq!(cell["key"], "2026-03-02");
+    assert_eq!(cell["run_id"], run);
+    assert_eq!(cell["release_id"], w.release.to_string());
+    assert!(cell["finished_at"].is_string() && cell["duration_s"].is_number());
+    assert!(cell["error_short"].is_null());
+
+    // The other environment has its own grid.
+    let (_, g) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &format!("env={}&from=2026-03-01&to=2026-03-04", w.production),
+        )
+        .await;
+    assert_eq!(status(&g), ["missing"; 4]);
+
+    // A run that does not finish well says so, in short.
+    let (s, r) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "boom",
+            json!({"partition": "2026-03-03"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let run = r["id"].as_str().unwrap();
+    for _ in 0..200 {
+        if !matches!(w.status_of(run).await.as_str(), "queued" | "running") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, g) = w
+        .grid(
+            &w.admin,
+            "boom",
+            &format!("env={}&from=2026-03-03&to=2026-03-03", w.staging),
+        )
+        .await;
+    assert_eq!(g["items"][0]["status"], "failed", "{g}");
+    assert!(g["items"][0]["error_short"].is_string());
+}
+
+#[tokio::test]
+async fn a_grid_starts_at_start_defaults_to_two_weeks_and_is_capped() {
+    let w = world().await;
+    let q = |extra: &str| format!("env={}{extra}", w.staging);
+    let code = |b: &Value| b["code"].as_str().unwrap_or_default().to_string();
+
+    let (s, g) = w.grid(&w.admin, "okpart", &q("")).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["items"].as_array().unwrap().len(), 14);
+    assert_eq!(g["items"][13]["key"], g["range"]["to"]);
+
+    // Keys before the pipeline's start do not exist.
+    let (_, g) = w
+        .grid(&w.admin, "okpart", &q("&from=2025-12-30&to=2026-01-02"))
+        .await;
+    assert_eq!(g["items"].as_array().unwrap().len(), 2);
+    assert_eq!(g["items"][0]["key"], "2026-01-01");
+
+    let (s, b) = w
+        .grid(&w.admin, "okpart", &q("&from=2025-01-01&to=2026-03-01"))
+        .await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "range_too_large"),
+        "{b}"
+    );
+    let (s, b) = w.grid(&w.admin, "daily", &q("")).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "partition_not_supported"),
+        "{b}"
+    );
+    let (s, b) = w.grid(&w.admin, "nope", &q("")).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::NOT_FOUND, "pipeline_not_found"),
+        "{b}"
+    );
+    let (s, _) = w
+        .grid(&w.admin, "okpart", &format!("env={}", Uuid::new_v4()))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

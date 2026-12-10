@@ -42990,7 +42990,7 @@
           "dbt"
         ],
         "summary": "Pause a pipeline's triggers in an environment",
-        "description": "Turns the triggers off without deleting anything. Run now and backfills still work. Idempotent. Send `{}` for no reason. P4.4 contract: 501 until its PR lands.",
+        "description": "Records that the pipeline's triggers are off in this environment, without deleting anything. Run now and backfills still work. Idempotent: pausing a paused pipeline keeps who and when. Send `{}` for no reason; a reason is cut at 200 characters. Audited as `dbt.pipeline.pause` when it changes the state.",
         "operationId": "pause_pipeline",
         "parameters": [
           {
@@ -43110,16 +43110,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -43140,7 +43130,7 @@
           "dbt"
         ],
         "summary": "Resume a pipeline's triggers in an environment",
-        "description": "Idempotent. P4.4 contract: 501 until its PR lands.",
+        "description": "Idempotent. Audited as `dbt.pipeline.resume` when it changes the state.",
         "operationId": "resume_pipeline",
         "parameters": [
           {
@@ -43243,16 +43233,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -46462,7 +46442,7 @@
           "dbt"
         ],
         "summary": "Partition grid of a pipeline",
-        "description": "Latest state per key in an environment. `missing` keys are generated. At most 400 keys. P4.4 contract: 501 until its PR lands.",
+        "description": "Latest state per key in an environment, kept from the runs. `missing` keys are generated, from the pipeline's `start`. At most 400 keys (`range_too_large`).",
         "operationId": "list_pipeline_partitions",
         "parameters": [
           {
@@ -46585,16 +46565,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {

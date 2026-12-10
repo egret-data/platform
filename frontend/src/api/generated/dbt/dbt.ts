@@ -9032,15 +9032,10 @@ export type dbtPausePipelineResponse500 = {
   status: 500
 }
 
-export type dbtPausePipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPausePipelineResponseSuccess = (dbtPausePipelineResponse200) & {
   headers: Headers;
 };
-export type dbtPausePipelineResponseError = (dbtPausePipelineResponse401 | dbtPausePipelineResponse403 | dbtPausePipelineResponse404 | dbtPausePipelineResponse409 | dbtPausePipelineResponse500 | dbtPausePipelineResponse501) & {
+export type dbtPausePipelineResponseError = (dbtPausePipelineResponse401 | dbtPausePipelineResponse403 | dbtPausePipelineResponse404 | dbtPausePipelineResponse409 | dbtPausePipelineResponse500) & {
   headers: Headers;
 };
 
@@ -9058,7 +9053,7 @@ export const getDbtPausePipelineUrl = (workspace: string,
 }
 
 /**
- * Turns the triggers off without deleting anything. Run now and backfills still work. Idempotent. Send `{}` for no reason. P4.4 contract: 501 until its PR lands.
+ * Records that the pipeline's triggers are off in this environment, without deleting anything. Run now and backfills still work. Idempotent: pausing a paused pipeline keeps who and when. Send `{}` for no reason; a reason is cut at 200 characters. Audited as `dbt.pipeline.pause` when it changes the state.
  * @summary Pause a pipeline's triggers in an environment
  */
 export const dbtPausePipeline = async (workspace: string,
@@ -9154,15 +9149,10 @@ export type dbtResumePipelineResponse500 = {
   status: 500
 }
 
-export type dbtResumePipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtResumePipelineResponseSuccess = (dbtResumePipelineResponse200) & {
   headers: Headers;
 };
-export type dbtResumePipelineResponseError = (dbtResumePipelineResponse401 | dbtResumePipelineResponse403 | dbtResumePipelineResponse404 | dbtResumePipelineResponse409 | dbtResumePipelineResponse500 | dbtResumePipelineResponse501) & {
+export type dbtResumePipelineResponseError = (dbtResumePipelineResponse401 | dbtResumePipelineResponse403 | dbtResumePipelineResponse404 | dbtResumePipelineResponse409 | dbtResumePipelineResponse500) & {
   headers: Headers;
 };
 
@@ -9180,7 +9170,7 @@ export const getDbtResumePipelineUrl = (workspace: string,
 }
 
 /**
- * Idempotent. P4.4 contract: 501 until its PR lands.
+ * Idempotent. Audited as `dbt.pipeline.resume` when it changes the state.
  * @summary Resume a pipeline's triggers in an environment
  */
 export const dbtResumePipeline = async (workspace: string,
@@ -12499,15 +12489,10 @@ export type dbtListPipelinePartitionsResponse500 = {
   status: 500
 }
 
-export type dbtListPipelinePartitionsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListPipelinePartitionsResponseSuccess = (dbtListPipelinePartitionsResponse200) & {
   headers: Headers;
 };
-export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500 | dbtListPipelinePartitionsResponse501) & {
+export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500) & {
   headers: Headers;
 };
 
@@ -12532,7 +12517,7 @@ export const getDbtListPipelinePartitionsUrl = (workspace: string,
 }
 
 /**
- * Latest state per key in an environment. `missing` keys are generated. At most 400 keys. P4.4 contract: 501 until its PR lands.
+ * Latest state per key in an environment, kept from the runs. `missing` keys are generated, from the pipeline's `start`. At most 400 keys (`range_too_large`).
  * @summary Partition grid of a pipeline
  */
 export const dbtListPipelinePartitions = async (workspace: string,
