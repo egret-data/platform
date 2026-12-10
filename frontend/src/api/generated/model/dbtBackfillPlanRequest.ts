@@ -12,7 +12,8 @@ export interface DbtBackfillPlanRequest {
   env: string;
   from: string;
   to: string;
-  mode: DbtBackfillMode;
+  /** Default `all`. */
+  mode?: DbtBackfillMode;
   /** @nullable */
   select_override?: string | null;
   /** @nullable */

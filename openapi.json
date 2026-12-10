@@ -81047,7 +81047,8 @@
             "format": "int32"
           },
           "progress": {
-            "$ref": "#/components/schemas/DbtBackfillProgress"
+            "$ref": "#/components/schemas/DbtBackfillProgress",
+            "description": "What was decided when the backfill was created: `total` partitions, of which `skipped`\nand `blocked` got no run (runs created = `total - skipped - blocked`)."
           },
           "partitions": {
             "type": [
@@ -81176,6 +81177,28 @@
               "string",
               "null"
             ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanReason",
+                "description": "Why a `skipped` or `blocked` partition got no run; `null` otherwise."
+              }
+            ]
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanBlockedBy",
+                "description": "The `wait_asset` partition a `blocked` one is waiting for."
+              }
+            ]
           }
         }
       },
@@ -81278,8 +81301,7 @@
         "required": [
           "env",
           "from",
-          "to",
-          "mode"
+          "to"
         ],
         "properties": {
           "env": {
@@ -81296,7 +81318,8 @@
             "format": "date"
           },
           "mode": {
-            "$ref": "#/components/schemas/DbtBackfillMode"
+            "$ref": "#/components/schemas/DbtBackfillMode",
+            "description": "Default `all`."
           },
           "select_override": {
             "type": [
@@ -83094,7 +83117,6 @@
           "env",
           "from",
           "to",
-          "mode",
           "plan_token"
         ],
         "properties": {
@@ -83112,7 +83134,8 @@
             "format": "date"
           },
           "mode": {
-            "$ref": "#/components/schemas/DbtBackfillMode"
+            "$ref": "#/components/schemas/DbtBackfillMode",
+            "description": "Default `all`."
           },
           "select_override": {
             "type": [
