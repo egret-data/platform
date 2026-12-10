@@ -159,6 +159,31 @@ describe("Pipelines list", () => {
     expect(server.calls.some((c) => c.path.endsWith("/pipelines") && c.query.get("env") === "staging")).toBe(true);
   });
 
+  it("each row offers Run, Backfill and Pause schedule; Run and Backfill open the detail page's form", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, [...ADMIN, "dbt:job:run", "pipeline:backfill"]);
+    const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    expect(within(row).getByTestId("run-daily_sales").getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales?action=run`);
+    expect(within(row).getByTestId("backfill-daily_sales").getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales?action=backfill`);
+    await user().click(within(row).getByTestId("pause-daily_sales"));
+    await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/pause"))).toHaveLength(1), LONG);
+  });
+
+  it("locks the row actions for a reader and names the permission; a pipeline without partitions cannot backfill", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, READ);
+    const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    await waitFor(() => expect(within(row).getByTestId("run-daily_sales").getAttribute("aria-disabled")).toBe("true"), LONG);
+    expect(within(row).getByTestId("run-daily_sales").getAttribute("title")).toMatch(/pipeline:manage/);
+    expect(within(row).getByTestId("pause-daily_sales").getAttribute("aria-disabled")).toBe("true");
+    await user().click(within(row).getByTestId("pause-daily_sales"));
+    expect(server.calls.some((c) => c.path.endsWith("/pause"))).toBe(false);
+    expect(within(screen.getByTestId("pipeline-events_hourly")).getByTestId("backfill-events_hourly").getAttribute("title")).toMatch(/no partitions/);
+  });
+
+  it("the detail page opens the Run form or the Backfill wizard when the list sent you with ?action=", async () => {
+    setup(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales?action=backfill`, [...ADMIN, "pipeline:backfill"]);
+    expect(await screen.findByTestId("backfill-wizard", {}, LONG)).toBeTruthy();
+  });
+
   it("a project that cannot list says so and the page stays", async () => {
     setup(`/explore/${WS}/dbt/pipelines`, ADMIN, (s) => { s.failAlways.set("GET /pipelines", { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
     expect((await screen.findByTestId(`list-error-${PROJECT}`, {}, LONG)).textContent).toMatch(/not available on this server yet/);

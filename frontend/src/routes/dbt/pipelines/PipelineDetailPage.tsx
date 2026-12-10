@@ -49,7 +49,7 @@ export default function PipelineDetailPage() {
   const can = useWorkspacePermission();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const [wizard, setWizard] = useState<{ from?: string } | null>(null);
+  const [wizard, setWizard] = useState<{ from?: string } | null>(params.get("action") === "backfill" ? {} : null);
 
   const detailQ = useQuery({
     queryKey: ["dbt", ws, "pipelines", projectId, name],
@@ -154,7 +154,7 @@ export default function PipelineDetailPage() {
             <RunNowPopover
               ws={ws} projectId={projectId} name={name} env={envId} envName={current.env.name} production={prod}
               partitioned={partitioned} start={detail.spec.partition?.start} today={today}
-              defaultDay={defaultPartition(cells)} inputs={detail.spec.inputs ?? []} disabledReason={runReason}
+              defaultDay={defaultPartition(cells)} inputs={detail.spec.inputs ?? []} disabledReason={runReason} initiallyOpen={params.get("action") === "run" && !runReason}
             />
             <Button size="sm" variant="outline" aria-disabled={backfillReason ? "true" : undefined} title={backfillReason ?? undefined} className={backfillReason ? "opacity-50" : undefined} onClick={() => { if (!backfillReason) setWizard({}); }} data-testid="backfill-open">Backfill</Button>
             <Button asChild variant="outline" size="sm"><Link to={`/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(name)}/edit`}><Pencil className="mr-1 h-4 w-4" aria-hidden />Edit</Link></Button>
@@ -232,7 +232,7 @@ export default function PipelineDetailPage() {
         )}
       </section>
 
-      {wizard && partitioned ? (
+      {wizard && partitioned && !backfillReason ? (
         <BackfillWizard
           ws={ws} projectId={projectId} name={name} env={envId} envName={current.env.name} production={prod}
           open onOpenChange={(o) => { if (!o) setWizard(null); }}
