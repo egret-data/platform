@@ -344,6 +344,7 @@ async fn admit(
                 grant.user_id,
                 grant.workspace_id,
                 app,
+                grant.impersonator,
             )
             .await
             .map_err(from_error)?;

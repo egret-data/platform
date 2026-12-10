@@ -137,20 +137,46 @@ struct Fixture {
     audit_rx: Receiver<AuditEvent>,
     router: axum::Router,
     cfg: AppsConfig,
+    seen: SeenSubjects,
 }
 
 /// The gateway over a FRESH `CedarPdp` — it snapshots grants at build time, so
 /// it must be built after every grant a test relies on.
+/// The `impersonator` of every Subject the gateway put to the PDP, in order.
+type SeenSubjects = Arc<Mutex<Vec<Option<UserId>>>>;
+
+/// Wraps the real PDP and records the subject of each question (KI-205: the decision row
+/// is written from that subject, so it must name the impersonating admin).
+struct RecordingPdp {
+    inner: egret_auth::pdp::CedarPdp,
+    seen: SeenSubjects,
+}
+
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for RecordingPdp {
+    async fn authorize(
+        &self,
+        subject: &egret_core::authz::Subject,
+        action: &str,
+        resource: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        self.seen.lock().unwrap().push(subject.impersonator);
+        self.inner.authorize(subject, action, resource).await
+    }
+}
+
 async fn build_router(
     db: &Db,
     port: Arc<FakePort>,
     cfg: AppsConfig,
-) -> (axum::Router, Receiver<AuditEvent>) {
-    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
-        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+) -> (axum::Router, Receiver<AuditEvent>, SeenSubjects) {
+    let seen: SeenSubjects = Arc::default();
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(RecordingPdp {
+        inner: egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
             .expect("build CedarPdp"),
-    );
+        seen: seen.clone(),
+    });
     let (audit, audit_rx) = egret_audit::AuditSink::new(64);
     let st = AppsState {
         db: db.clone(),
@@ -168,7 +194,7 @@ async fn build_router(
     let router = axum::Router::new()
         .nest("/api", egret_apps::gateway_router())
         .with_state(st);
-    (router, audit_rx)
+    (router, audit_rx, seen)
 }
 
 async fn insert_user(db: &Db) -> Uuid {
@@ -290,7 +316,7 @@ impl Fixture {
         insert_database(&db, ws_b, "b_only", "trino").await;
 
         let port = Arc::new(FakePort::default());
-        let (router, audit_rx) = build_router(&db, port.clone(), cfg.clone()).await;
+        let (router, audit_rx, seen) = build_router(&db, port.clone(), cfg.clone()).await;
 
         Self {
             db,
@@ -305,12 +331,15 @@ impl Fixture {
             audit_rx,
             router,
             cfg,
+            seen,
         }
     }
 
     /// Rebuild the router (and its PDP snapshot) after adding grants. Same port.
     async fn rebuild(&mut self) {
-        let (router, audit_rx) = build_router(&self.db, self.port.clone(), self.cfg.clone()).await;
+        let (router, audit_rx, seen) =
+            build_router(&self.db, self.port.clone(), self.cfg.clone()).await;
+        self.seen = seen;
         self.router = router;
         self.audit_rx = audit_rx;
     }
@@ -976,6 +1005,17 @@ async fn an_impersonated_session_audits_the_impersonator() {
     };
     assert_eq!(*actor, Some(f.viewer.id));
     assert_eq!(*impersonator, Some(admin.id));
+    // KI-205: the PDP (whose decision row this is) was asked with the admin on the subject.
+    assert_eq!(*f.seen.lock().unwrap(), [Some(UserId(admin.id))]);
+}
+
+/// KI-205: a session that is not impersonated puts no impersonator on the subject.
+#[tokio::test]
+async fn a_plain_session_asks_the_pdp_without_an_impersonator() {
+    let f = Fixture::new().await;
+    let token = f.viewer_run().await;
+    assert_eq!(f.select1(&token).await.0, StatusCode::OK);
+    assert_eq!(*f.seen.lock().unwrap(), [None]);
 }
 
 /// Fix round 1: an unparseable body on a resolved session is 400, audited as

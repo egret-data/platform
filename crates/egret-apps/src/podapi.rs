@@ -94,7 +94,8 @@ async fn edit_target(
     let (PodKind::Edit, Some(user)) = (p.kind, p.user_id) else {
         return Err(Error::Forbidden);
     };
-    require_app_write(&st.db, &*st.pdp, user, p.workspace_id, app_id).await
+    // A pod edit token is minted for the user alone and carries no impersonator.
+    require_app_write(&st.db, &*st.pdp, user, p.workspace_id, app_id, None).await
 }
 
 /// `user` may write `app_id` of `ws` right now: active, `apps` on, the app is theirs to
@@ -106,11 +107,12 @@ pub(crate) async fn require_app_write(
     user: UserId,
     ws: WorkspaceId,
     app_id: Uuid,
+    impersonator: Option<UserId>,
 ) -> Result<EditTarget, Error> {
     ensure_user_active(db, user).await?;
     ensure_feature_enabled(db, ws).await?;
     let (folder_id, trashed) = app_in_workspace(db, ws, app_id).await?;
-    let subject = subject_for(db, user).await?;
+    let subject = subject_for(db, user, impersonator).await?;
     let obj = ObjectRef {
         kind: "app".into(),
         id: app_id,
