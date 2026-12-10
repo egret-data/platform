@@ -568,6 +568,21 @@ impl JobExecutor for KubernetesJobExecutor {
         }
     }
 
+    /// Not supported: the job pod runs dbt for a user, behind a gate that holds the engine token
+    /// out of reach of dbt's uid. A shell of the project's choosing there would need its own
+    /// sandbox (a second uid, no token, no egress). Until that exists the check fails, with a
+    /// code the screen can show; it is never run in the pod and never passes unrun.
+    async fn run_custom(
+        &self,
+        _pod_ref: &str,
+        _run: &str,
+        _engine: &Value,
+        _timeout: Duration,
+        _logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        StepEnd::Failed(egret_dbt::CUSTOM_CHECKS_UNSUPPORTED.into())
+    }
+
     async fn run_step(
         &self,
         pod_ref: &str,
@@ -1318,6 +1333,31 @@ mod tests {
         );
         // not a pod of ours
         assert!(e.artifact("dbt-s-abc", "manifest.json").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_custom_check_is_refused_on_the_pod_executor_and_nothing_reaches_the_pod() {
+        let f = Arc::new(Fake::default());
+        let e = exec(&f);
+        let pod = job_pod_name(uuid::Uuid::new_v4());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let end = e
+            .run_custom(
+                &pod,
+                "echo hi",
+                &json!({"token": "t"}),
+                Duration::from_secs(5),
+                tx,
+            )
+            .await;
+        match end {
+            StepEnd::Failed(m) => assert!(
+                m.starts_with("custom_checks_unsupported_on_executor"),
+                "{m}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(f.execs_of("step").is_empty(), "no exec in the pod");
     }
 
     // ---- 4: the reaper stops only dead runs' pods ---------------------------------------------

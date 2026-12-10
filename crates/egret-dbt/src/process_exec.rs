@@ -20,6 +20,8 @@ use crate::job_runner::{JobExecutor, LogLine, Started, StepEnd};
 use crate::run_store::RunPlanRow;
 
 const POD_PREFIX: &str = "proc-";
+/// `PATH` of a custom check: fixed, not the server's.
+const CUSTOM_CHECK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// A pod younger than this is never reported by `pods()`.
 const ORPHAN_AFTER: Duration = Duration::from_secs(60);
 
@@ -365,6 +367,11 @@ impl ProcessJobExecutor {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
+        if shell.is_some() {
+            // A custom check is code a project wrote: it starts from an empty environment, so
+            // nothing of the server's (its secret key, database URL, cloud keys) reaches it.
+            cmd.env_clear();
+        }
         if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
             for l in env.lines() {
                 if let Some((k, v)) = l.split_once('=') {
@@ -374,6 +381,18 @@ impl ProcessJobExecutor {
         }
         if let Some(t) = engine.get("token").and_then(Value::as_str) {
             cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+        }
+        if shell.is_some() {
+            // Set last, so a run variable cannot replace them.
+            let (home, tmp) = (dir.join("home"), dir.join("tmp"));
+            let _ = std::fs::create_dir_all(&home);
+            let _ = std::fs::create_dir_all(&tmp);
+            cmd.env("PATH", CUSTOM_CHECK_PATH)
+                .env("HOME", &home)
+                .env("TMPDIR", &tmp)
+                .env("LANG", "C.UTF-8")
+                .env("EGRET_CI", "1")
+                .env("EGRET_PROJECT_DIR", &project_dir);
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -480,6 +499,95 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from("manifest.json")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A custom check starts from an empty environment: a variable of the server (its secret key,
+    /// say) is not in the child, `PATH`, `HOME` and `TMPDIR` are fixed, and a run variable cannot
+    /// replace them. The engine token (the CI run-as account's) and the `EGRET_*` ones are there.
+    #[tokio::test]
+    async fn a_custom_check_does_not_see_the_environment_of_the_server() {
+        let secret = format!("srv-{}", Uuid::new_v4());
+        std::env::set_var("EGRET_SECURITY__SECRET_KEY", &secret);
+        std::env::set_var(
+            "EGRET_TEST_SERVER_URL",
+            format!("postgres://x:{secret}@h/db"),
+        );
+        let root = std::env::temp_dir().join(format!("egret-proc-env-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod).join("work")).unwrap();
+        // A variable of the run tries to take over `PATH` and `HOME`.
+        std::fs::write(
+            root.join(&pod).join(".env"),
+            "PATH=/evil\nHOME=/evil\nPROJECT_VAR=ok\n",
+        )
+        .unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), "unused");
+        let engine = serde_json::json!({"host": "trino", "port": 8080, "http_scheme": "http",
+            "user": "svc", "catalog": "cat", "schema": "sch", "token": "run-as-token",
+            "verify": true, "tls_cert": null});
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_custom(&pod, "/usr/bin/env", &engine, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        assert!(!out.contains(&secret), "the server's secret leaked: {out}");
+        assert!(!out.contains("EGRET_SECURITY__SECRET_KEY"), "{out}");
+        assert!(!out.contains("EGRET_TEST_SERVER_URL"), "{out}");
+        let pod_dir = root.join(&pod);
+        assert!(
+            out.contains(&format!("PATH={CUSTOM_CHECK_PATH}\n")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("HOME={}\n", pod_dir.join("home").display())),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("TMPDIR={}\n", pod_dir.join("tmp").display())),
+            "{out}"
+        );
+        assert!(out.contains("LANG=C.UTF-8\n"), "{out}");
+        assert!(out.contains("EGRET_CI=1\n"), "{out}");
+        assert!(
+            out.contains("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN=run-as-token"),
+            "{out}"
+        );
+        assert!(out.contains("PROJECT_VAR=ok\n"), "{out}");
+        assert!(!out.contains("/evil"), "{out}");
+        // Nothing else of the server's environment: only the names above.
+        let names: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|x| x.0))
+            .collect();
+        for n in &names {
+            assert!(
+                [
+                    "PATH",
+                    "HOME",
+                    "TMPDIR",
+                    "LANG",
+                    "EGRET_CI",
+                    "EGRET_PROJECT_DIR",
+                    "DBT_ENV_SECRET_EGRET_ENGINE_TOKEN",
+                    "PROJECT_VAR",
+                    "PWD",
+                    "SHLVL",
+                    "_",
+                    "OLDPWD",
+                ]
+                .contains(n),
+                "unexpected variable {n}: {out}"
+            );
+        }
+        std::env::remove_var("EGRET_SECURITY__SECRET_KEY");
+        std::env::remove_var("EGRET_TEST_SERVER_URL");
         let _ = std::fs::remove_dir_all(&root);
     }
 

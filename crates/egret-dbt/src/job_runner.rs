@@ -20,6 +20,11 @@ use crate::engine::{DbtEngineTokens, EngineDirectory, SERVICE_PRINCIPAL_PREFIX};
 use crate::run_store::{Deferral, RunPlanRow, RunRepo};
 
 /// The only artifacts a run keeps.
+/// What a step says when its executor cannot run custom checks. The check fails with this
+/// message (its code first); it never passes unrun.
+pub const CUSTOM_CHECKS_UNSUPPORTED: &str =
+    "custom_checks_unsupported_on_executor: this executor cannot run custom checks";
+
 pub const ARTIFACT_NAMES: [&str; 5] = [
     "manifest.json",
     "run_results.json",
@@ -208,7 +213,7 @@ pub trait JobExecutor: Send + Sync {
         _timeout: Duration,
         _logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
-        StepEnd::Failed("this executor cannot run custom checks".into())
+        StepEnd::Failed(CUSTOM_CHECKS_UNSUPPORTED.into())
     }
     /// One of [`ARTIFACT_NAMES`] from the pod's `target/`, if the step wrote it.
     ///
