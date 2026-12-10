@@ -1,0 +1,244 @@
+//! P4.4 state of a pipeline in one environment: the pause switch and the partition grid.
+//!
+//! `dbt.partition_state` is written by a trigger on `dbt.job_runs` (migration 0276), so this
+//! module only reads it. A `missing` key is generated here, never stored.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use egret_core::http::ApiError;
+use egret_dbt_api::{DbtPartitionDto, DbtPartitionStatus, DbtPipelinePauseState, DbtUserRef};
+use egret_metastore::Db;
+use uuid::Uuid;
+
+use crate::error::{DbtHttpError, DbtResult};
+
+/// Most keys one listing returns.
+pub const MAX_KEYS: i64 = 400;
+/// Longest pause reason kept; a longer one is cut.
+pub const MAX_REASON: usize = 200;
+
+fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
+    ApiError::from(egret_core::Error::Internal(e.into()))
+}
+
+/// The keys `from..=to` that exist for a pipeline starting at `start`, oldest first.
+/// `range_too_large` when the range holds more than 400 days; a `from` after `to` is
+/// `partition_invalid`.
+pub fn keys(from: NaiveDate, to: NaiveDate, start: NaiveDate) -> DbtResult<Vec<NaiveDate>> {
+    if from > to {
+        return Err(ApiError::Domain(DbtHttpError::PartitionInvalid));
+    }
+    if (to - from).num_days() + 1 > MAX_KEYS {
+        return Err(ApiError::Domain(DbtHttpError::RangeTooLarge));
+    }
+    let first = from.max(start);
+    let mut out = Vec::new();
+    let mut d = first;
+    while d <= to {
+        out.push(d);
+        d += Duration::days(1);
+    }
+    Ok(out)
+}
+
+pub fn status_of(s: &str) -> DbtPartitionStatus {
+    match s {
+        "ready" => DbtPartitionStatus::Ready,
+        "running" => DbtPartitionStatus::Running,
+        "queued" => DbtPartitionStatus::Queued,
+        "failed" => DbtPartitionStatus::Failed,
+        "waiting_asset" => DbtPartitionStatus::WaitingAsset,
+        _ => DbtPartitionStatus::Missing,
+    }
+}
+
+type Row = (
+    String,
+    String,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<DateTime<Utc>>,
+    Option<f64>,
+    Option<String>,
+    Option<Uuid>,
+);
+
+type PauseRow = (bool, Option<Uuid>, Option<String>, Option<DateTime<Utc>>);
+
+pub struct PipelineStateRepo {
+    db: Db,
+}
+
+impl PipelineStateRepo {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    /// One item per key of `keys`, `missing` where nothing was ever run.
+    pub async fn grid(
+        &self,
+        env: Uuid,
+        pipeline: &str,
+        keys: &[NaiveDate],
+    ) -> DbtResult<Vec<DbtPartitionDto>> {
+        let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT partition_key, status, run_id, release_id, finished_at, duration_s, \
+                    error_short, backfill_id \
+             FROM dbt.partition_state \
+             WHERE environment_id = $1 AND pipeline = $2 AND partition_key BETWEEN $3 AND $4",
+        )
+        .bind(env)
+        .bind(pipeline)
+        .bind(first.to_string())
+        .bind(last.to_string())
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        let mut by_key: HashMap<String, Row> = rows.into_iter().map(|r| (r.0.clone(), r)).collect();
+        Ok(keys
+            .iter()
+            .map(|k| {
+                let key = k.to_string();
+                match by_key.remove(&key) {
+                    Some((_, s, run_id, release_id, finished_at, duration_s, error_short, b)) => {
+                        DbtPartitionDto {
+                            key,
+                            status: status_of(&s),
+                            run_id,
+                            release_id,
+                            finished_at,
+                            duration_s,
+                            error_short,
+                            backfill_id: b,
+                        }
+                    }
+                    None => DbtPartitionDto {
+                        key,
+                        status: DbtPartitionStatus::Missing,
+                        run_id: None,
+                        release_id: None,
+                        finished_at: None,
+                        duration_s: None,
+                        error_short: None,
+                        backfill_id: None,
+                    },
+                }
+            })
+            .collect())
+    }
+
+    /// Pause. Already paused stays as it was (who and when are kept): the call is idempotent.
+    pub async fn pause(
+        &self,
+        env: Uuid,
+        project: Uuid,
+        pipeline: &str,
+        user: Uuid,
+        reason: Option<&str>,
+    ) -> DbtResult<DbtPipelinePauseState> {
+        let reason: Option<String> = reason
+            .map(|r| r.trim().chars().take(MAX_REASON).collect::<String>())
+            .filter(|r| !r.is_empty());
+        sqlx::query(
+            "INSERT INTO dbt.pipeline_env_state \
+                 (environment_id, project_id, pipeline, paused, paused_by, paused_at, reason) \
+             VALUES ($1, $2, $3, true, $4, now(), $5) \
+             ON CONFLICT (environment_id, pipeline) DO UPDATE SET \
+                 paused = true, paused_by = EXCLUDED.paused_by, paused_at = EXCLUDED.paused_at, \
+                 reason = EXCLUDED.reason \
+             WHERE NOT dbt.pipeline_env_state.paused",
+        )
+        .bind(env)
+        .bind(project)
+        .bind(pipeline)
+        .bind(user)
+        .bind(reason)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        self.state(env, pipeline).await
+    }
+
+    pub async fn resume(&self, env: Uuid, pipeline: &str) -> DbtResult<DbtPipelinePauseState> {
+        sqlx::query(
+            "UPDATE dbt.pipeline_env_state SET paused = false, paused_by = NULL, \
+                 paused_at = NULL, reason = NULL \
+             WHERE environment_id = $1 AND pipeline = $2 AND paused",
+        )
+        .bind(env)
+        .bind(pipeline)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        self.state(env, pipeline).await
+    }
+
+    pub async fn state(&self, env: Uuid, pipeline: &str) -> DbtResult<DbtPipelinePauseState> {
+        let row: Option<PauseRow> = sqlx::query_as(
+            "SELECT s.paused, s.paused_by, COALESCE(NULLIF(u.name, ''), u.email::text), \
+                        s.paused_at \
+                 FROM dbt.pipeline_env_state s LEFT JOIN users u ON u.id = s.paused_by \
+                 WHERE s.environment_id = $1 AND s.pipeline = $2",
+        )
+        .bind(env)
+        .bind(pipeline)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(match row {
+            Some((true, by, name, at)) => DbtPipelinePauseState {
+                paused: true,
+                paused_by: by.map(|id| DbtUserRef {
+                    id,
+                    display_name: name.unwrap_or_default(),
+                }),
+                paused_at: at,
+            },
+            _ => DbtPipelinePauseState {
+                paused: false,
+                paused_by: None,
+                paused_at: None,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn keys_start_at_the_pipeline_start_and_cap_at_400() {
+        let k = keys(d("2026-03-01"), d("2026-03-03"), d("2026-01-01")).unwrap();
+        assert_eq!(k, vec![d("2026-03-01"), d("2026-03-02"), d("2026-03-03")]);
+        let k = keys(d("2026-03-01"), d("2026-03-03"), d("2026-03-03")).unwrap();
+        assert_eq!(k, vec![d("2026-03-03")]);
+        assert!(keys(d("2026-03-01"), d("2026-03-03"), d("2026-04-01"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            keys(d("2025-01-01"), d("2025-12-31"), d("2020-01-01"))
+                .unwrap()
+                .len(),
+            365
+        );
+        let from = d("2025-01-01");
+        assert!(keys(from, from + Duration::days(399), from).is_ok());
+        assert!(matches!(
+            keys(from, from + Duration::days(400), from),
+            Err(ApiError::Domain(DbtHttpError::RangeTooLarge))
+        ));
+        assert!(matches!(
+            keys(d("2026-03-04"), d("2026-03-03"), from),
+            Err(ApiError::Domain(DbtHttpError::PartitionInvalid))
+        ));
+    }
+}
