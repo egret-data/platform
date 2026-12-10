@@ -229,4 +229,29 @@ describe("environment access screen", () => {
     const items = (sent("PUT", "/environments/env1/access")[0].body as { items: { principal_id: string }[] }).items;
     expect(items.map((i) => i.principal_id)).toEqual(["data-platform", "finance"]);
   });
+
+  it("finds a person by name or email and adds them by id", async () => {
+    const dialog = await openAccess([...MANAGER, "dbt:release:read"], (s) => {
+      s.people = [{ kind: "user", key: "u-77", label: "Mai Tran", detail: "mai@example.com" }, { kind: "user", key: "u-78", label: "Bao Le", detail: "bao@example.com" }];
+    });
+    await within(dialog).findByTestId("access-empty", undefined, LONG);
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Kind" }));
+    await userEvent.click(screen.getByRole("option", { name: "User" }));
+    await userEvent.type(within(dialog).getByLabelText("Find a person"), "mai@");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Add Mai Tran" }, LONG));
+    expect(within(dialog).getByTestId("access-table").textContent).toContain("Mai Tran");
+    expect(within(dialog).queryByLabelText("User id")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save access" }));
+    await waitFor(() => expect(sent("PUT", "/environments/env1/access")).toHaveLength(1), LONG);
+    expect((sent("PUT", "/environments/env1/access")[0].body as { items: { principal_id: string; principal_kind: string }[] }).items).toMatchObject([{ principal_kind: "user", principal_id: "u-77" }]);
+  });
+
+  it("falls back to typing a user id and says why when people cannot be searched", async () => {
+    const dialog = await openAccess([...MANAGER, "dbt:release:read"]);
+    await within(dialog).findByTestId("access-empty", undefined, LONG);
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Kind" }));
+    await userEvent.click(screen.getByRole("option", { name: "User" }));
+    expect(await within(dialog).findByLabelText("User id", undefined, LONG)).toBeTruthy();
+    expect(within(dialog).getByTestId("access-people-unavailable").textContent).toContain("policy:read");
+  });
 });

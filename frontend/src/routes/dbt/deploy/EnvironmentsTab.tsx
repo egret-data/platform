@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
-import { ScrollX } from "@/components/ui/scroll-cue";
 import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
@@ -29,6 +28,8 @@ import { WAP_EXPLAINER, WapSwitch } from "@/routes/dbt/deploy/WapSwitch";
 import { RUNNING_HEAD, policySummary, releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 /** Deployment environments of a project: `dbt:environment:read` lists, `:manage` edits, `:set_run_as` changes who jobs run as. */
+const WIDE = "hidden min-[1024px]:table-cell";
+
 export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const can = useWorkspacePermission();
   const canManage = can("dbt:environment:manage");
@@ -94,51 +95,76 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           />
         }
       >
-        <ScrollX>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Git ref</TableHead>
-                <TableHead>Target</TableHead>
-                <TableHead>Runs as</TableHead>
-                <TableHead>Release</TableHead>
-                <TableHead>Policy</TableHead>
-                <TableHead>Safe publish</TableHead>
-                <TableHead>Jobs</TableHead>
-                <TableHead>State</TableHead>
-                {actions ? <TableHead className="w-32" /> : null}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {envs.map((e) => (
-                <TableRow key={e.id}>
-                  <TableCell className="font-medium">{e.name}</TableCell>
-                  <TableCell>
-                    <Badge variant={e.deployment_type === "production" ? "default" : "secondary"}>{e.deployment_type}</Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{e.git_ref ?? "default branch"}</TableCell>
-                  <TableCell className="font-mono text-xs">
+        {/* Seven columns fit at 1440. Below 1024px the target, who it runs as and the state fold under the name, so nothing scrolls sideways. */}
+        <Table data-testid="environments-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead className={WIDE}>Target</TableHead>
+              <TableHead className={WIDE}>Runs as</TableHead>
+              <TableHead>Release</TableHead>
+              <TableHead>Safe publish</TableHead>
+              <TableHead className={WIDE}>State</TableHead>
+              {actions ? (
+                <TableHead>
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              ) : null}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {envs.map((e) => {
+              const runsAs = (
+                <div className="flex flex-col items-start gap-0.5">
+                  <span className="break-all font-mono text-xs">{e.run_as.principal}</span>
+                  {canGrant ? (
+                    <Link
+                      to={principalUrl({ kind: "user", username: e.run_as.principal }, undefined, "build")}
+                      aria-label={`Grant access to ${e.run_as.principal}`}
+                      className="text-xs text-primary hover:underline"
+                    >
+                      Grant access
+                    </Link>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Data access needs policy:update</span>
+                  )}
+                </div>
+              );
+              const target = (
+                <>
+                  <span className="font-mono text-xs">
                     {e.target_catalog}.{e.target_schema}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-col items-start gap-0.5">
-                      <span className="break-all font-mono text-xs">{e.run_as.principal}</span>
-                      {canGrant ? (
-                        <Link
-                          to={principalUrl({ kind: "user", username: e.run_as.principal }, undefined, "build")}
-                          aria-label={`Grant access to ${e.run_as.principal}`}
-                          className="text-xs text-primary hover:underline"
-                        >
-                          Grant access
-                        </Link>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">Data access needs policy:update</span>
-                      )}
+                  </span>
+                  <span className="block font-mono text-xs text-muted-foreground">{e.git_ref ?? "default branch"}</span>
+                </>
+              );
+              const state = (
+                <>
+                  <span className="block text-sm text-muted-foreground">{e.state ? <RelativeTime iso={e.state.at} /> : "No successful run yet"}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {e.job_count} {e.job_count === 1 ? "job" : "jobs"}
+                  </span>
+                </>
+              );
+              return (
+                <TableRow key={e.id}>
+                  <TableCell className="align-top">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{e.name}</span>
+                      <Badge variant={e.deployment_type === "production" ? "default" : "secondary"}>{e.deployment_type}</Badge>
+                    </div>
+                    <div className="mt-2 space-y-2 min-[1024px]:hidden" data-testid={`env-details-${e.name}`}>
+                      <div>{target}</div>
+                      <div>
+                        <span className="block text-xs text-muted-foreground">Runs as</span>
+                        {runsAs}
+                      </div>
+                      <div>{state}</div>
                     </div>
                   </TableCell>
-                  <TableCell className="text-sm">
+                  <TableCell className={`${WIDE} align-top`}>{target}</TableCell>
+                  <TableCell className={`${WIDE} align-top`}>{runsAs}</TableCell>
+                  <TableCell className="align-top text-sm">
                     {e.release_id ? (
                       <span className="font-mono text-xs">{releaseLabel(releases, e.release_id)}</span>
                     ) : (
@@ -146,18 +172,15 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                         <AlertTriangle aria-hidden="true" className="h-4 w-4" /> {RUNNING_HEAD}
                       </span>
                     )}
+                    <span className="mt-1 block text-xs text-muted-foreground">{policySummary(e.promotion_policy, envs)}</span>
                   </TableCell>
-                  <TableCell className="text-sm">{policySummary(e.promotion_policy, envs)}</TableCell>
-                  <TableCell>
+                  <TableCell className="align-top">
                     <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} />
                   </TableCell>
-                  <TableCell>{e.job_count}</TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {e.state ? <RelativeTime iso={e.state.at} /> : "No successful run yet"}
-                  </TableCell>
+                  <TableCell className={`${WIDE} align-top`}>{state}</TableCell>
                   {actions ? (
-                    <TableCell>
-                      <div className="flex justify-end gap-1">
+                    <TableCell className="align-top">
+                      <div className="flex w-20 flex-wrap justify-end gap-1 min-[1024px]:w-auto min-[1024px]:flex-nowrap">
                         <Button variant="ghost" size="icon" aria-label={`Who can deploy to ${e.name}`} onClick={() => setAccessFor(e)}>
                           <KeyRound className="h-4 w-4" />
                         </Button>
@@ -180,10 +203,10 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                     </TableCell>
                   ) : null}
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </ScrollX>
+              );
+            })}
+          </TableBody>
+        </Table>
         <p className="text-sm text-muted-foreground" data-testid="wap-explainer">
           {WAP_EXPLAINER}
         </p>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { Check, Minus, Plus, Trash2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { usePermListPeople } from "@/api/generated/perm/perm";
 import { getDbtGetEnvAccessQueryKey, getDbtListEnvironmentsQueryKey, useDbtGetEnvAccess, useDbtPutEnvAccess } from "@/api/generated/dbt/dbt";
 import type { DbtAccessPrincipalKind, DbtEnvAccessItem, DbtEnvAccessPut } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
@@ -39,13 +40,20 @@ export function EnvironmentAccessDialog({ ws, projectId, envId, envName, canEdit
   const [who, setWho] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const names = new Map((access?.items ?? []).map((i) => [`${i.principal_kind}:${i.principal_id}`, i.principal_name]));
+  // Names of people picked in this session; saved rows carry `principal_name` from the server.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const names = new Map<string, string | null | undefined>([...(access?.items ?? []).map((i) => [`${i.principal_kind}:${i.principal_id}`, i.principal_name] as const), ...Object.entries(picked)]);
+  const search = useDeferredValue(who.trim());
+  const people = usePermListPeople({ kind, q: search || undefined, limit: 6 }, { query: { enabled: canEdit && !!access, retry: false } });
+  const found = people.data?.status === 200 ? people.data.data.items : [];
+  const searchable = !people.isError;
   const edit = (idx: number, patch: Partial<DbtEnvAccessPut>) => {
     setRows((r) => r.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
   };
-  const add = () => {
-    const id = who.trim();
+  const add = (idIn?: string, label?: string) => {
+    const id = (idIn ?? who).trim();
     if (!id || rows.some((r) => r.principal_kind === kind && r.principal_id === id)) return;
+    if (label) setPicked((p) => ({ ...p, [`${kind}:${id}`]: label }));
     setRows((r) => [...r, { principal_kind: kind, principal_id: id, can_request: true, can_approve: false, can_rollback: false }]);
     setWho("");
   };
@@ -154,18 +162,37 @@ export function EnvironmentAccessDialog({ ws, projectId, envId, envName, canEdit
                   </Select>
                 </div>
                 <div className="min-w-40 flex-1 space-y-1.5">
-                  <Label htmlFor="access-who">{kind === "user" ? "User id" : "Name"}</Label>
-                  <Input id="access-who" value={who} onChange={(e) => setWho(e.target.value)} />
+                  <Label htmlFor="access-who">{searchable ? (kind === "user" ? "Find a person" : `Find a ${kind}`) : kind === "user" ? "User id" : "Name"}</Label>
+                  <Input id="access-who" value={who} placeholder={searchable ? (kind === "user" ? "Name or email" : "Name") : undefined} onChange={(e) => setWho(e.target.value)} autoComplete="off" />
                 </div>
-                <Button type="submit" variant="outline" disabled={who.trim() === ""}>
-                  <Plus className="mr-1 h-4 w-4" /> Add
-                </Button>
+                {searchable ? null : (
+                  <Button type="submit" variant="outline" disabled={who.trim() === ""}>
+                    <Plus className="mr-1 h-4 w-4" /> Add
+                  </Button>
+                )}
               </form>
             ) : (
               <p className="text-xs text-muted-foreground" data-testid="access-readonly">
                 You can read this list. Changing it needs the dbt:policy:manage permission.
               </p>
             )}
+            {canEdit && searchable ? (
+              <ul className="max-h-48 divide-y overflow-y-auto rounded-md border text-sm" data-testid="access-people" aria-label="Matches">
+                {found.filter((p) => !rows.some((r) => r.principal_kind === kind && r.principal_id === p.key)).map((p) => (
+                  <li key={p.key}>
+                    <button type="button" className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted" onClick={() => add(p.key, p.label)} aria-label={`Add ${p.label}`}>
+                      <span className="font-medium">{p.label}</span>
+                      {p.detail && p.detail !== p.label ? <span className="truncate text-xs text-muted-foreground">{p.detail}</span> : null}
+                    </button>
+                  </li>
+                ))}
+                {people.isLoading ? <li className="px-3 py-2 text-muted-foreground">Searching…</li> : found.length === 0 ? <li className="px-3 py-2 text-muted-foreground">No match.</li> : null}
+              </ul>
+            ) : canEdit ? (
+              <p className="text-xs text-muted-foreground" data-testid="access-people-unavailable">
+                Searching people needs the policy:read permission, so type the {kind === "user" ? "user id" : "name"} instead.
+              </p>
+            ) : null}
             {error ? (
               <Alert variant="destructive" role="alert">
                 <AlertDescription>{error}</AlertDescription>

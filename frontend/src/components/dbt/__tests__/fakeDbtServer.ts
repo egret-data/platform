@@ -135,6 +135,8 @@ export class FakeDbtServer {
   invocations: Inv[] = [];
   /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
   failNext = new Map<string, Reply>();
+  /** People for `GET /perm/people`; `null` leaves the route unimplemented (501). */
+  people: { kind: string; key: string; label: string; detail: string | null }[] | null = null;
   /** Set once `DELETE /projects/{id}` was accepted. */
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
@@ -872,6 +874,11 @@ export class FakeDbtServer {
     }
     if (path === "/api/auth/me") {
       return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: this.platformRoles, permissions: this.platformPermissions } };
+    }
+    if (path.endsWith("/perm/people") && method === "GET" && this.people) {
+      const q = (query.get("q") ?? "").toLowerCase();
+      const items = this.people.filter((p) => p.kind === query.get("kind") && `${p.label} ${p.detail ?? ""}`.toLowerCase().includes(q));
+      return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {

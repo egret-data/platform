@@ -21,7 +21,7 @@ async function theme(page: Page, t: "light" | "dark") {
 
 async function envsTab(page: Page) {
   await page.goto(`/explore/default/dbt/${PID}?tab=environments`);
-  await expect(page.getByRole("columnheader", { name: "Runs as" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Release" })).toBeVisible();
 }
 
 test.describe("dbt Access screen and deploy gate on the real backend", () => {
