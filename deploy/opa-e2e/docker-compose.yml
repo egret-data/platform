@@ -108,6 +108,9 @@ services:
       EGRET_CATALOG__PUBLIC_URL: http://egret:8080
       EGRET_RANGER__ENABLED: "true"
       EGRET_RANGER__AUTH_TOKEN: ""
+      # GET /metrics needs a bearer token (KI-147); latency.sh reads it with the same value.
+      # A public e2e-only default, like the other credentials in this file.
+      EGRET_METRICS__TOKEN: "${EGRET_OPA_E2E_METRICS_TOKEN:-opa-e2e-metrics-token}"
       # The OPA gate is on for THIS stack only (default false).
       EGRET_GOVERNANCE__OPA__ENABLED: "true"
       # The engines-only decision listener (default 0.0.0.0:8082). Not published to the host.
