@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export interface SqlTabState { id: string; title: string; sql: string; dbId: string | null; limit: number; autoRun?: boolean }
+export interface SqlTabState { id: string; title: string; sql: string; dbId: string | null; limit: number; autoRun?: boolean;
+  /** The saved query this tab was opened from (or last saved as): Save overwrites it (KI-080). */
+  savedId?: string }
 
 const DEFAULT_LIMIT = 1000;
 const newId = () => Math.random().toString(36).slice(2, 10);

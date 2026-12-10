@@ -71,7 +71,7 @@ function SqlLabWorkspace({ ws }: { ws: string }) {
         <div key={t.id} hidden={t.id !== active?.id} className="min-h-0 flex-1 overflow-hidden">
           <SqlTab ws={ws} tab={t} active={t.id === active?.id}
             patch={(p) => patchTab(t.id, p)}
-            onOpenSaved={(sql, dbId, name) => openTab({ title: name, sql, dbId, limit: t.limit })}
+            onOpenSaved={(sql, dbId, name, savedId) => openTab({ title: name, sql, dbId, limit: t.limit, savedId })}
             onOpenPreview={(init) => openTab({ ...init, limit: 100, autoRun: true })} />
         </div>
       ))}
