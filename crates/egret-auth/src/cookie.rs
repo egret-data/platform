@@ -64,6 +64,30 @@ pub fn read_csrf(jar: &CookieJar, secure: bool) -> Option<&Cookie<'static>> {
     jar.get(csrf_cookie_name(secure))
 }
 
+/// Whether the `Cookie` header(s) carry the same egret cookie name more than once.
+///
+/// Over plain http the `__Host-` prefix is unavailable, so a page on a sibling host
+/// (the apps origin) can toss `egret_session=<attacker's>; Domain=<parent>` and the
+/// browser then sends it next to the real host-only cookie, often FIRST. A browser
+/// never sends two cookies of one name unless one of them came from a different scope,
+/// so a duplicate of an egret name is the signature of a toss and the request is
+/// refused rather than guessing which value is real. Secure deployments do not need
+/// this: only the `__Host-` names are read there, and those cannot be tossed.
+pub fn has_duplicate_egret_cookie(headers: &axum::http::HeaderMap) -> bool {
+    let (mut sessions, mut csrfs) = (0, 0);
+    for raw in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw) = raw.to_str() else { continue };
+        for pair in raw.split(';') {
+            match pair.split('=').next().map(str::trim) {
+                Some(SESSION_COOKIE) => sessions += 1,
+                Some(CSRF_COOKIE) => csrfs += 1,
+                _ => {}
+            }
+        }
+    }
+    sessions > 1 || csrfs > 1
+}
+
 /// Build the session cookie (HttpOnly).
 pub fn session_cookie(value: String, secure: bool, max_age_secs: i64) -> Cookie<'static> {
     Cookie::build((session_cookie_name(secure), value))
@@ -164,6 +188,37 @@ mod tests {
         // without it would leave the cookie in place.
         assert_eq!(clear_cookie(HOST_SESSION_COOKIE).secure(), Some(true));
         assert_eq!(clear_cookie(SESSION_COOKIE).secure(), None);
+    }
+
+    #[test]
+    fn a_duplicated_plain_cookie_is_flagged_as_a_toss() {
+        use axum::http::{header::COOKIE, HeaderMap, HeaderValue};
+        let h = |v: &[&str]| {
+            let mut m = HeaderMap::new();
+            for x in v {
+                m.append(COOKIE, HeaderValue::from_str(x).unwrap());
+            }
+            m
+        };
+        assert!(!has_duplicate_egret_cookie(&h(&[])));
+        assert!(!has_duplicate_egret_cookie(&h(&[
+            "egret_session=a; egret_csrf=b; other=c"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=evil; egret_session=real"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_csrf=evil; x=1; egret_csrf=real"
+        ])));
+        // Across two Cookie headers (HTTP/2) too.
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=a",
+            "egret_session=b"
+        ])));
+        // A different name that merely contains ours is not a duplicate.
+        assert!(!has_duplicate_egret_cookie(&h(&[
+            "xegret_session=a; egret_session=b"
+        ])));
     }
 
     #[test]
