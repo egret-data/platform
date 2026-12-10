@@ -13,7 +13,7 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtCheckFreshness, dbtHealthFailures, dbtRerunRun } from "@/api/generated/dbt/dbt";
 import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
-import { FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
+import { catalogPath, hasCatalogPage, FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
 import { Spark } from "@/routes/dbt/observability/Spark";
 
 const RERUN_WHY: Record<string, string> = {
@@ -59,13 +59,34 @@ function RerunButton({ ws, projectId, f }: { ws: string; projectId: string; f: D
   );
 }
 
-function FailureRow({ ws, projectId, f }: { ws: string; projectId: string; f: DbtHealthFailure }) {
+/** The name of a node, a link to its catalog page when it has one (a test opens the model it guards). */
+function NodeLink({ ws, projectId, envId, node, name, tab }: { ws: string; projectId: string; envId: string | undefined; node: string; name: string; tab?: string }) {
+  if (!hasCatalogPage(node)) return <p className="text-sm font-medium">{name}</p>;
+  return (
+    <Link to={catalogPath(ws, projectId, node, { env: envId, tab })} className="text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {name}
+    </Link>
+  );
+}
+
+function FailureRow({ ws, projectId, envId, f }: { ws: string; projectId: string; envId: string | undefined; f: DbtHealthFailure }) {
   const v = FAILURE_VIEW[f.kind];
   return (
     <TableRow data-testid={`failure-${f.unique_id}`}>
       <TableCell className="whitespace-normal">
-        <p className="text-sm font-medium">{f.name}</p>
-        {f.attached_node ? <p className="text-xs text-muted-foreground">on {f.attached_node.split(".").pop()}</p> : null}
+        <NodeLink ws={ws} projectId={projectId} envId={envId} node={f.unique_id} name={f.name} />
+        {f.attached_node ? (
+          <p className="text-xs text-muted-foreground">
+            on{" "}
+            {hasCatalogPage(f.attached_node) ? (
+              <Link to={catalogPath(ws, projectId, f.attached_node, { env: envId, tab: "tests" })} className="underline">
+                {f.attached_node.split(".").pop()}
+              </Link>
+            ) : (
+              f.attached_node.split(".").pop()
+            )}
+          </p>
+        ) : null}
         {f.last_error_short ? <p className="break-words text-xs text-muted-foreground">{f.last_error_short}</p> : null}
       </TableCell>
       <TableCell>
@@ -130,7 +151,7 @@ export function FailuresRegion({ ws, projectId, envId, day, health }: { ws: stri
           </TableHeader>
           <TableBody>
             {items.map((f) => (
-              <FailureRow key={f.unique_id} ws={ws} projectId={projectId} f={f} />
+              <FailureRow key={f.unique_id} ws={ws} projectId={projectId} envId={envId} f={f} />
             ))}
           </TableBody>
         </Table>
@@ -212,7 +233,7 @@ export function FreshnessRegion({ ws, projectId, envId, health, canCheck }: { ws
               return (
                 <TableRow key={f.unique_id} data-testid={`fresh-${f.unique_id}`}>
                   <TableCell className="whitespace-normal">
-                    <p className="text-sm font-medium">{f.name}</p>
+                    <NodeLink ws={ws} projectId={projectId} envId={envId} node={f.unique_id} name={f.name} tab="freshness" />
                     <p className="text-xs text-muted-foreground">{f.resource_type}</p>
                     {f.error ? <p className="text-xs text-destructive">{f.error}</p> : null}
                   </TableCell>
