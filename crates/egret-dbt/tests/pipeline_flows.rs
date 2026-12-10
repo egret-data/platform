@@ -1506,3 +1506,95 @@ async fn who_may_start_read_cancel_and_approve_a_backfill() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn cancel_needs_the_same_place_in_the_access_list_as_start() {
+    let w = built_world().await;
+    raw_in_production(&w).await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.production,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "confirm": "waiter"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let other = w.fx.member("ws_admin").await;
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "PUT",
+        &format!("/environments/{}/access", w.production),
+        json!({"items": [{"principal_kind": "user", "principal_id": other.id.to_string(),
+                          "can_request": true, "can_approve": true, "can_rollback": false}]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let cancel = format!("/backfills/{id}/cancel");
+    let (s, e) = api(&w, &w.admin, "POST", &cancel, json!({})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(
+        backfill(&w, &other, &id).await["status"],
+        "awaiting_approval"
+    );
+    let (s, c) = api(&w, &other, "POST", &cancel, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(c["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn days_not_started_are_cancelled_when_the_environment_moves_to_another_release() {
+    let w = built_world().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "max_parallel": 1,
+               "select_override": "slow"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let first = runs_of(&backfill(&w, &w.admin, &id).await)[0];
+    // The environment no longer pins the release the days were planned on.
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(w.staging)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    // The day under way ends, which ticks the runner: the next day would start now.
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{first}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, first).await, "cancelled");
+    // Starting a run elsewhere ticks the runner (the maintenance loop does it in a server).
+    raw_in_production(&w).await;
+    let mut b = backfill(&w, &w.admin, &id).await;
+    for _ in 0..30 {
+        if part(&b, "2026-03-02")["status"] == "cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        b = backfill(&w, &w.admin, &id).await;
+    }
+    assert_eq!(part(&b, "2026-03-02")["status"], "cancelled", "{b}");
+    assert!(part(&b, "2026-03-02")["run_id"].is_null());
+    assert_eq!(runs_of(&b).len(), 1);
+    assert_eq!(b["status"], "cancelled");
+}
+
+fn runs_of(b: &Value) -> Vec<Uuid> {
+    b["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["run_id"].as_str().map(|r| r.parse().unwrap()))
+        .collect()
+}

@@ -1312,7 +1312,7 @@ async fn resume_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/cancel",
     summary = "Cancel a backfill",
-    description = "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
+    description = "Needs the same permission and the same place in the environment's access list as starting a backfill. Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1323,7 +1323,7 @@ async fn resume_backfill(
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read and pipeline:backfill, the environment's access list leaves the caller out, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`backfill_not_active`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1336,6 +1336,20 @@ async fn cancel_backfill(
     body: Result<Json<DbtCancelBackfillRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
     need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "cancel backfills").await?;
+    // Stopping a backfill takes the same place in the environment's access list as starting it.
+    {
+        let env = crate::backfill_store::BackfillRepo::new(st.projects.db())
+            .env_of(ctx.workspace_id.0, id, backfill)
+            .await?;
+        crate::release_api::require_env_access(
+            &st,
+            &ctx,
+            id,
+            env,
+            crate::env_access::Want::Request,
+        )
+        .await?;
+    }
     let req = match body {
         Ok(Json(r)) => r,
         // An empty body is the default request.
