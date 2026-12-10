@@ -74041,7 +74041,7 @@
               "null"
             ],
             "format": "uuid",
-            "description": "Set when `actorUserId` was being impersonated: the real admin who\nacted. The Activity tab shows this person as the one who did it."
+            "description": "Set when `actorUserId` was being impersonated: the real admin who\nacted. The row keeps the impersonated user as the actor and the UI\nshows this admin beside them as \"(by <admin>)\"."
           },
           "impersonatorEmail": {
             "type": [

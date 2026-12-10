@@ -36,7 +36,8 @@ pub struct AuditEntryDto {
     /// The actor's email, when the actor is a user who still exists.
     pub actor_email: Option<String>,
     /// Set when `actorUserId` was being impersonated: the real admin who
-    /// acted. The Activity tab shows this person as the one who did it.
+    /// acted. The row keeps the impersonated user as the actor and the UI
+    /// shows this admin beside them as "(by <admin>)".
     pub impersonator_user_id: Option<uuid::Uuid>,
     /// The admin's email, when that user still exists.
     pub impersonator_email: Option<String>,

@@ -28,6 +28,7 @@ import {
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { ImpersonatedBy } from "@/components/control-plane/ImpersonatedBy";
 
 const COLUMNS = ["Time", "Actor", "Action", "Resource", "Decision", "Detail"];
 
@@ -122,129 +123,123 @@ export default function AuditLog() {
       </div>
 
       <div className="space-y-4">
-        {/* Filter bar */}
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="audit-kind">Kind</Label>
-            <Select value={kind} onValueChange={setKind}>
-              <SelectTrigger id="audit-kind" className="w-48" aria-label="Kind">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="changes">Changes and denials</SelectItem>
-                <SelectItem value="all">All</SelectItem>
-                <SelectItem value="decision">Decision</SelectItem>
-                <SelectItem value="mutation">Mutation</SelectItem>
-              </SelectContent>
-            </Select>
+          {/* Filter bar */}
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="audit-kind">Kind</Label>
+              <Select value={kind} onValueChange={setKind}>
+                <SelectTrigger id="audit-kind" className="w-48" aria-label="Kind">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="changes">Changes and denials</SelectItem>
+                  <SelectItem value="all">All</SelectItem>
+                  <SelectItem value="decision">Decision</SelectItem>
+                  <SelectItem value="mutation">Mutation</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="audit-decision">Decision</Label>
+              <Select value={decision} onValueChange={setDecision}>
+                <SelectTrigger
+                  id="audit-decision"
+                  className="w-36"
+                  aria-label="Decision"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All</SelectItem>
+                  <SelectItem value="allow">Allow</SelectItem>
+                  <SelectItem value="deny">Deny</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="audit-action">Action</Label>
+              <Input
+                id="audit-action"
+                value={action}
+                onChange={(e) => setAction(e.target.value)}
+                placeholder="e.g. secret:read"
+                className="w-52"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="audit-from">From</Label>
+              <DateTimePicker id="audit-from" value={from} onChange={setFrom} />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="audit-to">To</Label>
+              <DateTimePicker id="audit-to" value={to} onChange={setTo} defaultTime="23:59" />
+            </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="audit-decision">Decision</Label>
-            <Select value={decision} onValueChange={setDecision}>
-              <SelectTrigger
-                id="audit-decision"
-                className="w-36"
-                aria-label="Decision"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All</SelectItem>
-                <SelectItem value="allow">Allow</SelectItem>
-                <SelectItem value="deny">Deny</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          {query.isError && entries.length === 0 ? (
+            <Alert variant="destructive">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          ) : null}
 
-          <div className="space-y-1.5">
-            <Label htmlFor="audit-action">Action</Label>
-            <Input
-              id="audit-action"
-              value={action}
-              onChange={(e) => setAction(e.target.value)}
-              placeholder="e.g. secret:read"
-              className="w-52"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="audit-from">From</Label>
-            <DateTimePicker id="audit-from" value={from} onChange={setFrom} />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="audit-to">To</Label>
-            <DateTimePicker
-              id="audit-to"
-              value={to}
-              onChange={setTo}
-              defaultTime="23:59"
-            />
-          </div>
-        </div>
-
-        {query.isError && entries.length === 0 ? (
-          <Alert variant="destructive">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {isInitialLoading ? (
-          <div className="space-y-2">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Skeleton key={i} className="h-9 w-full" />
-            ))}
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {COLUMNS.map((col) => (
-                    <TableHead key={col}>{col}</TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {entries.map((e) => (
-                  <AuditRow key={e.id} entry={e} />
-                ))}
-                {entries.length === 0 && !query.isError && (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell
-                      colSpan={COLUMNS.length}
-                      className="py-10 text-center text-muted-foreground"
-                    >
-                      No audit entries match the filters.
-                    </TableCell>
+          {isInitialLoading ? (
+            <div className="space-y-2">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-9 w-full" />
+              ))}
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    {COLUMNS.map((col) => (
+                      <TableHead key={col}>{col}</TableHead>
+                    ))}
                   </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        )}
+                </TableHeader>
+                <TableBody>
+                  {entries.map((e) => (
+                    <AuditRow key={e.id} entry={e} />
+                  ))}
+                  {entries.length === 0 && !query.isError && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        colSpan={COLUMNS.length}
+                        className="py-10 text-center text-muted-foreground"
+                      >
+                        No audit entries match the filters.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          )}
 
-        {entries.length > 0 && (
-          <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-            <span>
-              Showing <span className="tabular-nums">{entries.length}</span>{" "}
-              event
-              {entries.length === 1 ? "" : "s"}
-              {nextCursor !== null ? " so far" : ""}
-            </span>
-            {nextCursor !== null && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={query.isFetching}
-                onClick={() => setCursor(nextCursor)}
-              >
-                {query.isFetching ? "Loading…" : "Load more"}
-              </Button>
-            )}
-          </div>
-        )}
+          {entries.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+              <span>
+                Showing <span className="tabular-nums">{entries.length}</span> event
+                {entries.length === 1 ? "" : "s"}
+                {nextCursor !== null ? " so far" : ""}
+              </span>
+              {nextCursor !== null && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={query.isFetching}
+                  onClick={() => setCursor(nextCursor)}
+                >
+                  {query.isFetching ? "Loading…" : "Load more"}
+                </Button>
+              )}
+            </div>
+          )}
       </div>
     </PageContainer>
   );
@@ -268,31 +263,27 @@ function AuditRow({ entry }: { entry: AuditEntryDto }) {
       </TableCell>
       <TableCell>
         {entry.actorUserId ? (
-          <span className="truncate" title={entry.actorUserId}>
+          <span
+            className="truncate"
+            title={
+              entry.impersonatorUserId
+                ? `${entry.actorUserId} (by ${entry.impersonatorUserId})`
+                : entry.actorUserId
+            }
+          >
             {actorEmail ?? (
-              <span className="font-mono text-xs">
-                {entry.actorUserId.slice(0, 8)}
-              </span>
+              <span className="font-mono text-xs">{entry.actorUserId.slice(0, 8)}</span>
             )}
-            {entry.impersonatorUserId && (
-              <span
-                className="ml-1 text-xs text-muted-foreground"
-                data-testid="impersonator"
-              >
-                (by{" "}
-                {entry.impersonatorEmail ??
-                  entry.impersonatorUserId.slice(0, 8)}
-                )
-              </span>
-            )}
+            <ImpersonatedBy
+              userId={entry.impersonatorUserId}
+              email={entry.impersonatorEmail}
+            />
           </span>
         ) : (
           <span className="text-muted-foreground">system</span>
         )}
       </TableCell>
-      <TableCell className="font-mono text-xs font-medium">
-        {entry.action}
-      </TableCell>
+      <TableCell className="font-mono text-xs font-medium">{entry.action}</TableCell>
       <TableCell>
         {entry.resourceType}
         {entry.resourceId ? (
@@ -308,10 +299,7 @@ function AuditRow({ entry }: { entry: AuditEntryDto }) {
           <span className="text-muted-foreground">—</span>
         )}
       </TableCell>
-      <TableCell
-        className="max-w-xs truncate text-muted-foreground"
-        title={detail}
-      >
+      <TableCell className="max-w-xs truncate text-muted-foreground" title={detail}>
         {detailTruncated || <span className="text-muted-foreground">—</span>}
       </TableCell>
     </TableRow>

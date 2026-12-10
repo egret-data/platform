@@ -206,6 +206,50 @@ describe("WorkspaceDetail cockpit", () => {
     expect(await screen.findByTestId("members-panel")).toHaveTextContent("members of eng");
   });
 
+  test("Activity tab names the real admin beside an impersonated actor (KI-205)", async () => {
+    const user = userEvent.setup();
+    const row = {
+      id: 1,
+      ts: "2026-07-10T10:00:00Z",
+      kind: "mutation",
+      actorUserId: "aaaaaaaa-0000-0000-0000-000000000001",
+      actorEmail: null,
+      workspaceId: WS.id,
+      action: "workspace.update",
+      resourceType: "workspace",
+      resourceId: null,
+      decision: null,
+      reasons: [],
+      detail: {},
+    };
+    vi.mocked(auditApi.useControlPlaneAuditListAudit).mockReturnValue(
+      query({
+        entries: [
+          { ...row, impersonatorUserId: "bbbbbbbb-1111", impersonatorEmail: "ops.admin@egret.local" },
+          { ...row, id: 2, impersonatorUserId: "cccccccc-2222-3333", impersonatorEmail: null },
+          { ...row, id: 3 },
+        ],
+        nextCursor: null,
+      }) as unknown as ReturnType<typeof auditApi.useControlPlaneAuditListAudit>,
+    );
+    renderDetail();
+    await screen.findByRole("heading", { name: "Engineering" });
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    const by = await screen.findAllByTestId("impersonator");
+    expect(by).toHaveLength(2); // nothing on the row with no admin
+    expect(by[0]).toHaveTextContent("(by ops.admin@egret.local)");
+    // The email is gone: a short id, in mono like the actor's own id fallback.
+    expect(by[1]).toHaveTextContent("(by cccccccc)");
+    expect(by[1].querySelector(".font-mono")).not.toBeNull();
+    expect(by[1]).toHaveAttribute("title", "cccccccc-2222-3333");
+    // The actor stays the impersonated user; the cell title carries both ids.
+    expect(screen.getAllByText("aaaaaaaa")).toHaveLength(3);
+    expect(
+      screen.getByTitle("aaaaaaaa-0000-0000-0000-000000000001 (by bbbbbbbb-1111)"),
+    ).toBeInTheDocument();
+  });
+
   test("Resources tab lists this workspace's warehouses (not other workspaces')", async () => {
     const user = userEvent.setup();
     renderDetail();

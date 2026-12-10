@@ -48,14 +48,9 @@ type Page = { entries: AuditEntryDto[]; nextCursor?: string | null };
  * append effect (keyed on `query.data`) doesn't re-run every render — mirrors
  * react-query's structural sharing in production.
  */
-function mockHook(
-  page: Page | undefined,
-  overrides: Record<string, unknown> = {},
-) {
+function mockHook(page: Page | undefined, overrides: Record<string, unknown> = {}) {
   const result = {
-    data: page
-      ? { data: page, status: 200, headers: new Headers() }
-      : undefined,
+    data: page ? { data: page, status: 200, headers: new Headers() } : undefined,
     isLoading: false,
     isError: false,
     error: null,
@@ -63,9 +58,7 @@ function mockHook(
     ...overrides,
   };
   vi.mocked(auditApi.useControlPlaneAuditListAudit).mockReturnValue(
-    result as unknown as ReturnType<
-      typeof auditApi.useControlPlaneAuditListAudit
-    >,
+    result as unknown as ReturnType<typeof auditApi.useControlPlaneAuditListAudit>,
   );
 }
 
@@ -109,6 +102,12 @@ describe("AuditLog", () => {
     expect(screen.getByText("system")).toBeInTheDocument();
   });
 
+  test("names the actor by the email the API returns", async () => {
+    renderPage();
+    // KI-018: the decision row's actor (user-abc-12345) surfaces as its email.
+    expect(await screen.findByText("alice@egret.local")).toBeInTheDocument();
+  });
+
   test("names the real admin on a row written while impersonating (KI-205)", async () => {
     mockHook({
       entries: [
@@ -117,20 +116,20 @@ describe("AuditLog", () => {
           impersonatorUserId: "admin-id-0001",
           impersonatorEmail: "ops.admin@egret.local",
         },
+        { ...ENTRIES[0], id: 3, impersonatorUserId: "admin-id-0002", impersonatorEmail: null },
+        { ...ENTRIES[0], id: 4 },
       ],
       nextCursor: null,
     });
     renderPage();
-    expect(await screen.findByText("alice@egret.local")).toBeInTheDocument();
-    expect(screen.getByTestId("impersonator")).toHaveTextContent(
-      "by ops.admin@egret.local",
-    );
-  });
-
-  test("names the actor by the email the API returns", async () => {
-    renderPage();
-    // KI-018: the decision row's actor (user-abc-12345) surfaces as its email.
-    expect(await screen.findByText("alice@egret.local")).toBeInTheDocument();
+    const by = await screen.findAllByTestId("impersonator");
+    expect(by).toHaveLength(2); // none on the row without an admin
+    expect(by[0]).toHaveTextContent("(by ops.admin@egret.local)");
+    expect(by[1]).toHaveTextContent("(by admin-id)"); // short id when the email is gone
+    expect(by[1].querySelector(".font-mono")).not.toBeNull();
+    expect(by[1]).toHaveAttribute("title", "admin-id-0002");
+    // The actor's cell title carries both ids, so the admin id can be copied.
+    expect(screen.getAllByTitle("user-abc-12345 (by admin-id-0001)")).toHaveLength(1);
   });
 
   // KI-017: page views write an allowed decision each; the log opens on what
@@ -143,9 +142,7 @@ describe("AuditLog", () => {
       expect.objectContaining({ hideAllowed: true, kind: undefined }),
       expect.anything(),
     );
-    expect(screen.getByRole("combobox", { name: "Kind" })).toHaveTextContent(
-      "Changes and denials",
-    );
+    expect(screen.getByRole("combobox", { name: "Kind" })).toHaveTextContent("Changes and denials");
 
     await user.click(screen.getByRole("combobox", { name: "Kind" }));
     await user.click(await screen.findByRole("option", { name: "All" }));
@@ -187,101 +184,75 @@ describe("AuditLog", () => {
   // Each of these renders a month grid of 42 day buttons and walks it with
   // user-event, hence the longer timeout.
   const PICKER_TIMEOUT = 15_000;
-  test(
-    "picks From from the app's calendar and time field, and filters from that instant",
-    async () => {
-      const user = userEvent.setup();
-      renderPage();
-      await screen.findByText("secret:read");
+  test("picks From from the app's calendar and time field, and filters from that instant", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("secret:read");
 
-      const from = screen.getByRole("button", { name: "From" });
-      expect(from).toHaveTextContent("Any time");
-      await user.click(from);
-      const grid = await screen.findByRole("grid");
-      // The calendar opens on the current month; the 15th exists in every month.
-      await user.click(within(grid).getByRole("button", { name: /\b15th\b/ }));
+    const from = screen.getByRole("button", { name: "From" });
+    expect(from).toHaveTextContent("Any time");
+    await user.click(from);
+    const grid = await screen.findByRole("grid");
+    // The calendar opens on the current month; the 15th exists in every month.
+    await user.click(within(grid).getByRole("button", { name: /\b15th\b/ }));
 
-      const now = new Date();
-      const day = new Date(now.getFullYear(), now.getMonth(), 15, 0, 0);
-      const pad = (n: number) => String(n).padStart(2, "0");
-      const ymd = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-15`;
-      expect(screen.getByRole("button", { name: "From" })).toHaveTextContent(
-        `${ymd} 00:00`,
-      );
-      await waitFor(() =>
-        expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
-          expect.objectContaining({ from: day.toISOString(), to: undefined }),
-          expect.anything(),
-        ),
-      );
+    const now = new Date();
+    const day = new Date(now.getFullYear(), now.getMonth(), 15, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const ymd = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-15`;
+    expect(screen.getByRole("button", { name: "From" })).toHaveTextContent(`${ymd} 00:00`);
+    await waitFor(() =>
+      expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ from: day.toISOString(), to: undefined }),
+        expect.anything(),
+      ),
+    );
 
-      const time = screen.getByLabelText("Time");
-      await user.clear(time);
-      await user.type(time, "09:30{Enter}");
-      const at930 = new Date(now.getFullYear(), now.getMonth(), 15, 9, 30);
-      expect(screen.getByRole("button", { name: "From" })).toHaveTextContent(
-        `${ymd} 09:30`,
-      );
-      await waitFor(() =>
-        expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
-          expect.objectContaining({ from: at930.toISOString() }),
-          expect.anything(),
-        ),
-      );
-    },
-    PICKER_TIMEOUT,
-  );
+    const time = screen.getByLabelText("Time");
+    await user.clear(time);
+    await user.type(time, "09:30{Enter}");
+    const at930 = new Date(now.getFullYear(), now.getMonth(), 15, 9, 30);
+    expect(screen.getByRole("button", { name: "From" })).toHaveTextContent(`${ymd} 09:30`);
+    await waitFor(() =>
+      expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ from: at930.toISOString() }),
+        expect.anything(),
+      ),
+    );
+  }, PICKER_TIMEOUT);
 
-  test(
-    "refuses a time that is not HH:mm, beside the field, and keeps the instant",
-    async () => {
-      const user = userEvent.setup();
-      renderPage();
-      await screen.findByText("secret:read");
+  test("refuses a time that is not HH:mm, beside the field, and keeps the instant", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("secret:read");
 
-      await user.click(screen.getByRole("button", { name: "To" }));
-      const grid = await screen.findByRole("grid");
-      await user.click(within(grid).getByRole("button", { name: /\b15th\b/ }));
-      const time = screen.getByLabelText("Time");
-      await user.clear(time);
-      await user.type(time, "25:00{Enter}");
+    await user.click(screen.getByRole("button", { name: "To" }));
+    const grid = await screen.findByRole("grid");
+    await user.click(within(grid).getByRole("button", { name: /\b15th\b/ }));
+    const time = screen.getByLabelText("Time");
+    await user.clear(time);
+    await user.type(time, "25:00{Enter}");
 
-      expect(time).toHaveAttribute("aria-invalid", "true");
-      expect(
-        screen.getByText("Enter a time as HH:mm, from 00:00 to 23:59."),
-      ).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "To" })).toHaveTextContent(
-        / 23:59$/,
-      );
-    },
-    PICKER_TIMEOUT,
-  );
+    expect(time).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("Enter a time as HH:mm, from 00:00 to 23:59.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "To" })).toHaveTextContent(/ 23:59$/);
+  }, PICKER_TIMEOUT);
 
-  test(
-    "Clear removes the bound",
-    async () => {
-      const user = userEvent.setup();
-      renderPage();
-      await screen.findByText("secret:read");
+  test("Clear removes the bound", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("secret:read");
 
-      await user.click(screen.getByRole("button", { name: "From" }));
-      await user.click(
-        within(await screen.findByRole("grid")).getByRole("button", {
-          name: /\b15th\b/,
-        }),
-      );
-      await user.click(screen.getByRole("button", { name: "Clear" }));
+    await user.click(screen.getByRole("button", { name: "From" }));
+    await user.click(within(await screen.findByRole("grid")).getByRole("button", { name: /\b15th\b/ }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
 
-      expect(screen.getByRole("button", { name: "From" })).toHaveTextContent(
-        "Any time",
-      );
-      await waitFor(() =>
-        expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
-          expect.objectContaining({ from: undefined }),
-          expect.anything(),
-        ),
-      );
-    },
-    PICKER_TIMEOUT,
-  );
+    expect(screen.getByRole("button", { name: "From" })).toHaveTextContent("Any time");
+    await waitFor(() =>
+      expect(auditApi.useControlPlaneAuditListAudit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ from: undefined }),
+        expect.anything(),
+      ),
+    );
+  }, PICKER_TIMEOUT);
 });
