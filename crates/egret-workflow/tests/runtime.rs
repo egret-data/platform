@@ -576,11 +576,15 @@ async fn a_tick_that_only_woke_something_returns_zero_so_a_drain_loop_would_neve
 
 /// **The loop ticks on a fixed interval rather than draining to zero.**
 ///
-/// Three runnable executions, `batch = 1`, one tick every 2 seconds. A drain
+/// Three runnable executions, `batch = 1`, one tick every 10 seconds. A drain
 /// loop puts all three through a handler within microseconds of the first tick;
 /// a fixed-interval ticker puts through exactly one and waits.
 ///
-/// Measured 600 ms in — 1.4 s clear of the second tick.
+/// The test waits for the first handler call instead of sleeping a fixed time:
+/// on a loaded CI runner the first tick can take longer than any fixed sleep to
+/// reach a handler (it ran 0 at 600 ms on CI), and the question here is only
+/// what happens AFTER it. The check then runs a short window after that call,
+/// so it stays 9 s clear of the second tick however late the first one was.
 ///
 /// The name is the point: the next reader who "optimises" this loop into
 /// `while tick(..)? > 0` gets this red, and
@@ -604,18 +608,30 @@ async fn the_worker_ticks_on_a_fixed_interval_rather_than_draining_to_zero(pool:
 
     let reg = Arc::new(Recorder::new());
     let cancel = CancellationToken::new();
-    spawn(pool.clone(), reg.clone(), fast(2_000, 1), cancel.clone());
+    spawn(pool.clone(), reg.clone(), fast(10_000, 1), cancel.clone());
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait_until(
+        "the first tick to put a run through a handler",
+        Duration::from_secs(30),
+        || async {
+            if reg.count() >= 1 {
+                Ok(())
+            } else {
+                Err("no handler call yet".to_string())
+            }
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
     let ran = reg.count();
     cancel.cancel();
 
     assert_eq!(
         ran,
         1,
-        "with `batch = 1` and a 2 s interval, exactly ONE run may have reached \
-         a handler 600 ms in. A loop that drained to zero would have put all 3 \
-         through on its first tick. It ran {ran}: {:?}",
+        "with `batch = 1` and a 10 s interval, exactly ONE run may have reached \
+         a handler 400 ms after the first one did. A loop that drained to zero \
+         would have put all 3 through on its first tick. It ran {ran}: {:?}",
         reg.seen()
     );
 }

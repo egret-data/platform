@@ -2050,7 +2050,11 @@ async fn a_rename_no_plugin_confirms_is_refused_and_undone() {
 /// move goes through at once.
 #[tokio::test]
 async fn a_rename_with_nothing_bound_moves_at_once() {
-    let Some(env) = env().await else { return };
+    // A generous deadline: a wait on a silent engine would end in a 409 at the deadline, which
+    // the success check below already catches. The elapsed bound only says "did not sit there".
+    let Some(env) = env_with_limit(LIMIT * 6).await else {
+        return;
+    };
     let (a, b) = env.classified_orders().await;
     env.detach(env.trino_engine).await;
     env.detach(env.starrocks_engine).await;
@@ -2058,10 +2062,8 @@ async fn a_rename_with_nothing_bound_moves_at_once() {
     let started = Instant::now();
     let (status, body) = env.rename("orders", "orders_v2").await;
     assert!(status.is_success(), "rename: {status} {body}");
-    // No wait: well inside the deadline a wait on a silent engine would
-    // reach (the copy and the after-commit step alone take over a second
-    // while the rest of the suite runs).
-    assert!(started.elapsed() < LIMIT / 2, "{:?}", started.elapsed());
+    // No wait: well inside the deadline a wait on a silent engine would reach.
+    assert!(started.elapsed() < LIMIT * 3, "{:?}", started.elapsed());
     assert_eq!(
         env.rows().await,
         sorted(vec![row(a, "orders_v2", ""), row(b, "orders_v2", "email")])
@@ -2355,7 +2357,11 @@ async fn a_view_sent_to_the_table_rename_endpoint_is_not_moved() {
 /// C17: a name held by another change refuses the rename at once.
 #[tokio::test]
 async fn a_held_name_refuses_a_second_rename_at_once() {
-    let Some(env) = env().await else { return };
+    // "At once" = without waiting on an engine: a wait would end at the deadline with a different
+    // answer (checked below), so the bound is a fraction of a generous deadline, not 1 s.
+    let Some(env) = env_with_limit(LIMIT * 6).await else {
+        return;
+    };
     env.classified_orders().await;
     let _held = env.hold_name("orders_v2").await;
     let started = Instant::now();
@@ -2368,7 +2374,7 @@ async fn a_held_name_refuses_a_second_rename_at_once() {
             .contains("being held"),
         "{body}"
     );
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < LIMIT * 3, "{:?}", started.elapsed());
     assert!(env.source("orders").await.is_some(), "not renamed");
 }
 
@@ -2377,7 +2383,14 @@ async fn a_held_name_refuses_a_second_rename_at_once() {
 /// lakekeeper only after the rename's after-commit step removed the old rows.
 #[tokio::test]
 async fn a_held_rename_and_a_column_add_on_the_same_profile_run_one_after_the_other() {
-    let Some(env) = env().await else { return };
+    // The deadline is not under test here. This test waits on the slowest plugin (one poll per
+    // `POLL * 5`) while a column add queues behind the rename, so the 5 s deadline is only met on
+    // an idle machine: under load the rename is refused with 409 "engines did not confirm ...
+    // within 5 s" (seen on CI; reproduced 3 of 3 with three copies of this binary at once). A
+    // rename ends as soon as the plugins confirm, so a longer deadline costs nothing when it passes.
+    let Some(env) = env_with_limit(LIMIT * 6).await else {
+        return;
+    };
     let env = Arc::new(env);
     env.classified_orders().await;
     env.create_table("events", &[(1, "id")]).await;
@@ -3451,7 +3464,9 @@ async fn an_error_after_a_committed_column_rename_finishes_the_move() {
 /// refuses it at once with a 409 that names the cause; nothing is written.
 #[tokio::test]
 async fn a_classified_rename_onto_a_dropped_tables_name_is_refused_at_once() {
-    let Some(env) = env().await else { return };
+    let Some(env) = env_with_limit(LIMIT * 6).await else {
+        return;
+    };
     let (a, b) = env.classified_orders().await;
     env.create_table("binned", &[(1, "id")]).await;
     env.soft_drop("binned").await;
@@ -3475,7 +3490,7 @@ async fn a_classified_rename_onto_a_dropped_tables_name_is_refused_at_once() {
     let started = Instant::now();
     let (status, body) = env.rename("orders", "binned").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < LIMIT * 3, "{:?}", started.elapsed());
     let message = body["error"]["message"].as_str().unwrap_or("");
     assert!(message.contains("recycle bin"), "{message}");
     assert!(message.ends_with(". Nothing was renamed."), "{message}");
