@@ -370,13 +370,14 @@ impl CiRepo {
             .unwrap_or_default();
         for c in custom {
             sqlx::query(
-                "INSERT INTO dbt.ci_checks (run_id, name, kind, command, timeout_s) \
-                 VALUES ($1, $2, 'custom', $3, $4)",
+                "INSERT INTO dbt.ci_checks (run_id, name, kind, command, timeout_s, needs_engine) \
+                 VALUES ($1, $2, 'custom', $3, $4, $5)",
             )
             .bind(id)
             .bind(&c.name)
             .bind(&c.run)
             .bind(c.timeout_s)
+            .bind(c.needs_engine)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
