@@ -217,6 +217,8 @@ pub mod codes {
     pub const INVALID_CURSOR: &str = "invalid_cursor";
     /// 400: `kind=adhoc` is not available yet.
     pub const KIND_NOT_SUPPORTED: &str = "kind_not_supported";
+    /// 422: the YAML of a pipeline does not parse.
+    pub const YAML_SYNTAX: &str = "yaml_syntax";
     /// 409: no manifest exists for this ref yet (CI `parse` has not run).
     pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
 }

@@ -379,6 +379,39 @@ pub struct CommitReport {
     pub head: CommitMeta,
     /// Newest first, `head` included; capped at [`LOG_CAP`].
     pub log: Vec<CommitMeta>,
+    /// The `pipelines/*.yml` files at `head`, read once so the release carries its own copy.
+    pub pipelines: Vec<PipelineFile>,
+}
+
+/// One `pipelines/<name>.yml` of a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineFile {
+    /// `pipelines/<name>.yml`
+    pub path: String,
+    /// The git blob id, which changes whenever the file does.
+    pub blob_sha: String,
+    /// `None` when the file is over [`crate::pipeline_spec::MAX_YAML_BYTES`].
+    pub text: Option<String>,
+}
+
+/// Most pipeline files a release snapshots; a repository with more is refused, not truncated.
+pub const MAX_PIPELINE_FILES: usize = 200;
+
+/// Parses `git ls-tree` lines: `<mode> blob <oid>\t<path>`; keeps `pipelines/<x>.yml`.
+pub fn parse_pipeline_tree(stdout: &str) -> Vec<(String, String)> {
+    stdout
+        .lines()
+        .filter_map(|l| {
+            let (meta, path) = l.split_once('\t')?;
+            let mut f = meta.split_whitespace();
+            let (_mode, kind, oid) = (f.next()?, f.next()?, f.next()?);
+            let name = path.strip_prefix("pipelines/")?.strip_suffix(".yml")?;
+            if kind != "blob" || name.is_empty() || name.contains('/') {
+                return None;
+            }
+            Some((path.to_string(), oid.to_string()))
+        })
+        .collect()
 }
 
 pub const LOG_CAP: usize = 50;
@@ -523,7 +556,35 @@ pub async fn inspect_with(
             .cloned()
             .or_else(|| log.first().cloned())
             .ok_or_else(|| InspectError::Failed("empty commit log".into()))?;
-        Ok(CommitReport { head, log })
+        let tree = local(sv(&["ls-tree", sha, "--", "pipelines/"])).await?;
+        if !tree.status.success() {
+            return Err(InspectError::Failed("cannot list the pipelines".into()));
+        }
+        let listed = parse_pipeline_tree(&String::from_utf8_lossy(&tree.stdout));
+        if listed.len() > MAX_PIPELINE_FILES {
+            return Err(InspectError::Failed(format!(
+                "more than {MAX_PIPELINE_FILES} pipeline files"
+            )));
+        }
+        let mut pipelines = Vec::with_capacity(listed.len());
+        for (path, blob_sha) in listed {
+            // The clone has no blobs: this fetch is the one that needs the credential.
+            let args = sv(&["cat-file", "blob", &blob_sha]);
+            let out = run_net(&args, Some(&dir), cred, allow_protocols, pin, CLONE_TIMEOUT)
+                .await
+                .map_err(InspectError::Failed)?;
+            let text = (out.len() <= crate::pipeline_spec::MAX_YAML_BYTES).then_some(out);
+            pipelines.push(PipelineFile {
+                path,
+                blob_sha,
+                text,
+            });
+        }
+        Ok(CommitReport {
+            head,
+            log,
+            pipelines,
+        })
     }
     .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -607,6 +668,19 @@ fn set_mode(_: &std::path::Path, _: u32) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pipeline_tree_keeps_yml_files_one_level_down() {
+        let out = "100644 blob aaa\tpipelines/daily.yml\n\
+                   100644 blob bbb\tpipelines/README.md\n\
+                   100644 blob ccc\tpipelines/sub/x.yml\n\
+                   040000 tree ddd\tpipelines/dir.yml\n\
+                   100644 blob eee\tpipelines/.yml\n";
+        assert_eq!(
+            super::parse_pipeline_tree(out),
+            vec![("pipelines/daily.yml".to_string(), "aaa".to_string())]
+        );
+    }
+
     use super::*;
 
     #[test]
