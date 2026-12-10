@@ -53,6 +53,8 @@ pub struct CiRunner {
     engines: EngineDirectory,
     outbox: StatusOutbox,
     audit: egret_audit::AuditSink,
+    /// Reads the counts of the `data-diff` check; without it that check is `errored` when on.
+    engine_sql: Option<Arc<dyn crate::engine_sql::EngineSql>>,
     owner: String,
     timeout: Duration,
 }
@@ -183,9 +185,16 @@ impl CiRunner {
             engines,
             outbox,
             audit,
+            engine_sql: None,
             owner: format!("ci-{}", Uuid::new_v4().simple()),
             timeout,
         }
+    }
+
+    /// The engine the `data-diff` check counts rows through (as the environment's run-as account).
+    pub fn with_engine_sql(mut self, sql: Arc<dyn crate::engine_sql::EngineSql>) -> Self {
+        self.engine_sql = Some(sql);
+        self
     }
 
     /// Claims queued runs (at most each project's `max_concurrent` running) and drives them in
@@ -744,6 +753,7 @@ impl CiRunner {
             .await;
         let out = self.checks(l, &plan, &started.pod_ref, deadline).await;
         self.exec.stop(&started.pod_ref).await;
+        self.close_data_diff(l, out.0).await;
         out
     }
 
@@ -1112,11 +1122,145 @@ impl CiRunner {
         let msg = r.summary.clone();
         self.set_check(l, "tests", &r).await;
         match st {
-            "passed" => ("passed", None),
+            "passed" => {
+                self.data_diff(l, plan, base.as_ref(), &head_bytes, deadline)
+                    .await;
+                ("passed", None)
+            }
             "cancelled" => ("cancelled", None),
             "failed" => ("failed", Some(msg)),
             _ => ("errored", Some(msg)),
         }
+    }
+
+    /// A `data-diff` check no step reached (the run stopped before the tests): not a pass, not
+    /// an error of its own.
+    async fn close_data_diff(&self, l: &Loaded, run_status: &str) {
+        let queued: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM dbt.ci_checks WHERE run_id = $1 AND name = 'data-diff'",
+        )
+        .bind(l.id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        if matches!(queued.as_deref(), Some("queued" | "running")) {
+            let (st, why) = if run_status == "cancelled" {
+                ("cancelled", "cancelled")
+            } else {
+                ("skipped", "an earlier check did not pass")
+            };
+            self.set_check(l, "data-diff", &Outcome::new(st, why)).await;
+        }
+    }
+
+    /// The `data-diff` check: counts what the CI build changed in each rebuilt model against the
+    /// baseline release's table. Off by default; never `failed` (a difference is information).
+    async fn data_diff(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        base: Option<&(DbtCiBaseline, Vec<u8>)>,
+        head: &[u8],
+        deadline: Instant,
+    ) {
+        use crate::data_diff as dd;
+        let name = "data-diff";
+        let policy: egret_dbt_api::DbtDataDiffPolicy = sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT doc #> '{checks,data_diff}' FROM dbt.project_policy WHERE project_id = $1",
+        )
+        .bind(l.project_id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+        if !policy.enabled {
+            let o = Outcome::new("skipped", "data diff is off (checks.data_diff.enabled)");
+            return self.set_check(l, name, &o).await;
+        }
+        self.mark_running(l, name).await;
+        let Some((baseline, base_m)) = base else {
+            let o = Outcome::new("skipped", "no baseline release to compare with");
+            return self.set_check(l, name, &o).await;
+        };
+        let Some(sql) = self.engine_sql.clone() else {
+            let o = Outcome::new("errored", "the engine cannot be read from CI");
+            return self.set_check(l, name, &o).await;
+        };
+        let rr: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT content FROM dbt.ci_artifacts WHERE run_id = $1 AND name = 'run_results.json'",
+        )
+        .bind(l.id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()
+        .flatten();
+        let built: Vec<String> = rr
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.get("results").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.get("status").and_then(Value::as_str),
+                    Some("success" | "pass")
+                )
+            })
+            .filter_map(|r| r.get("unique_id").and_then(Value::as_str).map(String::from))
+            .collect();
+        let (Ok(head_m), Ok(base_v)) = (
+            serde_json::from_slice::<Value>(head),
+            serde_json::from_slice::<Value>(base_m),
+        ) else {
+            let o = Outcome::new("errored", "a manifest could not be read");
+            return self.set_check(l, name, &o).await;
+        };
+        if built.iter().all(|b| !b.starts_with("model.")) {
+            let o = Outcome::new("skipped", "the build changed no model");
+            return self.set_check(l, name, &o).await;
+        }
+        // The check has its own clock, inside what is left of the run's.
+        let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);
+        let input = dd::Input {
+            dialect: dd::Dialect::Trino,
+            workspace: l.workspace_id,
+            database: l.engine_database_id,
+            catalog: &plan.target_catalog,
+            ci_schema: &l.schema_name,
+            run_as: &plan.run_as_principal,
+            policy: &policy,
+            head: &head_m,
+            base: &base_v,
+            built: &built,
+        };
+        let computed = dd::compute(sql.as_ref(), &input, own.min(deadline)).await;
+        let (compared, changed, skipped) = dd::counts(&computed.models);
+        let diff = egret_dbt_api::DbtDataDiff {
+            ci_run_id: l.id,
+            head_sha: l.head_sha.clone(),
+            status: egret_dbt_api::DbtCheckStatus::Passed,
+            baseline: Some(baseline.clone()),
+            compared,
+            changed,
+            skipped,
+            models: computed.models,
+        };
+        let stored = dd::Stored {
+            diff,
+            targets: computed.targets,
+        };
+        if let Ok(b) = serde_json::to_vec(&stored) {
+            self.store(l.id, "data_diff.json", &b).await;
+        }
+        let mut o = Outcome::new(
+            "passed",
+            format!("{compared} compared, {changed} changed, {skipped} skipped"),
+        );
+        o.counts = Some(json!({"compared": compared, "changed": changed, "skipped": skipped}));
+        self.set_check(l, name, &o).await;
     }
 
     fn step_outcome(&self, end: StepEnd, log: String, what: &str) -> Outcome {

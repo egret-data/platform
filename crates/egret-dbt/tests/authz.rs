@@ -188,7 +188,6 @@ async fn p45_routes_answer_501_after_authorisation() {
             format!("/projects/{id}/environments/{env}/freshness/check"),
         ),
         ("POST", format!("/projects/{id}/freshness/snippet")),
-        ("GET", format!("/projects/{id}/change-requests/1/data-diff")),
     ] {
         let (s, b) = fx.send(m, &rest, None, true).await;
         // A POST without a session may meet the CSRF guard (403) before the session check.
@@ -234,7 +233,6 @@ fn is_p45_stub(path: &str) -> bool {
         || path.ends_with("/health")
         || path.contains("/catalog")
         || path.contains("/freshness")
-        || path.ends_with("/data-diff")
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation

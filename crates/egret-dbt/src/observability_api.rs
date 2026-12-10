@@ -419,7 +419,7 @@ async fn freshness_snippet(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/data-diff",
     summary = "Data diff of a change request",
-    description = "Counts only, never values. The latest CI run on the head, or `run`. P4.5 contract: 501 until its PR lands.",
+    description = "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -440,11 +440,20 @@ async fn freshness_snippet(
 async fn get_data_diff(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtDataDiff>> {
     need_to(&st, &ctx, DBT_CR_READ, "read a data diff").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let mut run = None;
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        if k == "run" {
+            run =
+                Some(Uuid::parse_str(&v).map_err(|_| {
+                    egret_core::Error::InvalidInput("run must be a CI run id".into())
+                })?);
+        }
+    }
+    Ok(Json(crate::data_diff::read(&st, &ctx, id, n, run).await?))
 }
 pub fn observability_router() -> Router<DbtState> {
     Router::new()

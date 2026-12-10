@@ -56,7 +56,10 @@ pub async fn plan(
     .await
     .map_err(internal)?;
     let bytes = bytes.ok_or(ApiError::Domain(DbtHttpError::PlanNotReady))?;
-    serde_json::from_slice(&bytes).map_err(|_| ApiError::Domain(DbtHttpError::PlanNotReady))
+    let mut dto: DbtPlanDto =
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::Domain(DbtHttpError::PlanNotReady))?;
+    dto.data_diff_summary = crate::data_diff::summary(st, cr.id, &cr.head_sha).await?;
+    Ok(dto)
 }
 
 /// Whether `run_results.json` says the run built `model`.
@@ -98,7 +101,7 @@ fn ident(s: &str) -> bool {
 /// when ANY policy would change what the caller sees: no Read (at the table, or a column deny),
 /// a mask or row filter the caller is not exempt from. A tag rule is assumed to hit (the tags on
 /// the table are not known here), so only an exemption lets the caller past it.
-struct CallerView {
+pub(crate) struct CallerView {
     subject: egret_perm::Subject,
     catalog_id: Uuid,
     schema: String,
@@ -110,7 +113,7 @@ struct CallerView {
 
 impl CallerView {
     /// `None` when the caller has no username or the catalog is unknown (nothing is readable).
-    async fn load(
+    pub(crate) async fn load(
         st: &DbtState,
         ctx: &WorkspaceContext,
         catalog: &str,
@@ -181,7 +184,7 @@ impl CallerView {
 
     /// Whether the caller sees `column` (the whole table when `None`) exactly as the run-as
     /// account does: allowed, and no mask or row filter applies to them.
-    fn sees_raw(&self, column: Option<&str>) -> bool {
+    pub(crate) fn sees_raw(&self, column: Option<&str>) -> bool {
         let target = egret_perm::Scope {
             catalog_id: self.catalog_id,
             schema: Some(self.schema.clone()),
@@ -210,7 +213,7 @@ impl CallerView {
 
 /// What the caller gets of one column.
 #[derive(Debug, PartialEq, Eq)]
-enum Fate {
+pub(crate) enum Fate {
     Raw,
     /// A column mask by a path rule: the cells are returned as `null`.
     Masked,
@@ -219,7 +222,7 @@ enum Fate {
 }
 
 impl CallerView {
-    fn fate(&self, column: &str) -> Fate {
+    pub(crate) fn fate(&self, column: &str) -> Fate {
         if self.sees_raw(Some(column)) {
             return Fate::Raw;
         }
@@ -264,6 +267,55 @@ impl CallerView {
         } else {
             Fate::Refused
         }
+    }
+}
+
+impl CallerView {
+    /// What the caller may see of a model's published name, column by column, for the data diff:
+    /// no Read at the table is [`Access::Denied`], a row filter anywhere on the table or one of
+    /// `columns` is [`Access::Filtered`], and any other column the caller does not see raw
+    /// (masked, denied, or hit by a tag rule) is in the `masked` set.
+    pub(crate) fn access(&self, columns: &[String]) -> crate::data_diff::Access {
+        use crate::data_diff::Access;
+        let eval = |column: Option<&str>| {
+            egret_perm::eval::evaluate(
+                &self.subject,
+                egret_perm::Action::Read,
+                &egret_perm::Scope {
+                    catalog_id: self.catalog_id,
+                    schema: Some(self.schema.clone()),
+                    table: Some(self.table.clone()),
+                    column: column.map(str::to_string),
+                },
+                &self.grants,
+                &self.rules,
+                &self.tags,
+                &[],
+            )
+        };
+        let filtered = |d: &egret_perm::Decision| {
+            d.reasons
+                .iter()
+                .any(|r| matches!(r, egret_perm::Reason::FilteredByRule { .. }))
+        };
+        let table = eval(None);
+        if !table.allowed {
+            return Access::Denied;
+        }
+        if filtered(&table) {
+            return Access::Filtered;
+        }
+        let mut masked = std::collections::HashSet::new();
+        for c in columns {
+            let d = eval(Some(c));
+            if filtered(&d) {
+                return Access::Filtered;
+            }
+            if self.fate(c) != Fate::Raw {
+                masked.insert(c.clone());
+            }
+        }
+        Access::Open { masked }
     }
 }
 

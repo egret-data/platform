@@ -6511,7 +6511,7 @@ export const getDbtGetDataDiffUrl = (workspace: string,
 }
 
 /**
- * Counts only, never values. The latest CI run on the head, or `run`. P4.5 contract: 501 until its PR lands.
+ * Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.
  * @summary Data diff of a change request
  */
 export const dbtGetDataDiff = async (workspace: string,

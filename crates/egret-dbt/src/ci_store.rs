@@ -19,7 +19,14 @@ fn internal(e: sqlx::Error) -> Error {
 }
 
 /// The five built-in checks, in the order they run.
-pub const CHECKS: [&str; 5] = ["parse", "lint", "impact", "slim-build", "tests"];
+pub const CHECKS: [&str; 6] = [
+    "parse",
+    "lint",
+    "impact",
+    "slim-build",
+    "tests",
+    "data-diff",
+];
 
 #[derive(Clone)]
 pub struct CiRepo {

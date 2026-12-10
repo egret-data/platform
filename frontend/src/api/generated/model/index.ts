@@ -337,6 +337,7 @@ export * from './dbtDataDiff';
 export * from './dbtDataDiffColumn';
 export * from './dbtDataDiffKeys';
 export * from './dbtDataDiffModel';
+export * from './dbtDataDiffPolicy';
 export * from './dbtDataDiffResult';
 export * from './dbtDataDiffRows';
 export * from './dbtDataDiffSkipReason';

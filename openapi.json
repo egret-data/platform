@@ -40570,7 +40570,7 @@
           "dbt"
         ],
         "summary": "Data diff of a change request",
-        "description": "Counts only, never values. The latest CI run on the head, or `run`. P4.5 contract: 501 until its PR lands.",
+        "description": "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
         "operationId": "get_data_diff",
         "parameters": [
           {
@@ -82135,7 +82135,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the\nname of a custom check declared in `custom`."
+            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, `data-diff`, or the\nname of a custom check declared in `custom`."
           },
           "custom": {
             "type": "array",
@@ -82143,6 +82143,10 @@
               "$ref": "#/components/schemas/DbtCustomCheck"
             },
             "description": "Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as\nthe check `<name>` and the commit status `egret/ci/<name>`."
+          },
+          "data_diff": {
+            "$ref": "#/components/schemas/DbtDataDiffPolicy",
+            "description": "`checks.data_diff` in `egret.yml` (P4.5). Off by default; never blocks merge unless\n`data-diff` is in `required`."
           }
         }
       },
@@ -83713,6 +83717,37 @@
           "elapsed_ms": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "DbtDataDiffPolicy": {
+        "type": "object",
+        "description": "`checks.data_diff` of `egret.yml`.",
+        "required": [
+          "enabled",
+          "max_models",
+          "max_rows",
+          "timeout_s"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Default `false`."
+          },
+          "max_models": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Models compared per run; the rest are skipped as `too_large`. Default 20."
+          },
+          "max_rows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows per table, counted first; above it a model with no `filter` is skipped. Default\n50 000 000."
+          },
+          "timeout_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds for the whole check. Default 600."
           }
         }
       },
