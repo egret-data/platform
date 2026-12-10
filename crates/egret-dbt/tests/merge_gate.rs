@@ -277,6 +277,72 @@ async fn merge_runs_the_gate_calls_the_host_and_keeps_the_gate_on_the_timeline()
 }
 
 #[tokio::test]
+async fn a_pull_request_already_merged_on_the_host_is_not_merged_again() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let (n, head) = c.ready(&au, "feat-a").await;
+    // Someone merged it on the host and the webhook has not arrived: Egret still says open.
+    common::forge_change(&c.repo, n as i32, |pr| {
+        pr.state = egret_dbt::githost::PrState::Closed;
+        pr.merged = true;
+        pr.merged_sha = Some("c".repeat(40));
+    });
+    let (s, r) = c.merge(&au, n, &head, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "change_request_not_open");
+    // The host was not asked to merge, and no merge audit was written by this call.
+    assert!(common::forge_merge_calls(&c.repo).is_empty());
+    let ev = c.fx.drain_audit().await;
+    assert!(
+        !ev.iter().any(|e| format!("{e:?}").contains("dbt_cr:merge")),
+        "{ev:?}"
+    );
+    // Egret now shows what the host says, once, and a retry gives the same answer.
+    assert_eq!(c.cr_status(n).await, "merged");
+    let (s, r) = c.merge(&au, n, &head, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "change_request_not_open");
+    assert!(common::forge_merge_calls(&c.repo).is_empty());
+}
+
+#[tokio::test]
+async fn a_head_that_moved_on_the_host_is_refused_before_the_merge_call() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let (n, head) = c.ready(&au, "feat-a").await;
+    common::forge_change(&c.repo, n as i32, |pr| pr.head_sha = "d".repeat(40));
+    let (s, r) = c.merge(&au, n, &head, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "merge_head_changed");
+    assert!(common::forge_merge_calls(&c.repo).is_empty());
+    assert_eq!(c.cr_status(n).await, "open");
+}
+
+#[tokio::test]
+async fn host_rules_other_than_branch_protection_are_merge_blocked_by_host_with_the_message() {
+    for why in [
+        "Invalid sha format",
+        "Commits must have verified signatures.",
+        "Base branch policy prohibits the merge.",
+    ] {
+        let c = setup().await;
+        let au = c.fx.member("ws_editor").await;
+        let (n, head) = c.ready(&au, "feat-a").await;
+        // What the real client returns for these refusals goes through `merge_refusal`.
+        let refusal = egret_dbt::githost::merge_refusal(&egret_dbt::githost::GitHostError::Host(
+            format!("422 {why}"),
+        ))
+        .unwrap();
+        common::forge_merge_answer(&c.repo, Ok(refusal));
+        let (s, r) = c.merge(&au, n, &head, json!({})).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{why}: {r}");
+        assert_eq!(r["code"], "merge_blocked_by_host", "{why}");
+        let g = c.gate(n).await;
+        assert!(g.to_string().contains(why), "{why}: {g}");
+    }
+}
+
+#[tokio::test]
 async fn an_unmet_gate_is_409_with_the_gate_in_the_body_and_the_host_is_not_called() {
     let c = setup().await;
     let au = c.fx.member("ws_editor").await;

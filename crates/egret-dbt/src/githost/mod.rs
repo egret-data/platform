@@ -176,7 +176,17 @@ pub fn merge_refusal(e: &GitHostError) -> Option<MergeOutcome> {
         "405" | "422" => {
             if low.contains("not allowed on this repository") || low.contains("merge method") {
                 Some(MergeOutcome::MethodNotAllowed)
-            } else if ["protect", "required", "approving review", "status check"]
+            } else if code == "422"
+                || [
+                    "protect",
+                    "required",
+                    "approving review",
+                    "status check",
+                    "signature",
+                    "signed",
+                    "policy",
+                    "rule",
+                ]
                 .iter()
                 .any(|k| low.contains(k))
             {
@@ -321,6 +331,22 @@ mod tests {
             merge_refusal(&h("405 Pull Request is not mergeable")),
             Some(MergeOutcome::NotMergeable(_))
         ));
+        // A 422 is the host refusing on a rule, never a conflict; the message is kept.
+        for m in [
+            "422 Invalid sha format",
+            "422 Commits must have verified signatures.",
+            "405 Base branch policy prohibits the merge.",
+            "405 Repository rule violations found",
+        ] {
+            assert!(
+                matches!(merge_refusal(&h(m)), Some(MergeOutcome::BlockedByHost(_))),
+                "{m}"
+            );
+        }
+        assert_eq!(
+            merge_refusal(&h("422 Invalid sha format")),
+            Some(MergeOutcome::BlockedByHost("Invalid sha format".into()))
+        );
         assert_eq!(merge_refusal(&GitHostError::Unreachable), None);
         assert_eq!(merge_refusal(&h("500 boom")), None);
     }

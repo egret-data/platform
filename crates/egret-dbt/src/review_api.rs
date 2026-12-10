@@ -846,6 +846,28 @@ async fn merge_inner(
             DbtHttpError::MergeInProgress
         }));
     }
+    // The host is the truth about the pull request: a webhook may be late, and a merge asked
+    // for twice must not merge, record or audit twice. Read it before asking to merge.
+    match host.get_pr(&repo, n).await {
+        Ok(pr) => {
+            if pr.merged || pr.state != crate::githost::PrState::Open {
+                st.changes.release_merge(cr.id, attempt, "failed").await?;
+                if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, None).await {
+                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
+                }
+                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+            }
+            if pr.head_sha != cr.head_sha {
+                st.changes.release_merge(cr.id, attempt, "failed").await?;
+                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
+                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+            }
+        }
+        Err(e) => {
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            return Err(crate::cr_api::host_error(e));
+        }
+    }
     let title = body
         .commit_title
         .clone()
