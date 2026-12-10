@@ -835,6 +835,7 @@ describe("Sidebar – dbt section lights exactly one item", () => {
   it("matches the section from the path alone", () => {
     expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
     expect(dbtSection("/explore/eng/dbt/changes/p1/3", "/explore/eng")).toBe("changes");
+    expect(dbtSection("/explore/eng/dbt/health", "/explore/eng")).toBe("health");
     expect(dbtSection("/explore/eng/datasets", "/explore/eng")).toBeNull();
   });
 

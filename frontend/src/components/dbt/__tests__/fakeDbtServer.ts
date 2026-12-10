@@ -8,6 +8,7 @@
  * into `fetch` (vitest); the Playwright spec routes requests into it.
  */
 import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeReviewGate";
+import { handleObsWorkspace, handleObservability, newObsState, seedObservability } from "./fakeObservability";
 
 export interface Reply {
   status: number;
@@ -165,6 +166,11 @@ export class FakeDbtServer {
   rg = newReviewGateState();
   seedReviewGate() {
     seedReviewGate(this);
+  }
+  /** P4.5 Health, Catalog, Freshness and data diff state; `seedObservability()` fills it (see `fakeObservability.ts`). */
+  obs = newObsState();
+  seedObservability() {
+    seedObservability(this);
   }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
@@ -914,8 +920,13 @@ export class FakeDbtServer {
     if (path === `/api/ws/${WS}/dbt/inbox` && method === "GET") {
       return this.permissions.includes("dbt:read") ? { status: 200, body: { items: this.inbox } } : err(403, "forbidden", "You need the dbt:read permission.");
     }
+    const obsWs = handleObsWorkspace(this, method, path, query);
+    if (obsWs) return obsWs;
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
+
+    const obsReply = handleObservability(this, method, rel, query, b);
+    if (obsReply) return obsReply;
 
     const rgReply = handleReviewGate(this, method, rel, query, b);
     if (rgReply) return rgReply;
