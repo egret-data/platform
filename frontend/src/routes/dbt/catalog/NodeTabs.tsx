@@ -13,6 +13,7 @@ import type { DbtCatalogNode, DbtModelRunStatus, DbtNodeFreshness, DbtNodeHistor
 import { ApiError } from "@/api/client";
 import { FRESHNESS_VIEW, countText, policyText, runPath, secondsText } from "@/routes/dbt/observability/obsModel";
 import { Spark } from "@/routes/dbt/observability/Spark";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { FreshnessPolicyDialog } from "./FreshnessPolicyDialog";
 
 type TabProps = { ws: string; projectId: string; envId: string | undefined; node: DbtCatalogNode };
@@ -301,6 +302,7 @@ export function TestsTab({ ws, projectId, envId, node }: TabProps) {
 
 export function FreshnessTab({ ws, projectId, envId, node }: TabProps) {
   const [open, setOpen] = useState(false);
+  const canDevelop = useWorkspacePermission()("dbt:develop");
   const q = useQuery({
     queryKey: ["dbt", ws, projectId, "catalog-freshness", envId ?? "default", node.unique_id],
     retry: false,
@@ -325,9 +327,11 @@ export function FreshnessTab({ ws, projectId, envId, node }: TabProps) {
           </span>
         ) : null}
         {c.policy ? <span className="font-mono text-xs text-muted-foreground">{c.policy.file}{c.policy.line ? `:${c.policy.line}` : ""}</span> : null}
-        <Button size="sm" variant="outline" className="ml-auto" onClick={() => setOpen(true)}>
-          {c.policy ? "Change freshness policy" : "Add freshness policy"}
-        </Button>
+        <span className="ml-auto" title={canDevelop ? undefined : "Needs the dbt:develop permission"}>
+          <Button size="sm" variant="outline" disabled={!canDevelop} onClick={() => setOpen(true)}>
+            {c.policy ? "Change freshness policy" : "Add freshness policy"}
+          </Button>
+        </span>
       </div>
       {c.error ? <p className="text-sm text-destructive">{c.error}</p> : null}
       {q.data.points.length >= 2 ? (

@@ -26,7 +26,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function open(path: string, permissions = [...READ, "dbt:job:run"], more?: (s: FakeDbtServer) => void) {
+function open(path: string, permissions = [...READ, "dbt:job:run", "dbt:develop"], more?: (s: FakeDbtServer) => void) {
   server = new FakeDbtServer({ permissions });
   server.seedObservability();
   more?.(server);
@@ -126,6 +126,23 @@ describe("Catalog list", () => {
   it("refuses a reader without dbt:read", async () => {
     open("catalog", ["dbt:run:read"]);
     expect(await screen.findByText(/dbt:read/, undefined, LONG)).toBeTruthy();
+  });
+});
+
+describe("Catalog node permissions", () => {
+  it("locks Runs, Tests and Cost without dbt:run:read, and names the permission", async () => {
+    open(nodePath(CAT_ORDERS, "?tab=runs"), ["dbt:read", "dbt:environment:read"]);
+    expect(await screen.findByTestId("run-read-locked", undefined, LONG)).toHaveTextContent("dbt:run:read");
+    for (const name of ["Runs", "Tests", "Cost"]) expect(screen.getByRole("tab", { name })).toHaveAttribute("title", "Needs the dbt:run:read permission");
+    expect(screen.getByRole("tab", { name: "Overview" })).not.toHaveAttribute("title");
+    expect(sent("GET", `/nodes/${CAT_ORDERS}/history`)).toHaveLength(0);
+  });
+
+  it("disables the freshness policy button without dbt:develop, with the permission in the tooltip", async () => {
+    open(nodePath(CAT_ORDERS, "?tab=freshness"), READ);
+    const btn = await screen.findByRole("button", { name: "Change freshness policy" }, LONG);
+    expect(btn).toBeDisabled();
+    expect(btn.parentElement).toHaveAttribute("title", "Needs the dbt:develop permission");
   });
 });
 
