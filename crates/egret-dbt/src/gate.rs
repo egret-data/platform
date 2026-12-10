@@ -712,6 +712,7 @@ mod tests {
             name: "pii-lint".into(),
             run: "sh pii.sh".into(),
             timeout_s: 60,
+            needs_engine: false,
         });
         // Not reported yet in a finished run: unmet.
         let g = evaluate_merge_gate(&i);

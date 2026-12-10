@@ -82,7 +82,7 @@ impl JobExecutor for Exec {
         &self,
         _: &str,
         run: &str,
-        _: &Value,
+        engine: &Value,
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
@@ -90,7 +90,22 @@ impl JobExecutor for Exec {
             .lock()
             .unwrap()
             .push(format!("custom:{run}@{}", timeout.as_secs()));
+        // What the check was handed: the token the engine carried, if any.
+        let token = engine.get("token").and_then(Value::as_str);
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("engine:{run}:{}", token.unwrap_or("none")));
         let _ = logs.send(("info".into(), format!("ran {run}")));
+        if let Some(t) = token.filter(|_| run.contains("leak")) {
+            // A script printing the token in forms a plain replace misses.
+            let rev: String = t.chars().rev().collect();
+            let _ = logs.send(("info".into(), format!("plain {t}")));
+            let _ = logs.send(("info".into(), format!("rev {rev}")));
+            let _ = logs.send(("info".into(), format!("b64 {}", b64(t))));
+            let _ = logs.send(("info".into(), format!("hex {}", hex::encode(t))));
+            let _ = logs.send(("stderr".into(), format!("err {t}")));
+        }
         if run.contains("hang") {
             StepEnd::TimedOut
         } else if run.contains("fail") {
@@ -880,6 +895,123 @@ async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() 
         sent.iter()
             .any(|s| s.2 == "egret/ci/pii-lint" && s.3 == "success"),
         "{sent:?}"
+    );
+}
+
+fn b64(s: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(s)
+}
+
+fn engine_events(ev: &[String]) -> Vec<String> {
+    ev.iter()
+        .filter(|e| e.starts_with("engine:"))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_custom_check_gets_no_engine_token_unless_it_asks_for_one() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &[],
+        false,
+        Some(json!([
+            {"name": "plain", "run": "sh plain.sh", "timeout_s": 300},
+            {"name": "off", "run": "sh off.sh", "timeout_s": 300, "needs_engine": false},
+            {"name": "wants", "run": "sh wants.sh", "timeout_s": 30, "needs_engine": true},
+        ])),
+    )
+    .await;
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    let e = engine_events(&r.events());
+    assert!(e.contains(&"engine:sh plain.sh:none".to_string()), "{e:?}");
+    assert!(e.contains(&"engine:sh off.sh:none".to_string()), "{e:?}");
+    // Only the check that asked is handed a token, and it is a token of its own.
+    let wants = e
+        .iter()
+        .find(|x| x.starts_with("engine:sh wants.sh:"))
+        .unwrap();
+    assert!(wants.contains("TEST-SERVICE-JWT-ttl"), "{e:?}");
+    // The choice is kept with the run.
+    let flags: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT name, needs_engine FROM dbt.ci_checks WHERE run_id = $1 AND kind = 'custom' ORDER BY name",
+    )
+    .bind(r.run)
+    .fetch_all(&r.c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        flags,
+        [
+            ("off".into(), false),
+            ("plain".into(), false),
+            ("wants".into(), true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_token_of_a_custom_check_lives_for_its_limit_not_for_the_run() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &[],
+        false,
+        Some(json!([
+            {"name": "short", "run": "sh short.sh", "timeout_s": 30, "needs_engine": true},
+            {"name": "long", "run": "sh long.sh", "timeout_s": 900, "needs_engine": true},
+        ])),
+    )
+    .await;
+    r.go().await;
+    let e = engine_events(&r.events());
+    let ttl = |name: &str| -> u64 {
+        let x = e
+            .iter()
+            .find(|x| x.starts_with(&format!("engine:sh {name}.sh:")))
+            .unwrap();
+        x.rsplit("ttl").next().unwrap().parse().unwrap()
+    };
+    // Its own limit when that is shorter than what the run has left ...
+    assert_eq!(ttl("short"), 30, "{e:?}");
+    // ... and what the run has left (the rig's 60s deadline) when that is shorter.
+    assert!((58..=60).contains(&ttl("long")), "{e:?}");
+}
+
+#[tokio::test]
+async fn forms_of_the_token_a_check_prints_are_masked_in_the_log() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &[],
+        false,
+        Some(
+            json!([{"name": "leaky", "run": "sh leak.sh", "timeout_s": 30, "needs_engine": true}]),
+        ),
+    )
+    .await;
+    r.go().await;
+    let log: Option<String> =
+        sqlx::query_scalar("SELECT log FROM dbt.ci_checks WHERE run_id = $1 AND name = 'leaky'")
+            .bind(r.run)
+            .fetch_one(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+    let log = log.unwrap();
+    let t = "TEST-SERVICE-JWT-ttl30";
+    let rev: String = t.chars().rev().collect();
+    for bad in [t.to_string(), rev, b64(t), hex::encode(t)] {
+        assert!(!log.contains(&bad), "{bad} in the log: {log}");
+    }
+    assert!(
+        log.contains("plain ***") && log.contains("err ***"),
+        "{log}"
     );
 }
 

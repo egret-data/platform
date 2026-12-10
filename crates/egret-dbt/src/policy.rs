@@ -124,6 +124,7 @@ struct RawCustomCheck {
     name: String,
     run: Option<String>,
     timeout_s: Option<i64>,
+    needs_engine: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -295,6 +296,7 @@ pub fn parse_policy(text: &str) -> Result<DbtProjectPolicyDoc, Vec<DbtPolicyErro
                             name: k.name,
                             run,
                             timeout_s: t as i32,
+                            needs_engine: k.needs_engine.unwrap_or(false),
                         })
                     }
                     _ => errs.push(err(format!(
