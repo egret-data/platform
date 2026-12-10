@@ -36,12 +36,23 @@ test.describe("dbt Access screen and deploy gate on the real backend", () => {
       await loginLocalAdmin(page);
       await envsTab(page);
       await shot(page, `environments-${t}-${width}`);
+      // No sideways scroll, and the Access button is on screen without scrolling the table.
+      expect(await noSideScroll(page)).toBe(true);
+      await expect(page.getByRole("button", { name: /Who can deploy to prod/ })).toBeInViewport();
 
       await page.getByRole("button", { name: /Who can deploy to prod/ }).click();
       const dlg = page.getByRole("dialog");
       await expect(dlg).toBeVisible();
       await expect(dlg.getByTestId("access-empty").or(dlg.getByTestId("access-table"))).toBeVisible();
+      await expect(dlg.getByTestId("access-people")).not.toContainText("Searching");
       await shot(page, `access-${t}-${width}`);
+      // Find a person by name, not by id: the picker offers them and the row shows their name.
+      await dlg.getByRole("combobox", { name: "Kind" }).click();
+      await page.getByRole("option", { name: "User" }).click();
+      await dlg.getByLabel("Find a person").fill("revie");
+      await dlg.getByRole("button", { name: /Add Reviewer/ }).click();
+      await expect(dlg.getByTestId("access-table")).toContainText("Reviewer");
+      await shot(page, `access-person-${t}-${width}`);
       expect(await noSideScroll(page)).toBe(true);
       await page.keyboard.press("Escape");
 
