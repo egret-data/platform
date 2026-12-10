@@ -1,0 +1,154 @@
+import { lazy, Suspense } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DetailHeader } from "@/components/layout/DetailHeader";
+import { PageContainer } from "@/components/layout/PageContainer";
+import { dbtGetCatalogNode } from "@/api/generated/dbt/dbt";
+import type { DbtCatalogNode } from "@/api/generated/model";
+import { ApiError } from "@/api/client";
+import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { EnvPicker, useEnvScope } from "@/routes/dbt/observability/useEnvScope";
+import { NODE_HEALTH_VIEW, catalogPath } from "@/routes/dbt/observability/obsModel";
+import { CostTab, FreshnessTab, OverviewTab, RunsTab, TestsTab } from "./NodeTabs";
+
+const LineageTab = lazy(() => import("./LineageTab"));
+
+export const NODE_TABS = ["overview", "runs", "tests", "freshness", "lineage", "cost"] as const;
+type NodeTab = (typeof NODE_TABS)[number];
+const TAB_LABEL: Record<NodeTab, string> = { overview: "Overview", runs: "Runs", tests: "Tests", freshness: "Freshness", lineage: "Lineage", cost: "Cost" };
+
+/** A node of the catalog (`dbt/catalog/:projectId/:node`): how it is doing, its runs, tests, freshness, lineage and build time. */
+export default function CatalogNodePage() {
+  const { workspace: ws = "", projectId = "", node: nodeParam = "" } = useParams();
+  const node = decodeURIComponent(nodeParam);
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { env, environments, setEnv, envLoading } = useEnvScope(ws);
+  const tab = NODE_TABS.find((t) => t === params.get("tab")) ?? "overview";
+  const setTab = (t: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (t === "overview") next.delete("tab");
+        else next.set("tab", t);
+        return next;
+      },
+      { replace: true },
+    );
+
+  const q = useQuery({
+    queryKey: ["dbt", ws, projectId, "catalog-node", env?.id ?? "default", node],
+    enabled: !envLoading,
+    retry: false,
+    queryFn: async (): Promise<DbtCatalogNode> => {
+      const r = await dbtGetCatalogNode(ws, projectId, node, { env: env?.id ?? "" });
+      if (r.status !== 200) throw new ApiError(r.status, r.status === 404 ? "This node is not in the release this environment runs." : "Could not load the node.");
+      return r.data;
+    },
+  });
+
+  const back = { to: `/explore/${ws}/dbt/catalog${env ? `?env=${encodeURIComponent(env.id)}` : ""}`, label: "Catalog" };
+  if (q.isError && isForbidden(q.error)) return <Forbidden reason={refusalReason(q.error, "You need the dbt:read permission to see the catalog.")} />;
+
+  if (q.isLoading || envLoading) {
+    return (
+      <PageContainer>
+        <DetailHeader back={back} title={node.split(".").pop() ?? node} />
+        <Skeleton className="h-40 w-full" data-testid="node-loading" />
+      </PageContainer>
+    );
+  }
+  if (q.isError || !q.data) {
+    const gone = q.error instanceof ApiError && q.error.status === 404;
+    return (
+      <PageContainer>
+        <DetailHeader back={back} title={node.split(".").pop() ?? node} />
+        <Alert variant="destructive" data-testid="node-error">
+          <AlertDescription className="flex items-center justify-between gap-3">
+            <span>{dbtErrorKind(q.error) === "not_implemented" ? "The catalog is not available on this server yet." : gone ? "This node is not in the release this environment runs." : (q.error as unknown as Error)?.message || "Could not load the node."}</span>
+            {gone ? null : (
+              <Button size="sm" variant="outline" onClick={() => void q.refetch()}>
+                Retry
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      </PageContainer>
+    );
+  }
+
+  const n = q.data;
+  const h = NODE_HEALTH_VIEW[n.health];
+  const table = n.published_table ? `${n.published_table.catalog}.${n.published_table.schema}.${n.published_table.table}` : null;
+  const envId = env?.id;
+
+  return (
+    <PageContainer>
+      <DetailHeader
+        back={back}
+        title={n.name}
+        titleClassName="min-w-0 break-all font-mono"
+        status={<StatusBadge tone={h.tone}>{h.label}</StatusBadge>}
+        description={
+          <span className="text-xs">
+            {n.resource_type}
+            {n.materialized ? ` · ${n.materialized}` : ""}
+            {n.has_contract ? " · contract" : ""}
+            {n.owner ? ` · owner ${n.owner}` : ""}
+          </span>
+        }
+        actions={
+          <>
+            <EnvPicker environments={environments} value={envId} onChange={setEnv} />
+            {n.resource_type !== "source" ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link to={`/explore/${ws}/dbt/${projectId}/studio`}>Open in Studio</Link>
+              </Button>
+            ) : null}
+          </>
+        }
+        meta={table ? <span className="font-mono text-xs" data-testid="node-table">{table}</span> : null}
+      />
+      {!n.in_release ? (
+        <Alert className="mb-4">
+          <AlertDescription>This node is not in the release this environment runs now. What you see is its last known state.</AlertDescription>
+        </Alert>
+      ) : null}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList variant="underline" aria-label="Node sections" className="mb-4 min-w-0 flex-wrap">
+          {NODE_TABS.map((t) => (
+            <TabsTrigger key={t} value={t}>
+              {TAB_LABEL[t]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="overview">
+          <OverviewTab ws={ws} projectId={projectId} envId={envId} node={n} />
+        </TabsContent>
+        <TabsContent value="runs">
+          <RunsTab ws={ws} projectId={projectId} envId={envId} node={n} />
+        </TabsContent>
+        <TabsContent value="tests">
+          <TestsTab ws={ws} projectId={projectId} envId={envId} node={n} />
+        </TabsContent>
+        <TabsContent value="freshness">
+          <FreshnessTab ws={ws} projectId={projectId} envId={envId} node={n} />
+        </TabsContent>
+        <TabsContent value="lineage">
+          <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+            <LineageTab ws={ws} projectId={projectId} envId={envId} node={n} onOpen={(id) => navigate(catalogPath(ws, projectId, id, { env: envId, tab: "lineage" }))} />
+          </Suspense>
+        </TabsContent>
+        <TabsContent value="cost">
+          <CostTab node={n} />
+        </TabsContent>
+      </Tabs>
+    </PageContainer>
+  );
+}

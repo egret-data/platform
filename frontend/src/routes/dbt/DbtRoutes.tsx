@@ -5,6 +5,8 @@ import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
 import DbtHome from "@/routes/dbt/DbtHome";
 import HealthPage from "@/routes/dbt/health/HealthPage";
+import CatalogPage from "@/routes/dbt/catalog/CatalogPage";
+import CatalogNodePage from "@/routes/dbt/catalog/CatalogNodePage";
 import DeployPage from "@/routes/dbt/DeployPage";
 import ChangesPage from "@/routes/dbt/ChangesPage";
 import ChangeRequestPage from "@/routes/dbt/ChangeRequestPage";
@@ -33,6 +35,8 @@ export default function DbtRoutes() {
       <Route path="new" element={<ProjectForm />} />
       <Route path="home" element={<DbtHome />} />
       <Route path="health" element={<HealthPage />} />
+      <Route path="catalog" element={<CatalogPage />} />
+      <Route path="catalog/:projectId/:node" element={<CatalogNodePage />} />
       <Route path="deploy" element={<DeployPage />} />
       <Route path="deploy/:projectId/deployments/:depId" element={<DeploymentPage />} />
       <Route path="changes" element={<ChangesPage />} />

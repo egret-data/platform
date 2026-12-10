@@ -40,7 +40,7 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type DbtSection = "home" | "develop" | "changes" | "deploy" | "health" | "settings";
+type DbtSection = "home" | "develop" | "changes" | "deploy" | "health" | "catalog" | "settings";
 
 /**
  * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
@@ -57,6 +57,7 @@ export function dbtSection(pathname: string, base: string): DbtSection | null {
   if (first === "changes") return "changes";
   if (first === "deploy") return "deploy";
   if (first === "health") return "health";
+  if (first === "catalog") return "catalog";
   if (first === "settings") return "settings";
   if (second === undefined) return "settings";
   // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
@@ -137,7 +138,7 @@ const EXPLORE_GROUPS: NavGroup[] = [
       { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
       { label: "Runs", icon: History, to: "workflows/executions", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Health", icon: HeartPulse, to: "dbt/health", section: "health", feature: "dbt", wsPerm: "dbt:run:read" },
-      { label: "Catalog", icon: Table2, to: "datasets", feature: "datasets" },
+      { label: "Catalog", icon: Table2, to: "dbt/catalog", section: "catalog", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Project settings", icon: Settings, to: "dbt/settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
     ],
   },
