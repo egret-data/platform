@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
+vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
+vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
+
+import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import PoolsPage from "@/routes/dbt/pools/PoolsPage";
+import { LegacyWorkflowsRedirect } from "@/routes/explore/settings/WorkflowEngine";
+import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import { RUNS_NOW } from "./fakeWorkspaceRuns";
+
+const LONG = { timeout: 6000 };
+vi.setConfig({ testTimeout: 20000 });
+const READ = ["dbt:read", "dbt:run:read"];
+const ADMIN = [...READ, "dbt:manage", "pipeline:manage"];
+let server: FakeDbtServer;
+
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(RUNS_NOW); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+function Where() {
+  const l = useLocation();
+  return <output data-testid="where">{l.pathname + l.search}</output>;
+}
+
+function setup(path: string, permissions: string[] = ADMIN, tweak?: (s: FakeDbtServer) => void) {
+  server = new FakeDbtServer({ permissions });
+  server.wsRuns.seed();
+  server.seedPipelineRuns();
+  tweak?.(server);
+  server.installFetch((name, value) => vi.stubGlobal(name, value));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Where />
+          <Routes>
+            <Route path="/explore/:workspace/dbt/*" element={<DbtRoutes />} />
+            <Route path="/explore/:workspace/settings/pools" element={<PoolsPage />} />
+            <Route path="/explore/:workspace/workflows/*" element={<LegacyWorkflowsRedirect />} />
+            <Route path="/explore/:workspace/settings/advanced/workflow-engine/*" element={<p>engine</p>} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+const POOLS = `/explore/${WS}/settings/pools`;
+const user = () => userEvent.setup({ advanceTimers: () => {} });
+const calls = (method: string) => server.calls.filter((c) => c.method === method && c.path.includes("/dbt/pools"));
+
+describe("Concurrency pools", () => {
+  it("lists pools with slots used/total, waiting and the pipelines that use each", async () => {
+    setup(POOLS);
+    const row = await screen.findByTestId("pool-lake_write", {}, LONG);
+    expect(within(row).getByTestId("used-prod-lake_write").textContent).toBe("1/2");
+    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/p1/pipelines/daily_sales`);
+    expect(screen.getByTestId("pool-warehouse_heavy")).toBeTruthy();
+  });
+
+  it("says there are no pools, and what that means", async () => {
+    setup(POOLS, ADMIN, (s) => { s.pools.pools = []; });
+    expect(await screen.findByText("No pools", {}, LONG)).toBeTruthy();
+    expect(screen.getByText("Pipelines without a pool run without a shared limit.")).toBeTruthy();
+  });
+
+  it("creates a pool and shows it", async () => {
+    setup(POOLS);
+    const u = user();
+    await u.click(await screen.findByTestId("new-pool", {}, LONG));
+    await u.type(screen.getByLabelText("Name"), "bq_load");
+    await u.click(screen.getByTestId("save-pool"));
+    expect(await screen.findByTestId("pool-bq_load", {}, LONG)).toBeTruthy();
+    expect(calls("POST")[0].body).toMatchObject({ name: "bq_load", slots: { production: 2, staging: 1 } });
+  });
+
+  it("refuses a bad name on the form, and a taken name from the server", async () => {
+    setup(POOLS);
+    const u = user();
+    await u.click(await screen.findByTestId("new-pool", {}, LONG));
+    await u.type(screen.getByLabelText("Name"), "Bad Name");
+    expect(screen.getByTestId("pool-problem").textContent).toMatch(/lower case/);
+    expect((screen.getByTestId("save-pool") as HTMLButtonElement).disabled).toBe(true);
+    await u.clear(screen.getByLabelText("Name"));
+    await u.type(screen.getByLabelText("Name"), "lake_write");
+    await u.click(screen.getByTestId("save-pool"));
+    expect((await screen.findByTestId("pool-error", {}, LONG)).textContent).toMatch(/already exists/);
+  });
+
+  it("lowering slots below the ones in use is allowed and says it applies as runs finish", async () => {
+    setup(POOLS, ADMIN, (s) => { s.pools.pools[0].used = { production: 2, staging: 0 }; });
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "Edit lake_write" }, LONG));
+    const prod = screen.getByLabelText("Production slots");
+    await u.clear(prod);
+    await u.type(prod, "1");
+    expect(screen.getByTestId("lowering-note")).toBeTruthy();
+    await u.click(screen.getByTestId("save-pool"));
+    await waitFor(() => expect(calls("PATCH")[0].body).toMatchObject({ slots: { production: 1, staging: 1 } }), LONG);
+    expect(await screen.findByText("Applies as runs finish.", {}, LONG)).toBeTruthy();
+  });
+
+  it("will not delete a pool a pipeline uses, and names the pipeline", async () => {
+    setup(POOLS);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "Delete lake_write" }, LONG));
+    await u.click(screen.getByTestId("delete-pool-confirm"));
+    const err = await screen.findByTestId("delete-error", {}, LONG);
+    expect(err.textContent).toMatch(/still use this pool/);
+    expect(err.textContent).toMatch(/daily_sales/);
+    expect(screen.getByTestId("pool-lake_write")).toBeTruthy();
+  });
+
+  it("deletes a pool nothing uses", async () => {
+    setup(POOLS);
+    const u = user();
+    await u.click(await screen.findByRole("button", { name: "Delete warehouse_heavy" }, LONG));
+    await u.click(screen.getByTestId("delete-pool-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("pool-warehouse_heavy")).toBeNull(), LONG);
+  });
+
+  it("a reader sees the pools but the buttons are locked with the permission named", async () => {
+    setup(POOLS, READ);
+    const u = user();
+    const btn = await screen.findByTestId("new-pool", {}, LONG);
+    await waitFor(() => expect(btn.getAttribute("aria-disabled")).toBe("true"), LONG);
+    expect(btn.getAttribute("title")).toMatch(/dbt:manage/);
+    await u.click(btn);
+    expect(screen.queryByTestId("pool-dialog")).toBeNull();
+  });
+
+  it("tells a server without pools in words", async () => {
+    setup(POOLS, ADMIN, (s) => { s.failAlways.set(`GET /api/ws/${WS}/dbt/pools`, { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
+    expect(await screen.findByText(/Pools are not available on this server yet/, {}, LONG)).toBeTruthy();
+  });
+});
+
+describe("Pipelines list", () => {
+  it("lists pipelines with status, trigger, last run and the 14-day strip", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`);
+    const row = await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    expect(within(row).getByText("Failing")).toBeTruthy();
+    expect(within(row).getByText(/Schedule|0 2 \* \* \*/)).toBeTruthy();
+    expect(within(row).getByLabelText("Last 14 days").children).toHaveLength(14);
+    expect(within(screen.getByTestId("pipeline-events_hourly")).getByText("Not partitioned")).toBeTruthy();
+    expect(within(row).getByRole("link", { name: "daily_sales" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/daily_sales`);
+  });
+
+  it("switches to staging and asks the server for it", async () => {
+    setup(`/explore/${WS}/dbt/pipelines?env=staging`);
+    await screen.findByTestId("pipeline-daily_sales", {}, LONG);
+    expect(server.calls.some((c) => c.path.endsWith("/pipelines") && c.query.get("env") === "staging")).toBe(true);
+  });
+
+  it("a project that cannot list says so and the page stays", async () => {
+    setup(`/explore/${WS}/dbt/pipelines`, ADMIN, (s) => { s.failAlways.set("GET /pipelines", { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
+    expect((await screen.findByTestId(`list-error-${PROJECT}`, {}, LONG)).textContent).toMatch(/not available on this server yet/);
+  });
+});
+
+describe("Home health cards", () => {
+  it("count failing pipelines, missing partitions and running backfills", async () => {
+    setup(`/explore/${WS}/dbt/home`, ADMIN, (s) => { s.backfills.seedRunningBackfill(); });
+    expect((await screen.findByTestId("card-failing-value", {}, LONG)).textContent).toBe("1");
+    expect(screen.getByTestId("card-backfills-value").textContent).toBe("1");
+    expect(Number(screen.getByTestId("card-missing-value").textContent)).toBeGreaterThan(0);
+  });
+
+  it("say Not available when the pipelines endpoint is a stub, and My work still loads", async () => {
+    setup(`/explore/${WS}/dbt/home`, ADMIN, (s) => { s.failAlways.set("GET /pipelines", { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
+    expect(await screen.findByTestId("card-failing-unavailable", {}, LONG)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "My work" })).toBeTruthy();
+  });
+});
+
+describe("Old Workflows links", () => {
+  it("land on the same page under Advanced → Workflow engine, keeping the query", async () => {
+    setup(`/explore/${WS}/workflows/executions/abc?tab=logs`);
+    await screen.findByText("engine", {}, LONG);
+    expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/abc?tab=logs`);
+  });
+});

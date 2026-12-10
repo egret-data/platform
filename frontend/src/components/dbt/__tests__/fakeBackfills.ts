@@ -157,7 +157,7 @@ export class FakeBackfills {
     }, {
       name: "events_hourly", path: "pipelines/events_hourly.yml", description: null, source: { ref: "release:12", sha: "9f3c2a1d0e" },
       triggers: [{ kind: "manual" }], partition: null, pool: null, status: "ok", release_id: "rel-12", last_run: { id: "r-ok", status: "success", finished_at: "2026-12-10T09:00:00Z", partition: null }, partition_summary: [], error: null,
-    }], next_cursor: null };
+    }], next_cursor: null, summary: { failing: this.paused[env] ? 0 : 1, running: 0, paused: this.paused[env] ? 1 : 0, missing_partitions_7d: range(keyOf(day(TODAY) - 6 * DAY), TODAY).filter((k) => this.cell(k).status === "missing").length, backfills_running: this.backfills.filter((x) => x.status === "running").length } };
   }
 
   private runNow(env: string, name: string, b: Record<string, any>, perms: string[]): PReply {
