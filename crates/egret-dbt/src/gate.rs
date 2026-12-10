@@ -266,7 +266,11 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         match found {
             Some((c, k)) => {
                 let (st, sum) = match k.status.as_str() {
-                    "passed" | "skipped" => (Met, format!("{name} {}.", k.status)),
+                    "passed" => (Met, format!("{name} passed.")),
+                    // A custom check that did not run is not a pass.
+                    "skipped" if crate::policy::BUILTIN_CHECKS.contains(&name.as_str()) => {
+                        (Met, format!("{name} skipped."))
+                    }
                     "queued" | "running" => (Pending, format!("{name} is {}.", k.status)),
                     o => (Unmet, format!("{name} {o}.")),
                 };
@@ -698,6 +702,44 @@ mod tests {
         assert_eq!(g.requirements[0].status, DbtRequirementStatus::Unmet);
         assert_eq!(g.requirements[1].id, "mergeable");
         assert_eq!(g.requirements[1].status, DbtRequirementStatus::Pending);
+    }
+
+    #[test]
+    fn a_required_custom_check_must_pass_and_a_skipped_one_is_not_a_pass() {
+        let mut i = input();
+        i.policy.effective.checks.required.push("pii-lint".into());
+        i.policy.effective.checks.custom.push(DbtCustomCheck {
+            name: "pii-lint".into(),
+            run: "sh pii.sh".into(),
+            timeout_s: 60,
+        });
+        // Not reported yet in a finished run: unmet.
+        let g = evaluate_merge_gate(&i);
+        assert_eq!(st(&g, "checks:pii-lint"), DbtRequirementStatus::Unmet);
+        for (status, want) in [
+            ("passed", DbtRequirementStatus::Met),
+            ("running", DbtRequirementStatus::Pending),
+            ("skipped", DbtRequirementStatus::Unmet),
+            ("failed", DbtRequirementStatus::Unmet),
+        ] {
+            let mut j = i.clone();
+            j.ci.as_mut().unwrap().checks.push(CheckFact {
+                name: "pii-lint".into(),
+                status: status.into(),
+            });
+            assert_eq!(
+                st(&evaluate_merge_gate(&j), "checks:pii-lint"),
+                want,
+                "{status}"
+            );
+        }
+        // A built-in skip (no baseline) still counts as met.
+        let mut j = input();
+        j.ci.as_mut().unwrap().checks[3].status = "skipped".into();
+        assert_eq!(
+            st(&evaluate_merge_gate(&j), "checks:slim-build"),
+            DbtRequirementStatus::Met
+        );
     }
 
     #[test]

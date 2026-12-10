@@ -8,6 +8,7 @@
 
 mod argv;
 mod change_api;
+mod change_inbox;
 mod change_store;
 mod ci;
 mod ci_api;

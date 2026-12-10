@@ -57,6 +57,20 @@ pub struct CiRunner {
     timeout: Duration,
 }
 
+/// A custom check as queued with the run.
+#[derive(FromRow)]
+struct CustomCheck {
+    name: String,
+    command: String,
+    timeout_s: i32,
+}
+
+/// What a step runs: a dbt command (with its index) or a custom check command (with its limit).
+enum StepKind<'a> {
+    Dbt(usize, &'a str),
+    Custom(&'a str, Duration),
+}
+
 #[derive(FromRow)]
 struct Loaded {
     id: Uuid,
@@ -347,7 +361,20 @@ impl CiRunner {
         command: &str,
         deadline: Instant,
     ) -> (StepEnd, String) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.step_as(l, plan, pod, StepKind::Dbt(idx, command), deadline)
+            .await
+    }
+
+    /// A step of either kind, with a fresh run-as token; returns how it ended and its log.
+    async fn step_as(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        pod: &str,
+        kind: StepKind<'_>,
+        deadline: Instant,
+    ) -> (StepEnd, String) {
+        let mut remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return (StepEnd::TimedOut, String::new());
         }
@@ -416,10 +443,17 @@ impl CiRunner {
                 }
             })
         };
-        let end = self
-            .exec
-            .run_step(pod, idx, command, &engine, remaining, tx)
-            .await;
+        let end = match kind {
+            StepKind::Dbt(idx, command) => {
+                self.exec
+                    .run_step(pod, idx, command, &engine, remaining, tx)
+                    .await
+            }
+            StepKind::Custom(run, limit) => {
+                remaining = remaining.min(limit);
+                self.exec.run_custom(pod, run, &engine, remaining, tx).await
+            }
+        };
         watch.abort();
         drop(ident);
         let log = drain.await.unwrap_or_default();
@@ -663,9 +697,93 @@ impl CiRunner {
         for c in &CHECKS[from..] {
             self.set_check(l, c, &Outcome::new(status, why)).await;
         }
+        if from == 0 {
+            // Nothing ran at all: the custom checks did not either.
+            for c in self.custom_checks(l.id).await {
+                self.set_check(l, &c.name, &Outcome::new(status, why)).await;
+            }
+        }
     }
 
+    /// The built-in checks, then the run's custom checks (those only after every built-in
+    /// check passed or was skipped for a benign reason: a broken project says nothing new).
     async fn checks(
+        &self,
+        l: &Loaded,
+        plan: &RunPlanRow,
+        pod: &str,
+        deadline: Instant,
+    ) -> (&'static str, Option<String>) {
+        let (status, why) = self.builtin_checks(l, plan, pod, deadline).await;
+        let customs = self.custom_checks(l.id).await;
+        if customs.is_empty() {
+            return (status, why);
+        }
+        if status != "passed" {
+            let (st, msg) = match status {
+                "cancelled" => ("cancelled", "cancelled"),
+                _ => ("skipped", "a built-in check did not pass"),
+            };
+            for c in &customs {
+                self.set_check(l, &c.name, &Outcome::new(st, msg)).await;
+            }
+            return (status, why);
+        }
+        let mut result = ("passed", None);
+        for (i, c) in customs.iter().enumerate() {
+            self.mark_running(l, &c.name).await;
+            let (end, log) = self
+                .step_as(
+                    l,
+                    plan,
+                    pod,
+                    StepKind::Custom(&c.command, Duration::from_secs(c.timeout_s as u64)),
+                    deadline,
+                )
+                .await;
+            let o = match end {
+                StepEnd::Success => Outcome::new("passed", format!("{} passed", c.name)),
+                StepEnd::Failed(w) => {
+                    Outcome::new("failed", w.lines().next().unwrap_or("failed").to_string())
+                }
+                StepEnd::TimedOut => Outcome::new(
+                    "errored",
+                    format!("{} timed out after {}s", c.name, c.timeout_s),
+                ),
+                StepEnd::Cancelled => Outcome::new("cancelled", "cancelled"),
+            }
+            .with_log(log);
+            let (st, msg) = (o.status, o.summary.clone());
+            self.set_check(l, &c.name, &o).await;
+            match st {
+                "cancelled" => {
+                    for rest in &customs[i + 1..] {
+                        self.set_check(l, &rest.name, &Outcome::new("cancelled", "cancelled"))
+                            .await;
+                    }
+                    return ("cancelled", None);
+                }
+                "failed" if result.0 == "passed" => result = ("failed", Some(msg)),
+                "errored" if result.0 != "errored" => result = ("errored", Some(msg)),
+                _ => {}
+            }
+        }
+        result
+    }
+
+    /// The custom checks queued with this run, in name order.
+    async fn custom_checks(&self, run: Uuid) -> Vec<CustomCheck> {
+        sqlx::query_as(
+            "SELECT name, command, timeout_s FROM dbt.ci_checks \
+              WHERE run_id = $1 AND kind = 'custom' AND status = 'queued' ORDER BY name",
+        )
+        .bind(run)
+        .fetch_all(&self.db.pool)
+        .await
+        .unwrap_or_default()
+    }
+
+    async fn builtin_checks(
         &self,
         l: &Loaded,
         plan: &RunPlanRow,

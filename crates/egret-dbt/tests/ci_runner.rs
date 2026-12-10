@@ -78,6 +78,27 @@ impl JobExecutor for Exec {
         }
         StepEnd::Success
     }
+    async fn run_custom(
+        &self,
+        _: &str,
+        run: &str,
+        _: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("custom:{run}@{}", timeout.as_secs()));
+        let _ = logs.send(("info".into(), format!("ran {run}")));
+        if run.contains("hang") {
+            StepEnd::TimedOut
+        } else if run.contains("fail") {
+            StepEnd::Failed("the command exited with status 3".into())
+        } else {
+            StepEnd::Success
+        }
+    }
     async fn artifact(&self, pod: &str, name: &str) -> Option<Vec<u8>> {
         let sha = self.cur.lock().unwrap().get(pod)?.clone();
         (name == "manifest.json")
@@ -270,6 +291,26 @@ async fn rig(
     fail_commands: &[&str],
     guard_fails: bool,
 ) -> Rig {
+    rig_with(
+        head_models,
+        base_models,
+        cache_baseline,
+        fail_commands,
+        guard_fails,
+        None,
+    )
+    .await
+}
+
+/// `custom`: the `checks.custom` of the project policy in force when the run is queued.
+async fn rig_with(
+    head_models: &[(&str, &str)],
+    base_models: Option<&[(&str, &str)]>,
+    cache_baseline: bool,
+    fail_commands: &[&str],
+    guard_fails: bool,
+    custom: Option<Value>,
+) -> Rig {
     let c = setup().await;
     let admin = c.fx.member("ws_admin").await;
     let pid = Uuid::parse_str(&c.pid).unwrap();
@@ -356,8 +397,44 @@ async fn rig(
         c.fx.state.audit.clone(),
         Duration::from_secs(60),
     );
-    let (s, r) = c.fx.send("POST", &c.runs(1), Some(&admin), true).await;
-    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let mut r = Value::Null;
+    for _ in 0..8 {
+        if let Some(custom) = &custom {
+            // The policy is reloaded in the background when a change request opens and loads;
+            // set it right before queueing, and queue again if a reload won the race.
+            sqlx::query(
+                "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) \
+                 VALUES ($1, $2, '[]'::jsonb, now()) \
+                 ON CONFLICT (project_id) DO UPDATE SET doc = EXCLUDED.doc",
+            )
+            .bind(pid)
+            .bind(json!({"checks": {"required": ["parse"], "custom": custom}}))
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+        }
+        let (s, body) = c.fx.send("POST", &c.runs(1), Some(&admin), true).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+        r = body;
+        let id = Uuid::parse_str(r["id"].as_str().unwrap()).unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM dbt.ci_checks WHERE run_id = $1 AND kind = 'custom'",
+        )
+        .bind(id)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+        if custom.is_none() || n > 0 {
+            break;
+        }
+        sqlx::query(
+            "UPDATE dbt.ci_runs SET status = 'cancelled', finished_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
     let run = Uuid::parse_str(r["id"].as_str().unwrap()).unwrap();
     Rig {
         c,
@@ -385,7 +462,7 @@ impl Rig {
     async fn checks(&self) -> Vec<(String, String, Option<String>)> {
         sqlx::query_as(
             "SELECT name, status, summary FROM dbt.ci_checks WHERE run_id = $1 \
-             ORDER BY array_position(ARRAY['parse','lint','impact','slim-build','tests'], name)",
+             ORDER BY COALESCE(array_position(ARRAY['parse','lint','impact','slim-build','tests'], name), 99), name",
         )
         .bind(self.run)
         .fetch_all(&self.c.fx.db.pool)
@@ -472,7 +549,7 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
         .await
         .unwrap();
     let want = format!(
-        "https://egret.example.test/ws/{}/dbt/{pid}/changes/{n}",
+        "https://egret.example.test/explore/{}/dbt/changes/{pid}/{n}",
         r.c.fx.slug
     );
     let t = common::targets(&r.c.repo);
@@ -732,4 +809,146 @@ async fn impact_warns_when_a_catalog_wide_mask_could_reach_the_ci_schema() {
             "schema {schema:?}: {impact}"
         );
     }
+}
+
+fn custom_policy() -> Value {
+    json!([
+        {"name": "pii-lint", "run": "sh pii.sh", "timeout_s": 300},
+        {"name": "row-count", "run": "sh rc.sh", "timeout_s": 60},
+    ])
+}
+
+#[tokio::test]
+async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &[],
+        false,
+        Some(custom_policy()),
+    )
+    .await;
+    let queued = r.checks().await;
+    assert_eq!(
+        queued.iter().map(|k| k.0.as_str()).collect::<Vec<_>>(),
+        [
+            "parse",
+            "lint",
+            "impact",
+            "slim-build",
+            "tests",
+            "pii-lint",
+            "row-count"
+        ]
+    );
+    // A later edit of the policy does not change what this run runs.
+    sqlx::query("UPDATE dbt.project_policy SET doc = '{}'::jsonb")
+        .execute(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    r.go().await;
+    assert_eq!(r.status().await, "passed");
+    assert_eq!(states(&r.checks().await), ["passed"; 7]);
+    let ev = r.events();
+    let tests = ev.iter().position(|e| e.starts_with("step:test")).unwrap();
+    let pii = ev
+        .iter()
+        .position(|e| e.starts_with("custom:sh pii.sh@"))
+        .unwrap_or_else(|| panic!("{ev:?}"));
+    assert!(
+        tests < pii && ev.iter().any(|e| e.starts_with("custom:sh rc.sh@")),
+        "{ev:?}"
+    );
+    // The limit is the check's own, never above what the run has left (60s here).
+    assert!(ev
+        .iter()
+        .any(|e| e == "custom:sh pii.sh@59" || e == "custom:sh pii.sh@60"));
+    // One pod, stopped last; each check has its status context and its log.
+    assert_eq!(ev.last().map(String::as_str), Some("stop"));
+    let log: Option<String> =
+        sqlx::query_scalar("SELECT log FROM dbt.ci_checks WHERE run_id = $1 AND name = 'pii-lint'")
+            .bind(r.run)
+            .fetch_one(&r.c.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(log.unwrap().contains("ran sh pii.sh"));
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    r.outbox.tick_for(Some(pid)).await.unwrap();
+    let sent = common::statuses(&r.c.repo);
+    assert!(
+        sent.iter()
+            .any(|s| s.2 == "egret/ci/pii-lint" && s.3 == "success"),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_or_hanging_custom_check_fails_the_run_and_the_others_still_run() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &[],
+        false,
+        Some(json!([
+            {"name": "a-fail", "run": "sh fail.sh", "timeout_s": 10},
+            {"name": "b-hang", "run": "sh hang.sh", "timeout_s": 5},
+            {"name": "c-ok", "run": "sh ok.sh", "timeout_s": 10},
+        ])),
+    )
+    .await;
+    r.go().await;
+    assert_eq!(r.status().await, "errored");
+    let c = r.checks().await;
+    assert_eq!(
+        states(&c),
+        ["passed", "passed", "passed", "passed", "passed", "failed", "errored", "passed"]
+    );
+    assert_eq!(c[5].2.as_deref(), Some("the command exited with status 3"));
+    assert!(
+        c[6].2.as_deref().unwrap().contains("timed out after 5s"),
+        "{c:?}"
+    );
+}
+
+#[tokio::test]
+async fn custom_checks_do_not_run_when_a_builtin_check_failed() {
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &["run"],
+        false,
+        Some(custom_policy()),
+    )
+    .await;
+    r.go().await;
+    assert_eq!(r.status().await, "failed");
+    assert_eq!(
+        states(&r.checks().await),
+        ["passed", "passed", "passed", "failed", "skipped", "skipped", "skipped"]
+    );
+    assert!(!r.events().iter().any(|e| e.starts_with("custom:")));
+}
+
+#[tokio::test]
+async fn custom_checks_are_skipped_with_the_rest_when_the_pod_cannot_start() {
+    // The same rows a parse failure leaves: nothing ran, nothing is left queued.
+    let r = rig_with(
+        &[("a", "2")],
+        Some(&[("a", "1")]),
+        true,
+        &["parse"],
+        false,
+        Some(custom_policy()),
+    )
+    .await;
+    r.go().await;
+    let c = r.checks().await;
+    assert!(
+        c.iter().all(|k| k.1 != "queued" && k.1 != "running"),
+        "{c:?}"
+    );
+    assert_eq!(c[5].1, "skipped");
 }

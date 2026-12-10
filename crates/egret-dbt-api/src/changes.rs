@@ -325,7 +325,8 @@ pub struct DbtCheckCounts {
     pub skipped: i32,
 }
 
-/// One built-in check: `parse`, `lint`, `impact`, `slim-build` or `tests`.
+/// One check: a built-in (`parse`, `lint`, `impact`, `slim-build`, `tests`) or a custom check
+/// declared in `egret.yml` (`checks.custom`), listed after the built-in ones.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCiCheckDto {
     pub name: String,

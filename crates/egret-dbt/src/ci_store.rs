@@ -356,6 +356,31 @@ impl CiRepo {
                 .await
                 .map_err(internal)?;
         }
+        // The custom checks of the policy in force now: the run keeps them (and their command)
+        // even if `egret.yml` changes before it ends.
+        let doc: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT doc FROM dbt.project_policy WHERE project_id = $1")
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(internal)?;
+        let custom: Vec<DbtCustomCheck> = doc
+            .and_then(|d| d.pointer("/checks/custom").cloned())
+            .and_then(|c| serde_json::from_value(c).ok())
+            .unwrap_or_default();
+        for c in custom {
+            sqlx::query(
+                "INSERT INTO dbt.ci_checks (run_id, name, kind, command, timeout_s) \
+                 VALUES ($1, $2, 'custom', $3, $4)",
+            )
+            .bind(id)
+            .bind(&c.name)
+            .bind(&c.run)
+            .bind(c.timeout_s)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
         tx.commit().await.map_err(internal)?;
         Ok(self.run(project, number, id).await?.expect("just inserted"))
     }
@@ -376,7 +401,7 @@ impl CiRepo {
         sqlx::query_as(
             "SELECT name, status, summary, counts, (log IS NOT NULL) AS has_log, started_at, \
              finished_at FROM dbt.ci_checks WHERE run_id = $1 \
-             ORDER BY array_position(ARRAY['parse','lint','impact','slim-build','tests'], name)",
+             ORDER BY COALESCE(array_position(ARRAY['parse','lint','impact','slim-build','tests'], name), 99), name",
         )
         .bind(run)
         .fetch_all(&self.db.pool)

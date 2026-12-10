@@ -77,7 +77,7 @@ impl StatusOutbox {
         self
     }
 
-    /// `<public_url>/ws/<slug>/dbt/<project>/changes/<n>`; `None` without a public URL or a run.
+    /// `<public_url>/explore/<slug>/dbt/changes/<project>/<n>` (the frontend route); `None` without a public URL or a run.
     async fn target_url(&self, d: &Due) -> Option<String> {
         if self.public_url.is_empty() {
             return None;
@@ -109,8 +109,9 @@ impl StatusOutbox {
             .ok()??,
         };
         Some(format!(
-            "{}/ws/{slug}/dbt/{}/changes/{n}",
-            self.public_url, d.project_id
+            "{}{}",
+            self.public_url,
+            crate::release_store::change_request_href(&slug, d.project_id, n)
         ))
     }
 

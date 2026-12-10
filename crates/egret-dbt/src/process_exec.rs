@@ -205,100 +205,20 @@ impl JobExecutor for ProcessJobExecutor {
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
-        let Some(dir) = self.dir(pod_ref) else {
-            return StepEnd::Failed("unknown run".into());
-        };
-        let project_dir = dir.join("work");
-        // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
-        // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
-        let profiles = match write_profile(&dir, engine) {
-            Ok(p) => p,
-            Err(e) => return StepEnd::Failed(e),
-        };
-        let mut cmd = Command::new(&self.program);
-        // The flags come last: a later `--profiles-dir` beats one a step carries itself.
-        let words: Vec<&str> = command.split_whitespace().collect();
-        cmd.args(&words);
-        if command == crate::job_runner::DOCS_STEP {
-            cmd.arg("--static"); // one self-contained index.html
-        }
-        cmd.arg("--profiles-dir")
-            .arg(&profiles)
-            .arg("--project-dir")
-            .arg(&project_dir)
-            .args(["--profile", "egret", "--target", "dev"])
-            .current_dir(&project_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true);
-        if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
-            for l in env.lines() {
-                if let Some((k, v)) = l.split_once('=') {
-                    cmd.env(k, v);
-                }
-            }
-        }
-        if let Some(t) = engine.get("token").and_then(Value::as_str) {
-            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
-        }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => return StepEnd::Failed("dbt could not be started".into()),
-        };
-        let pid = child.id();
-        if let Some(p) = pid {
-            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
-        }
-        let pump = |r: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
-                    level: &'static str| {
-            let tx = logs.clone();
-            tokio::spawn(async move {
-                if let Some(r) = r {
-                    let mut lines = BufReader::new(r).lines();
-                    while let Ok(Some(l)) = lines.next_line().await {
-                        let _ = tx.send((level.to_string(), l));
-                    }
-                }
-            })
-        };
-        let out = pump(
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            "info",
-        );
-        let err = pump(
-            child
-                .stderr
-                .take()
-                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            "error",
-        );
-        let cancelled = self.notify(pod_ref);
-        let end = tokio::select! {
-            r = child.wait() => match r {
-                Ok(s) if s.success() => StepEnd::Success,
-                Ok(s) => StepEnd::Failed(format!("dbt exited with status {}", s.code().unwrap_or(-1))),
-                Err(_) => StepEnd::Failed("dbt could not be waited for".into()),
-            },
-            _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
-            _ = cancelled.notified() => StepEnd::Cancelled,
-        };
-        if matches!(end, StepEnd::TimedOut | StepEnd::Cancelled) {
-            // The whole group, not just dbt: a `sleep 300 &` it started dies with it.
-            crate::git::kill_group(pid);
-            let _ = child.kill().await;
-        }
-        // A grandchild that kept the pipe open would hold the pumps; the group is dead by now.
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
-            let _ = out.await;
-            let _ = err.await;
-        })
-        .await;
-        end
+        self.exec_step(pod_ref, Some(command), None, engine, timeout, logs)
+            .await
+    }
+
+    async fn run_custom(
+        &self,
+        pod_ref: &str,
+        run: &str,
+        engine: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.exec_step(pod_ref, None, Some(run), engine, timeout, logs)
+            .await
     }
 
     async fn artifact(&self, pod_ref: &str, name: &str) -> Option<Vec<u8>> {
@@ -396,6 +316,121 @@ impl JobExecutor for ProcessJobExecutor {
             }
         }
         out
+    }
+}
+
+impl ProcessJobExecutor {
+    /// One child of the pod's checkout: `dbt <dbt>` or, for a custom check, `sh -c <shell>`.
+    async fn exec_step(
+        &self,
+        pod_ref: &str,
+        dbt: Option<&str>,
+        shell: Option<&str>,
+        engine: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        let Some(dir) = self.dir(pod_ref) else {
+            return StepEnd::Failed("unknown run".into());
+        };
+        let project_dir = dir.join("work");
+        // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
+        // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
+        let profiles = match write_profile(&dir, engine) {
+            Ok(p) => p,
+            Err(e) => return StepEnd::Failed(e),
+        };
+        let mut cmd;
+        if let Some(run) = shell {
+            cmd = Command::new("sh");
+            cmd.arg("-c").arg(run);
+        } else {
+            let command = dbt.unwrap_or_default();
+            cmd = Command::new(&self.program);
+            // The flags come last: a later `--profiles-dir` beats one a step carries itself.
+            let words: Vec<&str> = command.split_whitespace().collect();
+            cmd.args(&words);
+            if command == crate::job_runner::DOCS_STEP {
+                cmd.arg("--static"); // one self-contained index.html
+            }
+            cmd.arg("--profiles-dir")
+                .arg(&profiles)
+                .arg("--project-dir")
+                .arg(&project_dir)
+                .args(["--profile", "egret", "--target", "dev"]);
+        }
+        cmd.current_dir(&project_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
+            for l in env.lines() {
+                if let Some((k, v)) = l.split_once('=') {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        if let Some(t) = engine.get("token").and_then(Value::as_str) {
+            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => return StepEnd::Failed("dbt could not be started".into()),
+        };
+        let pid = child.id();
+        if let Some(p) = pid {
+            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
+        }
+        let pump = |r: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
+                    level: &'static str| {
+            let tx = logs.clone();
+            tokio::spawn(async move {
+                if let Some(r) = r {
+                    let mut lines = BufReader::new(r).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        let _ = tx.send((level.to_string(), l));
+                    }
+                }
+            })
+        };
+        let out = pump(
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "info",
+        );
+        let err = pump(
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "error",
+        );
+        let cancelled = self.notify(pod_ref);
+        let end = tokio::select! {
+            r = child.wait() => match r {
+                Ok(s) if s.success() => StepEnd::Success,
+                Ok(s) => StepEnd::Failed(format!("{} exited with status {}", if shell.is_some() { "the command" } else { "dbt" }, s.code().unwrap_or(-1))),
+                Err(_) => StepEnd::Failed("dbt could not be waited for".into()),
+            },
+            _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
+            _ = cancelled.notified() => StepEnd::Cancelled,
+        };
+        if matches!(end, StepEnd::TimedOut | StepEnd::Cancelled) {
+            // The whole group, not just dbt: a `sleep 300 &` it started dies with it.
+            crate::git::kill_group(pid);
+            let _ = child.kill().await;
+        }
+        // A grandchild that kept the pipe open would hold the pumps; the group is dead by now.
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = out.await;
+            let _ = err.await;
+        })
+        .await;
+        end
     }
 }
 

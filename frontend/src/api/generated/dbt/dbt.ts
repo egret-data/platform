@@ -1025,7 +1025,7 @@ export const getDbtInboxUrl = (workspace: string,) => {
 }
 
 /**
- * What needs the caller: deployments waiting for their approval, failed runs of jobs they own and, from P4.2, change requests.
+ * What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).
  * @summary Home inbox
  */
 export const dbtInbox = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtInboxResponse> => {

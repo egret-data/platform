@@ -429,8 +429,24 @@ pub struct DbtMergePolicy {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtChecksPolicy {
-    /// Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`.
+    /// Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the
+    /// name of a custom check declared in `custom`.
     pub required: Vec<String>,
+    /// Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as
+    /// the check `<name>` and the commit status `egret/ci/<name>`.
+    #[serde(default)]
+    pub custom: Vec<DbtCustomCheck>,
+}
+
+/// One custom check: a command run in the CI job after the built-in checks.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCustomCheck {
+    /// `^[a-z0-9][a-z0-9_-]{0,39}$`, never a built-in check name.
+    pub name: String,
+    /// The shell command, run in the checkout of the change request's head.
+    pub run: String,
+    /// Seconds, 1 to 900.
+    pub timeout_s: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

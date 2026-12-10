@@ -5,8 +5,17 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtCustomCheck } from './dbtCustomCheck';
 
 export interface DbtChecksPolicy {
-  /** Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`. */
+  /**
+     * Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the
+     * name of a custom check declared in `custom`.
+     */
   required: string[];
+  /**
+     * Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as
+     * the check `<name>` and the commit status `egret/ci/<name>`.
+     */
+  custom?: DbtCustomCheck[];
 }

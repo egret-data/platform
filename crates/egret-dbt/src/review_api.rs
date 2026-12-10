@@ -1550,6 +1550,7 @@ async fn delete_host_identity(
         DbtReviewPolicy,
         DbtMergePolicy,
         DbtChecksPolicy,
+        DbtCustomCheck,
         DbtOwnerRule,
         DbtDesignGatePolicy,
         DbtProjectPolicyDoc,

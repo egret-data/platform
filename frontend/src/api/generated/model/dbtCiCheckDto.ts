@@ -9,7 +9,8 @@ import type { DbtCheckCounts } from './dbtCheckCounts';
 import type { DbtCheckStatus } from './dbtCheckStatus';
 
 /**
- * One built-in check: `parse`, `lint`, `impact`, `slim-build` or `tests`.
+ * One check: a built-in (`parse`, `lint`, `impact`, `slim-build`, `tests`) or a custom check
+ * declared in `egret.yml` (`checks.custom`), listed after the built-in ones.
  */
 export interface DbtCiCheckDto {
   name: string;
