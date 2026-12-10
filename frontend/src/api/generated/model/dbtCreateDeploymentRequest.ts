@@ -23,4 +23,11 @@ export interface DbtCreateDeploymentRequest {
      * @nullable
      */
   confirm_adopt?: boolean | null;
+  /**
+     * A backfill over this many partitions. More than one partition in a production environment
+     * always needs an approval, whatever the promotion policy says.
+     * @minimum 0
+     * @nullable
+     */
+  backfill_partitions?: number | null;
 }

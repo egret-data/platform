@@ -8,6 +8,7 @@
 import type { DbtDeploymentType } from './dbtDeploymentType';
 import type { DbtEnvironmentDtoEnvVars } from './dbtEnvironmentDtoEnvVars';
 import type { DbtEnvironmentState } from './dbtEnvironmentState';
+import type { DbtEnvViewerCan } from './dbtEnvViewerCan';
 import type { DbtPromotionPolicy } from './dbtPromotionPolicy';
 import type { DbtRunAs } from './dbtRunAs';
 import type { DbtWapState } from './dbtWapState';
@@ -45,6 +46,7 @@ export interface DbtEnvironmentDto {
   /** Write-audit-publish state (P4.2). */
   wap: DbtWapState;
   state?: null | DbtEnvironmentState;
+  viewer_can?: null | DbtEnvViewerCan;
   /** @nullable */
   created_by?: string | null;
   created_at: string;

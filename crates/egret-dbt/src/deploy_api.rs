@@ -119,7 +119,11 @@ async fn list_environments(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<Vec<DbtEnvironmentDto>>> {
     need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
-    Ok(Json(environments::list(&st, &ctx, id).await?))
+    let mut envs = environments::list(&st, &ctx, id).await?;
+    for e in &mut envs {
+        fill_viewer_can(&st, &ctx, e).await?;
+    }
+    Ok(Json(envs))
 }
 
 #[utoipa::path(
@@ -179,7 +183,33 @@ async fn get_environment(
     Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtEnvironmentDto>> {
     need(&st, &ctx, &[DBT_ENVIRONMENT_READ]).await?;
-    Ok(Json(environments::get(&st, &ctx, id, env).await?))
+    let mut e = environments::get(&st, &ctx, id, env).await?;
+    fill_viewer_can(&st, &ctx, &mut e).await?;
+    Ok(Json(e))
+}
+
+/// What the caller may do here: `dbt:deploy` narrowed by the environment's access list.
+async fn fill_viewer_can(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    e: &mut DbtEnvironmentDto,
+) -> DbtResult<()> {
+    let holds = egret_core::authz::require(&*st.pdp, ctx, crate::DBT_DEPLOY)
+        .await
+        .is_ok();
+    let standing = crate::env_access::EnvAccessRepo::new(st.projects.db())
+        .standing(ctx.workspace_id.0, e.id, ctx.principal.user_id.0)
+        .await?;
+    let mut can = standing.viewer_can();
+    if !holds {
+        can = DbtEnvViewerCan {
+            request: false,
+            approve: false,
+            rollback: false,
+        };
+    }
+    e.viewer_can = Some(can);
+    Ok(())
 }
 
 #[utoipa::path(

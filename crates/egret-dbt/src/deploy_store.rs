@@ -145,6 +145,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             created_by: r.created_by,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            viewer_can: None,
         }
     }
 }

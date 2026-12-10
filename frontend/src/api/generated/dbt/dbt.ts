@@ -50,9 +50,11 @@ import type {
   DbtCreateProjectRequest,
   DbtCreateReleaseRequest,
   DbtDeleteFileParams,
+  DbtDeployGate,
   DbtDeploymentDetailDto,
   DbtDeploymentPage,
   DbtDismissReviewRequest,
+  DbtEnvAccess,
   DbtEnvironmentDto,
   DbtEnvironmentStateDto,
   DbtFileContentDto,
@@ -61,6 +63,7 @@ import type {
   DbtFormatRequest,
   DbtFormatResponse,
   DbtGetCrDiffParams,
+  DbtGetDeployGateParams,
   DbtGitActionResponse,
   DbtGitBranchesDto,
   DbtGitCheckoutRequest,
@@ -109,6 +112,7 @@ import type {
   DbtPreviewResponse,
   DbtProjectDto,
   DbtPromotionPolicy,
+  DbtPutEnvAccessRequest,
   DbtPutGitHostRequest,
   DbtPutHostIdentityRequest,
   DbtRaiseClassificationRequest,
@@ -6915,6 +6919,272 @@ export const useDbtUpdateEnvironment = <TError = ErrorBody,
       > => {
       return useMutation(getDbtUpdateEnvironmentMutationOptions(options), queryClient);
     }
+    export type dbtGetEnvAccessResponse200 = {
+  data: DbtEnvAccess
+  status: 200
+}
+
+export type dbtGetEnvAccessResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetEnvAccessResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetEnvAccessResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetEnvAccessResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetEnvAccessResponseSuccess = (dbtGetEnvAccessResponse200) & {
+  headers: Headers;
+};
+export type dbtGetEnvAccessResponseError = (dbtGetEnvAccessResponse401 | dbtGetEnvAccessResponse403 | dbtGetEnvAccessResponse404 | dbtGetEnvAccessResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetEnvAccessResponse = (dbtGetEnvAccessResponseSuccess | dbtGetEnvAccessResponseError)
+
+export const getDbtGetEnvAccessUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/access`
+}
+
+/**
+ * The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name.
+ * @summary Who may deploy to an environment
+ */
+export const dbtGetEnvAccess = async (workspace: string,
+    id: string,
+    env: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetEnvAccessResponse> => {
+
+  return customInstance<dbtGetEnvAccessResponse>(getDbtGetEnvAccessUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetEnvAccessQueryKey = (workspace: string,
+    id: string,
+    env: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/access`
+    ] as const;
+    }
+
+
+export const getDbtGetEnvAccessQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetEnvAccessQueryKey(workspace,id,env);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetEnvAccess>>> = ({ signal }) => dbtGetEnvAccess(workspace,id,env, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && env !== null && env !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetEnvAccessQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetEnvAccess>>>
+export type DbtGetEnvAccessQueryError = ErrorBody
+
+
+export function useDbtGetEnvAccess<TData = Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetEnvAccess>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetEnvAccess>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetEnvAccess<TData = Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetEnvAccess>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetEnvAccess>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetEnvAccess<TData = Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Who may deploy to an environment
+ */
+
+export function useDbtGetEnvAccess<TData = Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetEnvAccess>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetEnvAccessQueryOptions(workspace,id,env,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPutEnvAccessResponse200 = {
+  data: DbtEnvAccess
+  status: 200
+}
+
+export type dbtPutEnvAccessResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtPutEnvAccessResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPutEnvAccessResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPutEnvAccessResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPutEnvAccessResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPutEnvAccessResponseSuccess = (dbtPutEnvAccessResponse200) & {
+  headers: Headers;
+};
+export type dbtPutEnvAccessResponseError = (dbtPutEnvAccessResponse400 | dbtPutEnvAccessResponse401 | dbtPutEnvAccessResponse403 | dbtPutEnvAccessResponse404 | dbtPutEnvAccessResponse500) & {
+  headers: Headers;
+};
+
+export type dbtPutEnvAccessResponse = (dbtPutEnvAccessResponseSuccess | dbtPutEnvAccessResponseError)
+
+export const getDbtPutEnvAccessUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/access`
+}
+
+/**
+ * Replaces the whole list. An empty `items` lifts the restriction. 400 for a duplicate principal, a row with no right, an unknown user, role or group, or more than 200 rows. Audited as `dbt_environment:access_set`.
+ * @summary Replace the access list of an environment
+ */
+export const dbtPutEnvAccess = async (workspace: string,
+    id: string,
+    env: string,
+    dbtPutEnvAccessRequest: DbtPutEnvAccessRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtPutEnvAccessResponse> => {
+
+  return customInstance<dbtPutEnvAccessResponse>(getDbtPutEnvAccessUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtPutEnvAccessRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtPutEnvAccessMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutEnvAccess>>, TError,{workspace: string;id: string;env: string;data: DbtPutEnvAccessRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPutEnvAccess>>, TError,{workspace: string;id: string;env: string;data: DbtPutEnvAccessRequest}, TContext> => {
+
+const mutationKey = ['dbtPutEnvAccess'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPutEnvAccess>>, {workspace: string;id: string;env: string;data: DbtPutEnvAccessRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtPutEnvAccess(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPutEnvAccessMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPutEnvAccess>>>
+    export type DbtPutEnvAccessMutationBody = DbtPutEnvAccessRequest
+    export type DbtPutEnvAccessMutationError = ErrorBody
+
+    /**
+ * @summary Replace the access list of an environment
+ */
+export const useDbtPutEnvAccess = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutEnvAccess>>, TError,{workspace: string;id: string;env: string;data: DbtPutEnvAccessRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPutEnvAccess>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtPutEnvAccessRequest},
+        TContext
+      > => {
+      return useMutation(getDbtPutEnvAccessMutationOptions(options), queryClient);
+    }
     export type dbtCreateDeploymentResponse201 = {
   data: DbtDeploymentDetailDto
   status: 201
@@ -9674,6 +9944,172 @@ export function useDbtGetRelease<TData = Awaited<ReturnType<typeof dbtGetRelease
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getDbtGetReleaseQueryOptions(workspace,id,release,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtGetDeployGateResponse200 = {
+  data: DbtDeployGate
+  status: 200
+}
+
+export type dbtGetDeployGateResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetDeployGateResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetDeployGateResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetDeployGateResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetDeployGateResponseSuccess = (dbtGetDeployGateResponse200) & {
+  headers: Headers;
+};
+export type dbtGetDeployGateResponseError = (dbtGetDeployGateResponse401 | dbtGetDeployGateResponse403 | dbtGetDeployGateResponse404 | dbtGetDeployGateResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetDeployGateResponse = (dbtGetDeployGateResponseSuccess | dbtGetDeployGateResponseError)
+
+export const getDbtGetDeployGateUrl = (workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(release)}/deploy-gate?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(release)}/deploy-gate`
+}
+
+/**
+ * The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition (`partitions`) always needs an approval.
+ * @summary Why a release cannot go to an environment yet
+ */
+export const dbtGetDeployGate = async (workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetDeployGateResponse> => {
+
+  return customInstance<dbtGetDeployGateResponse>(getDbtGetDeployGateUrl(workspace,id,release,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetDeployGateQueryKey = (workspace: string,
+    id: string,
+    release: string,
+    params?: DbtGetDeployGateParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(release)}/deploy-gate`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtGetDeployGateQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetDeployGate>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetDeployGateQueryKey(workspace,id,release,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetDeployGate>>> = ({ signal }) => dbtGetDeployGate(workspace,id,release,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && release !== null && release !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetDeployGateQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetDeployGate>>>
+export type DbtGetDeployGateQueryError = ErrorBody
+
+
+export function useDbtGetDeployGate<TData = Awaited<ReturnType<typeof dbtGetDeployGate>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetDeployGate>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetDeployGate>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetDeployGate<TData = Awaited<ReturnType<typeof dbtGetDeployGate>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetDeployGate>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetDeployGate>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetDeployGate<TData = Awaited<ReturnType<typeof dbtGetDeployGate>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Why a release cannot go to an environment yet
+ */
+
+export function useDbtGetDeployGate<TData = Awaited<ReturnType<typeof dbtGetDeployGate>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string,
+    params: DbtGetDeployGateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeployGate>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetDeployGateQueryOptions(workspace,id,release,params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

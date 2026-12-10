@@ -105,7 +105,11 @@ impl GateInput {
     }
 }
 
-fn action(kind: DbtGateActionKind, label: &str, target: Option<String>) -> DbtGateAction {
+pub(crate) fn action(
+    kind: DbtGateActionKind,
+    label: &str,
+    target: Option<String>,
+) -> DbtGateAction {
     DbtGateAction {
         kind,
         label: label.into(),
@@ -113,14 +117,14 @@ fn action(kind: DbtGateActionKind, label: &str, target: Option<String>) -> DbtGa
     }
 }
 
-fn fix(text: &str, a: DbtGateAction) -> Option<DbtGateFix> {
+pub(crate) fn fix(text: &str, a: DbtGateAction) -> Option<DbtGateFix> {
     Some(DbtGateFix {
         text: text.into(),
         action: a,
     })
 }
 
-fn req(
+pub(crate) fn req(
     id: &str,
     title: &str,
     status: DbtRequirementStatus,
@@ -140,6 +144,28 @@ fn req(
             check: None,
         },
     }
+}
+
+/// What the merge gate and the deploy gate share: the fixed order (`unmet` and `blocked` first,
+/// stable inside a group), whether everything is met or skipped, and the first thing to do.
+pub(crate) fn settle_requirements(
+    mut rs: Vec<DbtGateRequirement>,
+) -> (Vec<DbtGateRequirement>, bool, Option<DbtGateNextStep>) {
+    use DbtRequirementStatus::{Met, Skipped};
+    rs.sort_by_key(|r| rank(r.status));
+    let ok = rs.iter().all(|r| matches!(r.status, Met | Skipped));
+    let next = rs
+        .iter()
+        .find(|r| !matches!(r.status, Met | Skipped))
+        .map(|r| DbtGateNextStep {
+            requirement_id: r.id.clone(),
+            text: r
+                .fix
+                .as_ref()
+                .map(|f| f.text.clone())
+                .unwrap_or_else(|| r.summary.clone()),
+        });
+    (rs, ok, next)
 }
 
 fn rank(s: DbtRequirementStatus) -> u8 {
@@ -514,19 +540,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     }
     rs.push(r);
 
-    rs.sort_by_key(|r| rank(r.status)); // stable: the fixed order holds inside a group
-    let can_merge = rs.iter().all(|r| matches!(r.status, Met | Skipped));
-    let next_step = rs
-        .iter()
-        .find(|r| !matches!(r.status, Met | Skipped))
-        .map(|r| DbtGateNextStep {
-            requirement_id: r.id.clone(),
-            text: r
-                .fix
-                .as_ref()
-                .map(|f| f.text.clone())
-                .unwrap_or_else(|| r.summary.clone()),
-        });
+    let (rs, can_merge, next_step) = settle_requirements(rs);
     let allowed = p.merge.methods.clone();
     let default = allowed.first().copied().unwrap_or(DbtMergeMethod::Squash);
     let why_not = if !i.viewer.can_merge {

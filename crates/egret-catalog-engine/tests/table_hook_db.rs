@@ -2190,6 +2190,77 @@ async fn a_cross_namespace_rename_moves_the_rows() {
     );
 }
 
+/// P4.3 QA condition (tag through rename): the move a write-audit-publish adoption makes,
+/// `sales.orders` into the release schema `sales__r1`, carries every classification with it and
+/// both engines serve the masks under the new name, none under the old. Not covered here: the
+/// `SECURITY DEFINER` view published afterwards in `sales` (its masks are the view layer's).
+#[tokio::test]
+async fn a_wap_adoption_rename_into_a_release_schema_keeps_the_masks_on_both_engines() {
+    let Some(env) = env().await else { return };
+    let (a, b) = env.classified_orders().await;
+    let (status, body) = env
+        .call_raw(
+            "POST",
+            "namespaces",
+            Some(json!({"namespace": ["sales__r1"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "release schema: {body}");
+    let _plugins = env.start_plugins().await;
+
+    let (status, body) = env
+        .rename_across((&["sales"], "orders"), (&["sales__r1"], "orders"))
+        .await;
+    assert!(status.is_success(), "rename: {status} {body}");
+    let moved = |tag: Uuid, column: &str| -> Row {
+        (tag, "sales__r1".into(), "orders".into(), column.into())
+    };
+    assert_eq!(
+        env.rows().await,
+        sorted(vec![moved(a, ""), moved(b, "email")]),
+        "the rows follow the table and none stays on the old name"
+    );
+    let policies = env.served_starrocks_policies().await;
+    let clearance = egret_policy::COMPILER_CLEARANCE_PREFIX;
+    let c = &env.catalog;
+    for name in [
+        format!("{clearance}{a}-{c}.sales__r1.orders.*"),
+        format!("{clearance}{}-mask-{c}.sales__r1.orders.email", a.min(b)),
+        format!("{clearance}{a}-mask-{c}.sales__r1.orders.id"),
+    ] {
+        assert!(policies.contains(&name), "{name} not in {policies:?}");
+    }
+    assert!(
+        policies.iter().all(|p| !p.contains(".sales.orders.")),
+        "{policies:?}"
+    );
+    let tags = env
+        .ranger_get(format!(
+            "/tags/download/{}?lastKnownVersion=-1",
+            env.trino_name
+        ))
+        .await;
+    let first = |r: &Value, level: &str| {
+        r["resourceElements"][level]["values"][0]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut trino: Vec<(String, String, String)> = tags["serviceResources"]
+        .as_array()
+        .expect("serviceResources")
+        .iter()
+        .map(|r| (first(r, "schema"), first(r, "table"), first(r, "column")))
+        .collect();
+    trino.sort();
+    assert!(
+        trino.contains(&("sales__r1".into(), "orders".into(), String::new()))
+            && trino.contains(&("sales__r1".into(), "orders".into(), "email".into())),
+        "{trino:?}"
+    );
+    assert!(trino.iter().all(|(s, _, _)| s != "sales"), "{trino:?}");
+}
+
 /// C18: source rows are matched folded; the copies take the request's
 /// destination spelling.
 #[tokio::test]

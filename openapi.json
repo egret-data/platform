@@ -40892,6 +40892,244 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/access": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Who may deploy to an environment",
+        "description": "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name.",
+        "operationId": "get_env_access",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtEnvAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Replace the access list of an environment",
+        "description": "Replaces the whole list. An empty `items` lifts the restriction. 400 for a duplicate principal, a row with no right, an unknown user, role or group, or more than 200 rows. Audited as `dbt_environment:access_set`.",
+        "operationId": "put_env_access",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPutEnvAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtEnvAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/deployments": {
       "post": {
         "tags": [
@@ -43491,6 +43729,155 @@
           },
           "501": {
             "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}/deploy-gate": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Why a release cannot go to an environment yet",
+        "description": "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition (`partitions`) always needs an approval.",
+        "operationId": "get_deploy_gate",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "release",
+            "in": "path",
+            "description": "Release id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "description": "The environment to deploy to.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`promote` (default) or `rollback`.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/DbtDeployGateKind"
+                }
+              ]
+            }
+          },
+          {
+            "name": "partitions",
+            "in": "query",
+            "description": "A backfill over this many partitions.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeployGate"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project, release or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -74648,6 +75035,14 @@
           }
         }
       },
+      "DbtAccessPrincipalKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "role",
+          "group"
+        ]
+      },
       "DbtApprovalDecision": {
         "type": "string",
         "enum": [
@@ -75872,6 +76267,15 @@
               "null"
             ],
             "description": "Must be `true` for the first deployment of a WAP environment whose tables were not\nadopted yet: the tables in the published schema are renamed into the release schema and\nthe published names become views. Without it that deployment is refused with 409\n`wap_adoption_required`."
+          },
+          "backfill_partitions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A backfill over this many partitions. More than one partition in a production environment\nalways needs an approval, whatever the promotion policy says.",
+            "minimum": 0
           }
         }
       },
@@ -76164,6 +76568,84 @@
           }
         ],
         "description": "What a job defers to: the newest state of an environment, or of another job's environment."
+      },
+      "DbtDeployGate": {
+        "type": "object",
+        "description": "The deploy gate of one release in one environment. The same function answers it and refuses\n`POST .../deployments`, so the screen and the server cannot disagree.",
+        "required": [
+          "release_id",
+          "environment_id",
+          "kind",
+          "evaluated_at",
+          "can_deploy",
+          "requirements",
+          "viewer"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtDeployGateKind"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "can_deploy": {
+            "type": "boolean"
+          },
+          "next_step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtGateNextStep"
+              }
+            ]
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtGateRequirement"
+            },
+            "description": "Fixed order; `unmet` and `blocked` first."
+          },
+          "viewer": {
+            "$ref": "#/components/schemas/DbtDeployGateViewer"
+          }
+        }
+      },
+      "DbtDeployGateKind": {
+        "type": "string",
+        "enum": [
+          "promote",
+          "rollback"
+        ]
+      },
+      "DbtDeployGateViewer": {
+        "type": "object",
+        "required": [
+          "can_request"
+        ],
+        "properties": {
+          "can_request": {
+            "type": "boolean"
+          },
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Deploy button is off for this caller, when it is."
+          }
+        }
       },
       "DbtDeploymentApprovalDto": {
         "type": "object",
@@ -76655,6 +77137,109 @@
           }
         }
       },
+      "DbtEnvAccess": {
+        "type": "object",
+        "description": "`GET .../environments/{env}/access`.",
+        "required": [
+          "environment_id",
+          "restricted",
+          "items"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "restricted": {
+            "type": "boolean",
+            "description": "`false` when the list is empty: everyone with `dbt:deploy` may deploy here."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtEnvAccessItem"
+            }
+          }
+        }
+      },
+      "DbtEnvAccessItem": {
+        "type": "object",
+        "description": "One row of the access list of an environment.",
+        "required": [
+          "principal_kind",
+          "principal_id",
+          "principal_name",
+          "can_request",
+          "can_approve",
+          "can_rollback"
+        ],
+        "properties": {
+          "principal_kind": {
+            "$ref": "#/components/schemas/DbtAccessPrincipalKind"
+          },
+          "principal_id": {
+            "type": "string",
+            "description": "A user's id, or the name of a role or group."
+          },
+          "principal_name": {
+            "type": "string",
+            "description": "What to show: a user's name (else the email), or the role or group name."
+          },
+          "can_request": {
+            "type": "boolean"
+          },
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_rollback": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtEnvAccessPut": {
+        "type": "object",
+        "required": [
+          "principal_kind",
+          "principal_id"
+        ],
+        "properties": {
+          "principal_kind": {
+            "$ref": "#/components/schemas/DbtAccessPrincipalKind"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "can_request": {
+            "type": "boolean"
+          },
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_rollback": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtEnvViewerCan": {
+        "type": "object",
+        "description": "What the caller may do in one environment, by the permission and the access list.",
+        "required": [
+          "request",
+          "approve",
+          "rollback"
+        ],
+        "properties": {
+          "request": {
+            "type": "boolean"
+          },
+          "approve": {
+            "type": "boolean"
+          },
+          "rollback": {
+            "type": "boolean"
+          }
+        }
+      },
       "DbtEnvironmentDto": {
         "type": "object",
         "description": "A deployment environment of a project. The development environment is the IDE session and is\nnot listed here.",
@@ -76750,6 +77335,17 @@
               {
                 "$ref": "#/components/schemas/DbtEnvironmentState",
                 "description": "`null` until a run has produced state (not available yet)."
+              }
+            ]
+          },
+          "viewer_can": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtEnvViewerCan",
+                "description": "What the caller may do here; `null` when the route does not compute it (only the list and\nthe single read do)."
               }
             ]
           },
@@ -79519,6 +80115,21 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DbtFreezeWindow"
+            }
+          }
+        }
+      },
+      "DbtPutEnvAccessRequest": {
+        "type": "object",
+        "description": "Body of `PUT .../environments/{env}/access`: replaces the whole list. An empty list lifts the\nrestriction.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtEnvAccessPut"
             }
           }
         }

@@ -333,6 +333,10 @@ pub struct DbtCreateDeploymentRequest {
     /// `wap_adoption_required`.
     #[serde(default)]
     pub confirm_adopt: Option<bool>,
+    /// A backfill over this many partitions. More than one partition in a production environment
+    /// always needs an approval, whatever the promotion policy says.
+    #[serde(default)]
+    pub backfill_partitions: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
