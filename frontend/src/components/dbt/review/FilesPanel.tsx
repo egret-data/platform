@@ -50,10 +50,23 @@ function DiffOf({ ws, projectId, n, path, fallbackUrl }: { ws: string; projectId
     );
   }
   const host = safeHostUrl(d.host_url) ?? fallbackUrl;
+  if (d.language === "redacted") {
+    // The server never serves credentials or keys as a diff (`.env`, `profiles.yml`, `*.pem`, `secrets/`).
+    return (
+      <p className="text-sm text-muted-foreground" data-testid="diff-redacted">
+        This file can hold credentials, so its changes are not shown here.{" "}
+        {host ? (
+          <a className="inline-flex items-center gap-1 text-primary hover:underline" href={host} target="_blank" rel="noreferrer">
+            View it on the Git host <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+          </a>
+        ) : null}
+      </p>
+    );
+  }
   if (d.too_large || d.patch == null) {
     return (
       <p className="text-sm text-muted-foreground" data-testid="diff-too-large">
-        This file is too large to show here.{" "}
+        {d.too_large ? "This file is too large to show here." : "There is no text diff for this file."}{" "}
         {host ? (
           <a className="inline-flex items-center gap-1 text-primary hover:underline" href={host} target="_blank" rel="noreferrer">
             View it on the Git host <ExternalLink className="h-3.5 w-3.5" aria-hidden />

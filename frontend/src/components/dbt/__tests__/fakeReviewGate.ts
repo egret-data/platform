@@ -137,6 +137,7 @@ export function seedReviewGate(s: FakeDbtServer) {
     f("models/staging/stg_orders.sql", "modified", 3, 1, "model", { model: "model.shop.stg_orders" }),
     f("macros/to_vnd.sql", "modified", 6, 2, "macro"),
     f("seeds/region_map.csv", "added", 5000, 0, "seed", { too_large: true }),
+    f("profiles.yml", "modified", 2, 2, "other"),
   ];
   st.files.set(13, files13);
   st.files.set(12, files13.slice(0, 3).map((x) => ({ ...x, owners_hit: x.owners_hit })));
@@ -187,7 +188,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   }
   const am = /^\/environments\/([^/]+)\/access$/.exec(rel);
   if (am && method === "GET") {
-    const d = need("dbt:environment:read");
+    const d = need("dbt:release:read");
     if (d) return d;
     return { status: 200, body: { environment_id: am[1], restricted: (st.access.get(am[1]) ?? []).length > 0, items: st.access.get(am[1]) ?? [] } };
   }
@@ -219,6 +220,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
     const file = (st.files.get(n) ?? []).find((x) => x.path === path);
     if (!file) return err(404, "file_not_in_diff", "That file is not part of this change request.");
     const lang = path.endsWith(".sql") ? "sql" : path.endsWith(".yml") ? "yaml" : "text";
+    if (/(^|\/)profiles\.yml$/.test(path)) return { status: 200, body: { path, language: "redacted", patch: null, truncated: false, too_large: false, host_url: null, base_sha: "ffee0011", head_sha: c.head_sha } };
     if (file.too_large) return { status: 200, body: { path, language: lang, patch: null, truncated: false, too_large: true, host_url: `${c.host.url}/files`, base_sha: "ffee0011", head_sha: c.head_sha } };
     return { status: 200, body: { path, language: lang, patch: st.patches.get(path) ?? "@@ -1 +1 @@\n-old\n+new\n", truncated: false, too_large: false, host_url: null, base_sha: "ffee0011", head_sha: c.head_sha } };
   }

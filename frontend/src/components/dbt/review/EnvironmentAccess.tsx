@@ -49,7 +49,7 @@ export function EnvironmentAccessDialog({ ws, projectId, envId, envName, onClose
           <ListSkeleton rows={3} cols={4} />
         ) : q.isError ? (
           dbtErrorKind(q.error) === "forbidden" ? (
-            <Forbidden level="section" reason="You need the dbt:environment:read permission to see who can deploy here." />
+            <Forbidden level="section" reason="You need the dbt:release:read permission to see who can deploy here." />
           ) : (
             <Alert variant="destructive">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">

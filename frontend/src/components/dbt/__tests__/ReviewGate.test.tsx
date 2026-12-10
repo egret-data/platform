@@ -309,6 +309,16 @@ describe("files and impact", () => {
     expect(within(big).getByRole("link", { name: /View it on the Git host/ }).getAttribute("href")).toBe("https://github.com/acme/shop/pull/13");
   });
 
+  it("says a hidden credentials file is hidden, not too large", async () => {
+    setup(crPath(13, "files"), READ);
+    const row = await screen.findByTestId("file-profiles.yml", undefined, LONG);
+    await userEvent.click(within(row).getByRole("button"));
+    const note = await within(row).findByTestId("diff-redacted", undefined, LONG);
+    expect(note.textContent).toContain("credentials");
+    expect(note.textContent).not.toContain("too large");
+    expect(within(row).queryByTestId("diff-too-large")).toBeNull();
+  });
+
   it("says so when there are no file changes", async () => {
     setup(crPath(14, "files"), READ);
     expect(await screen.findByTestId("files-empty", undefined, LONG)).toBeTruthy();
@@ -359,7 +369,7 @@ describe("policy", () => {
 
 describe("environment access", () => {
   it("lists who may request, approve and roll back", async () => {
-    setup(`${PROJECT}?tab=environments`, [...READ, "dbt:environment:read"], (s) => { s.environments.push(env()); });
+    setup(`${PROJECT}?tab=environments`, [...READ, "dbt:environment:read", "dbt:release:read"], (s) => { s.environments.push(env()); });
     await userEvent.click(await screen.findByRole("button", { name: "Who can deploy to prod" }, LONG));
     const table = await screen.findByTestId("access-table", undefined, LONG);
     expect(table.textContent).toContain("data-platform");
@@ -368,7 +378,7 @@ describe("environment access", () => {
   });
 
   it("says everyone with dbt:deploy may deploy when the list is empty", async () => {
-    setup(`${PROJECT}?tab=environments`, [...READ, "dbt:environment:read"], (s) => { s.environments.push(env({ id: "env-stg", name: "staging", deployment_type: "staging" })); });
+    setup(`${PROJECT}?tab=environments`, [...READ, "dbt:environment:read", "dbt:release:read"], (s) => { s.environments.push(env({ id: "env-stg", name: "staging", deployment_type: "staging" })); });
     await userEvent.click(await screen.findByRole("button", { name: "Who can deploy to staging" }, LONG));
     expect((await screen.findByTestId("access-empty", undefined, LONG)).textContent).toContain("everyone with the dbt:deploy permission");
   });
