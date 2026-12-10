@@ -72,6 +72,7 @@ test.describe("SQL Lab Save overwrites a saved query (KI-080), mock API", () => 
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("SELECT 42 AS answer");
     await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByRole("button", { name: "Overwrite", exact: true }).click();
     await expect(page.getByText("Saved “Monthly revenue”")).toBeVisible();
     expect(puts).toHaveLength(1);
     expect(puts[0]).toMatchObject({ id: "q1", name: "Monthly revenue", description: "Revenue by month", database_id: "db1" });

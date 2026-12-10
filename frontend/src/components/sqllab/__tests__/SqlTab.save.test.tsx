@@ -11,7 +11,8 @@ vi.mock("@/components/sqllab/SnippetsTab", () => ({ SnippetsTab: () => <div /> }
 
 const updateMock = vi.fn().mockResolvedValue({});
 const createMock = vi.fn().mockResolvedValue({ id: "new1" });
-const saved = [{ id: "q1", database_id: "db1", name: "Monthly revenue", sql: "SELECT 1", description: "rev by month", created_by: null, folder_id: null, updated_at: "2026-01-01T00:00:00Z" }];
+let owner: string | null = null;
+const saved = [{ id: "q1", database_id: "db1", name: "Monthly revenue", sql: "SELECT 1", description: "rev by month", get created_by() { return owner; }, folder_id: null, updated_at: "2026-01-01T00:00:00Z" }];
 vi.mock("@/api/sqllab", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useDatabases: () => ({ data: [{ id: "db1", name: "DB", engine: "trino" }] }),
@@ -24,11 +25,12 @@ vi.mock("@/api/sqllab", async (importOriginal) => ({
   useSaveQuery: () => ({ mutateAsync: createMock }),
   csvUrl: () => "",
 }));
+vi.mock("@/api/hooks", async (importOriginal) => ({ ...(await importOriginal<object>()), useMe: () => ({ data: { user_id: "me" } }) }));
 vi.mock("@/api/datasets", () => ({ useCreateDataset: () => ({ mutateAsync: vi.fn(), isPending: false }) }));
 
 import { SqlTab } from "@/components/sqllab/SqlTab";
 
-beforeEach(() => { updateMock.mockClear(); createMock.mockClear(); });
+beforeEach(() => { owner = null; updateMock.mockClear(); createMock.mockClear(); });
 
 function renderTab(savedId?: string) {
   const patch = vi.fn();
@@ -46,6 +48,8 @@ function renderTab(savedId?: string) {
 test("Save overwrites the saved query the tab was opened from", async () => {
   renderTab("q1");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(updateMock).not.toHaveBeenCalled(); // asks first
+  fireEvent.click(await screen.findByRole("button", { name: "Overwrite" }));
   await waitFor(() => expect(updateMock).toHaveBeenCalledWith({
     id: "q1", database_id: "db1", name: "Monthly revenue", sql: "SELECT 2", description: "rev by month",
   }));
@@ -72,4 +76,26 @@ test("a tab that is not from a saved query has one Save, which creates", () => {
 test("a saved query that was deleted falls back to Save as a new query", () => {
   renderTab("gone");
   expect(screen.queryByRole("button", { name: "Save as new" })).not.toBeInTheDocument();
+});
+
+test("Cancel in the overwrite box changes nothing", async () => {
+  renderTab("q1");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(updateMock).not.toHaveBeenCalled();
+});
+
+test("someone who is not the owner cannot overwrite, only save a copy", async () => {
+  owner = "someone-else";
+  renderTab("q1");
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toBeDisabled();
+  expect(save).toHaveAttribute("title", expect.stringContaining("Only the owner"));
+  expect(screen.getByRole("button", { name: "Save as new" })).not.toBeDisabled();
+});
+
+test("the owner can overwrite (after the confirmation)", async () => {
+  owner = "me";
+  renderTab("q1");
+  expect(screen.getByRole("button", { name: "Save" })).not.toBeDisabled();
 });
