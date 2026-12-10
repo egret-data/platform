@@ -1,8 +1,9 @@
 //! dbt Studio P4.5: Health, Catalog, Freshness and data diff in CI.
 //!
-//! Contract only (P4.5-A): the shapes below are what `openapi.json` and the generated frontend
-//! client are built from. Every route answers 501 `not_implemented` after its permission check
-//! until the following PRs land (history and Health, Catalog, freshness, data diff). The
+//! The shapes below are what `openapi.json` and the generated frontend client are built from.
+//! Health, Catalog and a node's history, tests and lineage are real (P4.5-B). The freshness list,
+//! check and snippet, and data diff, answer 501 `not_implemented` after their permission check
+//! until the following PRs land. The
 //! `dbt_alert` schedule type lives in `egret-automation-api` (`DbtAlertCondition`). See
 //! `drafts/p4.5-api-contract.md`.
 
