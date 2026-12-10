@@ -43,6 +43,9 @@ export const INBOX_KIND_LABEL: Record<DbtInboxKind, string> = {
   deployment_approval: "Deployment approval",
   failed_run: "Failed run",
   change_request: "Change request",
+  pipeline_failed: "Pipeline failed",
+  backfill_failed: "Backfill failed",
+  backfill_approval: "Backfill approval",
 };
 
 /** `r43`, or a short id when the release is not in the loaded page. */

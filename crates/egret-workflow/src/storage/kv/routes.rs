@@ -526,6 +526,7 @@ fn kv_exists(grant: &Grant, key: &KvKey, live: &KvEntry) -> Response {
             ))
             .to_string(),
             code: Some(KV_EXISTS_CODE.to_string()),
+            details: None,
         }),
     )
         .into_response()

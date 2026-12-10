@@ -6,6 +6,7 @@
 pub mod changes;
 pub mod deploy;
 pub mod deploy_gate;
+pub mod pipeline;
 pub mod ports;
 pub mod release;
 pub mod review;
@@ -14,6 +15,7 @@ pub mod types;
 pub use changes::*;
 pub use deploy::*;
 pub use deploy_gate::*;
+pub use pipeline::*;
 pub use release::*;
 pub use review::*;
 pub use types::*;
@@ -154,4 +156,67 @@ pub mod codes {
     pub const FILE_NOT_IN_DIFF: &str = "file_not_in_diff";
     /// 422: a class cannot be lowered.
     pub const CLASSIFICATION_DOWNGRADE: &str = "classification_downgrade";
+    // P4.4 pipelines, runs, backfills and pools.
+    /// 404: no such pipeline at this ref, or not in this workspace.
+    pub const PIPELINE_NOT_FOUND: &str = "pipeline_not_found";
+    /// 409: the environment has no release that contains this pipeline.
+    pub const PIPELINE_NOT_DEPLOYED: &str = "pipeline_not_deployed";
+    /// 409: the pipeline in the release does not validate, so it cannot run.
+    pub const PIPELINE_INVALID: &str = "pipeline_invalid";
+    /// 409: the pipeline is already running and `on_overlap` is `skip`.
+    pub const PIPELINE_OVERLAP_SKIPPED: &str = "pipeline_overlap_skipped";
+    /// 422: the pipeline is partitioned: say which partition.
+    pub const PARTITION_REQUIRED: &str = "partition_required";
+    /// 422: the pipeline has no partition, so none can be given.
+    pub const PARTITION_NOT_SUPPORTED: &str = "partition_not_supported";
+    /// 422: the partition key is malformed, before `start` or in the future.
+    pub const PARTITION_INVALID: &str = "partition_invalid";
+    /// 409: the partition already has an active run.
+    pub const PARTITION_RUNNING: &str = "partition_running";
+    /// 422: a production full refresh or backfill needs `confirm` to equal the pipeline name.
+    pub const CONFIRMATION_REQUIRED: &str = "confirmation_required";
+    /// 422: `vars` names a key the pipeline does not declare in `inputs`, or is over 16 KB.
+    pub const INVALID_VARS: &str = "invalid_vars";
+    /// 409: `from=failed` is not possible (another release, or no `run_results.json`); rerun from the start instead.
+    pub const RETRY_UNAVAILABLE: &str = "retry_unavailable";
+    /// 409: the run is still queued or running.
+    pub const RUN_NOT_FINISHED: &str = "run_not_finished";
+    /// 409: a CI run, or a successful run with `from=failed`, cannot be rerun.
+    pub const RUN_NOT_RERUNNABLE: &str = "run_not_rerunnable";
+    /// 422: more than 366 partitions in a backfill, or more than 400 keys in a listing.
+    pub const RANGE_TOO_LARGE: &str = "range_too_large";
+    /// 422: the plan token is not valid for this caller or pipeline.
+    pub const PLAN_TOKEN_INVALID: &str = "plan_token_invalid";
+    /// 422: the request differs from the plan the token was issued for.
+    pub const PLAN_MISMATCH: &str = "plan_mismatch";
+    /// 409: the plan token is older than 15 minutes.
+    pub const PLAN_EXPIRED: &str = "plan_expired";
+    /// 409: the release or a partition changed since the plan; preview again.
+    pub const PLAN_STALE: &str = "plan_stale";
+    /// 422: `max_parallel` is above the slots of the pool for this environment type.
+    pub const MAX_PARALLEL_EXCEEDS_POOL: &str = "max_parallel_exceeds_pool";
+    /// 409: an active backfill of the same pipeline and environment covers part of this range.
+    pub const BACKFILL_OVERLAP: &str = "backfill_overlap";
+    /// 409: the backfill has finished or was cancelled.
+    pub const BACKFILL_NOT_ACTIVE: &str = "backfill_not_active";
+    /// 409: the backfill waits for approval; only cancel or reject apply.
+    pub const BACKFILL_AWAITING_APPROVAL: &str = "backfill_awaiting_approval";
+    /// 409: approve or reject on a backfill that is not waiting for approval.
+    pub const BACKFILL_NOT_AWAITING_APPROVAL: &str = "backfill_not_awaiting_approval";
+    /// 422: the pipeline names a pool the workspace does not have.
+    pub const POOL_UNKNOWN: &str = "pool_unknown";
+    /// 409: a pool with this name already exists in the workspace.
+    pub const POOL_EXISTS: &str = "pool_exists";
+    /// 409: pipelines still reference the pool, so it cannot be deleted.
+    pub const POOL_IN_USE: &str = "pool_in_use";
+    /// 404: no such pool in the workspace.
+    pub const POOL_NOT_FOUND: &str = "pool_not_found";
+    /// 422: slots must be integers of at least 1.
+    pub const SLOTS_INVALID: &str = "slots_invalid";
+    /// 400: the cursor is not one this endpoint issued.
+    pub const INVALID_CURSOR: &str = "invalid_cursor";
+    /// 400: `kind=adhoc` is not available yet.
+    pub const KIND_NOT_SUPPORTED: &str = "kind_not_supported";
+    /// 409: no manifest exists for this ref yet (CI `parse` has not run).
+    pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
 }

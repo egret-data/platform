@@ -5,14 +5,27 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtEnvRef } from './dbtEnvRef';
+import type { DbtFailingSince } from './dbtFailingSince';
+import type { DbtRerunState } from './dbtRerunState';
 import type { DbtRunArtifactDto } from './dbtRunArtifactDto';
+import type { DbtRunFailed } from './dbtRunFailed';
+import type { DbtRunInputs } from './dbtRunInputs';
+import type { DbtRunKind } from './dbtRunKind';
+import type { DbtRunModel } from './dbtRunModel';
 import type { DbtRunStatus } from './dbtRunStatus';
 import type { DbtRunStepDto } from './dbtRunStepDto';
+import type { DbtRunTrigger } from './dbtRunTrigger';
+import type { DbtRunWaiting } from './dbtRunWaiting';
 import type { DbtTriggeredBy } from './dbtTriggeredBy';
 
 export interface DbtRunDto {
   id: string;
-  job_id: string;
+  /**
+     * `null` for a pipeline run (P4.4).
+     * @nullable
+     */
+  job_id?: string | null;
   environment_id: string;
   status: DbtRunStatus;
   /**
@@ -41,4 +54,36 @@ export interface DbtRunDto {
   overlap_skipped: boolean;
   steps: DbtRunStepDto[];
   artifacts: DbtRunArtifactDto[];
+  kind?: DbtRunKind;
+  /** @nullable */
+  pipeline?: string | null;
+  /**
+     * `YYYY-MM-DD`.
+     * @nullable
+     */
+  partition?: string | null;
+  /** @nullable */
+  backfill_id?: string | null;
+  /**
+     * The run this one reruns.
+     * @nullable
+     */
+  retry_of?: string | null;
+  env?: null | DbtEnvRef;
+  waiting?: null | DbtRunWaiting;
+  inputs?: null | DbtRunInputs;
+  /**
+     * Per-model results from `run_results.json`. Only on `GET .../runs/{run}`; `null` in lists.
+     * @nullable
+     */
+  models?: DbtRunModel[] | null;
+  trigger?: null | DbtRunTrigger;
+  /**
+     * The principal the run executed as.
+     * @nullable
+     */
+  run_as?: string | null;
+  failing_since?: null | DbtFailingSince;
+  failed?: null | DbtRunFailed;
+  rerun?: null | DbtRerunState;
 }

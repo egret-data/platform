@@ -291,7 +291,7 @@ impl RunRepo {
         };
         Ok(DbtRunDto {
             id: r.id,
-            job_id: r.job_id,
+            job_id: Some(r.job_id),
             environment_id: r.environment_id,
             status: parse_status(&r.status),
             git_sha: r.git_sha,
@@ -312,12 +312,29 @@ impl RunRepo {
                     command,
                     status: parse_status(&status),
                     invocation_id: None,
+                    step_id: None,
+                    step_type: None,
+                    label: None,
                 })
                 .collect(),
             artifacts: arts
                 .into_iter()
                 .map(|(name, size)| DbtRunArtifactDto { name, size })
                 .collect(),
+            kind: DbtRunKind::Job,
+            pipeline: None,
+            partition: None,
+            backfill_id: None,
+            retry_of: None,
+            env: None,
+            waiting: None,
+            inputs: None,
+            models: None,
+            trigger: None,
+            run_as: None,
+            failing_since: None,
+            failed: None,
+            rerun: None,
         })
     }
 

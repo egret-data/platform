@@ -104,6 +104,49 @@ async fn permissions_split_read_develop_manage() {
     }
 }
 
+/// P4.4 stubs: `pipeline:manage`, `pipeline:backfill` and pool writes (`dbt:manage`) belong to
+/// `ws_admin` only. The editor is refused (403) before the body is read; the admin passes
+/// authorisation and meets the stub's 501.
+#[tokio::test]
+async fn p44_write_routes_are_admin_only_and_answer_501() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let editor = fx.member("ws_editor").await;
+    let admin = fx.member("ws_admin").await;
+    let (id, env, run, bf) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (m, rest) in [
+        (
+            "POST",
+            format!("/projects/{id}/environments/{env}/pipelines/daily/pause"),
+        ),
+        (
+            "POST",
+            format!("/projects/{id}/environments/{env}/pipelines/daily/resume"),
+        ),
+        (
+            "POST",
+            format!("/projects/{id}/pipelines/daily/backfills/plan"),
+        ),
+        ("POST", format!("/projects/{id}/backfills/{bf}/cancel")),
+        ("POST", format!("/projects/{id}/runs/{run}/rerun")),
+        ("POST", "/pools".to_string()),
+        ("DELETE", "/pools/lake_write".to_string()),
+    ] {
+        let (s, b) = fx.send(m, &rest, Some(&editor), true).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "editor {m} {rest}: {b}");
+        let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
+        assert!(
+            s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
+            "admin {m} {rest}: {s} {b}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn mutating_routes_require_the_csrf_header() {
     let fx = Fixture::new().await;
@@ -113,10 +156,19 @@ async fn mutating_routes_require_the_csrf_header() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// P4.4 pipelines API: every route is mounted and authorised, and answers 501 until PR-B/C.
+fn is_p44_stub(path: &str) -> bool {
+    path.contains("/pipelines")
+        || path.contains("/backfills")
+        || path.ends_with("/dbt/pools")
+        || path.contains("/dbt/pools/")
+        || path.ends_with("/dbt/runs")
+        || path.ends_with("/rerun")
+}
+
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
-
 #[tokio::test]
 async fn every_documented_operation_is_mounted() {
     let fx = Fixture::new().await;
@@ -145,6 +197,8 @@ async fn every_documented_operation_is_mounted() {
             .replace("{n}", "1")
             .replace("{check}", "parse")
             .replace("{step}", "0")
+            .replace("{backfill}", &Uuid::new_v4().to_string())
+            .replace("{key}", "2026-01-01")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
             let (status, body) = fx
@@ -164,7 +218,9 @@ async fn every_documented_operation_is_mounted() {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
                 assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-                assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+                if !is_p44_stub(path) {
+                    assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+                }
                 assert!(
                     status != StatusCode::NOT_FOUND || body.get("error").is_some(),
                     "{method} {path} is not mounted"
@@ -173,5 +229,8 @@ async fn every_documented_operation_is_mounted() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 110, "the contract declares 110 operations");
+    assert_eq!(
+        checked, 137,
+        "the contract declares 137 operations (110 + 27 P4.4 stubs)"
+    );
 }

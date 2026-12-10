@@ -103,6 +103,7 @@ fn unavailable(message: String) -> Response {
         Json(egret_core::http::ErrorBody {
             error: message,
             code: None,
+            details: None,
         }),
     )
         .into_response()

@@ -171,6 +171,7 @@ fn file_changed(
         axum::Json(egret_core::http::ErrorBody {
             error: Error::Conflict(message).to_string(),
             code: Some(FILE_CHANGED_CODE.to_string()),
+            details: None,
         }),
     )
         .into_response()

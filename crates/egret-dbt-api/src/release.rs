@@ -374,6 +374,12 @@ pub enum DbtInboxKind {
     /// `merge_blocked_by_host`, `needs_review`, `override_used` or `policy_invalid`; `href` opens
     /// the change request (or the project, for `policy_invalid`).
     ChangeRequest,
+    /// A pipeline whose latest run failed, for a caller with `pipeline:manage` (P4.4).
+    PipelineFailed,
+    /// A backfill that ended `failed` or `partially_failed` (P4.4).
+    BackfillFailed,
+    /// A backfill waiting for the caller's approval (P4.4).
+    BackfillApproval,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

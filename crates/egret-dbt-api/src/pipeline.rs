@@ -1,0 +1,1089 @@
+//! dbt Studio P4.4: unified Pipelines, partitions, backfills, pools and the workspace Runs list.
+//!
+//! Contract only (P4.4-A): every route is declared with its final body and answers 501
+//! `not_implemented` after its permission check, so the frontend can build against it. A pipeline
+//! is `pipelines/<name>.yml` in the dbt repository; the copy that runs is the one stamped into
+//! the release an environment pins. See `drafts/p4.4-api-contract.md`.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::deploy::{DbtDeploymentType, DbtRunStatus};
+use crate::release::DbtUserRef;
+
+/// `Issue.code` values of `POST .../pipelines/validate` (stable; not HTTP error codes).
+pub mod issue_codes {
+    pub const NAME_MISMATCH: &str = "name_mismatch";
+    pub const NAME_INVALID: &str = "name_invalid";
+    pub const STEP_ID_DUPLICATE: &str = "step_id_duplicate";
+    pub const STEP_ID_UNKNOWN_AFTER: &str = "step_id_unknown_after";
+    pub const CYCLE: &str = "cycle";
+    pub const TRIGGER_INVALID_CRON: &str = "trigger_invalid_cron";
+    pub const TIMEZONE_INVALID: &str = "timezone_invalid";
+    pub const PARTITION_REQUIRED_FOR_ASSET_TRIGGER: &str = "partition_required_for_asset_trigger";
+    pub const ASSET_UNKNOWN: &str = "asset_unknown";
+    pub const POOL_UNKNOWN: &str = "pool_unknown";
+    pub const FULL_REFRESH_IN_CODE: &str = "full_refresh_in_code";
+    /// A selector that parses but matches no model (an error; `selector_invalid` is bad syntax).
+    pub const SELECTOR_NO_MATCH: &str = "selector_no_match";
+    pub const SELECTOR_INVALID: &str = "selector_invalid";
+    /// Warning: MVP runs the steps one after the other even where `after` allows parallel.
+    pub const STEPS_SERIALIZED: &str = "steps_serialized";
+    /// Warning: no manifest for the ref yet, so selectors were not counted.
+    pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
+    pub const LIMIT_EXCEEDED: &str = "limit_exceeded";
+    pub const YAML_SYNTAX: &str = "yaml_syntax";
+}
+
+// ── Shared ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtEnvRef {
+    pub id: Uuid,
+    pub name: String,
+    pub deployment_type: DbtDeploymentType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtWaitKind {
+    Pool,
+    Asset,
+}
+
+/// Why a `queued` run has not started.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunWaiting {
+    pub kind: DbtWaitKind,
+    /// The pool, or the asset key, it waits for.
+    pub name: String,
+    /// 1-based place in the queue of the pool; `null` for an asset.
+    pub position: Option<i32>,
+    /// `YYYY-MM-DD` of the asset partition waited for; `null` for a pool.
+    pub partition: Option<String>,
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunKind {
+    #[default]
+    Job,
+    Pipeline,
+}
+
+/// What the run was started with (`vars` hold values; they are never audited).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunInputs {
+    #[schema(value_type = Object)]
+    pub vars: serde_json::Value,
+    pub full_refresh: bool,
+    pub partition: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtModelRunStatus {
+    Success,
+    Error,
+    Skipped,
+    Warn,
+    Pass,
+    Fail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtResourceType {
+    Model,
+    Test,
+    Seed,
+    Snapshot,
+}
+
+/// One node of `run_results.json`; empty until the run has results. `status` is `success`,
+/// `error`, `skipped` or `warn` for models, seeds and snapshots, `pass`, `fail`, `warn` or
+/// `error` for tests.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunModel {
+    pub unique_id: String,
+    /// Matched by the `model` filter of `GET /dbt/runs`.
+    pub name: String,
+    pub resource_type: DbtResourceType,
+    pub status: DbtModelRunStatus,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub duration_s: Option<f64>,
+    pub rows: Option<i64>,
+    pub error_short: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunFailKind {
+    Model,
+    Test,
+    AssetTimeout,
+    PoolTimeout,
+    Infra,
+    Timeout,
+}
+
+/// Who or what started a run. Replaces `DbtTriggeredBy` (kept for old clients) on the new DTOs.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunTrigger {
+    pub kind: DbtRunRowTrigger,
+    /// Set when `kind` is `user`.
+    pub user: Option<DbtUserRef>,
+    /// The asset key, when `kind` is `asset`.
+    pub asset: Option<String>,
+}
+
+/// Progress of a running run.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunProgress {
+    pub step_label: Option<String>,
+    pub models_done: i32,
+    pub models_total: Option<i32>,
+}
+
+/// Since which release a pipeline fails in an environment.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtFailingSince {
+    pub release_number: i32,
+    pub since: DateTime<Utc>,
+}
+
+/// Where a failed run broke. `message` is the first line of the dbt error, redacted, at most 300
+/// characters, with no absolute path.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunFailed {
+    pub kind: DbtRunFailKind,
+    /// The step type, e.g. `dbt.build`.
+    pub step_type: Option<DbtStepType>,
+    pub step_id: Option<String>,
+    pub step_label: Option<String>,
+    pub model: Option<String>,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<i32>,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRerunBlock {
+    NotFailed,
+    ReleaseNotActive,
+    ArtifactExpired,
+    Running,
+}
+
+/// Whether `POST .../runs/{run}/rerun` would accept this run.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRerunState {
+    pub can: bool,
+    pub reason: Option<DbtRerunBlock>,
+}
+
+// ── Pipeline spec (the file, as JSON) ───────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPartitionKind {
+    Daily,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelinePartition {
+    pub kind: DbtPartitionKind,
+    /// IANA time zone the day boundary is cut in.
+    pub timezone: String,
+    pub start: NaiveDate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DbtPipelineTrigger {
+    Schedule {
+        /// Five fields.
+        cron: String,
+        timezone: String,
+    },
+    Asset {
+        asset: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum DbtStepType {
+    #[serde(rename = "dbt.build")]
+    DbtBuild,
+    #[serde(rename = "dbt.run")]
+    DbtRun,
+    #[serde(rename = "dbt.test")]
+    DbtTest,
+    #[serde(rename = "dbt.seed")]
+    DbtSeed,
+    #[serde(rename = "dbt.snapshot")]
+    DbtSnapshot,
+    #[serde(rename = "dbt.source_freshness")]
+    DbtSourceFreshness,
+    #[serde(rename = "wait_asset")]
+    WaitAsset,
+    #[serde(rename = "notify")]
+    Notify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtStepOnFailure {
+    #[default]
+    Stop,
+    Continue,
+}
+
+/// One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,
+/// pass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt
+/// var `partition_date`), `wait_asset` `{asset, partition? "same"|"previous" (default "same"),
+/// timeout_s 60..172800}`, `notify` `{channel, message?, when? "failure"|"always"}`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineStepDto {
+    /// `^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline.
+    pub id: String,
+    pub label: Option<String>,
+    #[serde(rename = "type")]
+    pub step_type: DbtStepType,
+    #[schema(value_type = Object)]
+    #[serde(default)]
+    pub params: serde_json::Value,
+    /// Steps that must finish first. MVP runs steps in topological order, one at a time.
+    #[serde(default)]
+    pub after: Vec<String>,
+    /// What to do when this step fails; the steps after it are `skipped` on `stop`.
+    #[serde(default)]
+    pub on_failure: DbtStepOnFailure,
+    /// Assets this step publishes when it succeeds.
+    #[serde(default)]
+    pub publish_assets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPipelineOverlap {
+    #[default]
+    Skip,
+    Queue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineNotifyTarget {
+    pub channel: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineNotify {
+    #[serde(default)]
+    pub on_failure: Vec<DbtPipelineNotifyTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtInputType {
+    String,
+    Int,
+    Bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineInput {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub input_type: DbtInputType,
+    #[schema(value_type = Option<Object>)]
+    pub default: Option<serde_json::Value>,
+}
+
+/// `pipelines/<name>.yml` as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineSpec {
+    /// `^[a-z][a-z0-9_]{0,62}$`, equal to the file name.
+    pub name: String,
+    pub description: Option<String>,
+    pub partition: Option<DbtPipelinePartition>,
+    #[serde(default)]
+    pub triggers: Vec<DbtPipelineTrigger>,
+    /// A workspace pool; unknown names fail validation (`pool_unknown`).
+    pub pool: Option<String>,
+    #[serde(default)]
+    pub on_overlap: DbtPipelineOverlap,
+    pub notify: Option<DbtPipelineNotify>,
+    #[serde(default)]
+    pub inputs: Vec<DbtPipelineInput>,
+    /// 1 to 30 steps.
+    pub steps: Vec<DbtPipelineStepDto>,
+}
+
+/// A validation finding. `code` is stable (see [`issue_codes`]).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineIssue {
+    /// Path in the spec, e.g. `steps[2].params.select`.
+    pub path: String,
+    /// The step the finding belongs to, to jump to it.
+    pub step_id: Option<String>,
+    pub line: Option<i32>,
+    /// With `line`, for a YAML error.
+    pub column: Option<i32>,
+    /// A fix to offer, e.g. `fct_revenue` or `Asia/Ho_Chi_Minh`.
+    pub suggestion: Option<String>,
+    pub code: String,
+    pub message: String,
+}
+
+// ── Pipelines: list, detail, validate, convert ──────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPipelineStatus {
+    Ok,
+    Failing,
+    Running,
+    Paused,
+    NotDeployed,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineSource {
+    /// `release:<n>` or `branch:<name>`.
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineTriggerInfo {
+    /// `schedule` or `asset`.
+    pub kind: String,
+    pub cron: Option<String>,
+    pub timezone: Option<String>,
+    pub asset: Option<String>,
+    pub next_run_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineLastRun {
+    pub id: Uuid,
+    pub status: DbtRunStatus,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub partition: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPartitionStatus {
+    Ready,
+    Running,
+    Queued,
+    Failed,
+    Missing,
+    WaitingAsset,
+}
+
+/// One cell of the partition strip on a list row.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPartitionCell {
+    pub key: String,
+    pub status: DbtPartitionStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineListItem {
+    pub name: String,
+    pub path: String,
+    pub description: Option<String>,
+    pub source: DbtPipelineSource,
+    pub triggers: Vec<DbtPipelineTriggerInfo>,
+    pub partition: Option<DbtPipelinePartition>,
+    pub pool: Option<String>,
+    /// For the requested `env`; without `env` only `not_deployed`, `invalid` or `ok`.
+    pub status: DbtPipelineStatus,
+    pub release_id: Option<Uuid>,
+    pub last_run: Option<DbtPipelineLastRun>,
+    /// The 14 newest partitions; empty when the pipeline has none.
+    pub partition_summary: Vec<DbtPartitionCell>,
+    /// Set when `status` is `invalid`.
+    pub error: Option<DbtPipelineError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineSummary {
+    pub failing: i32,
+    pub running: i32,
+    pub paused: i32,
+    pub missing_partitions_7d: i32,
+    pub backfills_running: i32,
+}
+
+/// One page of pipelines, by name. Pass `next_cursor` as `cursor` for the next page.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelinePage {
+    pub items: Vec<DbtPipelineListItem>,
+    pub next_cursor: Option<String>,
+    pub summary: DbtPipelineSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineCompiled {
+    pub release_id: Uuid,
+    pub compiled_at: DateTime<Utc>,
+    /// The hidden flow, for the Advanced link only.
+    pub flow_ref: Option<String>,
+    pub errors: Vec<DbtPipelineIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineEnvState {
+    pub env: DbtEnvRef,
+    pub release_id: Option<Uuid>,
+    pub status: DbtPipelineStatus,
+    pub paused: bool,
+    pub paused_by: Option<DbtUserRef>,
+    pub paused_at: Option<DateTime<Utc>>,
+}
+
+/// Next and last firing of `spec.triggers[index]` in the requested environment.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineTriggerStatus {
+    pub index: i32,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_fired_at: Option<DateTime<Utc>>,
+}
+
+/// The pool of a pipeline for one environment type.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelinePoolState {
+    pub name: String,
+    pub slots: i32,
+    pub used: i32,
+    pub waiting: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineDetail {
+    pub name: String,
+    pub path: String,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    /// Blob sha of the file, to guard a later overwrite.
+    pub sha: String,
+    pub spec: DbtPipelineSpec,
+    pub source_yaml: String,
+    /// The file has comments that a form edit would drop.
+    pub has_comments: bool,
+    pub compiled: Option<DbtPipelineCompiled>,
+    pub envs: Vec<DbtPipelineEnvState>,
+    /// For `env` when given, else for the first environment of `envs`.
+    pub triggers_status: Vec<DbtPipelineTriggerStatus>,
+    pub pool: Option<DbtPipelinePoolState>,
+}
+
+/// Exactly one of `spec` and `yaml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtValidatePipelineRequest {
+    pub spec: Option<DbtPipelineSpec>,
+    pub yaml: Option<String>,
+    /// Where selectors are counted: `release:<n>` or `branch:<name>`.
+    #[serde(rename = "ref")]
+    pub git_ref: Option<String>,
+    pub env: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtGraphNode {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub step_type: DbtStepType,
+    pub label: String,
+    /// Run order (1-based): topological, ties in file order.
+    pub order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtGraphEdge {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelineGraph {
+    pub nodes: Vec<DbtGraphNode>,
+    pub edges: Vec<DbtGraphEdge>,
+    /// Steps in a row really run in parallel. `false` in the MVP.
+    pub parallel: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtSelectorUnit {
+    Models,
+    Tests,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSelectorMatch {
+    pub count: i32,
+    /// `models` or `tests`.
+    pub unit: DbtSelectorUnit,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtValidatePipelineResponse {
+    pub valid: bool,
+    pub errors: Vec<DbtPipelineIssue>,
+    pub warnings: Vec<DbtPipelineIssue>,
+    pub graph: DbtPipelineGraph,
+    /// By step id; `null` (with a `manifest_unavailable` warning) when the ref has no manifest.
+    pub selector_matches: Option<BTreeMap<String, DbtSelectorMatch>>,
+}
+
+/// Exactly one of `spec` (to yaml) and `yaml` (to spec).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtConvertPipelineRequest {
+    pub spec: Option<DbtPipelineSpec>,
+    pub yaml: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtConvertPipelineResponse {
+    /// Set when the request carried a `spec`.
+    pub yaml: Option<String>,
+    /// Set when the request carried `yaml` that parsed.
+    pub spec: Option<DbtPipelineSpec>,
+    /// The yaml had comments. The form editor must go read-only: a round trip drops them.
+    pub has_comments: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtStepTypeDto {
+    #[serde(rename = "type")]
+    pub step_type: DbtStepType,
+    pub label: String,
+    /// JSON Schema of `params`.
+    #[schema(value_type = Object)]
+    pub params_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtStepTypeList {
+    pub items: Vec<DbtStepTypeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSelectorModel {
+    pub unique_id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSelectorPreview {
+    pub count: i32,
+    /// At most 50.
+    pub models: Vec<DbtSelectorModel>,
+    pub truncated: bool,
+    pub source: DbtPipelineSource,
+}
+
+// ── Run now, partitions, pause, rerun ───────────────────────────────────────
+
+/// Body of `POST .../environments/{env}/pipelines/{name}/runs`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunPipelineRequest {
+    /// `YYYY-MM-DD`; required when the pipeline has a partition, refused when it has none.
+    pub partition: Option<String>,
+    /// On `production` needs `confirm` equal to the pipeline name. Never set by a trigger.
+    pub full_refresh: Option<bool>,
+    /// Only keys the pipeline declares in `inputs`; at most 16 KB.
+    #[schema(value_type = Option<Object>)]
+    pub vars: Option<serde_json::Value>,
+    pub confirm: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPartitionDto {
+    pub key: String,
+    pub status: DbtPartitionStatus,
+    pub run_id: Option<Uuid>,
+    pub release_id: Option<Uuid>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub duration_s: Option<f64>,
+    pub error_short: Option<String>,
+    pub backfill_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDateRange {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPartitionPipeline {
+    pub name: String,
+    pub partition: DbtPipelinePartition,
+}
+
+/// At most 400 keys; a `missing` key is generated, not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPartitionList {
+    pub items: Vec<DbtPartitionDto>,
+    pub range: DbtDateRange,
+    pub pipeline: DbtPartitionPipeline,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtPausePipelineRequest {
+    /// At most 200 characters.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPipelinePauseState {
+    pub paused: bool,
+    pub paused_by: Option<DbtUserRef>,
+    pub paused_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRerunFrom {
+    /// `dbt retry`: only what failed, on the same release.
+    Failed,
+    Start,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRerunRequest {
+    pub from: DbtRerunFrom,
+    pub full_refresh: Option<bool>,
+}
+
+// ── Workspace Runs ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunRowKind {
+    Pipeline,
+    Job,
+    Backfill,
+    Ci,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunRowTrigger {
+    User,
+    Schedule,
+    Asset,
+    Backfill,
+    Api,
+    Webhook,
+}
+
+/// Progress of a backfill row.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunRowChildren {
+    pub done: i32,
+    pub total: i32,
+    pub failed: i32,
+    pub running: i32,
+}
+
+/// One row of the workspace Runs table: a pipeline or job run, a backfill, or a CI run.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunRowDto {
+    pub kind: DbtRunRowKind,
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub project_name: String,
+    /// Pipeline or job name; `CR #n` for CI.
+    pub name: String,
+    pub env: Option<DbtEnvRef>,
+    pub schema: Option<String>,
+    /// `ci_runs` is mapped: `passed` to `success`, `failed` and `errored` to `error`,
+    /// `superseded` to `cancelled`; the original is in `raw_status`.
+    pub status: DbtRunStatus,
+    /// The CI status before mapping; `null` for every other kind.
+    pub raw_status: Option<String>,
+    /// Only while `running`.
+    pub progress: Option<DbtRunProgress>,
+    pub waiting: Option<DbtRunWaiting>,
+    pub partition: Option<String>,
+    /// Only on `kind = backfill`: the whole range.
+    pub range: Option<DbtDateRange>,
+    pub release_id: Option<Uuid>,
+    /// The number of the release; the client writes `#12`.
+    pub release_number: Option<i32>,
+    pub triggered_by: DbtRunTrigger,
+    /// The backfill a child run belongs to.
+    pub parent_id: Option<Uuid>,
+    /// Only on `kind = backfill`.
+    pub children: Option<DbtRunRowChildren>,
+    pub error_short: Option<String>,
+    pub failed_model: Option<String>,
+    pub queued_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub duration_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunSourceKind {
+    Pipeline,
+    Job,
+    Backfill,
+    Ci,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtRunSourceStatus {
+    Ok,
+    Error,
+    Forbidden,
+}
+
+/// How each source of the union answered. A failed source is a field here, never a 5xx.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRunSource {
+    pub source: DbtRunSourceKind,
+    pub status: DbtRunSourceStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtHiddenRuns {
+    /// CI runs that match the other filters but are not in `kind`; `null` when the CI source is
+    /// `forbidden` or `error`.
+    pub ci: Option<i32>,
+}
+
+/// One page of the workspace Runs list, newest queued first.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtWorkspaceRunPage {
+    pub items: Vec<DbtRunRowDto>,
+    /// Opaque; an unusable one is refused with 400 `invalid_cursor`.
+    pub next_cursor: Option<String>,
+    pub sources: Vec<DbtRunSource>,
+    /// First page only, and only when `kind` leaves CI out.
+    pub hidden: Option<DbtHiddenRuns>,
+}
+
+// ── Backfills ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtBackfillMode {
+    /// Partitions that are not ready on the same release.
+    Missing,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPlanRequest {
+    /// Environment id.
+    pub env: Uuid,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub mode: DbtBackfillMode,
+    pub select_override: Option<String>,
+    pub full_refresh: Option<bool>,
+    /// Default 1; at most the pool's slots for this environment type, else 8.
+    pub max_parallel: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPlanAction {
+    Build,
+    Skip,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPlanReason {
+    AlreadyBuilt,
+    AssetNotReady,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtEstimateBasis {
+    LastRuns,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPlanSummary {
+    pub partitions_total: i32,
+    pub partitions_build: i32,
+    pub partitions_skip: i32,
+    pub partitions_blocked: i32,
+    /// Models the selector matches (8).
+    pub models_count: i32,
+    /// `models_count` times `partitions_total` (56).
+    pub model_runs_total: i32,
+    /// `model_runs_build + model_runs_skipped + model_runs_blocked == model_runs_total`; a
+    /// `blocked` partition is all Blocked, a `skip` partition all Skip.
+    pub model_runs_build: i32,
+    pub model_runs_skipped: i32,
+    pub model_runs_blocked: i32,
+    pub estimate_s: Option<i64>,
+    /// Runs the estimate is the median of (the last 5 successful ones).
+    pub estimate_runs: i32,
+    /// The parallelism the estimate assumes.
+    pub max_parallel: i32,
+    pub estimate_basis: DbtEstimateBasis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPlanModel {
+    pub unique_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanBlockedBy {
+    pub asset: String,
+    pub partition: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanPartition {
+    pub key: String,
+    pub action: DbtPlanAction,
+    pub reason: Option<DbtPlanReason>,
+    pub blocked_by: Option<DbtPlanBlockedBy>,
+    /// Indexes into `models` that this partition skips.
+    pub skip_models: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanPool {
+    pub name: String,
+    pub free: i32,
+    pub total: i32,
+    pub waiting: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanWarning {
+    /// `pool_contended`, `prod_write`, `full_refresh` or `release_changes_soon`.
+    pub code: String,
+    pub message: String,
+}
+
+/// The preview of a backfill. Nothing has run. `plan_token` is an HMAC over the request and the
+/// state it was computed from, good for 15 minutes.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPlan {
+    pub plan_token: String,
+    pub expires_at: DateTime<Utc>,
+    pub release_id: Uuid,
+    pub summary: DbtBackfillPlanSummary,
+    pub models: Vec<DbtBackfillPlanModel>,
+    pub partitions: Vec<DbtPlanPartition>,
+    pub pool: Option<DbtPlanPool>,
+    /// Production and more than one partition to build: waits for approval.
+    pub needs_approval: bool,
+    /// Production: `confirm` must equal the pipeline name.
+    pub confirm_required: bool,
+    pub warnings: Vec<DbtPlanWarning>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreateBackfillRequest {
+    /// Environment id.
+    pub env: Uuid,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub mode: DbtBackfillMode,
+    pub select_override: Option<String>,
+    pub full_refresh: Option<bool>,
+    pub max_parallel: Option<i32>,
+    pub plan_token: String,
+    pub confirm: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtBackfillStatus {
+    AwaitingApproval,
+    Queued,
+    Running,
+    Paused,
+    Succeeded,
+    PartiallyFailed,
+    Failed,
+    Cancelled,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtBackfillPartitionStatus {
+    Queued,
+    Running,
+    Success,
+    Error,
+    Cancelled,
+    Skipped,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillProgress {
+    pub total: i32,
+    pub done: i32,
+    pub failed: i32,
+    pub running: i32,
+    pub queued: i32,
+    pub skipped: i32,
+    pub blocked: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPartition {
+    pub key: String,
+    pub status: DbtBackfillPartitionStatus,
+    pub run_id: Option<Uuid>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub duration_s: Option<f64>,
+    pub error_short: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillApproval {
+    pub required: bool,
+    pub needed: i32,
+    pub approved: i32,
+    pub rejected_by: Option<DbtUserRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPool {
+    pub name: String,
+    pub free: i32,
+    pub total: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillDto {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub pipeline: String,
+    pub env: DbtEnvRef,
+    pub release_id: Uuid,
+    pub status: DbtBackfillStatus,
+    pub range: DbtDateRange,
+    pub mode: DbtBackfillMode,
+    pub select_override: Option<String>,
+    pub full_refresh: bool,
+    pub max_parallel: i32,
+    pub progress: DbtBackfillProgress,
+    /// Always on `GET .../backfills/{id}`; on the list only with `include=partitions`.
+    pub partitions: Option<Vec<DbtBackfillPartition>>,
+    pub approval: Option<DbtBackfillApproval>,
+    pub pool: Option<DbtBackfillPool>,
+    pub created_by: DbtUserRef,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// One page of backfills, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillPage {
+    pub items: Vec<DbtBackfillDto>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtCancelBackfillRequest {
+    /// Also cancel the runs that are running now (default: let them finish).
+    pub include_running: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRejectBackfillRequest {
+    /// 1 to 1000 characters.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRerunFailedResponse {
+    /// Partitions queued again.
+    pub queued: i32,
+}
+
+// ── Pools ───────────────────────────────────────────────────────────────────
+
+/// Slots by environment type: `deployment_type` has only two values, environment names are free.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolSlots {
+    pub production: i32,
+    pub staging: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolPipelineRef {
+    pub project_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolDto {
+    /// `^[a-z][a-z0-9_]{0,40}$`.
+    pub name: String,
+    pub description: Option<String>,
+    pub slots: DbtPoolSlots,
+    /// Runs holding a slot now.
+    pub used: DbtPoolSlots,
+    /// Runs `queued` because of this pool.
+    pub waiting: DbtPoolSlots,
+    /// From the releases the environments pin.
+    pub pipelines: Vec<DbtPoolPipelineRef>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPoolList {
+    pub items: Vec<DbtPoolDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCreatePoolRequest {
+    pub name: String,
+    pub description: Option<String>,
+    pub slots: DbtPoolSlots,
+}
+
+/// Absent fields stay as they are. Lowering `slots` below `used` is allowed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct DbtUpdatePoolRequest {
+    pub description: Option<String>,
+    pub slots: Option<DbtPoolSlots>,
+}

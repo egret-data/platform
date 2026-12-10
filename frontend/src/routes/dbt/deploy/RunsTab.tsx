@@ -59,7 +59,7 @@ export function RunsTab({ ws, projectId }: { ws: string; projectId: string }) {
   // The release a run executed, by label; without `dbt:release:read` the column shows the commit alone.
   const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false, enabled: can("dbt:release:read") } });
   const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
-  const jobName = (id: string) => jobs.find((j) => j.id === id)?.name ?? `Job ${id.slice(0, 8)}`;
+  const jobName = (id: string | null | undefined) => (id ? (jobs.find((j) => j.id === id)?.name ?? `Job ${id.slice(0, 8)}`) : "Pipeline");
   const envName = (id: string) => environments.find((e) => e.id === id)?.name ?? "—";
 
   const params: DbtListRunsParams = {

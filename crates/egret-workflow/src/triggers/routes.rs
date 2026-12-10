@@ -353,6 +353,7 @@ impl axum::response::IntoResponse for TriggerRouteError {
                 Json(egret_core::http::ErrorBody {
                     error: message,
                     code: Some(code.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),
