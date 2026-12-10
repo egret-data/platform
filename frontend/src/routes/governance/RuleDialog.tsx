@@ -535,7 +535,7 @@ function RuleForm({
       // The result renders under the fold, behind the sticky footer: take the reader to it.
       if (data) focusResultRef.current = true;
     } catch (e) {
-      setPreviewError((e as ApiError).message || "Preview failed.");
+      setPreviewError(ruleSaveMessage(e, "Preview failed."));
       setPreviewFailure(e);
       setErrorSeq((n) => n + 1);
       setPreviewedFor(bodySnapshot);
