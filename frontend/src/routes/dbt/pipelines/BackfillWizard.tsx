@@ -62,7 +62,8 @@ export function BackfillWizard(p: Props) {
   const create = useMutation({
     mutationFn: async () => {
       const r = await dbtCreateBackfill(p.ws, p.projectId, p.name, { ...req, plan_token: plan!.plan_token, ...(plan!.confirm_required ? { confirm: typed } : {}) });
-      if (r.status !== 202) throw new ApiError(r.status, "Could not start the backfill.");
+      const created = (r.status as number) === 201 || (r.status as number) === 202; // 201 from the real server, 202 in the contract before #1096
+      if (!created) throw new ApiError(r.status, "Could not start the backfill.");
       return r.data;
     },
     onSuccess: (b) => {
