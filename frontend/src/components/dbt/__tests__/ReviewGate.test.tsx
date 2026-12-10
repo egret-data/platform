@@ -71,6 +71,25 @@ const crPath = (n: number, tab = "") => `changes/${PROJECT}/${n}${tab ? `?tab=${
 const mergeCalls = () => server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/merge"));
 
 describe("merge status bar", () => {
+  it("treats an unclassified change like one that adds public models", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.classUnknown = true; });
+    const bar = await screen.findByTestId("gate-bar", undefined, LONG);
+    expect(within(bar).getByText(/could not tell what this change does, so it needs more review/)).toBeTruthy();
+  });
+
+  it("follows the class a maintainer overrode, not the one computed", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.overriddenTo = "minor"; });
+    const bar = await screen.findByTestId("gate-bar", undefined, LONG);
+    expect(within(bar).queryByText(/adds public models/)).toBeNull();
+    expect(within(bar).queryByText(/needs more review/)).toBeNull();
+  });
+
+  it("shows an unclassified change that a maintainer overrode to public models as adding them", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.classUnknown = true; s.rg.overriddenTo = "model_extending"; });
+    const bar = await screen.findByTestId("gate-bar", undefined, LONG);
+    expect(within(bar).getByText(/adds public models, so it needs more review/)).toBeTruthy();
+  });
+
   it("leads with the next step and lists every rule with who it waits on", async () => {
     setup(crPath(13), MERGER);
     const bar = await screen.findByTestId("gate-bar", undefined, LONG);
@@ -349,7 +368,7 @@ describe("policy", () => {
     expect(within(panel).getByTestId("policy-source").textContent).toContain("5c1d9e0");
     expect(panel.textContent).toContain("models/marts/finance/**");
     expect(panel.textContent).toContain("group finance-data");
-    expect(panel.textContent).toContain("(2 when public models are added)");
+    expect(panel.textContent).toContain("(2 when public models are added or the change cannot be classified)");
     expect(within(panel).queryByRole("button", { name: /save/i })).toBeNull();
   });
 

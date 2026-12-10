@@ -81,11 +81,17 @@ export function timelineSteps(d: DbtDeploymentDetailDto): Step[] {
     steps.push({
       icon: d.status === "failed" ? AlertTriangle : CheckCircle2,
       title: d.status === "failed" ? "Deploy failed" : d.status === "cancelled" ? "Cancelled" : d.status === "rejected" ? "Rejected" : d.status === "superseded" ? "Superseded" : "Finished",
-      detail: t.error ?? undefined,
+      detail: failureBanner(d) ? undefined : (t.error ?? undefined),
       at: t.finished_at,
     });
   }
   return steps;
+}
+
+/** The red banner says why a deployment failed; the timeline then leaves the message out so it shows once. A bare phase code is left to the step row. */
+function failureBanner(d: DbtDeploymentDetailDto): boolean {
+  const e = d.timeline.error;
+  return d.status === "failed" && !!e && !(d.failed_phase && /^[a-z_]+$/.test(e));
 }
 
 /** One deployment: status, the release move, the timeline, and Approve, Reject or Cancel for who may. */
@@ -226,7 +232,8 @@ export default function DeploymentPage() {
               {dep.viewer_can.approve ? (
                 <Button
                   size="sm"
-                  disabled={approve.isPending}
+                  disabled={approve.isPending || env?.viewer_can?.approve === false}
+                  title={env?.viewer_can?.approve === false ? `You are not on the access list of ${envName} for approving.` : undefined}
                   onClick={() => void run(() => approve.mutateAsync({ workspace: ws, id: projectId, dep: depId }), "Deployment approved", "Could not approve the deployment.")}
                 >
                   Approve
@@ -236,6 +243,11 @@ export default function DeploymentPage() {
           ) : null
         }
       />
+      {dep.status === "pending_approval" && dep.viewer_can.approve && env?.viewer_can?.approve === false ? (
+        <Alert className="mb-4" role="note" data-testid="approve-no-access">
+          <AlertDescription>You cannot approve this: {envName} has an access list and you are not on it for approving. Ask someone who manages its access.</AlertDescription>
+        </Alert>
+      ) : null}
       {error && !rejecting ? (
         <Alert variant="destructive" role="alert" className="mb-4">
           <AlertDescription>{error}</AlertDescription>
@@ -270,9 +282,9 @@ export default function DeploymentPage() {
           You cannot approve or reject this deployment. Approvers must have the dbt:deploy permission and cannot be its requester or have written commits in the release.
         </p>
       ) : null}
-      {dep.status === "failed" && dep.timeline.error && !(dep.failed_phase && /^[a-z_]+$/.test(dep.timeline.error)) ? (
+      {failureBanner(dep) ? (
         <Alert variant="destructive" className="mb-4">
-          <AlertDescription>Failed: {deploymentFailureText(dep.timeline.error)}</AlertDescription>
+          <AlertDescription>Failed: {deploymentFailureText(dep.timeline.error ?? "")}</AlertDescription>
         </Alert>
       ) : null}
 

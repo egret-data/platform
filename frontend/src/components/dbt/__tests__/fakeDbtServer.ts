@@ -135,10 +135,14 @@ export class FakeDbtServer {
   invocations: Inv[] = [];
   /** Rules that make a route fail once, for the error-path tests: `"PUT /session/file"` → reply. */
   failNext = new Map<string, Reply>();
+  /** People for `GET /perm/people`; `null` leaves the route unimplemented (501). */
+  people: { kind: string; key: string; label: string; detail: string | null }[] | null = null;
   /** Set once `DELETE /projects/{id}` was accepted. */
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
   environments: Record<string, any>[] = [];
+  /** P4.3-C: the deploy gate answer (`deployGate` overrides the all-met default). Access lists live in `rg.access`. */
+  deployGate: Record<string, any> | null = null;
   /** What the session defers to (`environment`, `state_run_id`, `state_at`), or null. `POST /session/defer` sets it. */
   deferred: { environment: string; state_run_id: string; state_at: string } | null = null;
   jobs: Record<string, any>[] = [];
@@ -408,6 +412,17 @@ export class FakeDbtServer {
       const dep = { id: `dep${this.deployments.length + 1}`, environment_id: cm[1], release_id: b.release_id, from_release_id: null, kind: b.kind, status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z" };
       this.deployments.unshift(dep);
       return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
+    }
+    const gm = /^\/releases\/([^/]+)\/deploy-gate$/.exec(rel);
+    if (gm && method === "GET") {
+      const denied = need("dbt:release:read");
+      if (denied) return denied;
+      const ok = { release_id: gm[1], environment_id: "env1", kind: "promote", evaluated_at: "2026-12-06T09:00:00Z", can_deploy: true, next_step: null, requirements: [{ id: "freeze_window", title: "Freeze window", status: "met", summary: "Not in a freeze window.", waiting_on: [], evidence: {} }], viewer: { can_request: true, why_not: null } };
+      if (!this.deployGate && query.get("backfill_from") && query.get("backfill_to")) {
+        // The server counts the days and says whether the backfill needs an approval.
+        ok.requirements.push({ id: "backfill_approval", title: "Backfill approval", status: "met", summary: "A backfill over 12 partitions in production needs an approval; the deployment will wait for one.", waiting_on: [], evidence: {} });
+      }
+      return { status: 200, body: this.deployGate ?? ok };
     }
     const wm = /^\/environments\/([^/]+)\/wap$/.exec(rel);
     if (wm && method === "PUT") {
@@ -863,6 +878,11 @@ export class FakeDbtServer {
     }
     if (path === "/api/auth/me") {
       return { status: 200, body: { user_id: this.userId, email: `${this.userId}@example.com`, platform_roles: this.platformRoles, permissions: this.platformPermissions } };
+    }
+    if (path.endsWith("/perm/people") && method === "GET" && this.people) {
+      const q = (query.get("q") ?? "").toLowerCase();
+      const items = this.people.filter((p) => p.kind === query.get("kind") && `${p.label} ${p.detail ?? ""}`.toLowerCase().includes(q));
+      return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {

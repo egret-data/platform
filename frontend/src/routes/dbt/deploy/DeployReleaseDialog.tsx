@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getDbtListDeploymentsQueryKey, getDbtListEnvironmentsQueryKey, useDbtCreateDeployment } from "@/api/generated/dbt/dbt";
-import type { DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
+import type { DbtDeployGate, DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { DeployGatePanel } from "@/components/dbt/deploy/DeployGatePanel";
 import { releaseLabel, statusLabel, waitingDeployments } from "@/routes/dbt/deploy/deployStatus";
 
 /**
@@ -50,12 +51,30 @@ export function DeployReleaseDialog({
   // The server refused with 409 wap_adoption_required: the first deployment of a safe-publish environment moves its tables.
   const [adopting, setAdopting] = useState(false);
 
+  const [fromDay, setFromDay] = useState("");
+  const [toDay, setToDay] = useState("");
+  const [gate, setGate] = useState<DbtDeployGate | undefined>(undefined);
+  const onGate = useCallback((g: DbtDeployGate | undefined) => setGate(g), []);
+
   const env = environments.find((e) => e.id === envId);
   const rollback = kind === "rollback";
   const needs = env?.promotion_policy.required_approvals ?? 0;
   const pinned = env?.release_id ?? null;
   const choices = releases.filter((r) => r.id !== pinned);
-  const ready = envId !== "" && releaseId !== "";
+  const production = env?.deployment_type === "production";
+  // A backfill is a range of days; the server counts its partitions and says in the gate whether it needs an approval.
+  const backfill = fromDay !== "" && toDay !== "" && fromDay <= toDay ? { from: fromDay, to: toDay } : null;
+  const rangeBackwards = fromDay !== "" && toDay !== "" && fromDay > toDay;
+  const rangeHalf = !rollback && production && (fromDay === "") !== (toDay === "");
+  const rangeBad = !rollback && production && (rangeBackwards || rangeHalf);
+  // `viewer_can` is the environment's access list for this caller; absent (older server) means no restriction is known.
+  const allowed = (e: DbtEnvironmentDto | undefined) => (rollback ? e?.viewer_can?.rollback : e?.viewer_can?.request) !== false;
+  const noAccess = env !== undefined && !allowed(env);
+  // What the deploy gate says about this backfill (the server counts the partitions and owns the rule).
+  const backfillReq = backfill && gate ? gate.requirements.find((r) => r.id === "backfill_approval" && r.status !== "skipped") : undefined;
+  const backfillNote = backfillReq?.summary ?? null;
+  const gateBlocks = gate !== undefined && !gate.viewer.can_request;
+  const ready = envId !== "" && releaseId !== "" && !noAccess && !gateBlocks && !rangeBad;
   const waiting = rollback ? waitingDeployments(deployments, envId) : [];
 
   const releaseNumber = releases.find((r) => r.id === releaseId)?.number;
@@ -68,7 +87,7 @@ export function DeployReleaseDialog({
         workspace: ws,
         id: projectId,
         env: envId,
-        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}) },
+        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}), ...(!rollback && production && backfill ? { backfill } : {}) },
       });
       await Promise.all([
         qc.invalidateQueries({ queryKey: getDbtListDeploymentsQueryKey(ws, projectId) }),
@@ -143,8 +162,9 @@ export function DeployReleaseDialog({
               </SelectTrigger>
               <SelectContent>
                 {environments.map((x) => (
-                  <SelectItem key={x.id} value={x.id}>
+                  <SelectItem key={x.id} value={x.id} disabled={!allowed(x)}>
                     {x.name}
+                    {!allowed(x) ? " (no access)" : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -169,6 +189,33 @@ export function DeployReleaseDialog({
             <Label htmlFor="deploy-note">Note (optional)</Label>
             <Input id="deploy-note" className="focus-visible:ring-2 focus-visible:ring-ring" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
           </div>
+          {noAccess ? (
+            <Alert role="note" data-testid="env-no-access">
+              <AlertDescription>
+                You cannot {rollback ? "roll back" : "deploy to"} {env?.name}: it has an access list and you are not on it for this. Ask someone who manages its access.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {!rollback && production ? (
+            <fieldset className="space-y-1.5">
+              <legend className="text-sm font-medium">Backfill days (optional)</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                <Label htmlFor="deploy-backfill-from" className="sr-only">Backfill from</Label>
+                <Input id="deploy-backfill-from" type="date" className="w-40 focus-visible:ring-2 focus-visible:ring-ring" value={fromDay} max={toDay || undefined} onChange={(e) => setFromDay(e.target.value)} />
+                <span className="text-sm text-muted-foreground" aria-hidden>to</span>
+                <Label htmlFor="deploy-backfill-to" className="sr-only">Backfill to</Label>
+                <Input id="deploy-backfill-to" type="date" className="w-40 focus-visible:ring-2 focus-visible:ring-ring" value={toDay} min={fromDay || undefined} onChange={(e) => setToDay(e.target.value)} />
+              </div>
+              <p className="text-sm text-muted-foreground">Both days are included. Leave both empty for a normal deployment.</p>
+              {backfillNote ? <p className="text-sm text-muted-foreground" data-testid="backfill-note">{backfillNote}</p> : null}
+              {rangeBackwards || rangeHalf ? (
+                <p className="text-sm text-destructive" role="alert" data-testid="backfill-range-error">
+                  {rangeBackwards ? "The first day must not be after the last day." : "Fill in both days, or clear both."}
+                </p>
+              ) : null}
+            </fieldset>
+          ) : null}
+          {ready || gateBlocks ? <DeployGatePanel ws={ws} projectId={projectId} releaseId={releaseId} envId={envId} kind={kind === "rollback" ? "rollback" : "promote"} backfill={rollback || !production ? null : backfill} onGate={onGate} /> : null}
           {env && !rollback && needs > 0 ? (
             <p className="text-sm text-muted-foreground">
               {env.name} needs {needs} {needs === 1 ? "approval" : "approvals"} before the release goes live.

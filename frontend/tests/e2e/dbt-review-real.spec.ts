@@ -36,6 +36,13 @@ async function newCr(page: Page, title: string, ci: "passed" | "none" = "passed"
       `INSERT INTO dbt.ci_runs (project_id, cr_id, head_sha, trigger, status, schema_name) SELECT project_id, id, head_sha, 'push', 'passed', 'ci_x' FROM dbt.change_requests WHERE project_id='${PID}' AND number=${n} RETURNING id`,
     ).split("\n")[0];
     for (const c of ["parse", "lint", "slim-build", "tests"]) sql(`INSERT INTO dbt.ci_checks (run_id, name, status) VALUES ('${run}', '${c}', 'passed')`);
+    // A baseline release and a manifest on the head, so the change is classed (minor: one model's checksum moved) and
+    // the gate asks for the policy's one approval instead of the two it asks of an `unknown` change.
+    const m = (sum: string) => `convert_to('{"nodes":{"model.shop.orders_daily":{"resource_type":"model","name":"orders_daily","unique_id":"model.shop.orders_daily","checksum":{"name":"sha256","checksum":"${sum}"},"config":{"materialized":"table"},"columns":{}}},"sources":{}}','UTF8')`;
+    const rel = sql(`SELECT id FROM dbt.releases WHERE project_id='${PID}' ORDER BY number DESC LIMIT 1`);
+    sql(`INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ('${PID}', '${rel}', ${m("a")}) ON CONFLICT (release_id) DO NOTHING`);
+    sql(`UPDATE dbt.ci_runs SET baseline_release_id='${rel}' WHERE id='${run}'`);
+    sql(`INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ('${run}', 'manifest.json', ${m("b")})`);
   }
   return n;
 }

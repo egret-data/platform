@@ -575,7 +575,7 @@ test.describe("dbt Studio on the mock API", () => {
         await mockApi(page, server);
         await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
         await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=environments`);
-        await expect(page.getByText("analytics.marts")).toBeVisible();
+        await expect(page.getByText("analytics.marts").locator("visible=true")).toBeVisible();
         await page.screenshot({ path: `${PVC}/p3-environments-${theme}-${vp.name}.png` });
         await page.getByRole("button", { name: "Edit prod" }).click();
         await expect(page.getByRole("textbox", { name: "Run as" })).toBeVisible();

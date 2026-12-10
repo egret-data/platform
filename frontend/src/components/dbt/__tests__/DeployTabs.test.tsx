@@ -119,9 +119,9 @@ describe("Environments tab", () => {
     open("environments", ["dbt:read", "dbt:environment:read"], () => seedEnv());
     expect(await screen.findByText("prod", undefined, LONG)).toBeTruthy();
     expect(screen.getByText("production")).toBeTruthy();
-    expect(screen.getByText("analytics.marts")).toBeTruthy();
-    expect(screen.getByText("default branch")).toBeTruthy();
-    expect(screen.getByText("No successful run yet")).toBeTruthy();
+    expect(screen.getAllByText("analytics.marts")).not.toHaveLength(0);
+    expect(screen.getAllByText("default branch")).not.toHaveLength(0);
+    expect(screen.getAllByText("No successful run yet")).not.toHaveLength(0);
     expect(screen.queryByRole("button", { name: /Environment/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit prod" })).toBeNull();
   });
@@ -136,7 +136,7 @@ describe("Environments tab", () => {
     await userEvent.type(screen.getByLabelText("Variable 1 name"), "REGION");
     await userEvent.type(screen.getByLabelText("Variable 1 value"), "eu");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(await screen.findByText("analytics.stage", undefined, LONG)).toBeTruthy();
+    expect(await screen.findAllByText("analytics.stage", undefined, LONG)).not.toHaveLength(0);
     expect(sent("POST", "/environments")[0].body).toMatchObject({
       name: "stage",
       deployment_type: "staging",
@@ -176,21 +176,21 @@ describe("Environments tab", () => {
 
   it("links the run-as account to its Grant access dialog, only for who may write policy", async () => {
     open("environments", ALL, () => seedEnv(), { permissions: ["policy:read", "policy:update"] });
-    const link = await screen.findByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG);
-    expect(screen.getByText("svc_dbt_acme_prod")).toBeTruthy();
+    const link = (await screen.findAllByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG))[0];
+    expect(screen.getAllByText("svc_dbt_acme_prod")).not.toHaveLength(0);
     expect(link.getAttribute("href")).toBe("/governance/people/users/by-name/svc_dbt_acme_prod?grant=build");
     cleanup();
 
     // `platform_admin` carries no permission list of its own and passes both gates.
     open("environments", ALL, () => seedEnv(), { roles: ["platform_admin"] });
-    expect(await screen.findByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG)).toBeTruthy();
+    expect(await screen.findAllByRole("link", { name: "Grant access to svc_dbt_acme_prod" }, LONG)).not.toHaveLength(0);
     cleanup();
 
     // Read without write: no link, and the row says why.
     open("environments", ALL, () => seedEnv(), { permissions: ["policy:read"] });
-    expect(await screen.findByText("svc_dbt_acme_prod", undefined, LONG)).toBeTruthy();
+    expect(await screen.findAllByText("svc_dbt_acme_prod", undefined, LONG)).not.toHaveLength(0);
     expect(screen.queryByRole("link", { name: /Grant access/ })).toBeNull();
-    expect(screen.getByText(/needs policy:update/)).toBeTruthy();
+    expect(screen.getAllByText(/needs policy:update/)).not.toHaveLength(0);
   });
 
   it("offers Run as only with dbt:environment:set_run_as, and sends it only when changed", async () => {

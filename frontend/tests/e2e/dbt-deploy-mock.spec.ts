@@ -136,11 +136,15 @@ test.describe("dbt Deploy on the mock API", () => {
       seed(server);
       await mockApi(page, server);
       await go(page, `${PROJECT}?tab=environments`, theme, width);
-      await expect(page.getByRole("columnheader", { name: "Runs as" })).toBeVisible();
+      // Wide: Runs as is a column. Narrow (under 1024px): it folds under the name, the Release column stays.
+      if (width >= 1024) await expect(page.getByRole("columnheader", { name: "Runs as" })).toBeVisible();
+      else await expect(page.getByTestId("env-details-prod")).toContainText("Runs as");
       await expect(page.getByRole("columnheader", { name: "Release" })).toBeVisible();
       const edit = page.getByRole("button", { name: "Edit prod", exact: true });
-      await edit.scrollIntoViewIfNeeded();
       await expect(edit).toBeVisible();
+      const box = (await edit.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      await expect(page.getByRole("button", { name: "Who can deploy to prod" })).toBeVisible();
       // The page itself never scrolls sideways; the table scrolls inside its own frame.
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
       await page.screenshot({ path: `${SHOTS}/environments-tab-${theme}-${width}.png`, fullPage: true });

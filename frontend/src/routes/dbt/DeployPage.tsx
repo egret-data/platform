@@ -89,7 +89,8 @@ export default function DeployPage() {
     );
 
   const noReleases = !relQuery.isLoading && releases.length === 0;
-  const deployDisabled = noReleases ? "There is no release to deploy yet." : envs.length === 0 ? "Create an environment first." : undefined;
+  const noEnvAccess = envs.length > 0 && envs.every((e) => e.viewer_can?.request === false);
+  const deployDisabled = noReleases ? "There is no release to deploy yet." : envs.length === 0 ? "Create an environment first." : noEnvAccess ? "You are not on the deploy access list of any environment." : undefined;
   const deployButton = canDeploy ? (
     <Button size="sm" disabled={deployDisabled !== undefined} title={deployDisabled} onClick={() => setDialog({ kind: "promote" })}>
       <Rocket className="mr-1 h-4 w-4" /> Deploy release…
@@ -186,8 +187,14 @@ export default function DeployPage() {
                                   variant="ghost"
                                   size="sm"
                                   className="shrink-0"
-                                  disabled={!e.release_id}
-                                  title={e.release_id ? undefined : "No release is pinned, so there is nothing to roll back."}
+                                  disabled={!e.release_id || e.viewer_can?.rollback === false}
+                                  title={
+                                    e.viewer_can?.rollback === false
+                                      ? `You are not on the access list of ${e.name} for rolling back.`
+                                      : e.release_id
+                                        ? undefined
+                                        : "No release is pinned, so there is nothing to roll back."
+                                  }
                                   aria-label={`Roll back ${e.name}`}
                                   onClick={() => setDialog({ kind: "rollback", env: e.id, release: rollbackTo })}
                                 >
