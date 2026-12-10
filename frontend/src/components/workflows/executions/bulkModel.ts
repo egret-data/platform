@@ -2,7 +2,7 @@ import { ApiError } from "@/api/client";
 import type { BulkErrorResponse, ExecutionListItemDto } from "@/api/generated/model";
 import type { Enablement } from "@/components/workflows/draftState";
 import { isTerminalState } from "@/components/workflows/executionState";
-import { isLoopIteration, showsChangeStatus } from "@/components/workflows/executions/actions";
+import { isLoopIteration, showsChangeStatus } from "@/components/workflows/executions/changeTargets";
 import { toQueryParams, type ExecutionFilters } from "@/routes/workflows/executionsListModel";
 
 /**
