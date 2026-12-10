@@ -9,7 +9,10 @@ networkpolicy-tasks.yaml), and nothing else in the cluster has a reason to. So i
 
 1. pods of the engine namespace itself: StarRocks FE <-> CN, Trino coordinator <-> workers, the
    StarRocks `{name}-initpwd` Job;
-2. egret's pods (`app: egret` in the release namespace), on every port;
+2. egret's pods (`app: egret` in the release namespace), on the ports egret really uses: StarRocks FE
+   HTTP (8030) and query (9030), Trino HTTP (8080) and TLS (8443), plus `engineNetworkPolicy.egretExtraPorts`.
+   Not the StarRocks brpc (8060), FE thrift (9020) or edit-log (9010) ports, which answer without
+   authentication (KI-360), nor the BE web port (8040);
 2b. dbt Studio session pods (`app: egret-dbt` in `dbt.pod.namespace`), on the TLS port 8443 only
    (a JWT-mode Trino serves bearer tokens over HTTPS only). Rendered only with
    `dbt.launcher: kubernetes` or `dbt.jobExecutor: kubernetes` (the job namespace is allowed too); without this rule the dbt pods are blocked here, and they reach the
@@ -36,12 +39,20 @@ spec:
     # 1. the engine namespace itself
     - from:
         - podSelector: {}
-    # 2. egret
+    # 2. egret: SQL and HTTP ports only
     - from:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} }
           podSelector:
             matchLabels: { app: egret }
+      ports:
+        - { protocol: TCP, port: 8030 }
+        - { protocol: TCP, port: 9030 }
+        - { protocol: TCP, port: 8080 }
+        - { protocol: TCP, port: 8443 }
+        {{- range $np.egretExtraPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
     {{- if or (eq .Values.dbt.launcher "kubernetes") (eq .Values.dbt.jobExecutor "kubernetes") }}
     # 2b. dbt session pods and job pods: the engine's TLS port only
     - from:

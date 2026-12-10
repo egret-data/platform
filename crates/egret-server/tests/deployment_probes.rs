@@ -549,7 +549,8 @@ fn the_apps_network_policy_opens_both_the_edit_and_the_run_port() {
 
 /// The engines' NetworkPolicy (`networkpolicy-engines.yaml`), measured on kind 0.29 with a pod
 /// listening on 8030/9030/8080/9010: on by default, it lets in the engine namespace and egret's
-/// `app: egret` pods on every port, the StarRocks operator on the FE's 8030 and 9030 only, the
+/// `app: egret` pods on the SQL/HTTP ports only (KI-360: never the brpc 8060, FE thrift 9020 or
+/// edit-log 9010 ports, which answer unauthenticated), the StarRocks operator on the FE's 8030 and 9030 only, the
 /// configured ingress peers on the engine HTTP ports only, and nobody else (a task pod and a
 /// non-egret pod of the release namespace were refused on every port). Each rule is asserted so a
 /// widened one (any namespace, or the operator on every port) fails here.
@@ -581,6 +582,10 @@ fn the_engine_network_policy_admits_only_the_engines_egret_and_the_operator() {
         "no rule may admit every namespace"
     );
     assert!(np.contains("matchLabels: { app: egret }"), "egret's pods");
+    assert!(
+        section.contains("egretExtraPorts: []"),
+        "an escape hatch for egret's ports, empty by default"
+    );
 
     let between = |from: &str, to: &str| {
         let start = np.find(from).unwrap_or_else(|| panic!("no `{from}`"));
@@ -591,8 +596,24 @@ fn the_engine_network_policy_admits_only_the_engines_egret_and_the_operator() {
         rule.lines()
             .filter_map(|l| l.split("port: ").nth(1))
             .map(|p| p.trim_end_matches(['}', ' ']).to_string())
+            .filter(|p| p.chars().all(|c| c.is_ascii_digit()))
             .collect::<Vec<_>>()
     };
+    let egret = between(
+        "matchLabels: { app: egret }",
+        "if or (eq .Values.dbt.launcher",
+    );
+    assert_eq!(
+        ports(&egret),
+        ["8030", "9030", "8080", "8443"],
+        "egret on the FE HTTP/query ports and Trino's HTTP/TLS ports only (KI-360):\n{egret}"
+    );
+    for closed in ["8060", "9020", "9010", "8040"] {
+        assert!(
+            !egret.contains(closed),
+            "egret has no business on {closed}:\n{egret}"
+        );
+    }
     let operator = between("range $np.operatorNamespaces", "with $np.ingressFrom");
     assert_eq!(
         ports(&operator),
