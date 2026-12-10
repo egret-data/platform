@@ -14,4 +14,5 @@ export const DbtResourceType = {
   test: 'test',
   seed: 'seed',
   snapshot: 'snapshot',
+  source: 'source',
 } as const;

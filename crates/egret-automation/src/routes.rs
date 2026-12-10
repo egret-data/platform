@@ -214,6 +214,10 @@ pub fn automation_router() -> Router<AutomationState> {
         egret_automation_api::ValidatorType,
         egret_automation_api::ReportFormat,
         egret_automation_api::DataapiMetric,
+        egret_automation_api::DbtAlertKind,
+        egret_automation_api::DbtAlertScopeKind,
+        egret_automation_api::DbtAlertScope,
+        egret_automation_api::DbtAlertCondition,
         crate::deliver::smtp_config::SmtpConfigDto,
         crate::deliver::smtp_config::SmtpConfigBody,
         crate::deliver::smtp_config::TlsMode,
@@ -569,6 +573,11 @@ async fn create(
     if body.ty == ScheduleType::DataapiAlert {
         require_dataapi_endpoint_read(&st, &ctx, body.dataapi_endpoint_id).await?;
     }
+    // P4.5 contract stage: `dbt_alert` is declared, not implemented. After the permission check,
+    // before anything is validated or stored.
+    if body.ty == ScheduleType::DbtAlert || body.dbt_condition.is_some() {
+        return Err(AutomationError::NotImplemented("dbt_alert".into()).into());
+    }
 
     let new = crate::model::to_new(&WriteBody::from(&body), Some(ctx.principal.user_id.0))
         .map_err(AutomationApiError::from)?;
@@ -681,6 +690,11 @@ async fn update(
     if stored.r#type == "dataapi_alert" {
         require_dataapi_endpoint_read(&st, &ctx, stored.dataapi_endpoint_id).await?;
         require_dataapi_endpoint_read(&st, &ctx, body.dataapi_endpoint_id).await?;
+    }
+
+    // P4.5 contract stage: a `dbt_condition` on an update is not implemented either.
+    if body.dbt_condition.is_some() {
+        return Err(AutomationError::NotImplemented("dbt_alert".into()).into());
     }
 
     let ty = ScheduleType::parse(&stored.r#type).ok_or_else(|| {

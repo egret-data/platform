@@ -102,6 +102,8 @@ pub enum DbtResourceType {
     Test,
     Seed,
     Snapshot,
+    /// A source, for freshness (P4.5).
+    Source,
 }
 
 /// One node of `run_results.json`; empty until the run has results. `status` is `success`,
@@ -119,6 +121,20 @@ pub struct DbtRunModel {
     pub duration_s: Option<f64>,
     pub rows: Option<i64>,
     pub error_short: Option<String>,
+    // P4.5: where the node ran, so a model's history can be read across runs.
+    pub run_id: Uuid,
+    pub environment_id: Uuid,
+    pub release_id: Option<Uuid>,
+    /// A test: the model or source it checks.
+    pub attached_node: Option<String>,
+    /// A column test: the column.
+    pub column_name: Option<String>,
+    /// A test: how many rows failed.
+    pub failures: Option<i64>,
+    /// The pipeline the run belongs to, when it is a pipeline run.
+    pub pipeline: Option<String>,
+    /// `YYYY-MM-DD` of the partition, when the run is for one.
+    pub partition_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
