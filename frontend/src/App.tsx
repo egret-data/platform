@@ -34,13 +34,12 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
 
 /**
- * The Workflows area, code-split (FE-ROUTE-2): the first lazy route area in
+ * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings → Advanced), code-split (FE-ROUTE-2): the first lazy route area in
  * this file. Nothing under `routes/workflows/` or `components/workflows/` may
  * be imported statically from here or from anything the entry chunk reaches;
  * `npm run test:bundle:workflows` (`scripts/assert-workflows-lazy.mjs`)
  * fails the build's check if it is.
  */
-const WorkflowsRoutes = lazy(() => import("@/routes/workflows/WorkflowsRoutes"));
 
 /**
  * The Governance Data area (DG redesign #1), code-split like Workflows
@@ -57,6 +56,10 @@ const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
  * (`scripts/assert-dbt-lazy.mjs`) checks that.
  */
 const DbtRoutes = lazy(() => import("@/routes/dbt/DbtRoutes"));
+/** Workspace settings → Concurrency pools (P4.4), and Advanced → Workflow engine (the old Workflows area, moved). Lazy for the same reason. */
+const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
+const WorkflowEngine = lazy(() => import("@/routes/explore/settings/WorkflowEngine"));
+const LegacyWorkflowsRedirect = lazy(() => import("@/routes/explore/settings/WorkflowEngine").then((m) => ({ default: m.LegacyWorkflowsRedirect })));
 
 /**
  * The Governance Overview (DG redesign #3), the Governance index, code-split
@@ -399,11 +402,9 @@ function ExploreRoutes() {
           <Route
             path="workflows/*"
             element={
-              <RequireFeature feature="workflows">
-                <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
-                  <WorkflowsRoutes />
-                </LazyRouteArea>
-              </RequireFeature>
+              <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
+                <LegacyWorkflowsRedirect />
+              </LazyRouteArea>
             }
           />
           <Route
@@ -425,6 +426,26 @@ function ExploreRoutes() {
             <Route path="engines" element={<DatabasesPage />} />
             <Route path="general" element={<WorkspaceGeneral />} />
             <Route path="notifications" element={<Notifications />} />
+            <Route
+              path="pools"
+              element={
+                <RequireFeature feature="dbt">
+                  <LazyRouteArea area="Concurrency pools" fallback={<DbtFallback />}>
+                    <PoolsPage />
+                  </LazyRouteArea>
+                </RequireFeature>
+              }
+            />
+            <Route
+              path="advanced/workflow-engine/*"
+              element={
+                <RequireFeature feature="workflows">
+                  <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
+                    <WorkflowEngine />
+                  </LazyRouteArea>
+                </RequireFeature>
+              }
+            />
           </Route>
           <Route path="*" element={<Navigate to={redirectTo} replace />} />
         </Routes>

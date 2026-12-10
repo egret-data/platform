@@ -11,6 +11,7 @@ import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeRevi
 import { FakeWorkspaceRuns } from "./fakeWorkspaceRuns";
 import { pipelineRunDtos } from "./fakePipelineRuns";
 import { FakePipelines } from "./fakePipelines";
+import { FakePools } from "./fakePools";
 import { FakeBackfills } from "./fakeBackfills";
 
 export interface Reply {
@@ -120,6 +121,7 @@ export class FakeDbtServer {
   pipelines = new FakePipelines();
   /** P4.4: pipelines list, partitions, run now and backfills. */
   backfills = new FakeBackfills();
+  pools = new FakePools();
   /** Makes `rerun from failed` answer 409 `retry_unavailable`. */
   retryUnavailable = false;
   /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
@@ -921,6 +923,10 @@ export class FakeDbtServer {
       return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
+    if (path.startsWith(`/api/ws/${WS}/dbt/pools`)) {
+      const pr = this.pools.handle(method, path.slice(`/api/ws/${WS}/dbt`.length), b, this.permissions);
+      if (pr) return pr;
+    }
     if (path === `/api/ws/${WS}/dbt/runs` && method === "GET") return this.wsRuns.list(query, this.permissions);
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {
       if (!this.permissions.includes("dbt:develop")) return err(403, "forbidden", "You need the dbt:develop permission.");

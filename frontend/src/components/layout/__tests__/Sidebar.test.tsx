@@ -101,12 +101,11 @@ describe("Sidebar – workspace zones", () => {
       "href",
       "/explore/eng/settings",
     );
-    // Workflows is a GROUP (Flows/Executions), like Data API, so there is no
-    // "Workflows" link. "Pipelines" is the dbt group's link to the flows list.
+    // P4.4: there is no Workflows group any more; "Pipelines" is the dbt group's own list.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute(
       "href",
-      "/explore/eng/workflows/flows",
+      "/explore/eng/dbt/pipelines",
     );
     // Changes is a real page now; the items with no backend yet stay visible but disabled, never a fake page.
     expect(screen.getByRole("link", { name: "Changes" })).toHaveAttribute("href", "/explore/eng/dbt/changes");
@@ -225,9 +224,9 @@ describe("Sidebar – workspace permissions", () => {
   const VIEWER: Me = { user_id: "2", email: "viewer@example.com", platform_roles: [], permissions: [] };
   const workspaces = (body: unknown) => () =>
     Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
-  const GATED = ["Endpoints", "Clients", "Activity", "Flows", "Executions", "Namespaces", "Triggers"];
+  const GATED = ["Endpoints", "Clients", "Activity"];
 
-  test("a viewer holding no page permission sees no Data API or Workflows entry", async () => {
+  test("a viewer holding no page permission sees no Data API entry", async () => {
     renderSidebar(
       "/explore/eng/datasets",
       VIEWER,
@@ -656,7 +655,7 @@ describe("Sidebar – permission-based filtering", () => {
   });
 });
 
-describe("Sidebar – Workflows group", () => {
+describe("Sidebar – no Workflows group (P4.4)", () => {
   const wsResponse = (features: string[]) =>
     Promise.resolve(
       new Response(
@@ -665,66 +664,25 @@ describe("Sidebar – Workflows group", () => {
       ),
     );
 
-  test("shows Workflows with Flows and Executions when the workspace has workflows", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
-    // Wait on Datasets DISAPPEARING: the optimistic loading state already shows
-    // every group, so waiting on Workflows appearing would prove nothing.
+  test("the old engine screens are not in the sidebar, even with the workflows entitlement", async () => {
+    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows", "dbt"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
-    const heading = screen.getByRole("button", { name: /^Workflows$/i });
-    const group = heading.parentElement as HTMLElement;
-    expect(within(group).getByRole("link", { name: "Flows" })).toHaveAttribute(
-      "href",
-      "/explore/eng/workflows/flows",
-    );
-    expect(within(group).getByRole("link", { name: "Executions" })).toHaveAttribute(
-      "href",
-      "/explore/eng/workflows/executions",
-    );
+    for (const name of ["Flows", "Executions", "Namespaces", "Triggers"]) {
+      expect(screen.queryByRole("link", { name: name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("button", { name: /^Workflows$/i })).not.toBeInTheDocument();
   });
 
-  test("lists Namespaces after Executions in the Workflows group (W7d)", async () => {
+  test("Pipelines needs the dbt entitlement, not workflows", async () => {
     renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
-    const group = screen.getByRole("button", { name: /^Workflows$/i }).parentElement as HTMLElement;
-    const namespaces = within(group).getByRole("link", { name: "Namespaces" });
-    expect(namespaces).toHaveAttribute("href", "/explore/eng/workflows/namespaces");
-    const executions = within(group).getByRole("link", { name: "Executions" });
-    expect(executions.compareDocumentPosition(namespaces) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
   });
 
-  test("lists Triggers after Namespaces in the Workflows group (W7e)", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
+  test("Pipelines shows with dbt and links to the list", async () => {
+    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "dbt"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
-    const group = screen.getByRole("button", { name: /^Workflows$/i }).parentElement as HTMLElement;
-    const triggers = within(group).getByRole("link", { name: "Triggers" });
-    expect(triggers).toHaveAttribute("href", "/explore/eng/workflows/triggers");
-    const links = within(group).getAllByRole("link").map((l) => l.textContent);
-    expect(links).toEqual(["Flows", "Executions", "Namespaces", "Triggers"]);
-  });
-
-  test("hides Triggers with the rest of the group when the workspace lacks workflows (W7e)", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "data_api"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Flows" })).not.toBeInTheDocument());
-    expect(screen.queryByRole("link", { name: "Triggers" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Endpoints" })).toBeInTheDocument();
-  });
-
-  test("hides the whole Workflows group when the workspace lacks workflows", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "data_api"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Flows" })).not.toBeInTheDocument());
-    expect(screen.queryByRole("link", { name: "Executions" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Workflows")).not.toBeInTheDocument();
-    // Unaffected groups still render.
-    expect(screen.getByRole("link", { name: "Endpoints" })).toBeInTheDocument();
-  });
-
-  test("Workflows sits after Data API and before Manage", () => {
-    renderSidebar("/explore/eng/sql-lab");
-    const dataApi = screen.getByRole("button", { name: /^Data API$/i });
-    const workflows = screen.getByRole("button", { name: /^Workflows$/i });
-    const manage = screen.getByRole("button", { name: /^Manage$/i });
-    expect(dataApi.compareDocumentPosition(workflows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(workflows.compareDocumentPosition(manage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute("href", "/explore/eng/dbt/pipelines");
   });
 });
 

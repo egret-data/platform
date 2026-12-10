@@ -11,6 +11,7 @@ import ChangeRequestPage from "@/routes/dbt/ChangeRequestPage";
 import DeploymentPage from "@/routes/dbt/DeploymentPage";
 import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
 import PipelineEditorPage from "@/routes/dbt/pipelines/PipelineEditorPage";
+import PipelinesListPage from "@/routes/dbt/pipelines/PipelinesListPage";
 import PipelineDetailPage from "@/routes/dbt/pipelines/PipelineDetailPage";
 import BackfillPage from "@/routes/dbt/backfills/BackfillPage";
 import RunPage from "@/routes/dbt/RunPage";
@@ -41,6 +42,7 @@ export default function DbtRoutes() {
       <Route path="runs/:projectId/:runId" element={<RunPage />} />
       <Route path="runs/:projectId/:runId/docs" element={<RunDocsPage />} />
       <Route path="runs/:projectId/:runId/results" element={<RunResultsPage />} />
+      <Route path="pipelines" element={<PipelinesListPage />} />
       <Route path="backfills/:projectId/:id" element={<BackfillPage />} />
       <Route path="changes" element={<ChangesPage />} />
       <Route path="changes/:projectId/:n" element={<ChangeRequestPage />} />
