@@ -1,0 +1,173 @@
+//! Assets of pipelines (P4.4 b2b-2): what a successful run publishes, the `wait_asset` step that
+//! holds a run until a partition is there, and the `asset` trigger that starts the pipelines
+//! listening. Everything is scoped to one environment: staging never feeds production.
+
+use std::time::Duration;
+
+use chrono::Utc;
+use egret_core::Result;
+use egret_dbt_api::{
+    DbtDeploymentType, DbtPipelineSpec, DbtPipelineTrigger, DbtRunPipelineRequest, DbtRunStatus,
+};
+use serde_json::Value;
+use std::time::Instant;
+use uuid::Uuid;
+
+use crate::job_runner::JobRunner;
+use crate::pipeline_run::{plan, PipelineRunRepo, RunBy};
+use crate::pipeline_state::PipelineStateRepo;
+use crate::run_store::{RunPlanRow, RunRepo};
+
+fn db_err(e: sqlx::Error) -> egret_core::Error {
+    egret_core::Error::Internal(e.into())
+}
+
+/// Hold the run until the asset's partition is published, the step's timeout passes, the run is
+/// cancelled or its own deadline comes. While it waits the partition says `waiting_asset`.
+pub(crate) async fn wait(
+    repo: &RunRepo,
+    run: &RunPlanRow,
+    params: &Value,
+    deadline: Instant,
+    poll: Duration,
+) -> std::result::Result<(), (DbtRunStatus, Option<String>)> {
+    let asset = params
+        .get("asset")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let key = params
+        .get("partition")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let secs = params
+        .get("timeout_s")
+        .and_then(Value::as_u64)
+        .unwrap_or(3600);
+    let end = (Instant::now() + Duration::from_secs(secs)).min(deadline);
+    let _ = repo.set_waiting(run.id, Some(asset)).await;
+    let out = loop {
+        match repo.asset_published(run.environment_id, asset, key).await {
+            Ok(true) => break Ok(()),
+            Ok(false) => {}
+            Err(e) => {
+                break Err((
+                    DbtRunStatus::Error,
+                    Some(format!("asset check failed: {e}")),
+                ))
+            }
+        }
+        if repo.cancel_requested(run.id).await.unwrap_or(false) {
+            break Err((DbtRunStatus::Cancelled, None));
+        }
+        let now = Instant::now();
+        if now >= end {
+            let why = if key.is_empty() {
+                format!("asset {asset} was not published in time")
+            } else {
+                format!("asset {asset} for {key} was not published in time")
+            };
+            break Err((DbtRunStatus::TimedOut, Some(why)));
+        }
+        tokio::time::sleep(poll.min(end - now)).await;
+    };
+    let _ = repo.set_waiting(run.id, None).await;
+    out
+}
+
+/// A run succeeded: record the assets its steps publish, then start every pipeline of the
+/// environment that listens to one of them, for the same partition. A failed or cancelled run
+/// publishes nothing. Asset runs are not audited (nobody asked for them).
+pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
+    let db = runner.repo.db();
+    let rows: Vec<(Uuid, Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "WITH ins AS ( \
+           INSERT INTO dbt.asset_partitions (environment_id, project_id, asset, partition_key, run_id) \
+           SELECT DISTINCT r.environment_id, r.project_id, a, COALESCE(r.partition_key, ''), r.id \
+             FROM dbt.job_runs r JOIN dbt.job_run_steps s ON s.run_id = r.id \
+             CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(s.params->'publish', '[]'::jsonb)) a \
+            WHERE r.id = $1 AND r.status = 'success' AND r.pipeline_name IS NOT NULL \
+              AND s.status = 'success' \
+           ON CONFLICT (environment_id, asset, partition_key) \
+             DO UPDATE SET run_id = EXCLUDED.run_id, published_at = now() \
+           RETURNING environment_id, project_id, asset, partition_key) \
+         SELECT ins.environment_id, ins.project_id, ins.asset, ins.partition_key, r.pipeline_name \
+           FROM ins JOIN dbt.job_runs r ON r.id = $1",
+    )
+    .bind(run)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_err)?;
+    let mut started = false;
+    for (env, project, asset, key, source) in rows {
+        if key.is_empty() {
+            continue; // no partition to hand on
+        }
+        let listeners: Vec<(String, Value, String)> = sqlx::query_as(
+            "SELECT rp.name, rp.spec, e.deployment_type FROM dbt.environments e \
+               JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id AND rp.project_id = e.project_id \
+              WHERE e.id = $1 AND rp.spec IS NOT NULL AND rp.errors = '[]'::jsonb",
+        )
+        .bind(env)
+        .fetch_all(&db.pool)
+        .await
+        .map_err(db_err)?;
+        for (name, spec, kind) in listeners {
+            let Ok(spec) = serde_json::from_value::<DbtPipelineSpec>(spec) else {
+                continue;
+            };
+            let listens = spec.partition.is_some()
+                && spec
+                    .triggers
+                    .iter()
+                    .any(|t| matches!(t, DbtPipelineTrigger::Asset { asset: a } if *a == asset));
+            if !listens || source.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let paused = PipelineStateRepo::new(db.clone())
+                .state(env, &name)
+                .await
+                .map(|s| s.paused)
+                .unwrap_or(true);
+            if paused {
+                continue;
+            }
+            let req = DbtRunPipelineRequest {
+                partition: Some(key.clone()),
+                ..Default::default()
+            };
+            let deployment = if kind == "production" {
+                DbtDeploymentType::Production
+            } else {
+                DbtDeploymentType::Staging
+            };
+            let Ok(p) = plan(&spec, &req, deployment, Utc::now()) else {
+                continue;
+            };
+            match PipelineRunRepo::new(db.clone())
+                .create(
+                    project,
+                    env,
+                    &name,
+                    spec.on_overlap,
+                    &p,
+                    RunBy::Asset,
+                    None,
+                    Some(&asset),
+                )
+                .await
+            {
+                Ok(Ok(_)) => started = true,
+                Ok(Err(why)) => {
+                    tracing::info!(%env, pipeline = %name, ?why, "dbt asset trigger: run not started")
+                }
+                Err(_) => {
+                    tracing::warn!(%env, pipeline = %name, "dbt asset trigger: run not created")
+                }
+            }
+        }
+    }
+    if started {
+        let _ = runner.tick().await;
+    }
+    Ok(())
+}

@@ -291,6 +291,7 @@ impl DbtPipelinePort for ScheduledPipelines {
                 &plan,
                 RunBy::Schedule,
                 None,
+                None,
             )
             .await
             .map_err(|_| egret_core::Error::Internal(anyhow::anyhow!("creating the run")))?;

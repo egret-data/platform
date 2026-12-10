@@ -678,6 +678,7 @@ fn one_step() -> egret_dbt::pipeline_run::Plan {
             step_type: "dbt.build".into(),
             label: None,
             command: "build".into(),
+            params: None,
         }],
     }
 }
@@ -705,6 +706,7 @@ async fn a_rerun_is_born_with_retry_of_and_one_the_database_refuses_leaves_no_ru
             &one_step(),
             egret_dbt::pipeline_run::RunBy::User(w.admin.id),
             Some(old),
+            None,
         )
         .await
         .ok()
@@ -728,6 +730,7 @@ async fn a_rerun_is_born_with_retry_of_and_one_the_database_refuses_leaves_no_ru
             &one_step(),
             egret_dbt::pipeline_run::RunBy::User(w.admin.id),
             Some(Uuid::new_v4()),
+            None,
         )
         .await;
     assert!(refused.is_err());

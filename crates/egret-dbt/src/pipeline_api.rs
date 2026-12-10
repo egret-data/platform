@@ -332,6 +332,7 @@ async fn run_pipeline(
             &plan,
             crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
             None,
+            None,
         )
         .await?;
     let run = match created {
@@ -704,6 +705,7 @@ async fn rerun_run(
             &plan,
             crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
             Some(run),
+            None,
         )
         .await?;
     let new = match created {
