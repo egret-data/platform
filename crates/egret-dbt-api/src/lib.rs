@@ -5,6 +5,7 @@
 
 pub mod changes;
 pub mod deploy;
+pub mod deploy_gate;
 pub mod ports;
 pub mod release;
 pub mod review;
@@ -12,6 +13,7 @@ pub mod types;
 
 pub use changes::*;
 pub use deploy::*;
+pub use deploy_gate::*;
 pub use release::*;
 pub use review::*;
 pub use types::*;
@@ -43,6 +45,8 @@ pub mod codes {
     /// 403: the move would send the attached credential to another host, port or transport, which
     /// needs the bind right again, and the caller has neither `secret:use` nor `secret:read`.
     pub const GIT_HOST_CHANGE_REQUIRES_BIND: &str = "git_host_change_requires_bind";
+    /// 403: the caller has `dbt:deploy` but the environment's access list does not name them.
+    pub const DEPLOY_NOT_ALLOWED_IN_ENV: &str = "deploy_not_allowed_in_env";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
     /// 409: deleting an environment that jobs still run in or defer to.

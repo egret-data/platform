@@ -184,7 +184,7 @@ pub fn in_freeze(p: &DbtPromotionPolicy, now: DateTime<Utc>) -> bool {
     false
 }
 
-fn parse_policy(v: Value) -> DbtPromotionPolicy {
+pub(crate) fn parse_policy(v: Value) -> DbtPromotionPolicy {
     serde_json::from_value(v).unwrap_or_else(|_| default_policy("", false))
 }
 
@@ -427,6 +427,7 @@ struct EnvLite {
     name: String,
     release_id: Option<Uuid>,
     policy: DbtPromotionPolicy,
+    production: bool,
 }
 
 /// What a state change ended in: the deployment and the audit lines it produced.
@@ -809,6 +810,12 @@ impl ReleaseRepo {
                 return Err(domain(DbtHttpError::ReleaseDataGone));
             }
         }
+        // The server counts the partitions; the client's number is never trusted.
+        let partitions = crate::deploy_gate::count_partitions(
+            req.backfill_partitions,
+            req.backfill.map(|b| (b.from, b.to)),
+        )
+        .map_err(|e| core(Error::InvalidInput(e.into())))?;
         let mut notes = Vec::new();
         let (dep, ready) = insert_request(
             &mut tx,
@@ -818,6 +825,7 @@ impl ReleaseRepo {
             req.kind,
             req.note.as_deref(),
             Some(by),
+            partitions,
             &mut notes,
         )
         .await?;
@@ -1374,8 +1382,8 @@ async fn lock_project(tx: &mut Tx<'_>, ws: Uuid, project: Uuid) -> DbtResult<()>
 }
 
 async fn env_lite(tx: &mut Tx<'_>, project: Uuid, env: Uuid) -> DbtResult<EnvLite> {
-    let row: Option<(Uuid, String, Option<Uuid>, Value)> = sqlx::query_as(
-        "SELECT id, name, release_id, promotion_policy FROM dbt.environments \
+    let row: Option<(Uuid, String, Option<Uuid>, Value, String)> = sqlx::query_as(
+        "SELECT id, name, release_id, promotion_policy, deployment_type FROM dbt.environments \
          WHERE id = $1 AND project_id = $2",
     )
     .bind(env)
@@ -1383,13 +1391,14 @@ async fn env_lite(tx: &mut Tx<'_>, project: Uuid, env: Uuid) -> DbtResult<EnvLit
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?;
-    let (id, name, release_id, policy) =
+    let (id, name, release_id, policy, dtype) =
         row.ok_or_else(|| core(Error::NotFound("dbt environment".into())))?;
     Ok(EnvLite {
         id,
         name,
         release_id,
         policy: parse_policy(policy),
+        production: dtype == "production",
     })
 }
 
@@ -1537,6 +1546,7 @@ async fn insert_request(
     kind: DbtDeploymentKind,
     note_text: Option<&str>,
     by: Option<Uuid>,
+    partitions: Option<u32>,
     notes: &mut Vec<AuditNote>,
 ) -> DbtResult<(Uuid, Option<Ready>)> {
     let found: bool = sqlx::query_scalar(
@@ -1610,11 +1620,12 @@ async fn insert_request(
             cancel_in(tx, project, *id, &d, by, Some(&reason), notes).await?;
         }
     }
-    let required = if promote {
-        env.policy.required_approvals
-    } else {
-        0
-    };
+    let required = crate::deploy_gate::required_approvals(
+        env.policy.required_approvals,
+        promote,
+        env.production,
+        partitions,
+    );
     let wait = if promote && required == 0 {
         i64::from(env.policy.wait_minutes)
     } else {
@@ -1763,6 +1774,7 @@ async fn auto_request(
         release,
         DbtDeploymentKind::Promote,
         Some("auto-promote"),
+        None,
         None,
         &mut local,
     )

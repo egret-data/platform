@@ -63,6 +63,10 @@ pub struct DbtEnvironmentDto {
     pub wap: DbtWapState,
     /// `null` until a run has produced state (not available yet).
     pub state: Option<DbtEnvironmentState>,
+    /// What the caller may do here; `null` when the route does not compute it (only the list and
+    /// the single read do).
+    #[serde(default)]
+    pub viewer_can: Option<crate::deploy_gate::DbtEnvViewerCan>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

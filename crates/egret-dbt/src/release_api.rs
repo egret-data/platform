@@ -21,6 +21,7 @@ use axum::http::StatusCode;
 use egret_core::WorkspaceContext;
 
 use crate::deploy_api::need;
+use crate::env_access::{EnvAccessRepo, Want};
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
 use crate::{DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ};
@@ -159,6 +160,14 @@ pub fn release_router() -> Router<DbtState> {
             patch(update_promotion_policy),
         )
         .route(&format!("{P}/environments/{{env}}/wap"), put(set_wap))
+        .route(
+            &format!("{P}/environments/{{env}}/access"),
+            get(get_env_access).put(put_env_access),
+        )
+        .route(
+            &format!("{P}/releases/{{release}}/deploy-gate"),
+            get(get_deploy_gate),
+        )
         .route(
             &format!("{P}/environments/{{env}}/deployments"),
             post(create_deployment),
@@ -573,6 +582,11 @@ async fn create_deployment(
     need_to(&st, &ctx, DBT_DEPLOY, "request deployments").await?;
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
+    let want = match req.kind {
+        DbtDeploymentKind::Promote => Want::Request,
+        DbtDeploymentKind::Rollback => Want::Rollback,
+    };
+    require_env_access(&st, &ctx, id, env, want).await?;
     settle(&st, &ctx, id).await;
     let releases = repo(&st);
     let out = releases
@@ -617,6 +631,10 @@ async fn approve_deployment(
 ) -> DbtResult<Json<DbtDeploymentDetailDto>> {
     need_to(&st, &ctx, DBT_DEPLOY, "approve deployments").await?;
     let ws = ctx.workspace_id.0;
+    let env = EnvAccessRepo::new(st.projects.db())
+        .deployment_env(id, dep)
+        .await?;
+    require_env_access(&st, &ctx, id, env, Want::Approve).await?;
     let releases = repo(&st);
     let out = releases
         .approve(ws, id, dep, ctx.principal.user_id.0)
@@ -668,6 +686,10 @@ async fn reject_deployment(
         return Err(validation("The reason must be at most 1000 characters"));
     }
     let ws = ctx.workspace_id.0;
+    let env = EnvAccessRepo::new(st.projects.db())
+        .deployment_env(id, dep)
+        .await?;
+    require_env_access(&st, &ctx, id, env, Want::Approve).await?;
     let releases = repo(&st);
     let out = releases
         .reject(ws, id, dep, ctx.principal.user_id.0, reason)
@@ -772,6 +794,159 @@ async fn inbox(
     Ok(Json(DbtInboxPage { items }))
 }
 
+/// The environment's access list narrows `dbt:deploy`: 403 `deploy_not_allowed_in_env` when it
+/// lists somebody and the caller is not on it with the right flag.
+async fn require_env_access(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    env: Uuid,
+    want: Want,
+) -> DbtResult<()> {
+    let ws = ctx.workspace_id.0;
+    let access = EnvAccessRepo::new(st.projects.db());
+    let name = access.env_name(ws, project, env).await?;
+    let standing = access.standing(ws, env, ctx.principal.user_id.0).await?;
+    if standing.allows(want) {
+        Ok(())
+    } else {
+        Err(ApiError::Domain(DbtHttpError::DeployNotAllowedInEnv(name)))
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/access",
+    summary = "Who may deploy to an environment",
+    description = "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name. Reading needs `dbt:read` and `dbt:release:read` (ws_admin by default), not `dbt:environment:read`.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtEnvAccess),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or environment not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_env_access(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtEnvAccess>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read environment access").await?;
+    let access = EnvAccessRepo::new(st.projects.db());
+    access.env_name(ctx.workspace_id.0, id, env).await?;
+    Ok(Json(access.list(env).await?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/access",
+    summary = "Replace the access list of an environment",
+    description = "Replaces the whole list. An empty `items` lifts the restriction. 400 for a duplicate principal, a row with no right, an unknown user, role or group, or more than 200 rows. Audited as `dbt_environment:access_set`.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtPutEnvAccessRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtEnvAccess),
+        (status = 400, description = "Invalid body", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or environment not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn put_env_access(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtPutEnvAccessRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtEnvAccess>> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "change environment access").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    let access = EnvAccessRepo::new(st.projects.db());
+    let note = access
+        .replace(ws, id, env, ctx.principal.user_id.0, &req)
+        .await?;
+    emit(&st, &ctx, note);
+    Ok(Json(access.list(env).await?))
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+struct DeployGateQuery {
+    /// The environment to deploy to.
+    environment: Uuid,
+    /// `promote` (default) or `rollback`.
+    kind: Option<DbtDeployGateKind>,
+    /// First daily partition of a backfill. The server counts the partitions from
+    /// `backfill_from` and `backfill_to` (both included).
+    backfill_from: Option<chrono::NaiveDate>,
+    /// Last daily partition of a backfill.
+    backfill_to: Option<chrono::NaiveDate>,
+    /// Only says "this is a backfill". The number is not trusted: without a range the server
+    /// treats it as a backfill over many partitions.
+    partitions: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}/deploy-gate",
+    summary = "Why a release cannot go to an environment yet",
+    description = "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("release" = Uuid, Path, description = "Release id"),
+        DeployGateQuery,
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeployGate),
+        (status = 400, description = "The backfill range ends before it starts", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project, release or environment not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_deploy_gate(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, release)): Path<(String, Uuid, Uuid)>,
+    Query(q): Query<DeployGateQuery>,
+) -> DbtResult<Json<DbtDeployGate>> {
+    need_to(&st, &ctx, DBT_RELEASE_READ, "read the deploy gate").await?;
+    let holds = egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
+        .await
+        .is_ok();
+    let partitions =
+        crate::deploy_gate::count_partitions(q.partitions, q.backfill_from.zip(q.backfill_to))
+            .map_err(|e| ApiError::Domain(DbtHttpError::Validation(e)))?;
+    let facts = crate::deploy_gate::gather(
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        id,
+        release,
+        q.environment,
+        q.kind.unwrap_or(DbtDeployGateKind::Promote),
+        partitions,
+        ctx.principal.user_id.0,
+        holds,
+    )
+    .await?;
+    Ok(Json(crate::deploy_gate::evaluate_deploy_gate(&facts)))
+}
+
 #[derive(utoipa::OpenApi)]
 #[openapi(
     paths(
@@ -780,6 +955,9 @@ async fn inbox(
         get_release,
         update_promotion_policy,
         set_wap,
+        get_env_access,
+        put_env_access,
+        get_deploy_gate,
         list_deployments,
         get_deployment,
         create_deployment,
@@ -824,6 +1002,15 @@ async fn inbox(
         DbtInboxKind,
         DbtInboxItem,
         DbtInboxPage,
+        DbtAccessPrincipalKind,
+        DbtEnvAccessItem,
+        DbtEnvAccess,
+        DbtEnvAccessPut,
+        DbtPutEnvAccessRequest,
+        DbtEnvViewerCan,
+        DbtDeployGateKind,
+        DbtDeployGateViewer,
+        DbtDeployGate,
     ))
 )]
 pub struct ReleaseApi;

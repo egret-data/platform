@@ -131,6 +131,8 @@ pub enum DbtHttpError {
     DeployWaiting(chrono::DateTime<chrono::Utc>),
     /// 423: the environment is in a freeze window.
     FreezeWindow,
+    /// 403: the environment lists who may deploy and the caller is not on it for this action.
+    DeployNotAllowedInEnv(String),
     /// 403: the approver requested the deployment.
     SelfApproval,
     /// 403: the approver authored a commit of the release.
@@ -161,6 +163,7 @@ impl DbtHttpError {
             | Self::GitHostChangeRequiresBind
             | Self::SelfApproval
             | Self::SelfApprovalAuthor
+            | Self::DeployNotAllowedInEnv(_)
             | Self::PolicyForbids
             | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
             Self::Validation(_) => StatusCode::BAD_REQUEST,
@@ -289,6 +292,7 @@ impl DbtHttpError {
             Self::ReleaseDataGone => codes::RELEASE_DATA_GONE,
             Self::FreezeWindow => codes::FREEZE_WINDOW,
             Self::SelfApproval | Self::SelfApprovalAuthor => codes::SELF_APPROVAL,
+            Self::DeployNotAllowedInEnv(_) => codes::DEPLOY_NOT_ALLOWED_IN_ENV,
             Self::Validation(_) => codes::VALIDATION,
             // Not sent: see `body_code`.
             Self::MissingPermission(_) => "forbidden",
@@ -312,6 +316,7 @@ impl DbtHttpError {
             }
             Self::Validation(why) | Self::CloneFailed(why) => (*why).to_string(),
             Self::MissingPermission(msg) => msg.clone(),
+            Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
         }
     }
@@ -416,6 +421,7 @@ impl DbtHttpError {
             Self::CommitNotOnDefaultBranch { .. }
             | Self::Validation(_)
             | Self::MissingPermission(_)
+            | Self::DeployNotAllowedInEnv(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
             Self::PersonalSchemaUnsupported => {
                 "this engine cannot enforce a personal schema; dbt sessions need a Ranger-compiled profile"
@@ -587,6 +593,11 @@ mod tests {
             ),
             (DbtHttpError::ReleaseDataGone, 409, "release_data_gone"),
             (DbtHttpError::FreezeWindow, 423, "freeze_window"),
+            (
+                DbtHttpError::DeployNotAllowedInEnv("prod".into()),
+                403,
+                "deploy_not_allowed_in_env",
+            ),
             (DbtHttpError::SelfApproval, 403, "self_approval"),
             (DbtHttpError::SelfApprovalAuthor, 403, "self_approval"),
             (DbtHttpError::Validation("x"), 400, "validation"),
