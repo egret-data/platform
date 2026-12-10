@@ -439,6 +439,40 @@ describe("RuleDialog — full-body PATCH and verbatim refusals", () => {
     expect(screen.queryByText(/ci_schema_rule_forbidden/)).toBeNull();
   });
 
+  test("the preview of a rule aimed at a CI schema says it in plain words, not with the server's text", async () => {
+    const user = userEvent.setup();
+    previewMutateAsync.mockRejectedValueOnce(
+      new ApiError(422, "mask on schema 'ci_ab12cd34_7' (ci_*) is not allowed", "ci_schema_rule_forbidden"),
+    );
+    renderDialog({ entry: { kind: "edit", rule: EXISTING } });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(
+      await screen.findByText(
+        "CI schemas are temporary and blocked for everyone; put masks and row filters on the published table instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ci_ab12cd34_7/)).toBeNull();
+    expect(screen.queryByText(/is not allowed/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("the preview of a rule aimed at a safe-publish release schema says it in plain words", async () => {
+    const user = userEvent.setup();
+    previewMutateAsync.mockRejectedValueOnce(
+      new ApiError(422, "mask on schema 'marts__r12' is not allowed", "wap_schema_rule_forbidden"),
+    );
+    renderDialog({ entry: { kind: "edit", rule: EXISTING } });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText(/Release schemas \(named like marts__r12\) hold temporary copies/)).toBeInTheDocument();
+    expect(screen.queryByText(/wap_schema_rule_forbidden/)).toBeNull();
+    expect(screen.queryByText(/is not allowed/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveAttribute("aria-disabled", "true");
+  });
+
   test("a rule aimed at a safe-publish release schema is refused in plain words (guard: wap_schema_rule_forbidden)", async () => {
     const user = userEvent.setup();
     patchMutateAsync.mockRejectedValueOnce(
