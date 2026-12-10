@@ -300,6 +300,7 @@ export * from './dbtCrReviewList';
 export * from './dbtCrSchema';
 export * from './dbtCrSync';
 export * from './dbtCrViewerCan';
+export * from './dbtCustomCheck';
 export * from './dbtDeferTo';
 export * from './dbtDeleteFileParams';
 export * from './dbtDeployGate';

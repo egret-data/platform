@@ -35484,7 +35484,7 @@
           "dbt"
         ],
         "summary": "Home inbox",
-        "description": "What needs the caller: deployments waiting for their approval, failed runs of jobs they own and, from P4.2, change requests.",
+        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
         "operationId": "inbox",
         "parameters": [
           {
@@ -35527,7 +35527,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -75390,7 +75390,14 @@
             "items": {
               "type": "string"
             },
-            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`."
+            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the\nname of a custom check declared in `custom`."
+          },
+          "custom": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtCustomCheck"
+            },
+            "description": "Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as\nthe check `<name>` and the commit status `egret/ci/<name>`."
           }
         }
       },
@@ -75413,7 +75420,7 @@
       },
       "DbtCiCheckDto": {
         "type": "object",
-        "description": "One built-in check: `parse`, `lint`, `impact`, `slim-build` or `tests`.",
+        "description": "One check: a built-in (`parse`, `lint`, `impact`, `slim-build`, `tests`) or a custom check\ndeclared in `egret.yml` (`checks.custom`), listed after the built-in ones.",
         "required": [
           "name",
           "status"
@@ -76588,6 +76595,30 @@
           "sha": {
             "type": "string",
             "description": "Full 40-character commit SHA."
+          }
+        }
+      },
+      "DbtCustomCheck": {
+        "type": "object",
+        "description": "One custom check: a command run in the CI job after the built-in checks.",
+        "required": [
+          "name",
+          "run",
+          "timeout_s"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`^[a-z0-9][a-z0-9_-]{0,39}$`, never a built-in check name."
+          },
+          "run": {
+            "type": "string",
+            "description": "The shell command, run in the checkout of the change request's head."
+          },
+          "timeout_s": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds, 1 to 900."
           }
         }
       },

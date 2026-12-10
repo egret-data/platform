@@ -370,7 +370,9 @@ pub enum DbtInboxKind {
     DeploymentApproval,
     /// A failed run of a job the caller owns.
     FailedRun,
-    /// A change request (P4.2 and later).
+    /// A change request. `status` is one of `changes_requested`, `approved`,
+    /// `merge_blocked_by_host`, `needs_review`, `override_used` or `policy_invalid`; `href` opens
+    /// the change request (or the project, for `policy_invalid`).
     ChangeRequest,
 }
 

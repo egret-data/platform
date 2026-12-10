@@ -20,6 +20,11 @@ use crate::engine::{DbtEngineTokens, EngineDirectory, SERVICE_PRINCIPAL_PREFIX};
 use crate::run_store::{Deferral, RunPlanRow, RunRepo};
 
 /// The only artifacts a run keeps.
+/// What a step says when its executor cannot run custom checks. The check fails with this
+/// message (its code first); it never passes unrun.
+pub const CUSTOM_CHECKS_UNSUPPORTED: &str =
+    "custom_checks_unsupported_on_executor: this executor cannot run custom checks";
+
 pub const ARTIFACT_NAMES: [&str; 5] = [
     "manifest.json",
     "run_results.json",
@@ -196,6 +201,20 @@ pub trait JobExecutor: Send + Sync {
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd;
+    /// Run the custom check command `run` (`sh -c`) in the checkout with the same bounds as
+    /// [`run_step`](Self::run_step): `engine` carries the run-as token, the whole process group is
+    /// killed on `timeout` or `cancel`. An executor that cannot says so; the check then fails
+    /// instead of passing unrun.
+    async fn run_custom(
+        &self,
+        _pod_ref: &str,
+        _run: &str,
+        _engine: &Value,
+        _timeout: Duration,
+        _logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        StepEnd::Failed(CUSTOM_CHECKS_UNSUPPORTED.into())
+    }
     /// One of [`ARTIFACT_NAMES`] from the pod's `target/`, if the step wrote it.
     ///
     /// Contract: the checkout is dbt's to write, so what is read from it is untrusted. An

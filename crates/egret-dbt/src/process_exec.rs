@@ -20,6 +20,8 @@ use crate::job_runner::{JobExecutor, LogLine, Started, StepEnd};
 use crate::run_store::RunPlanRow;
 
 const POD_PREFIX: &str = "proc-";
+/// `PATH` of a custom check: fixed, not the server's.
+const CUSTOM_CHECK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// A pod younger than this is never reported by `pods()`.
 const ORPHAN_AFTER: Duration = Duration::from_secs(60);
 
@@ -205,100 +207,20 @@ impl JobExecutor for ProcessJobExecutor {
         timeout: Duration,
         logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
-        let Some(dir) = self.dir(pod_ref) else {
-            return StepEnd::Failed("unknown run".into());
-        };
-        let project_dir = dir.join("work");
-        // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
-        // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
-        let profiles = match write_profile(&dir, engine) {
-            Ok(p) => p,
-            Err(e) => return StepEnd::Failed(e),
-        };
-        let mut cmd = Command::new(&self.program);
-        // The flags come last: a later `--profiles-dir` beats one a step carries itself.
-        let words: Vec<&str> = command.split_whitespace().collect();
-        cmd.args(&words);
-        if command == crate::job_runner::DOCS_STEP {
-            cmd.arg("--static"); // one self-contained index.html
-        }
-        cmd.arg("--profiles-dir")
-            .arg(&profiles)
-            .arg("--project-dir")
-            .arg(&project_dir)
-            .args(["--profile", "egret", "--target", "dev"])
-            .current_dir(&project_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true);
-        if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
-            for l in env.lines() {
-                if let Some((k, v)) = l.split_once('=') {
-                    cmd.env(k, v);
-                }
-            }
-        }
-        if let Some(t) = engine.get("token").and_then(Value::as_str) {
-            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
-        }
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => return StepEnd::Failed("dbt could not be started".into()),
-        };
-        let pid = child.id();
-        if let Some(p) = pid {
-            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
-        }
-        let pump = |r: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
-                    level: &'static str| {
-            let tx = logs.clone();
-            tokio::spawn(async move {
-                if let Some(r) = r {
-                    let mut lines = BufReader::new(r).lines();
-                    while let Ok(Some(l)) = lines.next_line().await {
-                        let _ = tx.send((level.to_string(), l));
-                    }
-                }
-            })
-        };
-        let out = pump(
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            "info",
-        );
-        let err = pump(
-            child
-                .stderr
-                .take()
-                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
-            "error",
-        );
-        let cancelled = self.notify(pod_ref);
-        let end = tokio::select! {
-            r = child.wait() => match r {
-                Ok(s) if s.success() => StepEnd::Success,
-                Ok(s) => StepEnd::Failed(format!("dbt exited with status {}", s.code().unwrap_or(-1))),
-                Err(_) => StepEnd::Failed("dbt could not be waited for".into()),
-            },
-            _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
-            _ = cancelled.notified() => StepEnd::Cancelled,
-        };
-        if matches!(end, StepEnd::TimedOut | StepEnd::Cancelled) {
-            // The whole group, not just dbt: a `sleep 300 &` it started dies with it.
-            crate::git::kill_group(pid);
-            let _ = child.kill().await;
-        }
-        // A grandchild that kept the pipe open would hold the pumps; the group is dead by now.
-        let _ = tokio::time::timeout(Duration::from_secs(5), async {
-            let _ = out.await;
-            let _ = err.await;
-        })
-        .await;
-        end
+        self.exec_step(pod_ref, Some(command), None, engine, timeout, logs)
+            .await
+    }
+
+    async fn run_custom(
+        &self,
+        pod_ref: &str,
+        run: &str,
+        engine: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.exec_step(pod_ref, None, Some(run), engine, timeout, logs)
+            .await
     }
 
     async fn artifact(&self, pod_ref: &str, name: &str) -> Option<Vec<u8>> {
@@ -399,6 +321,138 @@ impl JobExecutor for ProcessJobExecutor {
     }
 }
 
+impl ProcessJobExecutor {
+    /// One child of the pod's checkout: `dbt <dbt>` or, for a custom check, `sh -c <shell>`.
+    async fn exec_step(
+        &self,
+        pod_ref: &str,
+        dbt: Option<&str>,
+        shell: Option<&str>,
+        engine: &Value,
+        timeout: Duration,
+        logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        let Some(dir) = self.dir(pod_ref) else {
+            return StepEnd::Failed("unknown run".into());
+        };
+        let project_dir = dir.join("work");
+        // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
+        // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
+        let profiles = match write_profile(&dir, engine) {
+            Ok(p) => p,
+            Err(e) => return StepEnd::Failed(e),
+        };
+        let mut cmd;
+        if let Some(run) = shell {
+            cmd = Command::new("sh");
+            cmd.arg("-c").arg(run);
+        } else {
+            let command = dbt.unwrap_or_default();
+            cmd = Command::new(&self.program);
+            // The flags come last: a later `--profiles-dir` beats one a step carries itself.
+            let words: Vec<&str> = command.split_whitespace().collect();
+            cmd.args(&words);
+            if command == crate::job_runner::DOCS_STEP {
+                cmd.arg("--static"); // one self-contained index.html
+            }
+            cmd.arg("--profiles-dir")
+                .arg(&profiles)
+                .arg("--project-dir")
+                .arg(&project_dir)
+                .args(["--profile", "egret", "--target", "dev"]);
+        }
+        cmd.current_dir(&project_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        if shell.is_some() {
+            // A custom check is code a project wrote: it starts from an empty environment, so
+            // nothing of the server's (its secret key, database URL, cloud keys) reaches it.
+            cmd.env_clear();
+        }
+        if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
+            for l in env.lines() {
+                if let Some((k, v)) = l.split_once('=') {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        if let Some(t) = engine.get("token").and_then(Value::as_str) {
+            cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
+        }
+        if shell.is_some() {
+            // Set last, so a run variable cannot replace them.
+            let (home, tmp) = (dir.join("home"), dir.join("tmp"));
+            let _ = std::fs::create_dir_all(&home);
+            let _ = std::fs::create_dir_all(&tmp);
+            cmd.env("PATH", CUSTOM_CHECK_PATH)
+                .env("HOME", &home)
+                .env("TMPDIR", &tmp)
+                .env("LANG", "C.UTF-8")
+                .env("EGRET_CI", "1")
+                .env("EGRET_PROJECT_DIR", &project_dir);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => return StepEnd::Failed("dbt could not be started".into()),
+        };
+        let pid = child.id();
+        if let Some(p) = pid {
+            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
+        }
+        let pump = |r: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>,
+                    level: &'static str| {
+            let tx = logs.clone();
+            tokio::spawn(async move {
+                if let Some(r) = r {
+                    let mut lines = BufReader::new(r).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        let _ = tx.send((level.to_string(), l));
+                    }
+                }
+            })
+        };
+        let out = pump(
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "info",
+        );
+        let err = pump(
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            "error",
+        );
+        let cancelled = self.notify(pod_ref);
+        let end = tokio::select! {
+            r = child.wait() => match r {
+                Ok(s) if s.success() => StepEnd::Success,
+                Ok(s) => StepEnd::Failed(format!("{} exited with status {}", if shell.is_some() { "the command" } else { "dbt" }, s.code().unwrap_or(-1))),
+                Err(_) => StepEnd::Failed("dbt could not be waited for".into()),
+            },
+            _ = tokio::time::sleep(timeout) => StepEnd::TimedOut,
+            _ = cancelled.notified() => StepEnd::Cancelled,
+        };
+        if matches!(end, StepEnd::TimedOut | StepEnd::Cancelled) {
+            // The whole group, not just dbt: a `sleep 300 &` it started dies with it.
+            crate::git::kill_group(pid);
+            let _ = child.kill().await;
+        }
+        // A grandchild that kept the pipe open would hold the pumps; the group is dead by now.
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let _ = out.await;
+            let _ = err.await;
+        })
+        .await;
+        end
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +499,95 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from("manifest.json")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A custom check starts from an empty environment: a variable of the server (its secret key,
+    /// say) is not in the child, `PATH`, `HOME` and `TMPDIR` are fixed, and a run variable cannot
+    /// replace them. The engine token (the CI run-as account's) and the `EGRET_*` ones are there.
+    #[tokio::test]
+    async fn a_custom_check_does_not_see_the_environment_of_the_server() {
+        let secret = format!("srv-{}", Uuid::new_v4());
+        std::env::set_var("EGRET_SECURITY__SECRET_KEY", &secret);
+        std::env::set_var(
+            "EGRET_TEST_SERVER_URL",
+            format!("postgres://x:{secret}@h/db"),
+        );
+        let root = std::env::temp_dir().join(format!("egret-proc-env-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod).join("work")).unwrap();
+        // A variable of the run tries to take over `PATH` and `HOME`.
+        std::fs::write(
+            root.join(&pod).join(".env"),
+            "PATH=/evil\nHOME=/evil\nPROJECT_VAR=ok\n",
+        )
+        .unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), "unused");
+        let engine = serde_json::json!({"host": "trino", "port": 8080, "http_scheme": "http",
+            "user": "svc", "catalog": "cat", "schema": "sch", "token": "run-as-token",
+            "verify": true, "tls_cert": null});
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_custom(&pod, "/usr/bin/env", &engine, Duration::from_secs(20), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        assert!(!out.contains(&secret), "the server's secret leaked: {out}");
+        assert!(!out.contains("EGRET_SECURITY__SECRET_KEY"), "{out}");
+        assert!(!out.contains("EGRET_TEST_SERVER_URL"), "{out}");
+        let pod_dir = root.join(&pod);
+        assert!(
+            out.contains(&format!("PATH={CUSTOM_CHECK_PATH}\n")),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("HOME={}\n", pod_dir.join("home").display())),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("TMPDIR={}\n", pod_dir.join("tmp").display())),
+            "{out}"
+        );
+        assert!(out.contains("LANG=C.UTF-8\n"), "{out}");
+        assert!(out.contains("EGRET_CI=1\n"), "{out}");
+        assert!(
+            out.contains("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN=run-as-token"),
+            "{out}"
+        );
+        assert!(out.contains("PROJECT_VAR=ok\n"), "{out}");
+        assert!(!out.contains("/evil"), "{out}");
+        // Nothing else of the server's environment: only the names above.
+        let names: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|x| x.0))
+            .collect();
+        for n in &names {
+            assert!(
+                [
+                    "PATH",
+                    "HOME",
+                    "TMPDIR",
+                    "LANG",
+                    "EGRET_CI",
+                    "EGRET_PROJECT_DIR",
+                    "DBT_ENV_SECRET_EGRET_ENGINE_TOKEN",
+                    "PROJECT_VAR",
+                    "PWD",
+                    "SHLVL",
+                    "_",
+                    "OLDPWD",
+                ]
+                .contains(n),
+                "unexpected variable {n}: {out}"
+            );
+        }
+        std::env::remove_var("EGRET_SECURITY__SECRET_KEY");
+        std::env::remove_var("EGRET_TEST_SERVER_URL");
         let _ = std::fs::remove_dir_all(&root);
     }
 

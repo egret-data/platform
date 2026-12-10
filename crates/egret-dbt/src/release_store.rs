@@ -44,6 +44,70 @@ pub(crate) fn run_href(ws_slug: &str, project: Uuid, run: Uuid) -> String {
     format!("/explore/{ws_slug}/dbt/{project}/runs/{run}")
 }
 
+/// Where the frontend shows a change request (`ChangeRequestPage`, route `changes/:projectId/:n`).
+pub(crate) fn change_request_href(ws_slug: &str, project: Uuid, number: i32) -> String {
+    format!("/explore/{ws_slug}/dbt/changes/{project}/{number}")
+}
+
+/// Where the frontend shows a project (`ProjectPage`, route `:projectId`).
+pub(crate) fn project_href(ws_slug: &str, project: Uuid) -> String {
+    format!("/explore/{ws_slug}/dbt/{project}")
+}
+
+#[cfg(test)]
+mod href_tests {
+    use super::*;
+
+    /// The route patterns of `DbtRoutes.tsx` (`path="..."`), the table the hrefs must hit.
+    fn routes() -> Vec<String> {
+        let src = include_str!("../../../frontend/src/routes/dbt/DbtRoutes.tsx");
+        src.split("path=\"")
+            .skip(1)
+            .filter_map(|r| r.split('"').next().map(String::from))
+            .collect()
+    }
+
+    /// `/explore/<slug>/dbt/<rest>` matches a route pattern segment by segment (`:x` any one).
+    fn matches(href: &str) -> bool {
+        let Some((_, rest)) = href
+            .strip_prefix("/explore/")
+            .and_then(|r| r.split_once("/dbt/"))
+        else {
+            return false;
+        };
+        let got: Vec<&str> = rest.split('/').collect();
+        routes().iter().any(|p| {
+            let want: Vec<&str> = p.split('/').collect();
+            want.len() == got.len()
+                && want
+                    .iter()
+                    .zip(&got)
+                    .all(|(w, g)| w.starts_with(':') || w == g)
+                && p != "*"
+        })
+    }
+
+    #[test]
+    fn every_href_hits_a_route_of_the_frontend() {
+        let (p, x) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        for h in [
+            deployment_href("acme", p, x),
+            run_href("acme", p, x),
+            change_request_href("acme", p, 12),
+            project_href("acme", p),
+        ] {
+            assert!(
+                matches(&h),
+                "{h} is not a route of DbtRoutes.tsx: {:?}",
+                routes()
+            );
+        }
+        // The check can fail: a path the table does not have.
+        assert!(!matches(&format!("/ws/acme/dbt/{p}/changes/1")));
+        assert!(!matches(&format!("/explore/acme/dbt/{p}/changes/1")));
+    }
+}
+
 fn domain(e: DbtHttpError) -> ApiError<DbtHttpError> {
     ApiError::Domain(e)
 }
@@ -528,9 +592,12 @@ impl ReleaseRepo {
         }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.releases (project_id, number, sha, commit_author, dbt_version, \
-             image_digest, change_requests, changelog, source, created_by) \
+             image_digest, change_requests, changelog, source, created_by, out_of_process) \
              VALUES ($1, (SELECT COALESCE(max(number), 0) + 1 FROM dbt.releases WHERE project_id = $1), \
-             $2, $3, $4, $5, $6, $7, 'manual', $8) RETURNING id",
+             $2, $3, $4, $5, $6, $7, 'manual', $8, \
+             NOT EXISTS (SELECT 1 FROM dbt.change_requests m WHERE m.project_id = $1 \
+                           AND m.merged_sha = $2 AND m.merge_state = 'merged')) \
+             RETURNING id",
         )
         .bind(project)
         .bind(&n.sha)
@@ -549,11 +616,20 @@ impl ReleaseRepo {
             _ => internal(e),
         })?;
         let dto = release_in(&mut tx, ws, project, id).await?;
+        // A commit no change request merged through the gate (pushed straight to the branch, or
+        // merged on the host): allowed, flagged, and the deploy gate warns (contract P4.2 Q14).
+        let out_of_process: bool =
+            sqlx::query_scalar("SELECT out_of_process FROM dbt.releases WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         let ev = note(
             "dbt_release:create",
             id,
-            json!({"project_id": project, "number": dto.number, "sha": dto.sha}),
+            json!({"project_id": project, "number": dto.number, "sha": dto.sha,
+                   "out_of_process": out_of_process}),
         );
         Ok((dto, ev))
     }

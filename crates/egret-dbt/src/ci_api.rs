@@ -6,7 +6,7 @@ use egret_dbt_api::*;
 use uuid::Uuid;
 
 use crate::change_store::{decode_cursor, encode_cursor};
-use crate::ci_store::{run_dto, CHECKS};
+use crate::ci_store::run_dto;
 use crate::error::{DbtHttpError, DbtResult};
 use crate::routes::DbtState;
 
@@ -143,7 +143,7 @@ pub async fn log(
     check: &str,
 ) -> DbtResult<String> {
     known(st, ctx.workspace_id.0, project, n).await?;
-    if !CHECKS.contains(&check) {
+    if !crate::policy::valid_custom_name(check) {
         return Err(Error::NotFound("check".into()).into());
     }
     st.ci

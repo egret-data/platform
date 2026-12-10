@@ -7,9 +7,22 @@ use egret_dbt_api::*;
 use serde::Deserialize;
 use uuid::Uuid;
 
-/// The checks `egret.yml` may require (custom checks come with a later part).
+/// The checks `egret.yml` may require (and the custom checks it declares).
 pub const BUILTIN_CHECKS: [&str; 5] = ["parse", "lint", "impact", "slim-build", "tests"];
+
+/// A custom check name: lowercase, digits, `_` and `-`, at most 40 characters.
+pub fn valid_custom_name(n: &str) -> bool {
+    let b = n.as_bytes();
+    !b.is_empty()
+        && b.len() <= 40
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
 const MAX_APPROVALS: i32 = 10;
+const MAX_CUSTOM_CHECKS: usize = 10;
+const MAX_CUSTOM_RUN: usize = 1000;
+const MAX_CUSTOM_TIMEOUT_S: i64 = 900;
 const MAX_PATTERNS: usize = 200;
 const MAX_PATTERN_LEN: usize = 200;
 
@@ -36,6 +49,7 @@ pub fn default_policy() -> DbtProjectPolicyDoc {
             required: ["parse", "lint", "slim-build", "tests"]
                 .map(String::from)
                 .into(),
+            custom: vec![],
         },
         owners: vec![],
         project_owners: vec![],
@@ -101,8 +115,15 @@ struct RawMerge {
 #[serde(deny_unknown_fields)]
 struct RawChecks {
     required: Option<Vec<String>>,
-    /// Custom checks need the pod runner of a later part: refused, never ignored.
-    custom: Option<serde_norway::Value>,
+    custom: Option<Vec<RawCustomCheck>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCustomCheck {
+    name: String,
+    run: Option<String>,
+    timeout_s: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -240,17 +261,57 @@ pub fn parse_policy(text: &str) -> Result<DbtProjectPolicyDoc, Vec<DbtPolicyErro
         }
     }
     if let Some(c) = raw.checks {
-        if c.custom.as_ref().is_some_and(|v| !v.is_null()) {
-            errs.push(err("checks.custom is not supported yet"));
+        let mut custom: Vec<DbtCustomCheck> = vec![];
+        if let Some(list) = c.custom {
+            if list.len() > MAX_CUSTOM_CHECKS {
+                errs.push(err(format!(
+                    "checks.custom has more than {MAX_CUSTOM_CHECKS} checks"
+                )));
+            }
+            for (i, k) in list.into_iter().enumerate() {
+                let at = format!("checks.custom[{i}]");
+                if !valid_custom_name(&k.name) {
+                    errs.push(err(format!(
+                        "{at}.name: `{}` must match ^[a-z0-9][a-z0-9_-]{{0,39}}$",
+                        k.name
+                    )));
+                } else if BUILTIN_CHECKS.contains(&k.name.as_str()) {
+                    errs.push(err(format!(
+                        "{at}.name: `{}` is a built-in check name",
+                        k.name
+                    )));
+                } else if custom.iter().any(|x| x.name == k.name) {
+                    errs.push(err(format!("{at}.name: `{}` is listed twice", k.name)));
+                }
+                let run = k.run.unwrap_or_default();
+                if run.trim().is_empty() || run.len() > MAX_CUSTOM_RUN || run.contains('\0') {
+                    errs.push(err(format!(
+                        "{at}.run is required (1 to {MAX_CUSTOM_RUN} characters)"
+                    )));
+                }
+                match k.timeout_s {
+                    Some(t) if (1..=MAX_CUSTOM_TIMEOUT_S).contains(&t) => {
+                        custom.push(DbtCustomCheck {
+                            name: k.name,
+                            run,
+                            timeout_s: t as i32,
+                        })
+                    }
+                    _ => errs.push(err(format!(
+                        "{at}.timeout_s is required, between 1 and {MAX_CUSTOM_TIMEOUT_S}"
+                    ))),
+                }
+            }
         }
         if let Some(req) = c.required {
             for x in &req {
-                if !BUILTIN_CHECKS.contains(&x.as_str()) {
+                if !BUILTIN_CHECKS.contains(&x.as_str()) && !custom.iter().any(|k| &k.name == x) {
                     errs.push(err(format!("checks.required: `{x}` is not a check")));
                 }
             }
             d.checks.required = req;
         }
+        d.checks.custom = custom;
     }
     if let Some(os) = raw.owners {
         for (i, o) in os.into_iter().enumerate() {
@@ -488,7 +549,18 @@ design_gate: { enabled: true, path: "docs/d/**", status: approved }
             ("merge: { methods: [] }", "empty"),
             ("merge: { methods: [yolo] }", "yolo"),
             ("checks: { required: [lint2] }", "lint2"),
-            ("checks: { custom: [{name: x}] }", "custom"),
+            ("checks: { custom: [{name: x}] }", "run"),
+            ("checks: { custom: [{name: x, run: ok}] }", "timeout_s"),
+            ("checks: { custom: [{name: x, run: ok, timeout_s: 901}] }", "timeout_s"),
+            ("checks: { custom: [{name: x, run: ok, timeout_s: 0}] }", "timeout_s"),
+            ("checks: { custom: [{name: Bad, run: ok, timeout_s: 5}] }", "name"),
+            ("checks: { custom: [{name: tests, run: ok, timeout_s: 5}] }", "built-in"),
+            (
+                "checks: { custom: [{name: a, run: ok, timeout_s: 5}, {name: a, run: ok, timeout_s: 5}] }",
+                "twice",
+            ),
+            ("checks: { custom: [{name: a, run: '', timeout_s: 5}] }", "run"),
+            ("checks: { required: [ghost], custom: [{name: a, run: ok, timeout_s: 5}] }", "ghost"),
             (
                 "review: { allow_self_approval: true }",
                 "allow_self_approval",
@@ -507,6 +579,27 @@ design_gate: { enabled: true, path: "docs/d/**", status: approved }
         }
         let e = parse_policy("review: [").unwrap_err();
         assert!(e[0].line.is_some(), "a syntax error has a line: {e:?}");
+    }
+
+    #[test]
+    fn custom_checks_parse_and_may_be_required() {
+        let y = r#"
+checks:
+  required: [parse, pii-lint]
+  custom:
+    - { name: pii-lint, run: "python scripts/check_pii.py", timeout_s: 300 }
+    - { name: row_count, run: "sh scripts/rc.sh", timeout_s: 900 }
+"#;
+        let d = parse_policy(y).unwrap();
+        assert_eq!(d.checks.required, vec!["parse", "pii-lint"]);
+        assert_eq!(d.checks.custom.len(), 2);
+        assert_eq!(d.checks.custom[0].name, "pii-lint");
+        assert_eq!(d.checks.custom[0].timeout_s, 300);
+        assert!(default_policy().checks.custom.is_empty());
+        // Older stored documents have no `custom`.
+        let old: DbtChecksPolicy =
+            serde_json::from_value(serde_json::json!({"required": ["parse"]})).unwrap();
+        assert!(old.custom.is_empty());
     }
 
     #[test]

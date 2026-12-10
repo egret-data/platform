@@ -8,6 +8,7 @@
 
 mod argv;
 mod change_api;
+mod change_inbox;
 mod change_store;
 mod ci;
 mod ci_api;
@@ -105,8 +106,8 @@ pub use job_flows::{reconcile, remove_job, spawn_reconciler, sync_job, Scheduled
 pub use job_runner::{
     artifact_content_type, orphan_pods, read_artifact_file, JobExecutor, JobRunner, Limits,
     LogLine, RunNotice, RunNotifier, Started, StepEnd, WapWiring, ARTIFACT_NAMES,
-    DEFAULT_KEEP_RUNS, DEFAULT_LEASE, MAX_ARTIFACT_BYTES, MAX_LOG_BYTES, MAX_LOG_LINES,
-    MAX_LOG_LINE_BYTES,
+    CUSTOM_CHECKS_UNSUPPORTED, DEFAULT_KEEP_RUNS, DEFAULT_LEASE, MAX_ARTIFACT_BYTES, MAX_LOG_BYTES,
+    MAX_LOG_LINES, MAX_LOG_LINE_BYTES,
 };
 pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,

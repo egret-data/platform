@@ -1370,6 +1370,8 @@ async fn deployment_list_filters_and_pages() {
 const FRONTEND_DBT_ROUTES: &[&str] = &[
     "deploy/:projectId/deployments/:depId",
     ":projectId/runs/:runId",
+    "changes/:projectId/:n",
+    ":projectId",
 ];
 
 /// `href` must be `/explore/{slug}/dbt/<path>` with `<path>` matching exactly one frontend route.

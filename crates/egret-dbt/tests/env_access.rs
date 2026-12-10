@@ -628,3 +628,62 @@ async fn reading_the_access_list_needs_dbt_release_read_not_dbt_environment_read
         }
     }
 }
+
+#[tokio::test]
+async fn a_release_made_by_hand_warns_in_the_gate_unless_a_gated_merge_made_it() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    // A hand-made release of a commit no change request merged: allowed, but flagged.
+    let by_hand = c.release('a').await;
+    let g = c.gate(&by_hand, &prod, &c.admin, "").await;
+    let r = g["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "release_from_gated_merge")
+        .unwrap();
+    assert_eq!(r["status"], "met", "a warning, not a block: {g}");
+    assert!(r["summary"].as_str().unwrap().starts_with("Warning"), "{r}");
+    let flagged: bool =
+        sqlx::query_scalar("SELECT out_of_process FROM dbt.releases WHERE id = $1::uuid")
+            .bind(&by_hand)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(flagged);
+    // The creation is audited with the flag.
+    let ev = c.fx.drain_audit().await;
+    assert!(
+        ev.iter().any(|e| {
+            let t = format!("{e:?}");
+            t.contains("dbt_release:create") && t.contains("out_of_process")
+        }),
+        "{ev:?}"
+    );
+
+    // A commit that a change request merged through the gate is not flagged.
+    let project = c.project;
+    sqlx::query(
+        "INSERT INTO dbt.change_requests (project_id, number, title, status, head_branch, base_branch, \
+           head_sha, host_url, author_login, merged_sha, merged_at, merge_state) \
+         VALUES ($1, 1, 't', 'merged', 'feat', 'main', $2, 'https://h/1', 'bob', $3, now(), 'merged')",
+    )
+    .bind(project)
+    .bind(sha('f'))
+    .bind(sha('b'))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let gated = c.release('b').await;
+    let g = c.gate(&gated, &prod, &c.admin, "").await;
+    let r = g["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "release_from_gated_merge")
+        .unwrap();
+    assert!(
+        !r["summary"].as_str().unwrap().starts_with("Warning"),
+        "{r}"
+    );
+}

@@ -759,13 +759,13 @@ async fn cancel_deployment(
     get,
     path = "/api/ws/{workspace}/dbt/inbox",
     summary = "Home inbox",
-    description = "What needs the caller: deployments waiting for their approval, failed runs of jobs they own and, from P4.2, change requests.",
+    description = "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
     tag = "dbt",
     params(WorkspacePath),
     responses(
         (status = 200, description = "OK", body = DbtInboxPage),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
@@ -775,21 +775,34 @@ async fn inbox(
     WsContext(ctx): WsContext,
     Path(slug): Path<String>,
 ) -> DbtResult<Json<DbtInboxPage>> {
-    need_to(&st, &ctx, DBT_RELEASE_READ, "read the inbox").await?;
+    need_to(&st, &ctx, DBT_READ, "read the inbox").await?;
     let ws = ctx.workspace_id.0;
     let user = ctx.principal.user_id.0;
     let releases = repo(&st);
-    if let Ok(due) = releases.settle_due(Some(ws), None).await {
-        emit_system(&st, due);
-    }
     let mut items = Vec::new();
-    if egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
+    // Deployments and failed runs need `dbt:release:read`; change requests only `dbt:read`, so
+    // an editor who opens change requests hears about them without any release permission.
+    if egret_core::authz::require(&*st.pdp, &ctx, DBT_RELEASE_READ)
         .await
         .is_ok()
     {
-        items.extend(releases.approvals_waiting(ws, user, &slug).await?);
+        if let Ok(due) = releases.settle_due(Some(ws), None).await {
+            emit_system(&st, due);
+        }
+        if egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
+            .await
+            .is_ok()
+        {
+            items.extend(releases.approvals_waiting(ws, user, &slug).await?);
+        }
+        items.extend(releases.failed_runs(ws, user, &slug).await?);
     }
-    items.extend(releases.failed_runs(ws, user, &slug).await?);
+    let manages_policy = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
+        .await
+        .is_ok();
+    items.extend(
+        crate::change_inbox::items(&st.projects.db().pool, ws, &slug, user, manages_policy).await?,
+    );
     items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Ok(Json(DbtInboxPage { items }))
 }
