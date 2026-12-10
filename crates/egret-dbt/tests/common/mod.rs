@@ -251,6 +251,11 @@ async fn seed_roles(db: &Db) {
         "dbt_policy_manager".into(),
         vec!["dbt:read", "dbt:release:read", "dbt:policy:manage"],
     ));
+    // P4.4: plans backfills and may run jobs, but does not manage pipelines.
+    roles.push((
+        "dbt_backfiller".into(),
+        vec!["dbt:read", "pipeline:backfill", "dbt:job:run"],
+    ));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
         sqlx::query(
             "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'dbt test role') \
@@ -399,6 +404,7 @@ fn mount(
         m
     });
     let st = DbtState {
+        plan_key: Arc::new(b"test-plan-key".to_vec()),
         sessions: sessions(&db),
         workspaces: WorkspaceRepo::new(db.clone()),
         authz: Authorizer::new(db.clone()),

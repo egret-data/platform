@@ -817,7 +817,7 @@ async fn inbox(
 
 /// The environment's access list narrows `dbt:deploy`: 403 `deploy_not_allowed_in_env` when it
 /// lists somebody and the caller is not on it with the right flag.
-async fn require_env_access(
+pub(crate) async fn require_env_access(
     st: &DbtState,
     ctx: &WorkspaceContext,
     project: Uuid,

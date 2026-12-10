@@ -74,6 +74,8 @@ pub enum DbtHttpError {
     RunNotRerunnable,
     /// 422: more than 366 partitions in a backfill, or more than 400 keys in a listing.
     RangeTooLarge,
+    /// 422: every partition of the range is skipped or blocked, so a backfill would be empty.
+    NothingToBuild,
     /// 422: the plan token is not valid for this caller or pipeline.
     PlanTokenInvalid,
     /// 422: the request differs from the plan the token was issued for.
@@ -276,6 +278,7 @@ impl DbtHttpError {
             | Self::ConfirmationRequired
             | Self::InvalidVars
             | Self::RangeTooLarge
+            | Self::NothingToBuild
             | Self::PlanTokenInvalid
             | Self::PlanMismatch
             | Self::MaxParallelExceedsPool
@@ -364,6 +367,7 @@ impl DbtHttpError {
             Self::RunNotFinished => codes::RUN_NOT_FINISHED,
             Self::RunNotRerunnable => codes::RUN_NOT_RERUNNABLE,
             Self::RangeTooLarge => codes::RANGE_TOO_LARGE,
+            Self::NothingToBuild => codes::NOTHING_TO_BUILD,
             Self::PlanTokenInvalid => codes::PLAN_TOKEN_INVALID,
             Self::PlanMismatch => codes::PLAN_MISMATCH,
             Self::PlanExpired => codes::PLAN_EXPIRED,
@@ -506,6 +510,7 @@ impl DbtHttpError {
             Self::RunNotFinished => "the run has not finished",
             Self::RunNotRerunnable => "this run cannot be rerun that way",
             Self::RangeTooLarge => "the range has too many partitions",
+            Self::NothingToBuild => "every partition of the range is already built or blocked: nothing to build",
             Self::PlanTokenInvalid => "the plan token is not valid",
             Self::PlanMismatch => "the request differs from the plan; preview again",
             Self::PlanExpired => "the plan has expired; preview again",
@@ -680,6 +685,7 @@ mod tests {
             (DbtHttpError::RunNotFinished, 409, "run_not_finished"),
             (DbtHttpError::RunNotRerunnable, 409, "run_not_rerunnable"),
             (DbtHttpError::RangeTooLarge, 422, "range_too_large"),
+            (DbtHttpError::NothingToBuild, 422, "nothing_to_build"),
             (DbtHttpError::PlanTokenInvalid, 422, "plan_token_invalid"),
             (DbtHttpError::PlanMismatch, 422, "plan_mismatch"),
             (DbtHttpError::PlanExpired, 409, "plan_expired"),
