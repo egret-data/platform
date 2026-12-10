@@ -21,7 +21,7 @@ use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
 use crate::{
     DBT_DEVELOP, DBT_ENVIRONMENT_MANAGE, DBT_ENVIRONMENT_READ, DBT_JOB_MANAGE, DBT_JOB_READ,
-    DBT_JOB_RUN, DBT_READ, DBT_RUN_READ,
+    DBT_JOB_RUN, DBT_PIPELINE_MANAGE, DBT_READ, DBT_RUN_READ,
 };
 
 fn body_error(e: JsonRejection) -> DbtApiError {
@@ -486,9 +486,9 @@ async fn list_runs(
     RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtRunPage>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    Ok(Json(
-        run_ops::list(&st, &ctx, id, None, raw.as_deref()).await?,
-    ))
+    let mut page = run_ops::list(&st, &ctx, id, None, raw.as_deref()).await?;
+    redact(&st, &ctx, &mut page.items).await;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -522,9 +522,9 @@ async fn list_job_runs(
     RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtRunPage>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    Ok(Json(
-        run_ops::list(&st, &ctx, id, Some(job), raw.as_deref()).await?,
-    ))
+    let mut page = run_ops::list(&st, &ctx, id, Some(job), raw.as_deref()).await?;
+    redact(&st, &ctx, &mut page.items).await;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -565,6 +565,58 @@ async fn run_job(
     ))
 }
 
+/// Values of a pipeline run's `vars` are shown only to who may run pipelines (`pipeline:manage`
+/// and `dbt:job:run`, as Run now needs); everyone else with `dbt:run:read` sees the names with
+/// `null` values, since a value can be a secret the pipeline's author was given.
+pub(crate) async fn vars_visible(st: &DbtState, ctx: &egret_core::WorkspaceContext) -> bool {
+    for perm in [DBT_PIPELINE_MANAGE, DBT_JOB_RUN] {
+        if egret_core::authz::require(&*st.pdp, ctx, perm)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// `build --vars {"a":"x"}` becomes `build --vars {"a":null}`: the step's command carries the
+/// values too.
+fn hide_vars_in_command(command: &str) -> String {
+    let Some((head, arg)) = command.split_once(" --vars ") else {
+        return command.to_string();
+    };
+    let names = match serde_json::from_str::<serde_json::Value>(arg.trim()) {
+        Ok(serde_json::Value::Object(m)) => m
+            .into_iter()
+            .map(|(k, _)| (k, serde_json::Value::Null))
+            .collect::<serde_json::Map<_, _>>(),
+        _ => serde_json::Map::new(),
+    };
+    format!("{head} --vars {}", serde_json::Value::Object(names))
+}
+
+pub(crate) fn hide_vars(run: &mut DbtRunDto) {
+    for step in &mut run.steps {
+        step.command = hide_vars_in_command(&step.command);
+    }
+    if let Some(serde_json::Value::Object(m)) = run.inputs.as_mut().map(|i| &mut i.vars) {
+        for v in m.values_mut() {
+            *v = serde_json::Value::Null;
+        }
+    }
+}
+
+pub(crate) async fn redact(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    runs: &mut [DbtRunDto],
+) {
+    if !vars_visible(st, ctx).await {
+        runs.iter_mut().for_each(hide_vars);
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}",
@@ -589,7 +641,9 @@ async fn get_run(
     Path((_ws, id, run)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtRunDto>> {
     need(&st, &ctx, &[DBT_RUN_READ]).await?;
-    Ok(Json(st.jobs.repo.get(ctx.workspace_id.0, id, run).await?))
+    let mut dto = st.jobs.repo.get(ctx.workspace_id.0, id, run).await?;
+    redact(&st, &ctx, std::slice::from_mut(&mut dto)).await;
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
@@ -1590,7 +1644,9 @@ mod run_ops {
             return Err(Error::Conflict("the run has already finished".into()).into());
         }
         audit(st, ctx, "dbt.run.cancel", run, serde_json::json!({}));
-        Ok(st.jobs.repo.get(ws, project, run).await?)
+        let mut dto = st.jobs.repo.get(ws, project, run).await?;
+        redact(st, ctx, std::slice::from_mut(&mut dto)).await;
+        Ok(dto)
     }
 
     pub type LogStream = crate::runs::LogStream;
