@@ -41,14 +41,35 @@ impl EngineSql for Rows {
     }
 }
 
+/// All tests of this binary share one database (`egret_test_db`), and a preview reads EVERY rule
+/// in it: a tag rule "could mask anything", so while one exists no preview in the binary is
+/// allowed. `preview_is_off_by_default_and_refused_in_order_when_on` inserts such a rule for the
+/// length of one request; run in parallel, it made `preview_needs_the_callers_own_read_on_the_
+/// published_name` and the exempt-caller mask test see 403 `preview_forbidden` (reproduced 2 of 20
+/// runs at --test-threads=8). Tests hold this fence shared; the one that plants a tag rule holds
+/// it exclusively, so nobody previews while the rule exists.
+static RULES_FENCE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+#[allow(dead_code)]
+enum Fence {
+    Shared(tokio::sync::RwLockReadGuard<'static, ()>),
+    Exclusive(tokio::sync::RwLockWriteGuard<'static, ()>),
+}
+
 struct Ctx {
     fx: Fixture,
     pid: String,
     #[allow(dead_code)]
     repo: String,
+    _fence: Fence,
 }
 
-async fn setup() -> Ctx {
+async fn setup(exclusive: bool) -> Ctx {
+    let fence = if exclusive {
+        Fence::Exclusive(RULES_FENCE.write().await)
+    } else {
+        Fence::Shared(RULES_FENCE.read().await)
+    };
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let admin = fx.member("ws_admin").await;
@@ -91,7 +112,12 @@ async fn setup() -> Ctx {
         )
         .await;
     assert!(s.is_success(), "{s} {b}");
-    Ctx { fx, pid, repo }
+    Ctx {
+        fx,
+        pid,
+        repo,
+        _fence: fence,
+    }
 }
 
 impl Ctx {
@@ -242,7 +268,13 @@ async fn grant_read(c: &Ctx, catalog: Uuid, schema: Option<&str>, who: &User) {
 }
 
 async fn seeded() -> (Ctx, User, Uuid, Uuid, String) {
-    let c = setup().await;
+    seeded_with(false).await
+}
+
+/// `exclusive`: no other test of this binary runs while this one holds the context (see
+/// `RULES_FENCE`), for a test that writes a rule that applies to every table.
+async fn seeded_with(exclusive: bool) -> (Ctx, User, Uuid, Uuid, String) {
+    let c = setup(exclusive).await;
     let admin = c.fx.member("ws_admin").await;
     let (s, _) = c.open(&admin, "feat-prev").await;
     assert_eq!(s, StatusCode::CREATED);
@@ -310,7 +342,7 @@ async fn the_plan_is_the_one_the_impact_check_stored() {
 
 #[tokio::test]
 async fn preview_is_off_by_default_and_refused_in_order_when_on() {
-    let (c, admin, pid, cr, head) = seeded().await;
+    let (c, admin, pid, cr, head) = seeded_with(true).await;
     let url = format!("/projects/{pid}/change-requests/1/preview");
     let body = json!({"model": "orders", "limit": 5}).to_string();
     // Flag off: the route does not exist for the caller.

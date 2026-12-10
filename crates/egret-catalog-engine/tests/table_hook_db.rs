@@ -2306,7 +2306,14 @@ async fn a_held_name_refuses_a_second_rename_at_once() {
 /// lakekeeper only after the rename's after-commit step removed the old rows.
 #[tokio::test]
 async fn a_held_rename_and_a_column_add_on_the_same_profile_run_one_after_the_other() {
-    let Some(env) = env().await else { return };
+    // The deadline is not under test here. This test waits on the slowest plugin (one poll per
+    // `POLL * 5`) while a column add queues behind the rename, so the 5 s deadline is only met on
+    // an idle machine: under load the rename is refused with 409 "engines did not confirm ...
+    // within 5 s" (seen on CI; reproduced 3 of 3 with three copies of this binary at once). A
+    // rename ends as soon as the plugins confirm, so a longer deadline costs nothing when it passes.
+    let Some(env) = env_with_limit(LIMIT * 6).await else {
+        return;
+    };
     let env = Arc::new(env);
     env.classified_orders().await;
     env.create_table("events", &[(1, "id")]).await;
