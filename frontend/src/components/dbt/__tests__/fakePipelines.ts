@@ -148,7 +148,11 @@ export class FakePipelines {
       const parsed = fromYaml(this.yaml);
       return { status: 200, body: {
         name: DAILY_SALES.name, path: "pipelines/daily_sales.yml", ref: "branch:main", sha: "b1c2d3", spec: "spec" in parsed ? parsed.spec : DAILY_SALES,
-        source_yaml: this.yaml, has_comments: /^\s*#/m.test(this.yaml), compiled: null, envs: [], triggers_status: [], pool: null,
+        source_yaml: this.yaml, has_comments: /^\s*#/m.test(this.yaml), compiled: null, triggers_status: [], pool: { name: "lake_write", slots: 1, used: 1, waiting: 1 },
+        envs: [
+          { env: { id: "env-prod", name: "prod", deployment_type: "production" }, release_id: "rel-12", status: "failing", paused: false },
+          { env: { id: "env-stg", name: "stg", deployment_type: "staging" }, release_id: "rel-12", status: "ok", paused: false },
+        ],
       } };
     }
     return null;

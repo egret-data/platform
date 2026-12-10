@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { RequireFeature } from "@/components/explore/RequireFeature";
+
+vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
+vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
+vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
+
+import DbtRoutes from "@/routes/dbt/DbtRoutes";
+import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import { RUNS_NOW } from "./fakeWorkspaceRuns";
+import { TODAY } from "./fakeBackfills";
+
+const LONG = { timeout: 6000 };
+vi.setConfig({ testTimeout: 20000 });
+const READ = ["dbt:read", "dbt:run:read"];
+const MANAGE = [...READ, "pipeline:manage", "dbt:job:run"];
+const ALL = [...MANAGE, "pipeline:backfill"];
+let server: FakeDbtServer;
+
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(RUNS_NOW); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+function Where() {
+  const l = useLocation();
+  return <output data-testid="where">{l.pathname + l.search}</output>;
+}
+
+function setup(path: string, permissions: string[] = ALL, tweak?: (s: FakeDbtServer) => void) {
+  server = new FakeDbtServer({ permissions });
+  server.wsRuns.seed();
+  server.seedPipelineRuns();
+  tweak?.(server);
+  server.installFetch((name, value) => vi.stubGlobal(name, value));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${path}`]}>
+          <Where />
+          <Routes>
+            <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+const DETAIL = `${PROJECT}/pipelines/daily_sales`;
+const posts = (suffix: string) => server.calls.filter((c) => c.method === "POST" && c.path.includes(suffix));
+const user = () => userEvent.setup({ advanceTimers: () => {} });
+
+async function openWizard() {
+  await user().click(await screen.findByTestId("backfill-open", undefined, LONG));
+  return screen.findByTestId("backfill-wizard");
+}
+const setDay = async (label: string, value: string) => {
+  const el = screen.getByLabelText(label) as HTMLInputElement;
+  await user().clear(el);
+  await user().type(el, value);
+};
+
+describe("Backfill wizard", () => {
+  it("previews a week and says what will build, skip and why a day is blocked", async () => {
+    setup(DETAIL);
+    await openWizard();
+    await setDay("From", "2026-12-02");
+    await user().click(screen.getByTestId("backfill-preview"));
+    const sum = await screen.findByTestId("plan-summary", undefined, LONG);
+    expect(sum.textContent).toContain("9 partitions: 4 to build, 4 skipped, 1 blocked.");
+    expect(sum.textContent).toContain("about 21 min at 1 at a time");
+    expect(within(screen.getByTestId("plan-grid")).getByTestId("cell-2026-12-02").getAttribute("data-status")).toBe("Blocked, input not ready");
+    expect(screen.getByTestId("blocked-2026-12-02").textContent).toContain("raw_orders for 2026-12-02 is not ready");
+    expect(posts("/backfills/plan")[0].body).toMatchObject({ env: "production", from: "2026-12-02", to: TODAY, mode: "missing", max_parallel: 1 });
+  });
+
+  it("refuses a range before the pipeline start or longer than 366 days without calling the server", async () => {
+    setup(DETAIL);
+    await openWizard();
+    await setDay("From", "2024-12-01");
+    expect(screen.getByTestId("range-problem").textContent).toContain("starts on 2025-01-01");
+    await setDay("From", "2025-12-01");
+    expect(screen.getByTestId("range-problem").textContent).toContain("at most 366 days");
+    expect((screen.getByTestId("backfill-preview") as HTMLButtonElement).disabled).toBe(true);
+    expect(posts("/backfills/plan")).toHaveLength(0);
+  });
+
+  it("keeps step 1 and shows the error inline when the dry run fails", async () => {
+    setup(DETAIL);
+    await openWizard();
+    await setDay("Models to build (optional)", "tag:nothing");
+    await user().click(screen.getByTestId("backfill-preview"));
+    expect((await screen.findByTestId("plan-error", undefined, LONG)).textContent).toContain("That selector matches no models");
+    expect((screen.getByLabelText("Models to build (optional)") as HTMLInputElement).value).toBe("tag:nothing");
+  });
+
+  it("locks Run backfill when nothing needs to run, in missing mode", async () => {
+    setup(DETAIL);
+    await openWizard();
+    await setDay("From", "2026-12-09");
+    await setDay("To", "2026-12-09");
+    await user().click(screen.getByTestId("backfill-preview"));
+    expect((await screen.findByTestId("plan-nothing", undefined, LONG)).textContent).toBe("Nothing to run in this range.");
+    expect((screen.getByTestId("backfill-next") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("asks for the pipeline name in production, warns about the pool, then opens the backfill", async () => {
+    setup(DETAIL);
+    await openWizard();
+    await setDay("From", "2026-12-08");
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    await user().click(screen.getByTestId("backfill-next"));
+    expect((await screen.findByTestId("warn-prod_write")).textContent).toContain("production");
+    expect(screen.getByTestId("warn-pool_contended").textContent).toContain("lake_write");
+    expect(screen.getByTestId("needs-approval")).toBeTruthy();
+    const run = screen.getByTestId("backfill-run") as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    await user().type(screen.getByLabelText(/Type daily_sales to confirm/), "daily_sales");
+    expect(run.textContent).toBe("Request backfill");
+    await user().click(run);
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toMatch(/\/backfills\/.+\/bf-101$/), LONG);
+    expect(posts("/backfills")[1].body).toMatchObject({ env: "production", confirm: "daily_sales" });
+    expect(await screen.findByTestId("approval-note", undefined, LONG)).toBeTruthy();
+  });
+
+  it("offers Back to preview when the partitions changed since the preview", async () => {
+    setup(DETAIL, ALL, (s) => { s.backfills.stale = true; });
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    await user().click(screen.getByTestId("backfill-next"));
+    await user().type(await screen.findByLabelText(/Type daily_sales to confirm/), "daily_sales");
+    await user().click(screen.getByTestId("backfill-run"));
+    const err = await screen.findByTestId("create-error", undefined, LONG);
+    expect(err.textContent).toContain("Partitions changed since the preview");
+    await user().click(within(err).getByRole("button", { name: "Back to preview" }));
+    expect(screen.getByTestId("backfill-preview")).toBeTruthy();
+  });
+
+  it("names the pipeline:backfill permission the server wants", async () => {
+    setup(DETAIL);
+    await openWizard();
+    server.permissions = MANAGE;
+    await user().click(screen.getByTestId("backfill-preview"));
+    expect((await screen.findByTestId("plan-error", undefined, LONG)).textContent).toContain("pipeline:backfill");
+  });
+});
+
+describe("Backfill detail", () => {
+  const BF = `backfills/${PROJECT}/bf-1`;
+  it("shows progress, the day grid and the failed day with its error", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    expect((await screen.findByTestId("progress-text", undefined, LONG)).textContent).toBe("12/31 partitions");
+    expect(screen.getByRole("heading", { name: /Backfill daily_sales/ })).toBeTruthy();
+    expect(screen.getByTestId("backfill-grid").children.length).toBe(31);
+    await user().click(within(screen.getByTestId("cell-2026-11-21")).getByRole("button"));
+    const panel = await screen.findByTestId("bf-cell-detail");
+    expect(panel.textContent).toContain("Failed");
+    expect(panel.textContent).toContain('Column "currency" not found');
+    expect(within(panel).getByRole("link", { name: "Open run" })).toBeTruthy();
+  });
+
+  it("pauses, resumes and reruns the failed days", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await user().click(await screen.findByTestId("bf-pause", undefined, LONG));
+    await user().click(await screen.findByTestId("bf-resume", undefined, LONG));
+    await screen.findByTestId("bf-pause");
+    await user().click(screen.getByTestId("bf-rerun-failed"));
+    await waitFor(() => expect(posts("/rerun-failed")).toHaveLength(1), LONG);
+    await waitFor(() => expect(screen.queryByTestId("bf-rerun-failed")).toBeNull(), LONG);
+  });
+
+  it("asks before cancelling the rest, and cancels only what is queued", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await user().click(await screen.findByTestId("bf-cancel", undefined, LONG));
+    expect(screen.getByText("Cancel the remaining days?")).toBeTruthy();
+    expect(posts("/cancel")).toHaveLength(0);
+    await user().click(screen.getByTestId("bf-cancel-confirm"));
+    await waitFor(() => expect(posts("/cancel")[0].body).toEqual({ include_running: false }), LONG);
+    await waitFor(() => expect(screen.getByText("Cancelled")).toBeTruthy(), LONG);
+    expect(screen.queryByTestId("bf-pause")).toBeNull();
+  });
+
+  it("locks the controls with the permission named for a reader", async () => {
+    setup(BF, READ, (s) => s.backfills.seedRunningBackfill());
+    const pause = (await screen.findByTestId("bf-pause", undefined, LONG)) as HTMLButtonElement;
+    expect(pause.disabled).toBe(true);
+    expect(pause.parentElement?.getAttribute("title")).toBe("You need the pipeline:backfill permission.");
+  });
+
+  it("says Backfill not found for an unknown id", async () => {
+    setup(`backfills/${PROJECT}/nope`);
+    expect((await screen.findByTestId("backfill-error", undefined, LONG)).textContent).toContain("Backfill not found.");
+  });
+
+  it("keeps the data and offers Reconnect when a poll fails", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await screen.findByTestId("progress-text", undefined, LONG);
+    server.permissions = [];
+    // The page asks again every 3 s; a refused poll keeps the days on screen and says updates stopped.
+    expect((await screen.findByTestId("live-paused", undefined, { timeout: 8000 })).textContent).toContain("Live updates paused.");
+    expect(screen.getByTestId("progress-text").textContent).toBe("12/31 partitions");
+  });
+});
