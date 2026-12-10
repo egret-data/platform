@@ -35634,16 +35634,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -35734,16 +35724,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37644,16 +37624,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37905,16 +37875,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38024,16 +37984,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -38052,7 +38002,7 @@
           "dbt"
         ],
         "summary": "Merge gate of a change request",
-        "description": "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.",
+        "description": "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
         "operationId": "get_gate",
         "parameters": [
           {
@@ -38136,16 +38086,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38255,16 +38195,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -38414,16 +38344,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -43070,16 +42990,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -43182,16 +43092,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -75692,6 +75592,10 @@
           },
           "type": {
             "type": "string"
+          },
+          "masked": {
+            "type": "boolean",
+            "description": "A column mask applies to the caller: every cell of this column is `null`."
           }
         }
       },
@@ -77341,9 +77245,17 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/DbtUserRef"
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "The user, with the display name (the name, else the email) so a screen can show it."
               }
             ]
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host login an admin confirmed for `user`; null when none was confirmed."
           },
           "role": {
             "type": [

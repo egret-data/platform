@@ -1030,6 +1030,68 @@ impl egret_dbt::githost::GitHost for FakeHost {
             .map(|r| r.2.clone())
             .collect())
     }
+    async fn list_pr_files(
+        &self,
+        repo: &str,
+        n: i32,
+        cap: usize,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::ChangedFiles> {
+        let all = PR_FILES
+            .lock()
+            .unwrap()
+            .get(&(repo.to_string(), n))
+            .cloned()
+            .unwrap_or_default();
+        Ok(egret_dbt::githost::ChangedFiles {
+            truncated: all.len() > cap,
+            files: all.into_iter().take(cap).collect(),
+        })
+    }
+    async fn get_file(
+        &self,
+        repo: &str,
+        path: &str,
+        _sha: &str,
+        _max: usize,
+    ) -> egret_dbt::githost::GitHostResult<Option<egret_dbt::githost::FileContent>> {
+        Ok(FILES
+            .lock()
+            .unwrap()
+            .get(&(repo.to_string(), path.to_string()))
+            .map(|t| egret_dbt::githost::FileContent { text: t.clone() }))
+    }
+    async fn merge_pr(
+        &self,
+        repo: &str,
+        n: i32,
+        head: &str,
+        method: &str,
+        title: &str,
+        _msg: &str,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::MergeOutcome> {
+        use egret_dbt::githost::MergeOutcome as M;
+        MERGE_CALLS.lock().unwrap().push((
+            repo.to_string(),
+            n,
+            head.to_string(),
+            method.to_string(),
+            title.to_string(),
+        ));
+        let scripted = MERGE_SCRIPT.lock().unwrap().get(repo).cloned();
+        if let Some(r) = scripted {
+            return r;
+        }
+        if forge_get(repo, n).is_some_and(|p| p.head_sha != head) {
+            return Ok(M::HeadChanged);
+        }
+        let sha = format!("{:040x}", 0xabcdu32 + n as u32);
+        forge_edit(repo, n, |pr| {
+            pr.state = egret_dbt::githost::PrState::Closed;
+            pr.merged = true;
+            pr.merged_sha = Some(sha.clone());
+        });
+        Ok(M::Merged { sha })
+    }
     async fn set_status(
         &self,
         repo: &str,
@@ -1121,4 +1183,66 @@ pub fn statuses_down(repo: &str, down: bool) {
     if down {
         g.push(repo.to_string());
     }
+}
+
+// ── Files, contents and merges of the fake host (keyed by repository, so tests do not meet) ──
+
+type MergeAnswer = egret_dbt::githost::GitHostResult<egret_dbt::githost::MergeOutcome>;
+
+type PrFiles = std::collections::HashMap<(String, i32), Vec<egret_dbt::githost::ChangedFile>>;
+type MergeCall = (String, i32, String, String, String);
+
+static PR_FILES: std::sync::LazyLock<std::sync::Mutex<PrFiles>> =
+    std::sync::LazyLock::new(Default::default);
+static FILES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
+> = std::sync::LazyLock::new(Default::default);
+static MERGE_SCRIPT: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, MergeAnswer>>,
+> = std::sync::LazyLock::new(Default::default);
+static MERGE_CALLS: std::sync::Mutex<Vec<MergeCall>> = std::sync::Mutex::new(Vec::new());
+
+/// The files the host lists for a pull request.
+#[allow(dead_code)]
+pub fn forge_files(repo: &str, n: i32, files: &[(&str, &str, i32, i32)]) {
+    let v = files
+        .iter()
+        .map(|(p, st, a, d)| egret_dbt::githost::ChangedFile {
+            path: (*p).into(),
+            status: (*st).into(),
+            previous_path: None,
+            additions: *a,
+            deletions: *d,
+            patch: Some(format!("@@ -1 +1 @@\n-old {p}\n+new {p}")),
+            blob_url: Some(format!("https://git.example.test/{repo}/blob/{p}")),
+        })
+        .collect();
+    PR_FILES.lock().unwrap().insert((repo.into(), n), v);
+}
+
+/// A file's text at any commit (the fake does not version files).
+#[allow(dead_code)]
+pub fn forge_file(repo: &str, path: &str, text: &str) {
+    FILES
+        .lock()
+        .unwrap()
+        .insert((repo.into(), path.into()), text.into());
+}
+
+/// What the host answers to every merge of this repository (default: merges when the head matches).
+#[allow(dead_code)]
+pub fn forge_merge_answer(repo: &str, a: MergeAnswer) {
+    MERGE_SCRIPT.lock().unwrap().insert(repo.into(), a);
+}
+
+/// The merge calls the host got: `(number, head_sha, method, title)`.
+#[allow(dead_code)]
+pub fn forge_merge_calls(repo: &str) -> Vec<(i32, String, String, String)> {
+    MERGE_CALLS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.0 == repo)
+        .map(|c| (c.1, c.2.clone(), c.3.clone(), c.4.clone()))
+        .collect()
 }

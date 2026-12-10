@@ -116,18 +116,6 @@ async fn mutating_routes_require_the_csrf_header() {
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
-/// P4.3 routes that answer 501 until their handlers land (see `deploy.rs`).
-const P43_STUBS: &[&str] = &[
-    "/change-requests/{n}/classification",
-    "/change-requests/{n}/gate",
-    "/change-requests/{n}/merge",
-    "/change-requests/{n}/files",
-    "/change-requests/{n}/diff",
-    "/change-requests/{n}/manifest-diff",
-    "/projects/{id}/policy",
-    "/projects/{id}/policy/reload",
-    "/dbt/policy-floor",
-];
 
 #[tokio::test]
 async fn every_documented_operation_is_mounted() {
@@ -176,9 +164,7 @@ async fn every_documented_operation_is_mounted() {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
                 assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-                if !P43_STUBS.iter().any(|s| path.ends_with(s)) {
-                    assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
-                }
+                assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
                 assert!(
                     status != StatusCode::NOT_FOUND || body.get("error").is_some(),
                     "{method} {path} is not mounted"

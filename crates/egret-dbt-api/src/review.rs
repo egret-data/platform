@@ -179,7 +179,11 @@ pub struct DbtGateFix {
 /// Who can do what the requirement waits for: an egret user, a role or a group.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtGateWaitingOn {
+    /// The user, with the display name (the name, else the email) so a screen can show it.
     pub user: Option<DbtUserRef>,
+    /// The host login an admin confirmed for `user`; null when none was confirmed.
+    #[serde(default)]
+    pub login: Option<String>,
     pub role: Option<String>,
     pub group: Option<String>,
 }

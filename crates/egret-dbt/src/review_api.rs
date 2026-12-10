@@ -28,7 +28,6 @@ use crate::{
 /// `?path=` of `GET .../diff`.
 #[derive(serde::Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
-#[allow(dead_code)] // read when the handler lands
 pub struct DbtCrDiffQuery {
     /// Path of the file, as listed by `/files`.
     pub path: String,
@@ -82,7 +81,7 @@ fn valid_login(l: &str) -> bool {
 
 /// The egret users who count as the author of the change request: whoever opened it through
 /// egret, and the user an admin mapped the pull request's host login to.
-async fn author_users(st: &DbtState, ws: Uuid, cr: &CrRow) -> DbtResult<Vec<Uuid>> {
+pub(crate) async fn author_users(st: &DbtState, ws: Uuid, cr: &CrRow) -> DbtResult<Vec<Uuid>> {
     let mut v: Vec<Uuid> = cr.author_user_id.into_iter().collect();
     if let Some(u) = st.changes.identity_user(ws, &cr.author_login).await? {
         v.push(u);
@@ -107,8 +106,8 @@ async fn holds_review(st: &DbtState, ws: Uuid, user: Uuid) -> bool {
 }
 
 pub(crate) struct Evaluated {
-    row: ReviewRow,
-    counts: bool,
+    pub(crate) row: ReviewRow,
+    pub(crate) counts: bool,
     reason: Option<DbtReviewNotCounted>,
 }
 
@@ -595,14 +594,13 @@ async fn dismiss_review(
         (status = 404, description = "Change request not found", body = ErrorBody),
         (status = 422, description = "`classification_downgrade`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn raise_classification(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
-    _body: Result<Json<DbtRaiseClassificationRequest>, JsonRejection>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    body: Result<Json<DbtRaiseClassificationRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCrClassification>> {
     // §8: raising the class belongs to `dbt:policy:manage`, not to every reviewer.
     need_to(
@@ -619,14 +617,47 @@ async fn raise_classification(
         "raise the class of a change request",
     )
     .await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let body = body.map_err(crate::change_api::body_error)?;
+    let ws = ctx.workspace_id.0;
+    let cr = cr_of(&st, ws, id, n).await?;
+    // Only up: anything but `model_extending` would lower or keep the automatic class.
+    if body.class != DbtChangeClass::ModelExtending {
+        return Err(ApiError::Domain(DbtHttpError::ClassificationDowngrade));
+    }
+    let reason = body.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(Error::InvalidInput("reason must be 1 to 500 characters".into()).into());
+    }
+    if cr.status != "open" {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+    }
+    let before = crate::gate_ops::classification_of(&st, &cr).await?;
+    st.changes.put_class_override(cr.id).await?;
+    st.changes
+        .add_event(
+            cr.id,
+            "reclassified",
+            Some(ctx.principal.user_id.0),
+            &serde_json::json!({"class": "model_extending", "reason": reason,
+                                 "from": before.overridden_to.unwrap_or(before.class)}),
+        )
+        .await?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_cr:reclassify",
+        "dbt_change_request",
+        cr.id,
+        serde_json::json!({"number": n, "class": "model_extending", "reason": reason}),
+    );
+    crate::gate_ops::classification_of(&st, &cr).await.map(Json)
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
     summary = "Merge gate of a change request",
-    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.",
+    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -639,16 +670,37 @@ async fn raise_classification(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_gate(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtMergeGate>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the merge gate").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let pol = crate::gate_ops::policy_state(&st, ws, id).await?;
+    // The files come from the snapshot of this head. Without one the gate loads them from the
+    // host once (and stores the snapshot), so it never depends on someone opening the Files
+    // tab first. A host that cannot answer leaves them unloaded and the owner rules pending.
+    let files = match st.changes.snapshot(cr.id, &cr.head_sha).await? {
+        Some(s) => Some((
+            serde_json::from_value(s.files).unwrap_or_default(),
+            serde_json::from_value(s.design_records).unwrap_or_default(),
+        )),
+        None => match crate::cr_api::open_host(&st, ws, id).await {
+            Ok((host, repo, _p)) => {
+                crate::gate_ops::files_of(&st, &*host, &repo, &cr, &pol.effective)
+                    .await
+                    .ok()
+                    .map(|(f, _, d)| (f, d))
+            }
+            Err(_) => None,
+        },
+    };
+    let input = crate::gate_ops::gate_input(&st, &ctx, &cr, &pol, files, &cr.head_sha).await?;
+    Ok(Json(crate::gate::evaluate_merge_gate(&input)))
 }
 
 #[utoipa::path(
@@ -672,30 +724,235 @@ async fn get_gate(
         (status = 422, description = "`merge_method_not_allowed`", body = ErrorBody),
         (status = 400, description = "`override_reason_required`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn merge_change_request(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtMergeRequest>, JsonRejection>,
-) -> DbtResult<Json<DbtMergeResult>> {
-    need_to(&st, &ctx, DBT_MERGE, "merge change requests").await?;
-    need_to(&st, &ctx, DBT_CR_READ, "merge change requests").await?;
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    // The route's permissions are checked here, before anything is read or parsed.
+    if let Err(e) = need_to(&st, &ctx, DBT_MERGE, "merge change requests").await {
+        return e.into_response();
+    }
+    let r = merge_inner(&st, &ctx, id, n, body).await;
+    match r {
+        Ok(Ok(done)) => Json(done).into_response(),
+        Ok(Err(gate)) => (
+            StatusCode::CONFLICT,
+            Json(DbtMergeErrorBody {
+                error: DbtHttpError::GateNotSatisfied.message(),
+                code: Some(egret_dbt_api::codes::GATE_NOT_SATISFIED.to_string()),
+                gate: Some(*gate),
+            }),
+        )
+            .into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+fn method_str(m: DbtMergeMethod) -> &'static str {
+    match m {
+        DbtMergeMethod::Squash => "squash",
+        DbtMergeMethod::Merge => "merge",
+        DbtMergeMethod::Rebase => "rebase",
+    }
+}
+
+/// `Ok(Err(gate))` is the 409 `gate_not_satisfied` with the gate in the body.
+async fn merge_inner(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    n: i32,
+    body: Result<Json<DbtMergeRequest>, JsonRejection>,
+) -> DbtResult<Result<DbtMergeResult, Box<DbtMergeGate>>> {
+    need_to(st, ctx, DBT_CR_READ, "merge change requests").await?;
     // A body that does not parse is refused; it is never read as "no override".
-    let body = body.map_err(crate::change_api::body_error)?;
+    let body = body.map_err(crate::change_api::body_error)?.0;
     // An override is a second, platform-level right on top of `dbt:merge`; without it the
     // answer is `override_disabled`, so the UI can tell it from a missing `dbt:merge`.
     if body.r#override.is_some() {
-        match egret_core::authz::require(&*st.pdp, &ctx, DBT_GATE_OVERRIDE).await {
+        match egret_core::authz::require(&*st.pdp, ctx, DBT_GATE_OVERRIDE).await {
             Err(egret_core::Error::Forbidden) => {
                 return Err(ApiError::Domain(DbtHttpError::OverrideDisabled));
             }
             other => other?,
         }
     }
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let me = ctx.principal.user_id.0;
+    let cr = cr_of(st, ws, id, n).await?;
+    if cr.status != "open" {
+        return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+    }
+    if body.head_sha != cr.head_sha {
+        return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+    }
+    let (host, repo, _p) = crate::cr_api::open_host(st, ws, id).await?;
+    // The policy is read from the target branch's commit, never from the change request.
+    let mut pol = crate::gate_ops::policy_state(st, ws, id).await?;
+    if let Some(base) = cr.base_sha.as_deref() {
+        if pol.source_sha.as_deref() != Some(base) {
+            crate::gate_ops::refresh_policy(st, id, &*host, &repo, base, Some(base)).await?;
+            pol = crate::gate_ops::policy_state(st, ws, id).await?;
+        }
+    }
+    let method = body.method.unwrap_or_else(|| {
+        pol.effective
+            .merge
+            .methods
+            .first()
+            .copied()
+            .unwrap_or(DbtMergeMethod::Squash)
+    });
+    if !pol.effective.merge.methods.contains(&method) {
+        return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
+    }
+    let (files, _trunc, design) =
+        crate::gate_ops::files_of(st, &*host, &repo, &cr, &pol.effective).await?;
+    let input =
+        crate::gate_ops::gate_input(st, ctx, &cr, &pol, Some((files, design)), &body.head_sha)
+            .await?;
+    let gate = crate::gate::evaluate_merge_gate(&input);
+    let mut override_reason: Option<String> = None;
+    if !gate.can_merge {
+        let Some(o) = &body.r#override else {
+            return Ok(Err(Box::new(gate)));
+        };
+        let reason = o.reason.trim();
+        if reason.chars().count() < 10 {
+            return Err(ApiError::Domain(DbtHttpError::OverrideReasonRequired));
+        }
+        if !pol.floor.allow_override {
+            return Err(ApiError::Domain(DbtHttpError::OverrideDisabled));
+        }
+        if input.viewer.is_author {
+            return Err(ApiError::Domain(DbtHttpError::SelfOverride));
+        }
+        override_reason = Some(reason.to_string());
+    }
+    let attempt = Uuid::new_v4();
+    if !st.changes.claim_merge(cr.id, &cr.head_sha, attempt).await? {
+        // Someone else is merging, or the head moved since the check above.
+        let now = cr_of(st, ws, id, n).await?;
+        return Err(ApiError::Domain(if now.status != "open" {
+            DbtHttpError::ChangeRequestNotOpen
+        } else if now.head_sha != cr.head_sha {
+            DbtHttpError::MergeHeadChanged
+        } else {
+            DbtHttpError::MergeInProgress
+        }));
+    }
+    // The host is the truth about the pull request: a webhook may be late, and a merge asked
+    // for twice must not merge, record or audit twice. Read it before asking to merge.
+    match host.get_pr(&repo, n).await {
+        Ok(pr) => {
+            if pr.merged || pr.state != crate::githost::PrState::Open {
+                st.changes.release_merge(cr.id, attempt, "failed").await?;
+                if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, None).await {
+                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
+                }
+                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+            }
+            if pr.head_sha != cr.head_sha {
+                st.changes.release_merge(cr.id, attempt, "failed").await?;
+                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
+                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+            }
+        }
+        Err(e) => {
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            return Err(crate::cr_api::host_error(e));
+        }
+    }
+    let title = body
+        .commit_title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| format!("{} (#{n})", cr.title));
+    let message = body.commit_message.clone().unwrap_or_default();
+    let outcome = host
+        .merge_pr(&repo, n, &cr.head_sha, method_str(method), &title, &message)
+        .await;
+    use crate::githost::MergeOutcome as M;
+    let merged_sha = match outcome {
+        Ok(M::Merged { sha }) => sha,
+        Ok(M::HeadChanged) => {
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            if let Ok(pr) = host.get_pr(&repo, n).await {
+                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
+            }
+            return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+        }
+        Ok(M::NotMergeable(why)) => {
+            tracing::info!(cr = n, %why, "host cannot merge");
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeConflict));
+        }
+        Ok(M::BlockedByHost(why)) => {
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            // Shown by the gate (`host_protection`) until the head changes.
+            st.changes
+                .put_host_block(cr.id, Some(&why), &cr.head_sha)
+                .await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeBlockedByHost));
+        }
+        Ok(M::MethodNotAllowed) => {
+            st.changes.release_merge(cr.id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
+        }
+        Err(e) => {
+            // No answer: the merge may have happened. Read the pull request before deciding.
+            st.changes.release_merge(cr.id, attempt, "unknown").await?;
+            match host.get_pr(&repo, n).await {
+                Ok(pr) if pr.merged => pr.merged_sha.clone().unwrap_or_default(),
+                _ => return Err(crate::cr_api::host_error(e)),
+            }
+        }
+    };
+    // The host's merged state goes through the same path as the webhook, so the change request,
+    // its timeline and the clean-up after a merge are the ones P4.2 has.
+    if let Ok(pr) = host.get_pr(&repo, n).await {
+        if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, Some(me)).await {
+            tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
+        }
+    }
+    let gate_json = serde_json::to_value(&gate).unwrap_or_default();
+    st.changes
+        .finish_merge(
+            cr.id,
+            me,
+            method_str(method),
+            override_reason.as_deref(),
+            &serde_json::json!({
+                "gate": gate_json, "method": method_str(method), "sha": merged_sha,
+                "overridden": override_reason.is_some(),
+                "override_reason": override_reason,
+            }),
+        )
+        .await?;
+    audit(
+        st,
+        ctx,
+        if override_reason.is_some() {
+            "dbt_cr:merge_override"
+        } else {
+            "dbt_cr:merge"
+        },
+        "dbt_change_request",
+        cr.id,
+        serde_json::json!({"number": n, "head_sha": cr.head_sha, "merged_sha": merged_sha,
+                            "method": method_str(method), "override_reason": override_reason,
+                            "gate": gate_json}),
+    );
+    Ok(Ok(DbtMergeResult {
+        merged_sha,
+        method,
+        overridden: override_reason.is_some(),
+    }))
 }
 
 #[utoipa::path(
@@ -715,16 +972,87 @@ async fn merge_change_request(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_cr_files(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtCrFiles>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the changed files").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let (host, repo, _p) = crate::cr_api::open_host(&st, ws, id).await?;
+    let pol = refreshed_policy(&st, ws, id, &cr, &*host, &repo).await?;
+    let (files, truncated, _) =
+        crate::gate_ops::files_of(&st, &*host, &repo, &cr, &pol.effective).await?;
+    Ok(Json(DbtCrFiles {
+        head_sha: cr.head_sha.clone(),
+        truncated,
+        files: files
+            .into_iter()
+            .map(|f| file_dto(&pol.effective, f))
+            .collect(),
+    }))
+}
+
+/// The policy, re-read at the change request's base commit when the stored one is from another.
+async fn refreshed_policy(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    cr: &CrRow,
+    host: &dyn crate::githost::GitHost,
+    repo: &str,
+) -> DbtResult<crate::gate_ops::PolicyState> {
+    let mut pol = crate::gate_ops::policy_state(st, ws, project).await?;
+    if let Some(base) = cr.base_sha.as_deref() {
+        if pol.source_sha.as_deref() != Some(base) {
+            crate::gate_ops::refresh_policy(st, project, host, repo, base, Some(base)).await?;
+            pol = crate::gate_ops::policy_state(st, ws, project).await?;
+        }
+    }
+    Ok(pol)
+}
+
+fn file_kind(path: &str) -> DbtCrFileKind {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    let top = path.split('/').next().unwrap_or("");
+    match (top, ext) {
+        ("models", "sql") => DbtCrFileKind::Model,
+        ("models", "yml" | "yaml") => DbtCrFileKind::Yaml,
+        ("tests", _) => DbtCrFileKind::Test,
+        ("macros", _) => DbtCrFileKind::Macro,
+        ("seeds", _) => DbtCrFileKind::Seed,
+        ("snapshots", _) => DbtCrFileKind::Snapshot,
+        (_, "yml" | "yaml") => DbtCrFileKind::Yaml,
+        _ => DbtCrFileKind::Other,
+    }
+}
+
+fn file_dto(pol: &DbtProjectPolicyDoc, f: crate::gate_ops::SnapFile) -> DbtCrFile {
+    let owners_hit = pol
+        .owners
+        .iter()
+        .filter(|r| crate::policy::any_match(&r.paths, &f.path))
+        .flat_map(|r| r.owners.iter().cloned())
+        .collect();
+    DbtCrFile {
+        status: match f.status.as_str() {
+            "added" => DbtFileChangeStatus::Added,
+            "removed" => DbtFileChangeStatus::Removed,
+            "renamed" => DbtFileChangeStatus::Renamed,
+            _ => DbtFileChangeStatus::Modified,
+        },
+        kind: file_kind(&f.path),
+        model: None,
+        owners_hit,
+        too_large: f.too_large,
+        previous_path: f.previous_path,
+        additions: f.additions,
+        deletions: f.deletions,
+        path: f.path,
+    }
 }
 
 #[utoipa::path(
@@ -745,17 +1073,76 @@ async fn list_cr_files(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request not found, or `file_not_in_diff`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_cr_diff(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
-    _q: Result<Query<DbtCrDiffQuery>, QueryRejection>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    q: Result<Query<DbtCrDiffQuery>, QueryRejection>,
 ) -> DbtResult<Json<DbtCrDiff>> {
     need_to(&st, &ctx, DBT_CR_READ, "read a file diff").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let q = q.map_err(|e| Error::InvalidInput(e.body_text()))?.0;
+    let ws = ctx.workspace_id.0;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let (host, repo, _p) = crate::cr_api::open_host(&st, ws, id).await?;
+    let listed = host
+        .list_pr_files(&repo, n, crate::gate_ops::FILE_CAP)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    let f = listed
+        .files
+        .into_iter()
+        .find(|f| f.path == q.path || f.previous_path.as_deref() == Some(q.path.as_str()))
+        .ok_or(ApiError::Domain(DbtHttpError::FileNotInDiff))?;
+    let mut d = DbtCrDiff {
+        path: f.path.clone(),
+        language: language_of(&f.path).to_string(),
+        patch: None,
+        truncated: false,
+        too_large: false,
+        host_url: None,
+        base_sha: cr.base_sha.clone(),
+        head_sha: cr.head_sha.clone(),
+    };
+    if is_sensitive(&f.path) {
+        // Credentials and keys are never served as a diff, even to a reader of the change
+        // request; the language says why.
+        d.language = "redacted".into();
+        return Ok(Json(d));
+    }
+    match f.patch {
+        Some(p) if p.len() <= crate::gate_ops::MAX_FILE => d.patch = Some(p),
+        Some(_) | None => {
+            d.too_large = true;
+            d.host_url = f.blob_url;
+        }
+    }
+    Ok(Json(d))
+}
+
+/// Files that routinely hold secrets: their patch is not served.
+fn is_sensitive(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "profiles.yml"
+        || name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || path.starts_with("secrets/")
+        || path.contains("/secrets/")
+}
+
+fn language_of(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "sql" => "sql",
+        "yml" | "yaml" => "yaml",
+        "md" => "markdown",
+        "json" => "json",
+        "py" => "python",
+        "toml" => "toml",
+        _ => "plaintext",
+    }
 }
 
 #[utoipa::path(
@@ -775,16 +1162,36 @@ async fn get_cr_diff(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Change request not found, or `plan_not_ready`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_manifest_diff(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtManifestDiff>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the manifest diff").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let (head, base) = st.changes.manifests(cr.id, &cr.head_sha).await?;
+    let head = head
+        .and_then(|b| crate::plan::parse_manifest(&b).ok())
+        .ok_or(ApiError::Domain(DbtHttpError::PlanNotReady))?;
+    let (baseline, base_m) = match base {
+        Some((release_id, release_label, b)) => (
+            Some(DbtCiBaseline {
+                release_id,
+                release_label,
+            }),
+            crate::plan::parse_manifest(&b).ok(),
+        ),
+        None => (None, None),
+    };
+    Ok(Json(crate::plan::diff_manifests(
+        &cr.head_sha,
+        baseline,
+        base_m.as_ref(),
+        &head,
+    )))
 }
 
 #[utoipa::path(
@@ -803,16 +1210,31 @@ async fn get_manifest_diff(
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_policy(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtPolicyDto>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the project policy").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    Ok(Json(policy_dto(
+        crate::gate_ops::policy_state(&st, ws, id).await?,
+    )))
+}
+
+fn policy_dto(p: crate::gate_ops::PolicyState) -> DbtPolicyDto {
+    DbtPolicyDto {
+        source: p.source,
+        source_sha: p.source_sha,
+        loaded_at: p.loaded_at,
+        effective: p.effective,
+        floor: p.floor,
+        errors: p.errors,
+        overridden_by_floor: p.raised,
+    }
 }
 
 #[utoipa::path(
@@ -832,16 +1254,35 @@ async fn get_policy(
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 422, description = "`policy_invalid` or `policy_below_floor`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn reload_policy(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtPolicyDto>> {
     need_to(&st, &ctx, DBT_POLICY_MANAGE, "reload the project policy").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let (host, repo, project) = crate::cr_api::open_host(&st, ws, id).await?;
+    let errors =
+        crate::gate_ops::refresh_policy(&st, id, &*host, &repo, &project.default_branch, None)
+            .await?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_policy:reload",
+        "dbt_project",
+        id,
+        serde_json::json!({"ok": errors.is_empty(), "errors": errors.len(),
+                            "ref": project.default_branch}),
+    );
+    if !errors.is_empty() {
+        // The previous policy stays in force; `GET .../policy` lists what is wrong.
+        return Err(ApiError::Domain(DbtHttpError::PolicyInvalid));
+    }
+    Ok(Json(policy_dto(
+        crate::gate_ops::policy_state(&st, ws, id).await?,
+    )))
 }
 
 #[utoipa::path(
@@ -858,7 +1299,6 @@ async fn reload_policy(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_policy_floor(
@@ -867,7 +1307,9 @@ async fn get_policy_floor(
     Path(_ws): Path<String>,
 ) -> DbtResult<Json<DbtPolicyFloor>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the workspace policy floor").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    crate::gate_ops::floor_of(&st, ctx.workspace_id.0)
+        .await
+        .map(Json)
 }
 
 #[utoipa::path(
@@ -886,17 +1328,39 @@ async fn get_policy_floor(
         (status = 403, description = "Missing dbt:read or dbt:gate:floor, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "`validation`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn put_policy_floor(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path(_ws): Path<String>,
-    _body: Result<Json<DbtPolicyFloor>, JsonRejection>,
+    body: Result<Json<DbtPolicyFloor>, JsonRejection>,
 ) -> DbtResult<Json<DbtPolicyFloor>> {
     need_to(&st, &ctx, DBT_GATE_FLOOR, "set the workspace policy floor").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let f = body.map_err(crate::change_api::body_error)?.0;
+    // The hard minimums: a floor below them would let a project merge unreviewed code.
+    if f.min_approvals < 1 || !f.forbid_self_approval {
+        return Err(ApiError::Domain(DbtHttpError::PolicyBelowFloor));
+    }
+    crate::policy::validate_floor(&f).map_err(Error::InvalidInput)?;
+    let ws = ctx.workspace_id.0;
+    let before = crate::gate_ops::floor_of(&st, ws).await?;
+    st.changes
+        .put_floor(
+            ws,
+            &serde_json::to_value(&f).unwrap_or_default(),
+            ctx.principal.user_id.0,
+        )
+        .await?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_policy:floor_set",
+        "workspace",
+        ws,
+        serde_json::json!({"before": before, "after": f}),
+    );
+    Ok(Json(f))
 }
 
 #[utoipa::path(

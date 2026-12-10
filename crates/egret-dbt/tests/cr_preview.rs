@@ -764,12 +764,25 @@ async fn a_column_the_caller_may_not_read_refuses_the_preview_and_is_audited() {
 }
 
 #[tokio::test]
-async fn a_mask_on_a_column_refuses_the_preview_unless_the_caller_is_exempt() {
+async fn a_path_mask_on_a_column_returns_it_as_null_unless_the_caller_is_exempt() {
     let (c, _rows, who, cat, url) = column_ready().await;
     let rule = mask_on_id(&c, cat, &[]).await;
     let (s, b) = preview_status(&c, &who, &url).await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
-    assert_eq!(b["code"], "preview_forbidden");
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let i = b["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|col| col["name"] == "id")
+        .expect("id column");
+    assert_eq!(b["columns"][i]["masked"], true);
+    assert!(b["rows"].as_array().unwrap().iter().all(|r| r[i].is_null()));
+    assert!(b["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|col| col["name"] != "id")
+        .all(|col| col["masked"] == false));
     sqlx::query("INSERT INTO perm.rule_exemptions (rule_id, kind, ref, mode) VALUES ($1,'user',$2,'include')")
         .bind(rule)
         .bind(username(&c, &who).await)
@@ -782,4 +795,9 @@ async fn a_mask_on_a_column_refuses_the_preview_unless_the_caller_is_exempt() {
         StatusCode::OK,
         "an exempt caller sees the raw column: {b}"
     );
+    assert!(b["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|col| col["masked"] == false));
 }

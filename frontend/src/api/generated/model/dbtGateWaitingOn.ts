@@ -12,6 +12,11 @@ import type { DbtUserRef } from './dbtUserRef';
  */
 export interface DbtGateWaitingOn {
   user?: null | DbtUserRef;
+  /**
+     * The host login an admin confirmed for `user`; null when none was confirmed.
+     * @nullable
+     */
+  login?: string | null;
   /** @nullable */
   role?: string | null;
   /** @nullable */

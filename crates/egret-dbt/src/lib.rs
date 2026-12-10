@@ -21,6 +21,10 @@ mod deploy_store;
 mod deploy_validate;
 mod engine;
 mod engine_sql;
+mod gate;
+mod gate_ops;
+mod gate_store;
+mod policy;
 mod review_api;
 mod review_store;
 

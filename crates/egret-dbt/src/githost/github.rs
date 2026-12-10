@@ -8,14 +8,16 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{
-    GitHost, GitHostError, GitHostResult, HostReview, HostReviewState, NewPr, PrInfo, PrPatch,
-    PrState, StatusState, TokenInfo,
+    merge_refusal, ChangedFile, ChangedFiles, FileContent, GitHost, GitHostError, GitHostResult,
+    HostReview, HostReviewState, MergeOutcome, NewPr, PrInfo, PrPatch, PrState, StatusState,
+    TokenInfo,
 };
 
 const DEFAULT_API: &str = "https://api.github.com";
 const PAGE: usize = 100;
 /// Pages of reviews read for one pull request (1000 reviews).
 const REVIEW_PAGES: usize = 10;
+const FILE_PAGES: usize = 30;
 
 pub struct GitHubHost {
     api: String,
@@ -323,6 +325,140 @@ impl GitHost for GitHubHost {
             }
         }
         Ok(out)
+    }
+
+    async fn list_pr_files(
+        &self,
+        repo: &str,
+        number: i32,
+        cap: usize,
+    ) -> GitHostResult<ChangedFiles> {
+        let mut files = Vec::new();
+        let mut truncated = false;
+        for page in 1..=FILE_PAGES {
+            let (_, _, v) = self
+                .call(
+                    Method::GET,
+                    &format!("/repos/{repo}/pulls/{number}/files?per_page={PAGE}&page={page}"),
+                    None,
+                )
+                .await?;
+            let items = v.as_array().cloned().unwrap_or_default();
+            let n = items.len();
+            for f in &items {
+                let Some(path) = s(f, "filename") else {
+                    continue;
+                };
+                if files.len() >= cap {
+                    truncated = true;
+                    break;
+                }
+                let num = |k: &str| {
+                    f.get(k)
+                        .and_then(Value::as_i64)
+                        .and_then(|x| i32::try_from(x).ok())
+                        .unwrap_or(0)
+                };
+                let status = match s(f, "status").as_deref() {
+                    Some("added") => "added",
+                    Some("removed") => "removed",
+                    Some("renamed") => "renamed",
+                    _ => "modified",
+                };
+                files.push(ChangedFile {
+                    path,
+                    status: status.into(),
+                    previous_path: s(f, "previous_filename"),
+                    additions: num("additions"),
+                    deletions: num("deletions"),
+                    patch: s(f, "patch"),
+                    blob_url: s(f, "blob_url"),
+                });
+            }
+            if truncated {
+                break;
+            }
+            if n < PAGE {
+                break;
+            }
+            if page == FILE_PAGES {
+                truncated = true;
+            }
+        }
+        Ok(ChangedFiles { files, truncated })
+    }
+
+    async fn get_file(
+        &self,
+        repo: &str,
+        path: &str,
+        sha: &str,
+        max_bytes: usize,
+    ) -> GitHostResult<Option<FileContent>> {
+        let enc = |x: &str| url::form_urlencoded::byte_serialize(x.as_bytes()).collect::<String>();
+        let path_enc: Vec<String> = path.split('/').map(enc).collect();
+        let r = self
+            .call(
+                Method::GET,
+                &format!(
+                    "/repos/{repo}/contents/{}?ref={}",
+                    path_enc.join("/"),
+                    enc(sha)
+                ),
+                None,
+            )
+            .await;
+        let v = match r {
+            Ok((_, _, v)) => v,
+            Err(GitHostError::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if v.get("type").and_then(Value::as_str) != Some("file") {
+            return Ok(None);
+        }
+        if v.get("size").and_then(Value::as_u64).unwrap_or(0) > max_bytes as u64 {
+            return Ok(None);
+        }
+        let raw: String = s(&v, "content")
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw)
+            .map_err(|_| GitHostError::Host("bad file encoding".into()))?;
+        Ok(String::from_utf8(bytes)
+            .ok()
+            .map(|text| FileContent { text }))
+    }
+
+    async fn merge_pr(
+        &self,
+        repo: &str,
+        number: i32,
+        head_sha: &str,
+        method: &str,
+        title: &str,
+        message: &str,
+    ) -> GitHostResult<MergeOutcome> {
+        let r = self
+            .call(
+                Method::PUT,
+                &format!("/repos/{repo}/pulls/{number}/merge"),
+                Some(json!({
+                    "sha": head_sha, "merge_method": method,
+                    "commit_title": title, "commit_message": message,
+                })),
+            )
+            .await;
+        match r {
+            Ok((_, _, v)) => match (s(&v, "sha"), v.get("merged").and_then(Value::as_bool)) {
+                (Some(sha), Some(true)) => Ok(MergeOutcome::Merged { sha }),
+                _ => Err(GitHostError::Host("merge answer not understood".into())),
+            },
+            Err(e) => merge_refusal(&e).ok_or(e),
+        }
     }
 
     async fn set_status(

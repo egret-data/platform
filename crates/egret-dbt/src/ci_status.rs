@@ -82,17 +82,32 @@ impl StatusOutbox {
         if self.public_url.is_empty() {
             return None;
         }
-        let run = d.run_id?;
-        let (slug, n): (String, i32) = sqlx::query_as(
-            "SELECT w.slug, cr.number FROM dbt.ci_runs r \
-               JOIN dbt.change_requests cr ON cr.id = r.cr_id \
-               JOIN dbt.projects p ON p.id = r.project_id \
-               JOIN workspaces w ON w.id = p.workspace_id WHERE r.id = $1",
-        )
-        .bind(run)
-        .fetch_optional(&self.db.pool)
-        .await
-        .ok()??;
+        // A run links to its change request; a status without a run (`egret/review`) to the open
+        // change request whose head is the commit.
+        let (slug, n): (String, i32) = match d.run_id {
+            Some(run) => sqlx::query_as(
+                "SELECT w.slug, cr.number FROM dbt.ci_runs r \
+                   JOIN dbt.change_requests cr ON cr.id = r.cr_id \
+                   JOIN dbt.projects p ON p.id = r.project_id \
+                   JOIN workspaces w ON w.id = p.workspace_id WHERE r.id = $1",
+            )
+            .bind(run)
+            .fetch_optional(&self.db.pool)
+            .await
+            .ok()??,
+            None => sqlx::query_as(
+                "SELECT w.slug, cr.number FROM dbt.change_requests cr \
+                   JOIN dbt.projects p ON p.id = cr.project_id \
+                   JOIN workspaces w ON w.id = p.workspace_id \
+                  WHERE cr.project_id = $1 AND cr.head_sha = $2 \
+                  ORDER BY (cr.status = 'open') DESC, cr.number DESC LIMIT 1",
+            )
+            .bind(d.project_id)
+            .bind(&d.sha)
+            .fetch_optional(&self.db.pool)
+            .await
+            .ok()??,
+        };
         Some(format!(
             "{}/ws/{slug}/dbt/{}/changes/{n}",
             self.public_url, d.project_id

@@ -19,6 +19,8 @@ struct Node {
     unique_key: Option<Value>,
     contract: bool,
     public: bool,
+    access: Option<String>,
+    grain: Option<String>,
     columns: BTreeMap<String, Option<String>>,
 }
 
@@ -80,6 +82,12 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 public: n.get("access").and_then(Value::as_str) == Some("public"),
+                access: n.get("access").and_then(Value::as_str).map(str::to_string),
+                grain: n
+                    .pointer("/meta/grain")
+                    .or_else(|| n.pointer("/config/meta/grain"))
+                    .filter(|g| !g.is_null())
+                    .map(|g| g.as_str().map_or_else(|| g.to_string(), str::to_string)),
                 columns,
             },
         );
@@ -195,6 +203,185 @@ fn breaking(base: &Node, head: &Node) -> (DbtBreaking, Vec<String>) {
         DbtBreaking::No
     };
     (b, why)
+}
+
+fn change<T: PartialEq + Clone + ToString>(a: &Option<T>, b: &Option<T>) -> Option<DbtValueChange> {
+    (a != b).then(|| DbtValueChange {
+        before: a.as_ref().map(ToString::to_string),
+        after: b.as_ref().map(ToString::to_string),
+    })
+}
+
+/// What changed between two manifests, model by model, with the sources that came or went.
+/// Without a baseline every model is `added`. Models whose checksum, materialization, grain,
+/// key, access or contract did not change are left out.
+pub fn diff_manifests(
+    head_sha: &str,
+    baseline: Option<DbtCiBaseline>,
+    base: Option<&Manifest>,
+    head: &Manifest,
+) -> DbtManifestDiff {
+    let none = Manifest {
+        nodes: BTreeMap::new(),
+        children: BTreeMap::new(),
+        sources: BTreeMap::new(),
+        exposures: Vec::new(),
+    };
+    let b = base.unwrap_or(&none);
+    let mut models = Vec::new();
+    for (id, h) in &head.nodes {
+        match b.nodes.get(id) {
+            None => models.push(DbtManifestModelDiff {
+                unique_id: id.clone(),
+                name: h.name.clone(),
+                change: DbtPlanChange::Added,
+                columns_added: h.columns.keys().cloned().collect(),
+                columns_removed: vec![],
+                columns_changed: vec![],
+                materialization: None,
+                grain: None,
+                unique_key: None,
+                access: None,
+                contract_changed: false,
+                checksum_changed: false,
+            }),
+            Some(o) => {
+                let d = DbtManifestModelDiff {
+                    unique_id: id.clone(),
+                    name: h.name.clone(),
+                    change: DbtPlanChange::Modified,
+                    columns_added: h
+                        .columns
+                        .keys()
+                        .filter(|c| !o.columns.contains_key(*c))
+                        .cloned()
+                        .collect(),
+                    columns_removed: o
+                        .columns
+                        .keys()
+                        .filter(|c| !h.columns.contains_key(*c))
+                        .cloned()
+                        .collect(),
+                    columns_changed: h
+                        .columns
+                        .iter()
+                        .filter(|(c, t)| o.columns.get(*c).is_some_and(|ot| ot != *t))
+                        .map(|(c, _)| c.clone())
+                        .collect(),
+                    materialization: change(&o.materialized, &h.materialized),
+                    grain: change(&o.grain, &h.grain),
+                    unique_key: change(
+                        &o.unique_key.as_ref().map(Value::to_string),
+                        &h.unique_key.as_ref().map(Value::to_string),
+                    ),
+                    access: change(&o.access, &h.access),
+                    contract_changed: o.contract != h.contract
+                        || (h.contract && o.columns != h.columns),
+                    checksum_changed: o.checksum != h.checksum,
+                };
+                let any = d.checksum_changed
+                    || d.contract_changed
+                    || d.materialization.is_some()
+                    || d.grain.is_some()
+                    || d.unique_key.is_some()
+                    || d.access.is_some()
+                    || !d.columns_added.is_empty()
+                    || !d.columns_removed.is_empty()
+                    || !d.columns_changed.is_empty();
+                if any {
+                    models.push(d);
+                }
+            }
+        }
+    }
+    for (id, o) in &b.nodes {
+        if !head.nodes.contains_key(id) {
+            models.push(DbtManifestModelDiff {
+                unique_id: id.clone(),
+                name: o.name.clone(),
+                change: DbtPlanChange::Removed,
+                columns_added: vec![],
+                columns_removed: o.columns.keys().cloned().collect(),
+                columns_changed: vec![],
+                materialization: None,
+                grain: None,
+                unique_key: None,
+                access: None,
+                contract_changed: false,
+                checksum_changed: false,
+            });
+        }
+    }
+    DbtManifestDiff {
+        head_sha: head_sha.into(),
+        baseline,
+        models,
+        sources_added: head
+            .sources
+            .keys()
+            .filter(|k| !b.sources.contains_key(*k))
+            .cloned()
+            .collect(),
+        sources_removed: b
+            .sources
+            .keys()
+            .filter(|k| !head.sources.contains_key(*k))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// The change class a manifest diff implies (contract §3): a public model added or removed, a
+/// source added, a grain or a contract changed make the change `model_extending`. Without both
+/// manifests the plan cannot tell, so the class is `unknown` (the gate treats it as raised).
+pub fn classify(
+    head_sha: &str,
+    base: Option<&Manifest>,
+    head: Option<&Manifest>,
+) -> DbtCrClassification {
+    let (Some(base), Some(head)) = (base, head) else {
+        return DbtCrClassification {
+            class: DbtChangeClass::Unknown,
+            reasons: vec![],
+            computed_for_head: head_sha.into(),
+            overridden_to: None,
+        };
+    };
+    let d = diff_manifests(head_sha, None, Some(base), head);
+    let mut reasons = Vec::new();
+    for m in &d.models {
+        let public_in = |x: &Manifest| x.nodes.get(&m.unique_id).is_some_and(|n| n.public);
+        match m.change {
+            DbtPlanChange::Added if public_in(head) => {
+                reasons.push(format!("public_model_added:{}", m.name));
+            }
+            DbtPlanChange::Removed if public_in(base) => {
+                reasons.push(format!("public_model_removed:{}", m.name));
+            }
+            DbtPlanChange::Modified => {
+                if m.grain.is_some() {
+                    reasons.push(format!("grain_changed:{}", m.name));
+                }
+                if m.contract_changed {
+                    reasons.push(format!("contract_changed:{}", m.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in &d.sources_added {
+        reasons.push(format!("source_added:{s}"));
+    }
+    DbtCrClassification {
+        class: if reasons.is_empty() {
+            DbtChangeClass::Minor
+        } else {
+            DbtChangeClass::ModelExtending
+        },
+        reasons,
+        computed_for_head: head_sha.into(),
+        overridden_to: None,
+    }
 }
 
 /// What the head would rebuild against `base`. Without a baseline everything is `added`.
@@ -503,5 +690,93 @@ mod tests {
         .unwrap();
         let (n, errors, warnings) = lint(&m).unwrap();
         assert_eq!((n, errors.len(), warnings.len()), (2, 1, 1));
+    }
+
+    fn pm(name: &str, access: &str, grain: Option<&str>, contract: bool) -> Value {
+        let mut m = model(name, "1", json!({"id": {"data_type": "int"}}));
+        m["access"] = json!(access);
+        m["config"]["contract"] = json!({"enforced": contract});
+        if let Some(g) = grain {
+            m["meta"] = json!({"grain": g});
+        }
+        m
+    }
+
+    fn class_of(base: Value, head: Value, bsrc: Value, hsrc: Value) -> DbtCrClassification {
+        let mk = |n: Value, s: Value| {
+            parse_manifest(
+                &serde_json::to_vec(&json!({"nodes": n, "child_map": {}, "sources": s})).unwrap(),
+            )
+            .unwrap()
+        };
+        classify("h", Some(&mk(base, bsrc)), Some(&mk(head, hsrc)))
+    }
+
+    #[test]
+    fn classify_follows_the_contract() {
+        let src = json!({"source.p.raw.o": {"database": "d", "schema": "s", "identifier": "o"}});
+        let none = json!({});
+        // nothing structural: minor, even with a new private model and a checksum change
+        let mut a2 = pm("a", "protected", None, false);
+        a2["checksum"] = json!({"checksum": "2"});
+        let c = class_of(
+            json!({"model.p.a": pm("a", "protected", None, false)}),
+            json!({"model.p.a": a2, "model.p.b": pm("b", "protected", None, false)}),
+            none.clone(),
+            none.clone(),
+        );
+        assert_eq!(c.class, DbtChangeClass::Minor, "{:?}", c.reasons);
+        // public added
+        let c = class_of(
+            json!({}),
+            json!({"model.p.a": pm("a", "public", None, false)}),
+            none.clone(),
+            none.clone(),
+        );
+        assert_eq!(
+            (c.class, c.reasons),
+            (
+                DbtChangeClass::ModelExtending,
+                vec!["public_model_added:a".to_string()]
+            )
+        );
+        // public removed
+        let c = class_of(
+            json!({"model.p.a": pm("a", "public", None, false)}),
+            json!({}),
+            none.clone(),
+            none.clone(),
+        );
+        assert_eq!(c.reasons, vec!["public_model_removed:a"]);
+        // grain changed
+        let c = class_of(
+            json!({"model.p.a": pm("a", "protected", Some("order"), false)}),
+            json!({"model.p.a": pm("a", "protected", Some("customer"), false)}),
+            none.clone(),
+            none.clone(),
+        );
+        assert_eq!(c.reasons, vec!["grain_changed:a"]);
+        // contract turned on
+        let c = class_of(
+            json!({"model.p.a": pm("a", "protected", None, false)}),
+            json!({"model.p.a": pm("a", "protected", None, true)}),
+            none.clone(),
+            none.clone(),
+        );
+        assert_eq!(c.reasons, vec!["contract_changed:a"]);
+        // source added
+        let c = class_of(json!({}), json!({}), none.clone(), src);
+        assert_eq!(c.reasons, vec!["source_added:source.p.raw.o"]);
+    }
+
+    #[test]
+    fn classify_without_both_manifests_is_unknown() {
+        let m = parse_manifest(br#"{"nodes": {}}"#).unwrap();
+        assert_eq!(classify("h", None, Some(&m)).class, DbtChangeClass::Unknown);
+        assert_eq!(classify("h", Some(&m), None).class, DbtChangeClass::Unknown);
+        assert_eq!(
+            classify("h", Some(&m), Some(&m)).class,
+            DbtChangeClass::Minor
+        );
     }
 }
