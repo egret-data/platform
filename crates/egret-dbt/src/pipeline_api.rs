@@ -262,7 +262,7 @@ async fn selector_preview(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/runs",
     summary = "Run a pipeline now",
-    description = "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. P4.4 contract: 501 until its PR lands.",
+    description = "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `partition` and `vars` are recorded on the run; the dbt runner does not pass them to dbt yet.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -279,19 +279,86 @@ async fn selector_preview(
         (status = 409, description = "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`", body = ErrorBody),
         (status = 422, description = "`partition_required`, `partition_not_supported`, `partition_invalid`, `confirmation_required` or `invalid_vars`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 501, description = "The job runner is not part of this process (`not_implemented`), or the file has a step the runner cannot run yet (`kind_not_supported` is 400)", body = ErrorBody),
     ),
 )]
 async fn run_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _env, _name)): Path<(String, Uuid, Uuid, String)>,
+    Path((_ws, id, env, name)): Path<(String, Uuid, Uuid, String)>,
     body: Result<Json<DbtRunPipelineRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtRunDto>)> {
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "run pipelines").await?;
     need_to(&st, &ctx, DBT_JOB_RUN, "run pipelines").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let repo = PipelineRepo::new(st.projects.db());
+    let pin = repo
+        .envs(ws, id)
+        .await?
+        .into_iter()
+        .find(|p| p.env.id == env)
+        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
+    let stored = match pin.release_id {
+        Some(r) => repo.get(r, &name).await?,
+        None => None,
+    };
+    let runs = crate::pipeline_run::PipelineRunRepo::new(st.projects.db());
+    let Some(stored) = stored else {
+        return Err(ApiError::Domain(if runs.known(id, &name).await? {
+            DbtHttpError::PipelineNotDeployed
+        } else {
+            DbtHttpError::PipelineNotFound
+        }));
+    };
+    let spec = match (&stored.spec, stored.invalid()) {
+        (Some(s), false) => s,
+        _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
+    };
+    let plan = crate::pipeline_run::plan(spec, &req, pin.env.deployment_type, chrono::Utc::now())?;
+    if !st.jobs.enabled() {
+        return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+    }
+    let on_overlap = spec.on_overlap;
+    let created = runs
+        .create(id, env, &name, on_overlap, &plan, ctx.principal.user_id.0)
+        .await?;
+    let run = match created {
+        Ok(run) => run,
+        Err(crate::pipeline_run::Refused::Overlap) => {
+            return Err(ApiError::Domain(DbtHttpError::PipelineOverlapSkipped))
+        }
+        Err(crate::pipeline_run::Refused::PartitionRunning) => {
+            return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
+        }
+    };
+    // Variable values can carry secrets: the audit names the keys only.
+    let var_keys: Vec<&String> = plan
+        .vars
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .map(|m| m.keys().collect())
+        .unwrap_or_default();
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pipeline.run",
+        "dbt_run",
+        Some(run.to_string()),
+        serde_json::json!({
+            "pipeline": name,
+            "environment_id": env,
+            "partition": plan.partition,
+            "full_refresh": plan.full_refresh,
+            "var_keys": var_keys,
+        }),
+    ));
+    let _ = st.jobs.tick().await;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(st.jobs.repo.get(ws, id, run).await?),
+    ))
 }
 
 #[utoipa::path(

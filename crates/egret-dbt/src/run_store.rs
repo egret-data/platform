@@ -79,7 +79,8 @@ pub struct RunPlanRow {
     pub id: Uuid,
     pub project_id: Uuid,
     pub workspace_id: Uuid,
-    pub job_id: Uuid,
+    /// `None` for a pipeline run.
+    pub job_id: Option<Uuid>,
     pub environment_id: Uuid,
     pub git_ref: Option<String>,
     /// The release the environment ran when the run was created, and its commit.
@@ -126,7 +127,7 @@ pub enum Deferral {
 #[derive(FromRow)]
 struct RunRow {
     id: Uuid,
-    job_id: Uuid,
+    job_id: Option<Uuid>,
     environment_id: Uuid,
     status: String,
     git_sha: Option<String>,
@@ -138,12 +139,19 @@ struct RunRow {
     finished_at: Option<DateTime<Utc>>,
     error: Option<String>,
     overlap_skipped: bool,
+    pipeline_name: Option<String>,
+    partition_key: Option<String>,
+    backfill_id: Option<Uuid>,
+    retry_of: Option<Uuid>,
+    vars: Option<serde_json::Value>,
+    full_refresh: bool,
 }
 
 macro_rules! run_select {
     () => {
         "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.release_id, r.triggered_kind, \
-         r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped \
+         r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped, \
+         r.pipeline_name, r.partition_key, r.backfill_id, r.retry_of, r.vars, r.full_refresh \
          FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id "
     };
 }
@@ -270,8 +278,17 @@ impl RunRepo {
     }
 
     async fn dto(&self, r: RunRow) -> Result<DbtRunDto> {
-        let steps: Vec<(i32, String, String)> = sqlx::query_as(
-            "SELECT idx, command, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+        type StepRow = (
+            i32,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let steps: Vec<StepRow> = sqlx::query_as(
+            "SELECT idx, command, status, step_id, step_type, label \
+                 FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
         )
         .bind(r.id)
         .fetch_all(&self.db.pool)
@@ -287,11 +304,34 @@ impl RunRepo {
         let kind = match r.triggered_kind.as_str() {
             "schedule" => DbtTriggerKind::Schedule,
             "api" => DbtTriggerKind::Api,
+            "asset" => DbtTriggerKind::Asset,
+            "backfill" => DbtTriggerKind::Backfill,
+            "webhook" => DbtTriggerKind::Webhook,
             _ => DbtTriggerKind::User,
+        };
+        let env: Option<DbtEnvRef> = if r.pipeline_name.is_some() {
+            sqlx::query_as::<_, (Uuid, String, String)>(
+                "SELECT id, name, deployment_type FROM dbt.environments WHERE id = $1",
+            )
+            .bind(r.environment_id)
+            .fetch_optional(&self.db.pool)
+            .await
+            .map_err(internal)?
+            .map(|(id, name, kind)| DbtEnvRef {
+                id,
+                name,
+                deployment_type: if kind == "production" {
+                    DbtDeploymentType::Production
+                } else {
+                    DbtDeploymentType::Staging
+                },
+            })
+        } else {
+            None
         };
         Ok(DbtRunDto {
             id: r.id,
-            job_id: Some(r.job_id),
+            job_id: r.job_id,
             environment_id: r.environment_id,
             status: parse_status(&r.status),
             git_sha: r.git_sha,
@@ -307,28 +347,38 @@ impl RunRepo {
             overlap_skipped: r.overlap_skipped,
             steps: steps
                 .into_iter()
-                .map(|(index, command, status)| DbtRunStepDto {
-                    index,
-                    command,
-                    status: parse_status(&status),
-                    invocation_id: None,
-                    step_id: None,
-                    step_type: None,
-                    label: None,
-                })
+                .map(
+                    |(index, command, status, step_id, step_type, label)| DbtRunStepDto {
+                        index,
+                        command,
+                        status: parse_status(&status),
+                        invocation_id: None,
+                        step_id,
+                        step_type,
+                        label,
+                    },
+                )
                 .collect(),
             artifacts: arts
                 .into_iter()
                 .map(|(name, size)| DbtRunArtifactDto { name, size })
                 .collect(),
-            kind: DbtRunKind::Job,
-            pipeline: None,
-            partition: None,
-            backfill_id: None,
-            retry_of: None,
-            env: None,
+            kind: if r.pipeline_name.is_some() {
+                DbtRunKind::Pipeline
+            } else {
+                DbtRunKind::Job
+            },
+            inputs: r.pipeline_name.as_ref().map(|_| DbtRunInputs {
+                vars: r.vars.clone().unwrap_or(serde_json::json!({})),
+                full_refresh: r.full_refresh,
+                partition: r.partition_key.clone(),
+            }),
+            pipeline: r.pipeline_name,
+            partition: r.partition_key,
+            backfill_id: r.backfill_id,
+            retry_of: r.retry_of,
+            env,
             waiting: None,
-            inputs: None,
             models: None,
             trigger: None,
             run_as: None,
@@ -532,12 +582,14 @@ impl RunRepo {
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
-             COALESCE(r.steps_override, j.steps) AS steps, j.timeout_s, j.generate_docs, \
+             CASE WHEN r.pipeline_name IS NULL THEN COALESCE(r.steps_override, j.steps) \
+                  ELSE ARRAY(SELECT s.command FROM dbt.job_run_steps s WHERE s.run_id = r.id ORDER BY s.idx) END AS steps, \
+             COALESCE(j.timeout_s, 14400) AS timeout_s, COALESCE(j.generate_docs, false) AS generate_docs, \
              e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
              e.env_vars, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
              j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
-             JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
+             LEFT JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
              WHERE r.id = $1",
         )
         .bind(run)
@@ -1005,7 +1057,7 @@ impl RunRepo {
     }
 
     pub async fn job_ids_with_runs(&self) -> Result<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs")
+        sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs WHERE job_id IS NOT NULL")
             .fetch_all(&self.db.pool)
             .await
             .map_err(internal)

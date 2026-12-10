@@ -10836,7 +10836,7 @@ export const getDbtRunPipelineUrl = (workspace: string,
 }
 
 /**
- * Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. P4.4 contract: 501 until its PR lands.
+ * Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `partition` and `vars` are recorded on the run; the dbt runner does not pass them to dbt yet.
  * @summary Run a pipeline now
  */
 export const dbtRunPipeline = async (workspace: string,
