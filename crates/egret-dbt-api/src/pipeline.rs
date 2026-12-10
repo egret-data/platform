@@ -796,11 +796,15 @@ pub struct DbtWorkspaceRunPage {
 
 // ── Backfills ───────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DbtBackfillMode {
-    /// Partitions that are not ready on the same release.
+    /// Skips a partition that already succeeded on this release (`already_built`); a partition
+    /// whose `wait_asset` upstream is not published is `blocked` (`asset_not_ready`) and gets no
+    /// run.
     Missing,
+    /// Every partition of the range (the default).
+    #[default]
     All,
 }
 
@@ -810,6 +814,8 @@ pub struct DbtBackfillPlanRequest {
     pub env: Uuid,
     pub from: NaiveDate,
     pub to: NaiveDate,
+    /// Default `all`.
+    #[serde(default)]
     pub mode: DbtBackfillMode,
     pub select_override: Option<String>,
     pub full_refresh: Option<bool>,
@@ -923,6 +929,8 @@ pub struct DbtCreateBackfillRequest {
     pub env: Uuid,
     pub from: NaiveDate,
     pub to: NaiveDate,
+    /// Default `all`.
+    #[serde(default)]
     pub mode: DbtBackfillMode,
     pub select_override: Option<String>,
     pub full_refresh: Option<bool>,
@@ -977,6 +985,10 @@ pub struct DbtBackfillPartition {
     pub finished_at: Option<DateTime<Utc>>,
     pub duration_s: Option<f64>,
     pub error_short: Option<String>,
+    /// Why a `skipped` or `blocked` partition got no run; `null` otherwise.
+    pub reason: Option<DbtPlanReason>,
+    /// The `wait_asset` partition a `blocked` one is waiting for.
+    pub blocked_by: Option<DbtPlanBlockedBy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1007,6 +1019,8 @@ pub struct DbtBackfillDto {
     pub select_override: Option<String>,
     pub full_refresh: bool,
     pub max_parallel: i32,
+    /// What was decided when the backfill was created: `total` partitions, of which `skipped`
+    /// and `blocked` got no run (runs created = `total - skipped - blocked`).
     pub progress: DbtBackfillProgress,
     /// Always on `GET .../backfills/{id}`; on the list only with `include=partitions`.
     pub partitions: Option<Vec<DbtBackfillPartition>>,

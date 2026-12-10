@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtBackfillPartitionStatus } from './dbtBackfillPartitionStatus';
+import type { DbtPlanBlockedBy } from './dbtPlanBlockedBy';
+import type { DbtPlanReason } from './dbtPlanReason';
 
 export interface DbtBackfillPartition {
   key: string;
@@ -20,4 +22,6 @@ export interface DbtBackfillPartition {
   duration_s?: number | null;
   /** @nullable */
   error_short?: string | null;
+  reason?: null | DbtPlanReason;
+  blocked_by?: null | DbtPlanBlockedBy;
 }
