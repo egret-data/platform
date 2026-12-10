@@ -290,6 +290,7 @@ impl DbtPipelinePort for ScheduledPipelines {
                 spec.on_overlap,
                 &plan,
                 RunBy::Schedule,
+                None,
             )
             .await
             .map_err(|_| egret_core::Error::Internal(anyhow::anyhow!("creating the run")))?;

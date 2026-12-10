@@ -308,6 +308,9 @@ pub trait RunNotifier: Send + Sync {
     ) -> std::result::Result<(), String>;
 }
 
+/// How often a `wait_asset` step looks for its asset.
+const ASSET_POLL: Duration = Duration::from_secs(1);
+
 /// One notification gets this long.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -688,6 +691,11 @@ impl JobRunner {
         let (status, error) = self.drive(&exec, &plan).await;
         heart.abort();
         self.end(&plan, status, error.as_deref()).await;
+        if status == DbtRunStatus::Success && plan.job_id.is_none() {
+            if let Err(e) = crate::pipeline_assets::published(self, run).await {
+                tracing::warn!(%run, error = %e, "dbt pipeline: publishing assets failed");
+            }
+        }
         self.cleanup(run).await;
         self.driven.lock().expect("driven").remove(&run);
         if let Some(job) = plan.job_id {
@@ -833,7 +841,27 @@ impl JobRunner {
         if plan.generate_docs {
             commands.push(DOCS_STEP.to_string());
         }
+        let meta = self.repo.step_meta(plan.id).await.unwrap_or_default();
         for (i, command) in commands.iter().enumerate() {
+            if let Some((Some(t), Some(params))) = meta.get(i) {
+                if t == "wait_asset" {
+                    let idx = i as i32;
+                    let _ = self.repo.step_start(plan.id, idx).await;
+                    let end = crate::pipeline_assets::wait(
+                        &self.repo, plan, params, deadline, ASSET_POLL,
+                    )
+                    .await;
+                    let step = match &end {
+                        Ok(()) => DbtRunStatus::Success,
+                        Err((s, _)) => *s,
+                    };
+                    let _ = self.repo.step_finish(plan.id, idx, step).await;
+                    match end {
+                        Ok(()) => continue,
+                        Err((s, why)) => return (s, why),
+                    }
+                }
+            }
             let command = &match &state_dir {
                 Some(dir) if command != DOCS_STEP => with_defer(command, dir),
                 _ => command.clone(),

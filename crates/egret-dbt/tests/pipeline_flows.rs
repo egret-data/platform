@@ -62,6 +62,11 @@ const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 
+const RAW: &str = "name: raw\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    publish_assets: [raw.orders]\n";
+const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
+const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
+
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
 struct Rec {
@@ -134,6 +139,10 @@ async fn world() -> (W, Arc<Rec>) {
             ("nightly.yml", NIGHTLY),
             ("manual.yml", MANUAL),
             ("daypart.yml", DAYPART),
+            ("raw.yml", RAW),
+            ("rawbad.yml", RAWBAD),
+            ("mart.yml", MART),
+            ("waiter.yml", WAITER),
         ],
     );
     let (s, r) = fx
@@ -409,4 +418,176 @@ async fn a_partitioned_pipeline_runs_todays_partition_of_its_zone() {
         again,
         ScheduledStart::NotRunnable("partition_running".into())
     );
+}
+
+async fn run_now(w: &W, env: Uuid, name: &str, partition: &str) -> Uuid {
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!(
+                "/projects/{}/environments/{env}/pipelines/{name}/runs",
+                w.project
+            ),
+            Some(&w.admin),
+            true,
+            &json!({ "partition": partition }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    r["id"].as_str().unwrap().parse().unwrap()
+}
+
+async fn status(w: &W, run: Uuid) -> String {
+    sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// Waits for a run to leave `queued` and `running`.
+async fn finished(w: &W, run: Uuid) -> String {
+    for _ in 0..200 {
+        let s = status(w, run).await;
+        if s != "queued" && s != "running" {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("run {run} did not finish")
+}
+
+async fn asset_runs(
+    w: &W,
+    env: Uuid,
+    pipeline: &str,
+) -> Vec<(Uuid, String, Option<String>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, triggered_kind, triggered_asset, partition_key FROM dbt.job_runs \
+          WHERE environment_id = $1 AND pipeline_name = $2 ORDER BY queued_at",
+    )
+    .bind(env)
+    .bind(pipeline)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_that_publishes_an_asset_starts_the_pipelines_that_listen() {
+    let (w, _rec) = world().await;
+    let _ = w.fx.drain_audit().await;
+    // A failed run publishes nothing and starts nothing.
+    let bad = run_now(&w, w.staging, "rawbad", "2026-03-01").await;
+    assert_eq!(finished(&w, bad).await, "error");
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.asset_partitions WHERE environment_id = $1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0);
+
+    let raw = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = asset_runs(&w, w.staging, "mart").await;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (id, kind, asset, partition) = got[0].clone();
+    assert_eq!(kind, "asset");
+    assert_eq!(asset.as_deref(), Some("raw.orders"));
+    assert_eq!(partition.as_deref(), Some("2026-03-01"));
+    assert_eq!(finished(&w, id).await, "success");
+    // Same asset in another environment starts nothing there.
+    assert!(asset_runs(&w, w.production, "mart").await.is_empty());
+    assert!(
+        w.fx.drain_audit().await.iter().all(|e| {
+            let t = format!("{e:?}");
+            !(t.contains(&id.to_string()) && t.contains("dbt.pipeline.run"))
+        }),
+        "an asset run is not audited as a run someone asked for"
+    );
+}
+
+#[tokio::test]
+async fn wait_asset_holds_the_run_until_the_partition_is_published() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "waiter", "2026-03-02").await;
+    let mut waiting = None;
+    for _ in 0..100 {
+        waiting = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT asset_key FROM dbt.partition_state \
+              WHERE environment_id = $1 AND pipeline = 'waiter' AND status = 'waiting_asset'",
+        )
+        .bind(w.staging)
+        .fetch_optional(&w.fx.db.pool)
+        .await
+        .unwrap()
+        .flatten();
+        if waiting.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(waiting.as_deref(), Some("raw.orders"));
+    assert_eq!(status(&w, run).await, "running");
+    // Another day's partition does not release it.
+    let other = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, other).await, "success");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(status(&w, run).await, "running");
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    assert_eq!(finished(&w, run).await, "success");
+    let steps: Vec<(String, String)> = sqlx::query_as(
+        "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        steps,
+        [
+            ("w".to_string(), "success".to_string()),
+            ("b".to_string(), "success".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_of_the_same_name_takes_over_the_job_schedule() {
+    let (w, _rec) = world().await;
+    let jobs = &w.fx.state.jobs;
+    let (s, j) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/jobs", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"name": "nightly", "environment_id": w.staging, "steps": ["build"],
+                    "schedule": {"cron": "0 2 * * *", "timezone": "UTC"}})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let rows = jobs.repo.scheduled_jobs().await.unwrap();
+    let id: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let mine = rows.iter().find(|r| r.1 == id).expect("scheduled");
+    assert!(
+        !mine.4,
+        "the pinned pipeline `nightly` replaces the job's schedule"
+    );
+    assert!(jobs
+        .repo
+        .runnable_job(w.fx.ws.0, id)
+        .await
+        .unwrap()
+        .is_none());
 }

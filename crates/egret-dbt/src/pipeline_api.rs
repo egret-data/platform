@@ -330,6 +330,7 @@ async fn run_pipeline(
             on_overlap,
             &plan,
             crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
+            None,
         )
         .await?;
     let run = match created {
