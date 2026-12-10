@@ -161,3 +161,12 @@ export function waitingText(w: { kind: "pool" | "asset"; name: string; position?
     ? `Waiting for pool ${w.name}${w.position ? `, position ${w.position}` : ""}`
     : `Waiting for asset ${w.name}${w.partition ? ` (${dayLabel(w.partition)})` : ""}`;
 }
+
+/** The URL after you pick a project: an environment belongs to one project, so it is dropped. */
+export function withProject(prev: URLSearchParams, project: string): URLSearchParams {
+  const n = new URLSearchParams(prev);
+  if (project) n.set("project", project);
+  else n.delete("project");
+  n.delete("env");
+  return n;
+}

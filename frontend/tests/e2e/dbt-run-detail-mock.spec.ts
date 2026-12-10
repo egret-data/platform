@@ -58,16 +58,19 @@ test.describe("dbt pipeline run detail on the mock API", () => {
     for (const width of [1440, 768]) {
       test(`failed run and waiting run: ${theme} ${width}px`, async ({ page }) => {
         await mockApi(page, fresh());
-        await go(page, `${PROJECT}/runs/r-failed`, theme, width);
+        await go(page, `runs/${PROJECT}/r-failed`, theme, width);
         await expect(page.getByTestId("run-failed")).toBeVisible();
         await expect(page.getByTestId("run-model-fct_revenue")).toBeVisible();
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/run-failed-${theme}-${width}.png`, fullPage: true });
         // The page scrolls inside the layout, so the models table is shot on its own.
-        await page.getByRole("region", { name: "Models" }).scrollIntoViewIfNeeded();
-        await page.getByRole("region", { name: "Models" }).evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.screenshot({ path: `${SHOTS}/run-models-${theme}-${width}.png` });
-        await page.goto(`/explore/${WS}/dbt/${PROJECT}/runs/r-waiting`);
+        const models = page.getByRole("region", { name: "Models" });
+        await models.evaluate((el) => el.scrollIntoView({ block: "start" }));
+        const box = (await models.boundingBox())!;
+        const vh = page.viewportSize()!.height;
+        // From just above the Models heading to the bottom of the window, so no log line is cut at the top edge.
+        await page.screenshot({ path: `${SHOTS}/run-models-${theme}-${width}.png`, clip: { x: 0, y: Math.max(0, box.y - 24), width, height: Math.min(vh - Math.max(0, box.y - 24), 900) } });
+        await page.goto(`/explore/${WS}/dbt/runs/${PROJECT}/r-waiting`);
         await expect(page.getByTestId("run-waiting")).toBeVisible();
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/run-waiting-${theme}-${width}.png`, fullPage: true });
@@ -77,9 +80,9 @@ test.describe("dbt pipeline run detail on the mock API", () => {
 
   test("rerun from the failed model opens the new run", async ({ page }) => {
     await mockApi(page, fresh());
-    await go(page, `${PROJECT}/runs/r-failed`);
+    await go(page, `runs/${PROJECT}/r-failed`);
     await page.getByRole("button", { name: "Rerun from failed model" }).click();
-    await expect(page).toHaveURL(/\/runs\/r-failed-again$/);
+    await expect(page).toHaveURL(/\/r-failed-again$/);
     await expect(page.getByText(/Rerun of/)).toBeVisible();
   });
 });

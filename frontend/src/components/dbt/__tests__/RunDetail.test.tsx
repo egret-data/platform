@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import { withProject } from "@/routes/dbt/runs/runsModel";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -76,10 +77,18 @@ describe("Pipeline run detail", () => {
     expect(document.querySelector("[aria-expanded=true]")).toBeNull();
   });
 
-  it("hides the rerun buttons without pipeline:manage", async () => {
+  it("shows the rerun buttons off, and says which permission is missing", async () => {
     setup(`${PROJECT}/runs/r-failed`, READ);
     await screen.findByTestId("run-failed", undefined, LONG);
-    expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
+    for (const name of ["Rerun from failed model", "Rerun from start"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.getByTestId("rerun-why").textContent).toBe("You need the pipeline:manage and dbt:job:run permissions to rerun.");
+  });
+
+  it("names only the permission that is missing", async () => {
+    setup(`${PROJECT}/runs/r-failed`, [...READ, "pipeline:manage"]);
+    expect((await screen.findByTestId("rerun-why", undefined, LONG)).textContent).toBe("You need the dbt:job:run permission to rerun.");
   });
 
   it("reruns from the failed model and goes to the new run", async () => {
@@ -90,22 +99,53 @@ describe("Pipeline run detail", () => {
     expect(await screen.findByText(/Rerun of/, undefined, LONG)).toBeTruthy();
   });
 
-  it("offers a rerun from the start when the server cannot continue from the failed model", async () => {
+  it("when the server cannot continue, says so on the page and leaves the rerun from the start", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => { s.retryUnavailable = true; });
     await userEvent.click(await screen.findByRole("button", { name: "Rerun from failed model" }, LONG));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Rerun from failed model" })).toBeNull(), LONG);
+    expect((await screen.findByTestId("rerun-problem", undefined, LONG)).textContent).toContain("cannot continue from the failed model");
+    expect((screen.getByRole("button", { name: "Rerun from failed model" }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Rerun from start" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("/runs/r-failed-again"), LONG);
     expect(rerunCalls().map((c) => (c.body as { from: string }).from)).toEqual(["failed", "start"]);
   });
 
-  it("says why a rerun is not possible", async () => {
+  it("shows any other rerun failure on the page too", async () => {
+    setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => s.failAlways.set("POST /runs/r-failed/rerun", { status: 500, body: { error: "Boom" } }));
+    await userEvent.click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
+    expect((await screen.findByTestId("rerun-problem", undefined, LONG)).textContent).toContain("Boom");
+  });
+
+  it("says why a rerun is not possible and keeps both buttons off", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => {
       const r = s.runs.find((x) => x.id === "r-failed")!;
       r.rerun = { can: false, reason: "release_not_active" };
     });
-    expect(await screen.findByText("The environment has moved to another release since this run.", undefined, LONG)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Rerun/ })).toBeNull();
+    expect((await screen.findByTestId("rerun-why", undefined, LONG)).textContent).toBe("The environment has moved to another release since this run.");
+    for (const name of ["Rerun from failed model", "Rerun from start"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it("says so on a 403 and on a 501", async () => {
+    setup(`${PROJECT}/runs/r-failed`, READ, (s) => s.failAlways.set("GET /runs/r-failed", { status: 403, body: { error: "forbidden" } }));
+    expect(await screen.findByText(/dbt:run:read/, undefined, LONG)).toBeTruthy();
+    cleanup();
+    setup(`${PROJECT}/runs/r-failed`, READ, (s) => s.failAlways.set("GET /runs/r-failed", { status: 501, body: { error: "not implemented", code: "not_implemented" } }));
+    expect(await screen.findByRole("alert", undefined, LONG)).toBeTruthy();
+  });
+
+  it("opened from the Runs list it goes back with the filters, and a rerun refreshes the list", async () => {
+    setup("runs?status=error", MANAGE);
+    const row = await screen.findByTestId("run-row-r-failed", undefined, LONG);
+    await userEvent.click(within(row).getByRole("link", { name: "marts_hourly" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("/dbt/runs/p1/r-failed-again"), LONG);
+    const listCalls = () => server.calls.filter((c) => c.method === "GET" && c.path.endsWith("/dbt/runs")).length;
+    const before = listCalls();
+    await userEvent.click(await screen.findByRole("link", { name: "Back to runs" }, LONG));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(`/explore/${WS}/dbt/runs?status=error`), LONG);
+    await screen.findByTestId("run-row-r-failed", undefined, LONG);
+    expect(listCalls()).toBeGreaterThan(before);
   });
 
   it("says a missing run does not exist", async () => {
@@ -118,7 +158,13 @@ describe("Runs list links and environment filter", () => {
   it("links a pipeline row to its detail", async () => {
     setup("runs");
     const row = await screen.findByTestId("run-row-r-failed", undefined, LONG);
-    expect(within(row).getByRole("link", { name: "marts_hourly" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/p1/runs/r-failed`);
+    expect(within(row).getByRole("link", { name: "marts_hourly" }).getAttribute("href")).toBe(`/explore/${WS}/dbt/runs/p1/r-failed`);
+  });
+
+  it("clears the environment when you change the project", () => {
+    const next = withProject(new URLSearchParams("project=p1&env=prod&status=error"), "p2");
+    expect(next.toString()).toBe("project=p2&status=error");
+    expect(withProject(new URLSearchParams("project=p1&env=prod"), "").toString()).toBe("");
   });
 
   it("filters by environment name when one project is in view", async () => {

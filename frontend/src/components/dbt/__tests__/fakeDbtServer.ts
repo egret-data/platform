@@ -119,6 +119,14 @@ export class FakeDbtServer {
   /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
   seedPipelineRuns() {
     this.runs.unshift(...pipelineRunDtos());
+    // The logs say what the banner says: the first step passed, the second broke on fct_revenue.
+    this.runLogs.set("r-failed/0", ["Running with dbt=1.9", "Found 6 models", "1 of 6 OK created view model stg_orders", "6 of 6 OK created view model stg_customers", "Done. PASS=6 WARN=0 ERROR=0 SKIP=0"]);
+    this.runLogs.set("r-failed/1", [
+      "Running with dbt=1.9", "Found 14 models", "1 of 3 OK created table model marts.dim_customers",
+      "2 of 3 ERROR creating table model marts.fct_revenue [ERROR in 1.1s]",
+      'Database Error in model fct_revenue (models/marts/fct_revenue.sql)', '  Column "currency" not found in table "stg_payments"',
+      "3 of 3 SKIP relation marts.mart_daily_sales", "Done. PASS=1 WARN=0 ERROR=1 SKIP=1",
+    ]);
   }
   files = new Map<string, string>(Object.entries(SEED));
   /** What the working tree held at the last commit: the base of the change list. */

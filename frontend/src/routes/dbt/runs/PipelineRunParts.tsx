@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { RotateCcw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -31,33 +31,53 @@ export function WaitingNote({ run }: { run: DbtRunDto }) {
  * that finished; the server answers 409 `retry_unavailable` when it cannot (a newer release is pinned,
  * results were deleted), and then the one left is a rerun from the start.
  */
-export function FailedBanner({ ws, projectId, run }: { ws: string; projectId: string; run: DbtRunDto }) {
+export function FailedBanner({ ws, projectId, run, runBase }: { ws: string; projectId: string; run: DbtRunDto; runBase?: string }) {
   const can = useWorkspacePermission();
   const nav = useNavigate();
+  const loc = useLocation();
   const qc = useQueryClient();
   const rerun = useDbtRerunRun();
   const [needStart, setNeedStart] = useState(false);
+  const [problem, setProblem] = useState("");
   if (run.status !== "error" && run.status !== "timed_out") return null;
   const f = run.failed;
-  const allowed = can("pipeline:manage") && can("dbt:job:run");
+  const missing = ["pipeline:manage", "dbt:job:run"].filter((k) => !can(k));
   const block = run.rerun && !run.rerun.can ? rerunBlockText(run.rerun.reason) : "";
-  const fromFailedOk = !!run.rerun?.can && canRetryFromFailed(f) && !needStart;
+  // Why the buttons are off, in words: a missing permission first, then what the server said.
+  const why = missing.length ? `You need the ${missing.join(" and ")} permission${missing.length > 1 ? "s" : ""} to rerun.` : block;
+  const off = !!why;
+  const fromFailedOk = !off && !!run.rerun?.can && canRetryFromFailed(f) && !needStart;
+  const showFailed = canRetryFromFailed(f);
 
   async function go(from: "failed" | "start") {
+    setProblem("");
     try {
       const next = await rerun.mutateAsync({ workspace: ws, id: projectId, run: run.id, data: { from } });
       toast.success(from === "failed" ? "Rerun started from the failed model" : "Rerun started from the beginning");
-      if (next.status === 202) nav(`/explore/${ws}/dbt/${projectId}/runs/${next.data.id}`);
+      // The Runs list shows the new run when you go back to it.
+      await qc.invalidateQueries({ queryKey: ["dbt", ws, "runs"] });
+      if (next.status === 202) nav(`${runBase ?? `/explore/${ws}/dbt/${projectId}/runs`}/${next.data.id}`, { state: loc.state });
     } catch (err) {
       if (dbtErrorKind(err) === "retry_unavailable") {
         setNeedStart(true);
-        toast.error("This run cannot continue from the failed model. You can rerun it from the start.");
+        setProblem("This run cannot continue from the failed model. You can rerun it from the start.");
+        toast.error("This run cannot continue from the failed model.");
       } else {
-        toast.error(dbtErrorMessage(err, "Could not rerun."));
+        const m = dbtErrorMessage(err, "Could not rerun.");
+        setProblem(m);
+        toast.error(m);
       }
       await qc.invalidateQueries({ queryKey: getDbtGetRunQueryKey(ws, projectId, run.id) });
     }
   }
+  // A disabled button never shows a tooltip, so the reason sits on a wrapper too.
+  const btn = (label: string, from: "failed" | "start", primary: boolean, disabled: boolean) => (
+    <span title={disabled && why ? why : undefined} className="inline-block">
+      <Button size="sm" variant={primary ? "default" : "outline"} onClick={() => void go(from)} disabled={disabled || rerun.isPending}>
+        <RotateCcw className="mr-1 h-4 w-4" /> {label}
+      </Button>
+    </span>
+  );
 
   return (
     <Alert variant="destructive" className="mb-4" data-testid="run-failed">
@@ -74,21 +94,14 @@ export function FailedBanner({ ws, projectId, run }: { ws: string; projectId: st
             Failing since release #{run.failing_since.release_number}, <RelativeTime iso={run.failing_since.since} />.
           </p>
         ) : null}
-        {allowed && run.rerun ? (
+        {run.rerun ? (
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            {fromFailedOk ? (
-              <Button size="sm" onClick={() => void go("failed")} disabled={rerun.isPending}>
-                <RotateCcw className="mr-1 h-4 w-4" /> Rerun from failed model
-              </Button>
-            ) : null}
-            {run.rerun.can || needStart ? (
-              <Button size="sm" variant={fromFailedOk ? "outline" : "default"} onClick={() => void go("start")} disabled={rerun.isPending}>
-                <RotateCcw className="mr-1 h-4 w-4" /> Rerun from start
-              </Button>
-            ) : null}
-            {block ? <span className="text-xs">{block}</span> : null}
+            {showFailed ? btn("Rerun from failed model", "failed", true, off || !fromFailedOk) : null}
+            {btn("Rerun from start", "start", !showFailed || !fromFailedOk, off)}
           </div>
         ) : null}
+        {why ? <p className="text-xs" data-testid="rerun-why">{why}</p> : null}
+        {problem ? <p className="text-xs font-medium" role="alert" data-testid="rerun-problem">{problem}</p> : null}
       </AlertDescription>
     </Alert>
   );

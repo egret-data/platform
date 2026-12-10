@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useMatch, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Download, XCircle } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -51,7 +51,12 @@ export default function RunPage() {
   const jobName = run && jobsQuery.data?.status === 200 ? jobsQuery.data.data.find((j) => j.id === run.job_id)?.name : undefined;
   const cancel = useDbtCancelRun();
   const pipelineRun = !!run && isPipelineRun(run);
-  const back = pipelineRun ? { to: `/explore/${ws}/dbt/runs`, label: "Runs" } : { to: "../..?tab=runs", label: "Runs" };
+  // Opened from the workspace Runs list: the sidebar says Runs, and Back keeps the filters you had there.
+  const fromRuns = !!useMatch("/explore/:workspace/dbt/runs/:projectId/:runId/*");
+  const loc = useLocation();
+  const listSearch = (loc.state as { search?: string } | null)?.search ?? "";
+  const runBase = fromRuns ? `/explore/${ws}/dbt/runs/${projectId}` : `/explore/${ws}/dbt/${projectId}/runs`;
+  const back = pipelineRun || fromRuns ? { to: `/explore/${ws}/dbt/runs${listSearch}`, label: "Runs" } : { to: "../..?tab=runs", label: "Runs" };
 
   async function onCancel(r: DbtRunDto) {
     try {
@@ -123,10 +128,10 @@ export default function RunPage() {
         }
       />
       {pipelineRun ? <WaitingNote run={run} /> : null}
-      {pipelineRun ? <FailedBanner ws={ws} projectId={projectId} run={run} /> : null}
+      {pipelineRun ? <FailedBanner ws={ws} projectId={projectId} run={run} runBase={runBase} /> : null}
       {run.retry_of ? (
         <p className="mb-4 text-sm text-muted-foreground">
-          Rerun of <Link to={`/explore/${ws}/dbt/${projectId}/runs/${run.retry_of}`} className="underline underline-offset-2">run {run.retry_of.slice(0, 8)}</Link>.
+          Rerun of <Link to={`${runBase}/${run.retry_of}`} state={loc.state} className="underline underline-offset-2">run {run.retry_of.slice(0, 8)}</Link>.
         </p>
       ) : null}
       {run.error && !(pipelineRun && run.failed) ? (
@@ -144,7 +149,7 @@ export default function RunPage() {
       {pipelineRun ? <InputsList run={run} /> : null}
       {run.artifacts.length > 0 ? <Artifacts ws={ws} projectId={projectId} run={run} /> : null}
       <p className="mt-6 text-sm text-muted-foreground">
-        {pipelineRun ? (
+        {pipelineRun || fromRuns ? (
           <Link to={back.to} className="underline underline-offset-2">Back to runs</Link>
         ) : (
           <Link to="../..?tab=jobs" relative="path" className="underline underline-offset-2">

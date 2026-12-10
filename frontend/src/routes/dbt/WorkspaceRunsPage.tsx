@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, History } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -35,6 +35,7 @@ import {
   partitionText,
   rowStatus,
   toParams,
+  withProject,
   triggeredByText,
 } from "@/routes/dbt/runs/runsModel";
 
@@ -51,13 +52,14 @@ async function loadPage(ws: string, params: DbtListWorkspaceRunsParams) {
 
 /** Where a row leads. Job runs have their page; pipeline runs get theirs in a later change; CI goes to its change request. */
 function RunName({ ws, r, showProject }: { ws: string; r: DbtRunRowDto; showProject: boolean }) {
+  const { search } = useLocation();
   const cls = "rounded-sm text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const label = r.kind === "backfill" ? `Backfill ${r.name}` : r.kind === "ci" ? `${r.name} checks` : r.name;
   const n = crNumber(r);
-  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" || r.kind === "pipeline" ? `/explore/${ws}/dbt/${r.project_id}/runs/${r.id}` : null;
+  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" || r.kind === "pipeline" ? `/explore/${ws}/dbt/runs/${r.project_id}/${r.id}` : null;
   return (
     <>
-      {to ? <Link to={to} className={cls}>{label}</Link> : <span className="text-sm font-medium">{label}</span>}
+      {to ? <Link to={to} state={{ search }} className={cls}>{label}</Link> : <span className="text-sm font-medium">{label}</span>}
       {showProject ? <span className="ml-2 text-xs text-muted-foreground">{r.project_name}</span> : null}
     </>
   );
@@ -224,7 +226,7 @@ export default function WorkspaceRunsPage() {
             <Label htmlFor="runs-pipeline" className="text-xs text-muted-foreground">Pipeline</Label>
             <Input id="runs-pipeline" className="w-44" placeholder="e.g. daily_sales" value={pipelineDraft} onChange={(e) => setPipelineDraft(e.target.value)} onBlur={() => set("pipeline", pipelineDraft.trim() || null)} />
           </div>
-          {projects.length > 1 ? pick("Project", "runs-project", f.project, (v) => set("project", v || null), "All projects", projects.map((p) => ({ value: p.id, label: p.name }))) : null}
+          {projects.length > 1 ? pick("Project", "runs-project", f.project, (v) => setParams((prev) => withProject(prev, v), { replace: true }), "All projects", projects.map((p) => ({ value: p.id, label: p.name }))) : null}
           {envProject && envNames.length > 0 ? pick("Environment", "runs-env", f.env, (v) => set("env", v || null), "All environments", envNames.map((n) => ({ value: n, label: n })), "w-40") : null}
           {pick("Status", "runs-status", f.status, (v) => set("status", v || null), "All statuses", STATUS_FILTERS)}
           {pick("Triggered by", "runs-by", f.by, (v) => set("by", v || null), "Anyone or anything", TRIGGER_FILTERS)}
