@@ -93,7 +93,7 @@ test.describe("dbt environments: Grant access to the run-as account", () => {
     });
     await mockApi(page, server, ["policy:read"]);
     await page.goto(`/explore/${WS}/dbt/${PROJECT}?tab=environments`);
-    await expect(page.getByText("Data access needs policy:update")).toBeVisible();
+    await expect(page.getByText("Data access needs policy:update").locator("visible=true")).toBeVisible();
     await expect(page.getByRole("link", { name: /Grant access to/ })).toHaveCount(0);
   });
 

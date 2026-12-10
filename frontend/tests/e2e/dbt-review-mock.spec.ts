@@ -10,7 +10,7 @@ import { FakeDbtServer, WS } from "../../src/components/dbt/__tests__/fakeDbtSer
  */
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-review-shots";
-const READ = ["dbt:read", "dbt:cr:read", "dbt:environment:read"];
+const READ = ["dbt:read", "dbt:cr:read", "dbt:environment:read", "dbt:release:read"];
 const MERGER = [...READ, "dbt:review", "dbt:merge"];
 
 async function mockApi(page: Page, server: FakeDbtServer) {
