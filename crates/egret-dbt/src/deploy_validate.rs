@@ -476,8 +476,6 @@ mod tests {
         assert_eq!(rules["max_value"], MAX_ENV_VALUE);
     }
 
-    use super::*;
-
     #[test]
     fn env_names_are_an_allowlist_with_a_reserved_denylist() {
         for ok in ["DBT_ENV_REGION", "DBT_FOO", "MY_FLAG", "A1", "DBT_ENV_X"] {
