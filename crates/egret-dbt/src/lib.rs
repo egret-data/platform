@@ -30,7 +30,7 @@ mod gate_store;
 mod observability_api;
 mod pipeline_api;
 mod pipeline_assets;
-mod pipeline_notify;
+pub mod pipeline_notify;
 pub mod pipeline_run;
 pub mod pipeline_spec;
 pub mod pipeline_state;

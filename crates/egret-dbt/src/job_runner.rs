@@ -658,7 +658,8 @@ impl JobRunner {
                 Err(_) => Err("timed out".to_string()),
             };
             if let Err(why) = sent {
-                tracing::warn!(run = %plan.id, kind = ?t.kind, %why, "dbt run notification failed");
+                let why = crate::pipeline_notify::notify_code::of(&why);
+                tracing::warn!(run = %plan.id, kind = ?t.kind, error = why, "dbt run notification failed");
                 self.system_audit(
                     Some(plan.workspace_id),
                     "dbt.run.notify_failed",
@@ -685,6 +686,8 @@ impl JobRunner {
         let Ok(Some(name)) = self.repo.pipeline_name(plan.id).await else {
             return;
         };
+        // One mail per person per run, however many notify steps name them.
+        let mut told: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (idx, (t, params)) in meta.iter().enumerate() {
             let (Some(t), Some(params)) = (t, params) else {
                 continue;
@@ -704,6 +707,11 @@ impl JobRunner {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let sent = match self.repo.recipient_email(plan.workspace_id, to).await {
+                Ok(Some(address)) if !told.insert(address.to_lowercase()) => {
+                    // Already told by an earlier step of this run: that step's mail covers it.
+                    let _ = self.repo.step_notified(plan.id, idx as i32, true).await;
+                    continue;
+                }
                 Ok(Some(address)) => {
                     let target = egret_dbt_api::DbtNotifyTarget {
                         kind: egret_dbt_api::DbtNotifyKind::Email,
@@ -728,11 +736,11 @@ impl JobRunner {
                     .await
                     {
                         Ok(r) => r,
-                        Err(_) => Err("timed out".to_string()),
+                        Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
                     }
                 }
-                Ok(None) => Err("the recipient is not a member of the workspace".to_string()),
-                Err(_) => Err("the recipient could not be looked up".to_string()),
+                Ok(None) => Err(crate::pipeline_notify::notify_code::INVALID_RECIPIENT.to_string()),
+                Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
             };
             let ok = sent.is_ok();
             let _ = self.repo.step_notified(plan.id, idx as i32, ok).await;
@@ -744,7 +752,8 @@ impl JobRunner {
                     json!({"pipeline": name, "kind": "email", "status": crate::run_store::status_str(status)}),
                 ),
                 Err(why) => {
-                    tracing::warn!(run = %plan.id, %why, "dbt pipeline notification failed");
+                    let why = crate::pipeline_notify::notify_code::of(&why);
+                    tracing::warn!(run = %plan.id, error = why, "dbt pipeline notification failed");
                     self.system_audit(
                         Some(plan.workspace_id),
                         "dbt.run.notify_failed",

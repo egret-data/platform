@@ -317,6 +317,13 @@ async fn create_release(
             change_request: crate::git::change_requests(&[s]).first().copied(),
         })
         .collect();
+    let mut pipelines = crate::pipeline_store::prepare(&report.pipelines);
+    for p in &mut pipelines {
+        if let Some(spec) = &p.spec {
+            p.errors
+                .extend(crate::pipeline_notify::member_issues(&st.jobs.repo, ws, spec).await);
+        }
+    }
     let new = NewRelease {
         sha,
         commit_author: report.head.author_email.as_ref().map(|e| e.to_lowercase()),
@@ -324,7 +331,7 @@ async fn create_release(
         image_digest: None,
         change_requests,
         changelog,
-        pipelines: crate::pipeline_store::prepare(&report.pipelines),
+        pipelines,
     };
     let (dto, ev) = releases
         .create_release(ws, id, ctx.principal.user_id.0, &new)

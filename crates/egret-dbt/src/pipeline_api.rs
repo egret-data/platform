@@ -133,7 +133,7 @@ async fn get_pipeline(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/validate",
     summary = "Validate a pipeline",
-    description = "Pure: nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
+    description = "Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -160,7 +160,22 @@ async fn validate_pipeline(
     let Json(req) = body.map_err(body_error)?;
     st.projects.get(ctx.workspace_id.0, id).await?;
     one_of(req.spec.is_some(), req.yaml.is_some())?;
-    Ok(Json(validate_request(req.spec, req.yaml.as_deref())))
+    let spec = req.spec.clone().or_else(|| {
+        req.yaml
+            .as_deref()
+            .and_then(|y| pipeline_spec::parse_yaml(y).ok())
+            .map(|p| p.spec)
+    });
+    let mut out = validate_request(req.spec, req.yaml.as_deref());
+    if let Some(spec) = spec {
+        let more =
+            crate::pipeline_notify::member_issues(&st.jobs.repo, ctx.workspace_id.0, &spec).await;
+        if !more.is_empty() {
+            out.valid = false;
+            out.errors.extend(more);
+        }
+    }
+    Ok(Json(out))
 }
 #[utoipa::path(
     post,
