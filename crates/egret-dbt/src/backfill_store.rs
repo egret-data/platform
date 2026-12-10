@@ -170,6 +170,7 @@ fn status_of(stored: &str, parts: &[DbtBackfillPartition]) -> DbtBackfillStatus 
         "awaiting_approval" => return DbtBackfillStatus::AwaitingApproval,
         "cancelled" => return DbtBackfillStatus::Cancelled,
         "rejected" => return DbtBackfillStatus::Rejected,
+        "paused" => return DbtBackfillStatus::Paused,
         _ => {}
     }
     let has = |s: S| parts.iter().any(|p| p.status == s);
@@ -219,7 +220,7 @@ impl BackfillRepo {
         }
         let overlap: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM dbt.backfills WHERE environment_id = $1 AND pipeline = $2 \
-             AND status IN ('awaiting_approval','active') AND finished_at IS NULL \
+             AND status IN ('awaiting_approval','active','paused') AND finished_at IS NULL \
              AND from_day <= $4 AND to_day >= $3)",
         )
         .bind(nb.env)
@@ -479,6 +480,7 @@ impl BackfillRepo {
             DbtBackfillStatus::AwaitingApproval
                 | DbtBackfillStatus::Queued
                 | DbtBackfillStatus::Running
+                | DbtBackfillStatus::Paused
         ) {
             return Err(ApiError::Domain(DbtHttpError::BackfillNotActive));
         }
@@ -518,6 +520,111 @@ impl BackfillRepo {
         .await
         .map_err(internal)?;
         found.map(|_| ()).ok_or_else(not_found)
+    }
+
+    /// Stops starting partitions; the runs under way finish. Pausing a paused backfill is a no-op.
+    pub async fn pause(&self, ws: Uuid, project: Uuid, id: Uuid) -> DbtResult<()> {
+        self.set_paused(ws, project, id, true).await
+    }
+
+    /// Starts handing out partitions again. Resuming one that is not paused is a no-op.
+    pub async fn resume(&self, ws: Uuid, project: Uuid, id: Uuid) -> DbtResult<()> {
+        self.set_paused(ws, project, id, false).await
+    }
+
+    async fn set_paused(&self, ws: Uuid, project: Uuid, id: Uuid, pause: bool) -> DbtResult<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        self.locked(&mut tx, ws, project, id).await?;
+        let row = self.row(ws, project, id).await?;
+        let status = status_of(&row.status, &partitions_of(&self.parts(id).await?));
+        match status {
+            DbtBackfillStatus::AwaitingApproval => {
+                return Err(ApiError::Domain(DbtHttpError::BackfillAwaitingApproval))
+            }
+            DbtBackfillStatus::Paused | DbtBackfillStatus::Queued | DbtBackfillStatus::Running => {}
+            _ => return Err(ApiError::Domain(DbtHttpError::BackfillNotActive)),
+        }
+        let (from, to) = if pause {
+            ("active", "paused")
+        } else {
+            ("paused", "active")
+        };
+        sqlx::query("UPDATE dbt.backfills SET status = $3 WHERE id = $1 AND status = $2")
+            .bind(id)
+            .bind(from)
+            .bind(to)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        tx.commit().await.map_err(internal)
+    }
+
+    /// Queues again the partition `only`, or every one that failed. A partition whose run is
+    /// still going is `partition_running`; one that got no run because it was skipped or blocked
+    /// is not a rerun. Returns how many were queued.
+    pub async fn rerun(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        id: Uuid,
+        only: Option<&str>,
+    ) -> DbtResult<i32> {
+        use DbtBackfillPartitionStatus as S;
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        self.locked(&mut tx, ws, project, id).await?;
+        let row = self.row(ws, project, id).await?;
+        let rows = self.parts(id).await?;
+        let list = partitions_of(&rows);
+        match status_of(&row.status, &list) {
+            DbtBackfillStatus::AwaitingApproval => {
+                return Err(ApiError::Domain(DbtHttpError::BackfillAwaitingApproval))
+            }
+            DbtBackfillStatus::Cancelled | DbtBackfillStatus::Rejected => {
+                return Err(ApiError::Domain(DbtHttpError::BackfillNotActive))
+            }
+            _ => {}
+        }
+        let keys: Vec<String> = match only {
+            Some(key) => {
+                let p = list.iter().find(|p| p.key == key).ok_or_else(not_found)?;
+                match (p.status, p.run_id) {
+                    (S::Skipped | S::Blocked, _) => {
+                        return Err(ApiError::Domain(DbtHttpError::Validation(
+                            "a skipped or blocked partition has no run to repeat",
+                        )))
+                    }
+                    (S::Queued | S::Running, Some(_)) => {
+                        return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
+                    }
+                    // Waiting for its turn already.
+                    (S::Queued, None) => Vec::new(),
+                    _ => vec![key.to_string()],
+                }
+            }
+            None => list
+                .iter()
+                .filter(|p| p.status == S::Error)
+                .map(|p| p.key.clone())
+                .collect(),
+        };
+        if !keys.is_empty() {
+            sqlx::query(
+                "UPDATE dbt.backfill_partitions SET status = 'queued', run_id = NULL \
+                 WHERE backfill_id = $1 AND partition_key = ANY($2)",
+            )
+            .bind(id)
+            .bind(&keys)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+            sqlx::query("UPDATE dbt.backfills SET finished_at = NULL WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(keys.len() as i32)
     }
 
     /// One approval. The requester cannot give it (`self_approval`) and nobody gives it twice.

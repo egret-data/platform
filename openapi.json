@@ -37303,7 +37303,7 @@
           "dbt"
         ],
         "summary": "Rerun one partition of a backfill",
-        "description": "A finished backfill goes back to `running`. P4.4 contract: 501 until its PR lands.",
+        "description": "Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
         "operationId": "rerun_backfill_partition",
         "parameters": [
           {
@@ -37364,6 +37364,16 @@
               }
             }
           },
+          "400": {
+            "description": "`validation`: a skipped or blocked partition has no run to repeat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -37413,16 +37423,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37443,7 +37443,7 @@
           "dbt"
         ],
         "summary": "Pause a backfill",
-        "description": "Stops starting partitions; runs that are running finish. P4.4 contract: 501 until its PR lands.",
+        "description": "Stops starting partitions; runs that are running finish. Pausing a paused backfill changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
         "operationId": "pause_backfill",
         "parameters": [
           {
@@ -37537,16 +37537,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37715,7 +37705,7 @@
           "dbt"
         ],
         "summary": "Rerun every failed partition of a backfill",
-        "description": "P4.4 contract: 501 until its PR lands.",
+        "description": "Queues again every partition whose run failed and answers how many. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
         "operationId": "rerun_backfill_failed",
         "parameters": [
           {
@@ -37816,16 +37806,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37846,7 +37826,7 @@
           "dbt"
         ],
         "summary": "Resume a backfill",
-        "description": "P4.4 contract: 501 until its PR lands.",
+        "description": "Starts handing out partitions again. Resuming one that is not paused changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
         "operationId": "resume_backfill",
         "parameters": [
           {
@@ -37940,16 +37920,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
