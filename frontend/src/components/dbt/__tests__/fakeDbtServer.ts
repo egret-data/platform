@@ -165,6 +165,8 @@ export class FakeDbtServer {
   /** Alerts & Reports rows the fake keeps (the dbt screens create `dbt_alert`s here); `alertCreateError` makes the next create fail. */
   schedules: Record<string, any>[] = [];
   alertCreateError: string | null = null;
+  /** `true`: creating an alert answers 501, as a server without `dbt_alert` does. */
+  alertCreateNotImplemented = false;
   /** P4.5 data diff of CR 12; `null` while it is off (the default). `seedDataDiff()` turns it on. */
   dataDiff: Record<string, any> | null = null;
   /** P4.3 review and merge gate state; `seedReviewGate()` fills it (see `fakeReviewGate.ts`). */
@@ -961,6 +963,7 @@ export class FakeDbtServer {
       }
       if (method === "POST") {
         if (!this.permissions.includes("alert:manage")) return err(403, "forbidden", "You need the alert:manage permission.");
+        if (this.alertCreateNotImplemented) return err(501, "not_implemented", "not implemented");
         if (this.alertCreateError) return err(422, "schedule_invalid", this.alertCreateError);
         const created = { id: `sch${this.schedules.length + 1}`, active: true, last_state: null, can_manage: true, ...b };
         this.schedules.push(created);
