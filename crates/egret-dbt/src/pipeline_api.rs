@@ -323,7 +323,14 @@ async fn run_pipeline(
     }
     let on_overlap = spec.on_overlap;
     let created = runs
-        .create(id, env, &name, on_overlap, &plan, ctx.principal.user_id.0)
+        .create(
+            id,
+            env,
+            &name,
+            on_overlap,
+            &plan,
+            crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
+        )
         .await?;
     let run = match created {
         Ok(run) => run,
@@ -470,6 +477,14 @@ async fn pause_pipeline(
     if !was.paused {
         audit_pause(&st, &ctx, "dbt.pipeline.pause", &name, env);
     }
+    crate::pipeline_flows::sync_pipeline(
+        &st.pipeline_flows,
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        env,
+        &name,
+    )
+    .await;
     Ok(Json(now))
 }
 
@@ -572,6 +587,14 @@ async fn resume_pipeline(
     if was.paused {
         audit_pause(&st, &ctx, "dbt.pipeline.resume", &name, env);
     }
+    crate::pipeline_flows::sync_pipeline(
+        &st.pipeline_flows,
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        env,
+        &name,
+    )
+    .await;
     Ok(Json(now))
 }
 

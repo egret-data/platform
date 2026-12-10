@@ -12,7 +12,7 @@
 
 use async_trait::async_trait;
 use egret_core::{Error, Result};
-use egret_dbt_api::ports::{JobFlowPort, JobFlowSpec};
+use egret_dbt_api::ports::{JobFlowPort, JobFlowSpec, PipelineFlowPort, PipelineFlowSpec};
 use egret_metastore::Db;
 use uuid::Uuid;
 
@@ -54,6 +54,13 @@ pub fn refuse_managed_only_tasks(
                 task.r#type
             ));
         }
+        if task.r#type == crate::worker::handlers::dbt_run_pipeline::TYPE_ID && !is_hidden {
+            return Err(format!(
+                "task '{path}' has type {}, which only the flow egret creates for a dbt pipeline \
+                 schedule may use: flow_system_managed",
+                task.r#type
+            ));
+        }
         if let crate::models::TaskKind::Subflow(s) = &task.kind {
             if s.namespace.as_deref().is_some_and(is_reserved_namespace) {
                 return Err(format!(
@@ -90,11 +97,12 @@ pub fn source(spec: &JobFlowSpec) -> String {
     )
 }
 
-/// Whether the stored trigger of the flow is as the job asks: no manual switch, the copy of
+/// Whether the stored triggers of the flow are as its owner asks: no manual switch, the copy of
 /// `disabled` agrees with `enabled`, and an enabled schedule has a next date.
 async fn trigger_in_step(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     flow: Uuid,
+    triggers: &[String],
     enabled: bool,
 ) -> Result<bool> {
     let switched: bool = sqlx::query_scalar(
@@ -107,18 +115,22 @@ async fn trigger_in_step(
     if switched {
         return Ok(false);
     }
-    let t: Option<(bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT disabled, next_evaluation_date FROM workflow.triggers \
-          WHERE flow_id = $1 AND trigger_id = 'schedule'",
+    let stored: Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT trigger_id, disabled, next_evaluation_date FROM workflow.triggers \
+          WHERE flow_id = $1",
     )
     .bind(flow)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
-    Ok(match t {
-        None => false,
-        Some((disabled, next)) => disabled == !enabled && (!enabled || next.is_some()),
-    })
+    if stored.len() != triggers.len() {
+        return Ok(false);
+    }
+    Ok(triggers.iter().all(|id| {
+        stored.iter().any(|(t, disabled, next)| {
+            t == id && *disabled == !enabled && (!enabled || next.is_some())
+        })
+    }))
 }
 
 fn db_err(e: sqlx::Error) -> Error {
@@ -139,100 +151,21 @@ impl HiddenJobFlows {
 #[async_trait]
 impl JobFlowPort for HiddenJobFlows {
     async fn sync(&self, spec: &JobFlowSpec) -> Result<()> {
-        let src = source(spec);
-        let parsed = crate::spec::parse(&src).map_err(|e| {
-            Error::InvalidInput(format!("the flow of dbt job {}: {}", spec.job, e.message))
-        })?;
-        let plan = serde_json::to_value(&parsed)
-            .map_err(|e| Error::Internal(anyhow::anyhow!("serializing the flow: {e}")))?;
-        let fid = flow_id(spec.job);
-        let mut tx = self.db.pool.begin().await.map_err(db_err)?;
-        let found: Option<FlowRow> = sqlx::query_as(concat!(
-            "SELECT ",
-            flow_cols!(),
-            " FROM workflow.flows WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 \
-              FOR UPDATE"
-        ))
-        .bind(spec.workspace)
-        .bind(NAMESPACE)
-        .bind(&fid)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let row = match found {
-            Some(row) if row.managed_by.as_deref() != Some(MANAGED_BY) => {
-                // Somebody's own flow holds the name: never take it over.
-                return Err(Error::Conflict(format!(
-                    "flow {NAMESPACE}/{fid} exists and is not managed by dbt"
-                )));
-            }
-            Some(row)
-                if row.source == src
-                    && row.deleted_at.is_none()
-                    && row.live_version_id.is_some()
-                    && trigger_in_step(&mut tx, row.id, spec.enabled).await? =>
-            {
-                return Ok(());
-            }
-            Some(row) => {
-                // Someone switched the trigger by hand (or a bug did): the switch is not part
-                // of the source, so put it back before `scheduler::sync` derives the copy.
-                sqlx::query("DELETE FROM workflow.disabled_triggers WHERE flow_id = $1")
-                    .bind(row.id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db_err)?;
-                sqlx::query_as(concat!(
-                "UPDATE workflow.flows SET source = $2, plan = $3, deleted_at = NULL, updated_at = now() \
-                 WHERE id = $1 RETURNING ",
-                flow_cols!()
-            ))
-            .bind(row.id)
-            .bind(&src)
-            .bind(&plan)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?
-            }
-            None => sqlx::query_as(concat!(
-                "INSERT INTO workflow.flows \
-                   (workspace_id, namespace, flow_id, source, plan, created_by, managed_by) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 'dbt') RETURNING ",
-                flow_cols!()
-            ))
-            .bind(spec.workspace)
-            .bind(NAMESPACE)
-            .bind(&fid)
-            .bind(&src)
-            .bind(&plan)
-            .bind(spec.by)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?,
-        };
-        crate::scheduler::sync(&mut tx, &row, false).await?;
-        // Published live in the same transaction: a flow whose trigger exists but which has no
-        // live version would be refused at fire time.
-        let snapshot = serde_json::json!({ "source": src, "plan": parsed, "warnings": [] });
-        let version: Uuid = sqlx::query_scalar(
-            "INSERT INTO workflow.flow_versions (flow_id, version, snapshot, note, created_by) \
-             SELECT $1, COALESCE(MAX(version), 0) + 1, $2, 'managed by dbt', $3 \
-               FROM workflow.flow_versions WHERE flow_id = $1 RETURNING id",
+        upsert(
+            &self.db,
+            &Hidden {
+                workspace: spec.workspace,
+                namespace: NAMESPACE,
+                flow_id: &flow_id(spec.job),
+                managed_by: MANAGED_BY,
+                src: &source(spec),
+                by: spec.by,
+                triggers: &["schedule".to_string()],
+                enabled: spec.enabled,
+                what: &format!("dbt job {}", spec.job),
+            },
         )
-        .bind(row.id)
-        .bind(&snapshot)
-        .bind(spec.by)
-        .fetch_one(&mut *tx)
         .await
-        .map_err(db_err)?;
-        sqlx::query("UPDATE workflow.flows SET live_version_id = $2, state = 'live' WHERE id = $1")
-            .bind(row.id)
-            .bind(version)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(())
     }
 
     async fn remove(&self, workspace: Uuid, job: Uuid) -> Result<()> {
@@ -269,6 +202,245 @@ impl JobFlowPort for HiddenJobFlows {
                 id.strip_prefix("job-")
                     .and_then(|j| Uuid::parse_str(j).ok())
                     .map(|j| (ws, j))
+            })
+            .collect())
+    }
+}
+
+/// One hidden flow, as its owner wants it.
+struct Hidden<'a> {
+    workspace: Uuid,
+    namespace: &'a str,
+    flow_id: &'a str,
+    managed_by: &'a str,
+    src: &'a str,
+    by: Option<Uuid>,
+    /// The ids of the triggers `src` declares.
+    triggers: &'a [String],
+    enabled: bool,
+    /// For messages: "dbt job <id>".
+    what: &'a str,
+}
+
+/// Write the flow if it differs from what is stored, register its triggers and publish it live,
+/// all in one transaction. Somebody's own flow that holds the name is never taken over.
+async fn upsert(db: &Db, h: &Hidden<'_>) -> Result<()> {
+    let parsed = crate::spec::parse(h.src)
+        .map_err(|e| Error::InvalidInput(format!("the flow of {}: {}", h.what, e.message)))?;
+    let plan = serde_json::to_value(&parsed)
+        .map_err(|e| Error::Internal(anyhow::anyhow!("serializing the flow: {e}")))?;
+    let mut tx = db.pool.begin().await.map_err(db_err)?;
+    let found: Option<FlowRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        flow_cols!(),
+        " FROM workflow.flows WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 \
+          FOR UPDATE"
+    ))
+    .bind(h.workspace)
+    .bind(h.namespace)
+    .bind(h.flow_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let row = match found {
+        Some(row) if row.managed_by.as_deref() != Some(h.managed_by) => {
+            return Err(Error::Conflict(format!(
+                "flow {}/{} exists and is not managed by {}",
+                h.namespace, h.flow_id, h.managed_by
+            )));
+        }
+        Some(row)
+            if row.source == h.src
+                && row.deleted_at.is_none()
+                && row.live_version_id.is_some()
+                && trigger_in_step(&mut tx, row.id, h.triggers, h.enabled).await? =>
+        {
+            return Ok(());
+        }
+        Some(row) => {
+            // Someone switched a trigger by hand (or a bug did): the switch is not part of the
+            // source, so put it back before `scheduler::sync` derives the copy.
+            sqlx::query("DELETE FROM workflow.disabled_triggers WHERE flow_id = $1")
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            sqlx::query_as(concat!(
+                "UPDATE workflow.flows SET source = $2, plan = $3, deleted_at = NULL, updated_at = now() \
+                 WHERE id = $1 RETURNING ",
+                flow_cols!()
+            ))
+            .bind(row.id)
+            .bind(h.src)
+            .bind(&plan)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?
+        }
+        None => sqlx::query_as(concat!(
+            "INSERT INTO workflow.flows \
+               (workspace_id, namespace, flow_id, source, plan, created_by, managed_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ",
+            flow_cols!()
+        ))
+        .bind(h.workspace)
+        .bind(h.namespace)
+        .bind(h.flow_id)
+        .bind(h.src)
+        .bind(&plan)
+        .bind(h.by)
+        .bind(h.managed_by)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?,
+    };
+    crate::scheduler::sync(&mut tx, &row, false).await?;
+    // Published live in the same transaction: a flow whose trigger exists but which has no
+    // live version would be refused at fire time.
+    let snapshot = serde_json::json!({ "source": h.src, "plan": parsed, "warnings": [] });
+    let note = format!("managed by {}", h.managed_by);
+    let version: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.flow_versions (flow_id, version, snapshot, note, created_by) \
+         SELECT $1, COALESCE(MAX(version), 0) + 1, $2, $4, $3 \
+           FROM workflow.flow_versions WHERE flow_id = $1 RETURNING id",
+    )
+    .bind(row.id)
+    .bind(&snapshot)
+    .bind(h.by)
+    .bind(&note)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("UPDATE workflow.flows SET live_version_id = $2, state = 'live' WHERE id = $1")
+        .bind(row.id)
+        .bind(version)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(())
+}
+
+// ── Pipelines (P4.4 b2b): `managed_by = 'release'` ────────────────────────────────────────────
+
+/// The namespace of the hidden flows of pipelines (inside egret's reserved one).
+pub const PIPELINE_NAMESPACE: &str = "egret.dbt.pipeline";
+/// What `workflow.flows.managed_by` holds for them.
+pub const PIPELINE_MANAGED_BY: &str = "release";
+
+/// The flow id of a pipeline in an environment.
+pub fn pipeline_flow_id(environment: Uuid, pipeline: &str) -> String {
+    format!("pipe-{environment}-{pipeline}")
+}
+
+/// The YAML of a pipeline's flow: one `Schedule` trigger per cron of the pinned file and one
+/// `io.egret.dbt.RunPipeline` task.
+pub fn pipeline_source(spec: &PipelineFlowSpec) -> String {
+    let q = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    let mut out = format!(
+        "id: {id}\nnamespace: {ns}\ndescription: {desc}\ntasks:\n  - id: run\n    type: {task}\n    \
+         environment: {env}\n    pipeline: {name}\ntriggers:\n",
+        id = pipeline_flow_id(spec.environment, &spec.pipeline),
+        ns = PIPELINE_NAMESPACE,
+        desc = q("Schedule of a dbt pipeline. Managed by egret: change the pipeline file, not this flow."),
+        task = crate::worker::handlers::dbt_run_pipeline::TYPE_ID,
+        env = q(&spec.environment.to_string()),
+        name = q(&spec.pipeline),
+    );
+    for (i, (cron, tz)) in spec.schedules.iter().enumerate() {
+        out.push_str(&format!(
+            "  - id: {id}\n    type: io.kestra.plugin.core.trigger.Schedule\n    cron: {cron}\n    \
+             timezone: {tz}\n    disabled: {disabled}\n    allowConcurrent: true\n    \
+             recoverMissedSchedules: NONE\n",
+            id = pipeline_trigger_id(i),
+            cron = q(cron),
+            tz = q(tz),
+            disabled = !spec.enabled,
+        ));
+    }
+    out
+}
+
+fn pipeline_trigger_id(i: usize) -> String {
+    format!("schedule-{i}")
+}
+
+#[derive(Clone)]
+pub struct HiddenPipelineFlows {
+    db: Db,
+}
+
+impl HiddenPipelineFlows {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl PipelineFlowPort for HiddenPipelineFlows {
+    async fn sync(&self, spec: &PipelineFlowSpec) -> Result<()> {
+        if spec.schedules.is_empty() {
+            return self
+                .remove(spec.workspace, spec.environment, &spec.pipeline)
+                .await;
+        }
+        let triggers: Vec<String> = (0..spec.schedules.len()).map(pipeline_trigger_id).collect();
+        upsert(
+            &self.db,
+            &Hidden {
+                workspace: spec.workspace,
+                namespace: PIPELINE_NAMESPACE,
+                flow_id: &pipeline_flow_id(spec.environment, &spec.pipeline),
+                managed_by: PIPELINE_MANAGED_BY,
+                src: &pipeline_source(spec),
+                by: spec.by,
+                triggers: &triggers,
+                enabled: spec.enabled,
+                what: &format!(
+                    "pipeline {} in environment {}",
+                    spec.pipeline, spec.environment
+                ),
+            },
+        )
+        .await
+    }
+
+    async fn remove(&self, workspace: Uuid, environment: Uuid, pipeline: &str) -> Result<()> {
+        let mut tx = self.db.pool.begin().await.map_err(db_err)?;
+        let gone: Option<FlowRow> = sqlx::query_as(concat!(
+            "DELETE FROM workflow.flows \
+             WHERE workspace_id = $1 AND namespace = $2 AND flow_id = $3 AND managed_by = 'release' \
+             RETURNING ",
+            flow_cols!()
+        ))
+        .bind(workspace)
+        .bind(PIPELINE_NAMESPACE)
+        .bind(pipeline_flow_id(environment, pipeline))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some(row) = gone {
+            crate::scheduler::sync(&mut tx, &row, true).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn existing(&self) -> Result<Vec<(Uuid, Uuid, String)>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT workspace_id, flow_id FROM workflow.flows WHERE managed_by = 'release'",
+        )
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(db_err)?;
+        // `pipe-<36-char uuid>-<name>`
+        Ok(rows
+            .into_iter()
+            .filter_map(|(ws, id)| {
+                let rest = id.strip_prefix("pipe-")?;
+                let env = Uuid::parse_str(rest.get(..36)?).ok()?;
+                let name = rest.get(37..)?;
+                Some((ws, env, name.to_string()))
             })
             .collect())
     }

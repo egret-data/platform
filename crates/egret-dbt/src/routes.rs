@@ -56,6 +56,8 @@ pub struct DbtState {
     /// The hidden workflow flows of scheduled jobs; `None` when the workflow engine is not part
     /// of this process (a scheduled job is then stored and never fired).
     pub flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+    /// The hidden flows of scheduled pipelines (`managed_by = 'release'`); `None` as `flows`.
+    pub pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
     /// Git host connection, change requests and CI (P4.2).
     pub changes: crate::change_store::ChangeRepo,
     /// CI runs, settings and the status outbox (P4.2).

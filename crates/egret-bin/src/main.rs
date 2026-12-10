@@ -4309,6 +4309,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),
         )),
+        pipeline_flows: Some(std::sync::Arc::new(
+            egret_workflow::managed::HiddenPipelineFlows::new(db.clone()),
+        )),
     });
 
     if let Some(d) = &dbt {
@@ -4382,6 +4385,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         egret_workflow::worker::handlers::dbt_run_job::install(std::sync::Arc::new(
             egret_dbt::ScheduledJobs::new(d.jobs.clone()),
         ));
+        egret_workflow::worker::handlers::dbt_run_pipeline::install(std::sync::Arc::new(
+            egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
+        ));
+        if let Some(flows) = &d.pipeline_flows {
+            egret_dbt::pipeline_flows::spawn_reconciler(
+                db.clone(),
+                flows.clone(),
+                std::time::Duration::from_secs(300),
+            );
+        }
         if let Some(flows) = &d.flows {
             egret_dbt::spawn_reconciler(
                 d.jobs.clone(),
