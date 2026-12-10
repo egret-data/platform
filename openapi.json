@@ -39875,7 +39875,7 @@
           "dbt"
         ],
         "summary": "Get the git host connection",
-        "description": "The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.",
+        "description": "The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:manage`, like changing it.",
         "operationId": "get_git_host",
         "parameters": [
           {
@@ -39928,7 +39928,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:manage, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {

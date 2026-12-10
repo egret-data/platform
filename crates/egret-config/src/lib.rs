@@ -2680,6 +2680,21 @@ pub struct AutomationConfig {
     pub browser_url: Option<String>,
 }
 
+impl AutomationConfig {
+    /// The address a person's browser, or a git host calling a webhook, reaches this server on:
+    /// `browser_url` when set and not blank, else `public_url`; no trailing slash. Never use
+    /// `public_url` alone for these: it is the renderer's in-cluster address.
+    pub fn browser_base_url(&self) -> String {
+        self.browser_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .unwrap_or(self.public_url.trim())
+            .trim_end_matches('/')
+            .to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub cookie_name: String,
@@ -3315,6 +3330,20 @@ fn unknown_keys_in(figment: &Figment, env_vars: impl Iterator<Item = String>) ->
 #[allow(clippy::result_large_err)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_people_and_git_hosts_use_is_the_browser_url_not_the_renderers() {
+        let mut a = Config::default().automation;
+        a.public_url = "http://frontend".into();
+        // Unset or blank: local dev, where the two are the same host.
+        a.browser_url = None;
+        assert_eq!(a.browser_base_url(), "http://frontend");
+        a.browser_url = Some("  ".into());
+        assert_eq!(a.browser_base_url(), "http://frontend");
+        // Set: it wins, and a trailing slash is dropped.
+        a.browser_url = Some(" https://egret.example.com/ ".into());
+        assert_eq!(a.browser_base_url(), "https://egret.example.com");
+    }
 
     /// The repository's `.env.example`, read at compile time so the test sees
     /// exactly the file a new contributor copies (KI-136).

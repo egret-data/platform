@@ -32,7 +32,7 @@ pub struct StatusOutbox {
     db: Db,
     secrets: egret_secrets::WorkspaceSecretStore,
     hosts: Arc<dyn GitHostFactory>,
-    /// `automation.public_url`; empty means statuses carry no link.
+    /// `automation.browser_url` (else `public_url`); empty means statuses carry no link.
     public_url: String,
 }
 

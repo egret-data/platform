@@ -47,6 +47,17 @@ async fn need_to(
     }
 }
 
+/// `GET .../change-requests`: the page and the filters.
+#[derive(serde::Deserialize)]
+struct ListCrQuery {
+    limit: Option<u32>,
+    cursor: Option<String>,
+    status: Option<DbtChangeRequestStatus>,
+    branch: Option<String>,
+    #[serde(default)]
+    mine: bool,
+}
+
 /// Pagination of the list routes.
 #[derive(serde::Deserialize)]
 struct PageQuery {
@@ -168,7 +179,7 @@ async fn github_webhook(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Get the git host connection",
-    description = "The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:read` (or `dbt:cr:read`); changing the connection needs `dbt:manage`.",
+    description = "The project's git host connection. Neither the token nor the webhook secret is returned. Needs `dbt:manage`, like changing it.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -177,7 +188,7 @@ async fn github_webhook(
     responses(
         (status = 200, description = "OK", body = DbtGitHostDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found or no connection", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
@@ -188,7 +199,7 @@ async fn get_git_host(
     WsContext(ctx): WsContext,
     Path((ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtGitHostDto>> {
-    need_to(&st, &ctx, DBT_CR_READ, "read the git host connection").await?;
+    need_to(&st, &ctx, DBT_MANAGE, "read the git host connection").await?;
     Ok(Json(crate::git_host_api::get(&st, &ctx, &ws, id).await?))
 }
 
@@ -315,11 +326,16 @@ async fn list_change_requests(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path((_ws, id)): Path<(String, Uuid)>,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<ListCrQuery>,
 ) -> DbtResult<Json<DbtChangeRequestPage>> {
     need_to(&st, &ctx, DBT_CR_READ, "list change requests").await?;
+    let filter = crate::cr_api::ListQuery {
+        status: q.status,
+        branch: q.branch.as_deref(),
+        mine: q.mine,
+    };
     Ok(Json(
-        crate::cr_api::list(&st, &ctx, id, q.limit, q.cursor.as_deref()).await?,
+        crate::cr_api::list(&st, &ctx, id, filter, q.limit, q.cursor.as_deref()).await?,
     ))
 }
 

@@ -4302,7 +4302,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             },
             resolver: std::sync::Arc::new(egret_egress::SystemResolver),
         }),
-        public_url: config.automation.public_url.clone(),
+        // The git host calls this URL: the address people use, not the renderer's.
+        public_url: config.automation.browser_base_url(),
         hooks: egret_dbt::Hooks::new(config.dbt.webhooks_enabled),
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),
@@ -4316,7 +4317,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
         let outbox =
             egret_dbt::StatusOutbox::new(db.clone(), workspace_secrets.clone(), d.githosts.clone())
-                .with_public_url(&config.automation.public_url);
+                .with_public_url(&config.automation.browser_base_url());
         {
             let outbox = outbox.clone();
             tokio::spawn(async move {

@@ -11,7 +11,7 @@ use egret_core::{Error, WorkspaceContext};
 use egret_dbt_api::*;
 use uuid::Uuid;
 
-use crate::change_store::{encode_cursor, CrRow, EventRow};
+use crate::change_store::{encode_cursor, CrFilter, CrRow, EventRow};
 use crate::error::{DbtHttpError, DbtResult};
 use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
 use crate::projects::credential;
@@ -222,19 +222,41 @@ async fn row(st: &DbtState, ctx: &WorkspaceContext, project: Uuid, n: i32) -> Db
         .ok_or(ApiError::Domain(DbtHttpError::ChangeRequestNotFound))
 }
 
+/// Filters of `GET .../change-requests`.
+#[derive(Default, Clone, Copy)]
+pub struct ListQuery<'a> {
+    pub status: Option<DbtChangeRequestStatus>,
+    pub branch: Option<&'a str>,
+    pub mine: bool,
+}
+
+fn status_str(s: DbtChangeRequestStatus) -> &'static str {
+    match s {
+        DbtChangeRequestStatus::Open => "open",
+        DbtChangeRequestStatus::Merged => "merged",
+        DbtChangeRequestStatus::Closed => "closed",
+    }
+}
+
 pub async fn list(
     st: &DbtState,
     ctx: &WorkspaceContext,
     project: Uuid,
+    q: ListQuery<'_>,
     limit: Option<u32>,
     cursor: Option<&str>,
 ) -> DbtResult<DbtChangeRequestPage> {
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, project).await?;
     let limit = limit_of(limit);
+    let filter = CrFilter {
+        status: q.status.map(status_str),
+        branch: q.branch,
+        author: q.mine.then_some(ctx.principal.user_id.0),
+    };
     let mut rows = st
         .changes
-        .list_crs(ws, project, None, limit + 1, cursor)
+        .list_crs(ws, project, &filter, limit + 1, cursor)
         .await?;
     let next = (rows.len() as i64 > limit).then(|| {
         rows.truncate(limit as usize);

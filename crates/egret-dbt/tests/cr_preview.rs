@@ -586,6 +586,46 @@ async fn an_engine_failure_is_preview_failed_without_the_engines_text() {
     assert!(!b.to_string().contains("secret detail"), "{b}");
 }
 
+#[tokio::test]
+async fn a_run_with_no_environment_is_ci_not_ready_not_a_server_error() {
+    let (c, admin, pid, cr, head) = seeded().await;
+    let c = Ctx {
+        fx: c.fx.with_preview(Arc::new(Failing)),
+        ..c
+    };
+    let run = add_run(&c, pid, cr, &head, "passed").await;
+    sqlx::query("UPDATE dbt.ci_runs SET environment_id = NULL WHERE id = $1")
+        .bind(run)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.change_requests SET schema_name = 'ci_x', schema_state = 'active' WHERE id = $1")
+        .bind(cr)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let rr = json!({"results": [{"unique_id": "model.shop.orders", "status": "success"}]});
+    sqlx::query(
+        "INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ($1,'run_results.json',$2)",
+    )
+    .bind(run)
+    .bind(rr.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{pid}/change-requests/1/preview"),
+            Some(&admin),
+            true,
+            &json!({"model": "orders"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "ci_not_ready");
+}
+
 // ── F1-bis: column-level policy ─────────────────────────────────────────────────────────
 
 /// A passed run that built `orders` (one column, `id`), a member with Read on the target schema,
