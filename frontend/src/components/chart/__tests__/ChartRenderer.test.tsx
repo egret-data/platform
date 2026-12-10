@@ -2287,4 +2287,33 @@ describe("smartscalar drill", () => {
       delete (HTMLElement.prototype as unknown as Record<string, unknown>).getBoundingClientRect;
     }
   });
+
+describe("ChartRenderer box plot Row limit notice (KI-048)", () => {
+  const cols = [{ name: "grp", type: "varchar" }, { name: "v", type: "double" }];
+  const mk = (n: number) => Array.from({ length: n }, (_, i) => [`g${i % 3}`, i]);
+  const withLimit = (row_limit: number) => {
+    const p = params({ boxplot: { category: "grp", value: "v" } });
+    return { ...p, spec: { ...p.spec, row_limit } } as ChartParams;
+  };
+
+  it("warns in plain words when the result is as long as the Row limit", () => {
+    render(<ChartRenderer vizType="boxplot" params={withLimit(5000)} columns={cols} rows={mk(5000)} />);
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/first 5,000 rows only/);
+    expect(notice.textContent).toMatch(/Raise the Row limit or filter/);
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+  });
+
+  it("says nothing when the result is shorter than the Row limit", () => {
+    render(<ChartRenderer vizType="boxplot" params={withLimit(5000)} columns={cols} rows={mk(4999)} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("echarts")).toBeTruthy();
+  });
+
+  it("does not warn other chart types", () => {
+    render(<ChartRenderer vizType="waterfall" params={{ ...withLimit(3), waterfall: { xAxis: "grp", metric: "v" } } as ChartParams} columns={cols} rows={mk(3)} />);
+    expect(screen.queryByText(/box plot/i)).toBeNull();
+  });
+});
+
 });
