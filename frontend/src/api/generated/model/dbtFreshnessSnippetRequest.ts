@@ -13,12 +13,13 @@ import type { DbtFreshnessMeasure } from './dbtFreshnessMeasure';
 export interface DbtFreshnessSnippetRequest {
   node: string;
   /**
-     * A duration such as `6h` or `30m`; `null` for none.
+     * Seconds, like `DbtFreshnessPolicy`; `null` for none. The generated YAML
+     * uses dbt's `{count, period}` (whole days, else whole hours, minutes, seconds).
      * @nullable
      */
-  warn_after?: string | null;
+  warn_after_s?: number | null;
   /** @nullable */
-  error_after?: string | null;
+  error_after_s?: number | null;
   measure: DbtFreshnessMeasure;
   /** @nullable */
   column?: string | null;

@@ -85173,18 +85173,20 @@
           "node": {
             "type": "string"
           },
-          "warn_after": {
+          "warn_after_s": {
             "type": [
-              "string",
+              "integer",
               "null"
             ],
-            "description": "A duration such as `6h` or `30m`; `null` for none."
+            "format": "int64",
+            "description": "Seconds, like `DbtFreshnessPolicy`; `null` for none. The generated YAML\nuses dbt's `{count, period}` (whole days, else whole hours, minutes, seconds)."
           },
-          "error_after": {
+          "error_after_s": {
             "type": [
-              "string",
+              "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "measure": {
             "$ref": "#/components/schemas/DbtFreshnessMeasure"

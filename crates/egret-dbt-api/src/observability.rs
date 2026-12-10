@@ -449,11 +449,12 @@ pub struct DbtFreshnessCheckResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtFreshnessSnippetRequest {
     pub node: String,
-    /// A duration such as `6h` or `30m`; `null` for none.
+    /// Seconds, like `DbtFreshnessPolicy`; `null` for none. The generated YAML
+    /// uses dbt's `{count, period}` (whole days, else whole hours, minutes, seconds).
     #[serde(default)]
-    pub warn_after: Option<String>,
+    pub warn_after_s: Option<i64>,
     #[serde(default)]
-    pub error_after: Option<String>,
+    pub error_after_s: Option<i64>,
     pub measure: DbtFreshnessMeasure,
     #[serde(default)]
     pub column: Option<String>,
