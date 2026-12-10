@@ -19,6 +19,7 @@ mod ci_guard;
 mod ci_status;
 mod ci_store;
 mod cr_api;
+pub mod data_diff;
 mod deploy_api;
 mod deploy_gate;
 mod deploy_store;
