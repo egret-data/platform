@@ -17,4 +17,19 @@ export interface DbtRunStepDto {
      * @nullable
      */
   invocation_id?: string | null;
+  /**
+     * P4.4: the pipeline step id; `null` for a job step.
+     * @nullable
+     */
+  step_id?: string | null;
+  /**
+     * P4.4: the step type, e.g. `dbt.build`; `null` for a job step.
+     * @nullable
+     */
+  step_type?: string | null;
+  /**
+     * P4.4: the step label.
+     * @nullable
+     */
+  label?: string | null;
 }

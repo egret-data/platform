@@ -44,6 +44,11 @@ pub struct ErrorBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "feature_disabled")]
     pub code: Option<String>,
+    /// Facts the client needs to act on `code`, e.g. `{ "run_id": ".." }`, `{ "backfill_id": ".." }`,
+    /// `{ "pipelines": [".."] }` or `{ "field": ".." }`. Omitted when there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub details: Option<serde_json::Value>,
 }
 
 /// Record the detail that the 5xx body deliberately withholds.
@@ -117,7 +122,15 @@ impl IntoResponse for Error {
         };
         // Built from `ErrorBody` rather than an ad-hoc `json!` so the declared
         // OpenAPI schema and the bytes actually sent cannot drift apart.
-        (status, Json(ErrorBody { error, code })).into_response()
+        (
+            status,
+            Json(ErrorBody {
+                error,
+                code,
+                details: None,
+            }),
+        )
+            .into_response()
     }
 }
 

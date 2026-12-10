@@ -397,6 +397,18 @@ pub static PERMISSIONS: &[Permission] = &[
         Scope::Platform
     ),
     perm!(
+        "pipeline:manage",
+        "dbt Studio",
+        "Run, rerun, pause and resume pipelines",
+        Scope::Workspace
+    ),
+    perm!(
+        "pipeline:backfill",
+        "dbt Studio",
+        "Plan and run pipeline backfills, and control them",
+        Scope::Workspace
+    ),
+    perm!(
         "policy:read",
         "Policies",
         "View Ranger policies",

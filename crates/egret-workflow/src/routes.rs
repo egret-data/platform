@@ -173,6 +173,7 @@ impl axum::response::IntoResponse for WriteError {
                 Json(egret_core::http::ErrorBody {
                     error: USE_SECRETS_REFUSAL.to_string(),
                     code: None,
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -181,6 +182,7 @@ impl axum::response::IntoResponse for WriteError {
                 Json(egret_core::http::ErrorBody {
                     error: Error::Conflict(crate::repo::DRAFT_CHANGED.into()).to_string(),
                     code: Some(DRAFT_CHANGED_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -3072,6 +3074,7 @@ impl axum::response::IntoResponse for GraphRouteError {
                 Json(egret_core::http::ErrorBody {
                     error: e.to_string(),
                     code: Some(GRAPH_TOO_LARGE_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -6349,7 +6352,11 @@ pub(crate) fn refuse(status: StatusCode, error: String) -> axum::response::Respo
     use axum::response::IntoResponse as _;
     (
         status,
-        Json(egret_core::http::ErrorBody { error, code: None }),
+        Json(egret_core::http::ErrorBody {
+            error,
+            code: None,
+            details: None,
+        }),
     )
         .into_response()
 }
@@ -8919,6 +8926,7 @@ impl axum::response::IntoResponse for KillError {
                     ))
                     .to_string(),
                     code: Some(EXECUTION_TERMINATED_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -8931,6 +8939,7 @@ impl axum::response::IntoResponse for KillError {
                     ))
                     .to_string(),
                     code: Some(KILL_NOT_APPLIED_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),
@@ -9606,6 +9615,7 @@ impl axum::response::IntoResponse for ExecOpError {
                     Json(egret_core::http::ErrorBody {
                         error,
                         code: Some(code.to_string()),
+                        details: None,
                     }),
                 )
                     .into_response()
@@ -10675,6 +10685,7 @@ impl axum::response::IntoResponse for DependenciesRouteError {
                          reads every flow's draft and is limited to {MAX_FLOWS}"
                     ),
                     code: Some(DEPENDENCIES_TOO_LARGE_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),

@@ -36,7 +36,7 @@ export function runDuration(startedAt: string | null | undefined, finishedAt: st
 
 export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "");
 
-export const TRIGGER_LABEL = { user: "Manual", schedule: "Schedule", api: "API" } as const;
+export const TRIGGER_LABEL = { user: "Manual", schedule: "Schedule", api: "API", asset: "Asset", backfill: "Backfill", webhook: "Webhook" } as const;
 
 /** Who or what started a run: `Manual · you`, `Manual · 1a2b3c4d` (another user's id, no name is served), `Schedule`, `API`. */
 export function triggerText(t: { kind: keyof typeof TRIGGER_LABEL; user?: string | null }, me: string | undefined): string {

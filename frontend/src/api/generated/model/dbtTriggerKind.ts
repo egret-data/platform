@@ -13,4 +13,7 @@ export const DbtTriggerKind = {
   user: 'user',
   schedule: 'schedule',
   api: 'api',
+  asset: 'asset',
+  backfill: 'backfill',
+  webhook: 'webhook',
 } as const;

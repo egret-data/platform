@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { ErrorBodyDetails } from './errorBodyDetails';
 
 /**
  * The JSON body every error response carries: `{ "error": "<message>" }`.
@@ -26,4 +27,10 @@ export interface ErrorBody {
      * @nullable
      */
   code?: string | null;
+  /**
+     * Facts the client needs to act on `code`, e.g. `{ "run_id": ".." }`, `{ "backfill_id": ".." }`,
+     * `{ "pipelines": [".."] }` or `{ "field": ".." }`. Omitted when there are none.
+     * @nullable
+     */
+  details?: ErrorBodyDetails;
 }

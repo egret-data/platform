@@ -46,6 +46,68 @@ pub enum DbtHttpError {
     NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
     NotImplemented,
+    /// 404: no such pipeline at this ref, or not in this workspace.
+    PipelineNotFound,
+    /// 409: the environment has no release that contains this pipeline.
+    PipelineNotDeployed,
+    /// 409: the pipeline in the release does not validate, so it cannot run.
+    PipelineInvalid,
+    /// 409: the pipeline is already running and `on_overlap` is `skip`.
+    PipelineOverlapSkipped,
+    /// 422: the pipeline is partitioned: say which partition.
+    PartitionRequired,
+    /// 422: the pipeline has no partition, so none can be given.
+    PartitionNotSupported,
+    /// 422: the partition key is malformed, before `start` or in the future.
+    PartitionInvalid,
+    /// 409: the partition already has an active run.
+    PartitionRunning,
+    /// 422: a production full refresh or backfill needs `confirm` to equal the pipeline name.
+    ConfirmationRequired,
+    /// 422: `vars` names a key the pipeline does not declare in `inputs`, or is over 16 KB.
+    InvalidVars,
+    /// 409: `from=failed` is not possible (another release, or no `run_results.json`); rerun from the start instead.
+    RetryUnavailable,
+    /// 409: the run is still queued or running.
+    RunNotFinished,
+    /// 409: a CI run, or a successful run with `from=failed`, cannot be rerun.
+    RunNotRerunnable,
+    /// 422: more than 366 partitions in a backfill, or more than 400 keys in a listing.
+    RangeTooLarge,
+    /// 422: the plan token is not valid for this caller or pipeline.
+    PlanTokenInvalid,
+    /// 422: the request differs from the plan the token was issued for.
+    PlanMismatch,
+    /// 409: the plan token is older than 15 minutes.
+    PlanExpired,
+    /// 409: the release or a partition changed since the plan; preview again.
+    PlanStale,
+    /// 422: `max_parallel` is above the slots of the pool for this environment type.
+    MaxParallelExceedsPool,
+    /// 409: an active backfill of the same pipeline and environment covers part of this range.
+    BackfillOverlap,
+    /// 409: the backfill has finished or was cancelled.
+    BackfillNotActive,
+    /// 409: the backfill waits for approval; only cancel or reject apply.
+    BackfillAwaitingApproval,
+    /// 409: approve or reject on a backfill that is not waiting for approval.
+    BackfillNotAwaitingApproval,
+    /// 422: the pipeline names a pool the workspace does not have.
+    PoolUnknown,
+    /// 409: a pool with this name already exists in the workspace.
+    PoolExists,
+    /// 409: pipelines still reference the pool, so it cannot be deleted.
+    PoolInUse,
+    /// 404: no such pool in the workspace.
+    PoolNotFound,
+    /// 422: slots must be integers of at least 1.
+    SlotsInvalid,
+    /// 400: the cursor is not one this endpoint issued.
+    InvalidCursor,
+    /// 400: `kind=adhoc` is not available yet.
+    KindNotSupported,
+    /// 409: no manifest exists for this ref yet (CI `parse` has not run).
+    ManifestUnavailable,
     /// 409: the merge gate is not satisfied.
     GateNotSatisfied,
     /// 409: the change request has a newer commit than the one you saw; reload it.
@@ -169,6 +231,35 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::PipelineNotFound | Self::PoolNotFound => StatusCode::NOT_FOUND,
+            Self::PipelineNotDeployed
+            | Self::PipelineInvalid
+            | Self::PipelineOverlapSkipped
+            | Self::PartitionRunning
+            | Self::RetryUnavailable
+            | Self::RunNotFinished
+            | Self::RunNotRerunnable
+            | Self::PlanExpired
+            | Self::PlanStale
+            | Self::BackfillOverlap
+            | Self::BackfillNotActive
+            | Self::BackfillAwaitingApproval
+            | Self::BackfillNotAwaitingApproval
+            | Self::PoolExists
+            | Self::PoolInUse
+            | Self::ManifestUnavailable => StatusCode::CONFLICT,
+            Self::PartitionRequired
+            | Self::PartitionNotSupported
+            | Self::PartitionInvalid
+            | Self::ConfirmationRequired
+            | Self::InvalidVars
+            | Self::RangeTooLarge
+            | Self::PlanTokenInvalid
+            | Self::PlanMismatch
+            | Self::MaxParallelExceedsPool
+            | Self::PoolUnknown
+            | Self::SlotsInvalid => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InvalidCursor | Self::KindNotSupported => StatusCode::BAD_REQUEST,
             Self::GateNotSatisfied
             | Self::MergeHeadChanged
             | Self::MergeConflict
@@ -234,6 +325,37 @@ impl DbtHttpError {
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
+            Self::PipelineNotFound => codes::PIPELINE_NOT_FOUND,
+            Self::PipelineNotDeployed => codes::PIPELINE_NOT_DEPLOYED,
+            Self::PipelineInvalid => codes::PIPELINE_INVALID,
+            Self::PipelineOverlapSkipped => codes::PIPELINE_OVERLAP_SKIPPED,
+            Self::PartitionRequired => codes::PARTITION_REQUIRED,
+            Self::PartitionNotSupported => codes::PARTITION_NOT_SUPPORTED,
+            Self::PartitionInvalid => codes::PARTITION_INVALID,
+            Self::PartitionRunning => codes::PARTITION_RUNNING,
+            Self::ConfirmationRequired => codes::CONFIRMATION_REQUIRED,
+            Self::InvalidVars => codes::INVALID_VARS,
+            Self::RetryUnavailable => codes::RETRY_UNAVAILABLE,
+            Self::RunNotFinished => codes::RUN_NOT_FINISHED,
+            Self::RunNotRerunnable => codes::RUN_NOT_RERUNNABLE,
+            Self::RangeTooLarge => codes::RANGE_TOO_LARGE,
+            Self::PlanTokenInvalid => codes::PLAN_TOKEN_INVALID,
+            Self::PlanMismatch => codes::PLAN_MISMATCH,
+            Self::PlanExpired => codes::PLAN_EXPIRED,
+            Self::PlanStale => codes::PLAN_STALE,
+            Self::MaxParallelExceedsPool => codes::MAX_PARALLEL_EXCEEDS_POOL,
+            Self::BackfillOverlap => codes::BACKFILL_OVERLAP,
+            Self::BackfillNotActive => codes::BACKFILL_NOT_ACTIVE,
+            Self::BackfillAwaitingApproval => codes::BACKFILL_AWAITING_APPROVAL,
+            Self::BackfillNotAwaitingApproval => codes::BACKFILL_NOT_AWAITING_APPROVAL,
+            Self::PoolUnknown => codes::POOL_UNKNOWN,
+            Self::PoolExists => codes::POOL_EXISTS,
+            Self::PoolInUse => codes::POOL_IN_USE,
+            Self::PoolNotFound => codes::POOL_NOT_FOUND,
+            Self::SlotsInvalid => codes::SLOTS_INVALID,
+            Self::InvalidCursor => codes::INVALID_CURSOR,
+            Self::KindNotSupported => codes::KIND_NOT_SUPPORTED,
+            Self::ManifestUnavailable => codes::MANIFEST_UNAVAILABLE,
             Self::GateNotSatisfied => codes::GATE_NOT_SATISFIED,
             Self::MergeHeadChanged => codes::MERGE_HEAD_CHANGED,
             Self::MergeConflict => codes::MERGE_CONFLICT,
@@ -335,6 +457,37 @@ impl DbtHttpError {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
+            Self::PipelineNotFound => "there is no such pipeline",
+            Self::PipelineNotDeployed => "the environment has no release that contains this pipeline",
+            Self::PipelineInvalid => "the pipeline in the release does not validate, so it cannot run",
+            Self::PipelineOverlapSkipped => "the pipeline is already running and on_overlap is skip",
+            Self::PartitionRequired => "the pipeline is partitioned: say which partition",
+            Self::PartitionNotSupported => "the pipeline has no partition, so none can be given",
+            Self::PartitionInvalid => "the partition key is malformed, before the pipeline start or in the future",
+            Self::PartitionRunning => "the partition already has an active run",
+            Self::ConfirmationRequired => "type the pipeline name to confirm this action on production",
+            Self::InvalidVars => "vars names an input the pipeline does not declare, or is too large",
+            Self::RetryUnavailable => "the failed steps cannot be retried; rerun the whole pipeline instead",
+            Self::RunNotFinished => "the run has not finished",
+            Self::RunNotRerunnable => "this run cannot be rerun that way",
+            Self::RangeTooLarge => "the range has too many partitions",
+            Self::PlanTokenInvalid => "the plan token is not valid",
+            Self::PlanMismatch => "the request differs from the plan; preview again",
+            Self::PlanExpired => "the plan has expired; preview again",
+            Self::PlanStale => "something changed since the plan; preview again",
+            Self::MaxParallelExceedsPool => "max_parallel is above the slots of the pool",
+            Self::BackfillOverlap => "an active backfill already covers part of this range",
+            Self::BackfillNotActive => "the backfill is not active",
+            Self::BackfillAwaitingApproval => "the backfill waits for approval",
+            Self::BackfillNotAwaitingApproval => "the backfill is not waiting for approval",
+            Self::PoolUnknown => "the pipeline names a pool that does not exist",
+            Self::PoolExists => "a pool with this name already exists",
+            Self::PoolInUse => "pipelines still use this pool",
+            Self::PoolNotFound => "there is no such pool",
+            Self::SlotsInvalid => "slots must be whole numbers of at least 1",
+            Self::InvalidCursor => "invalid cursor",
+            Self::KindNotSupported => "this kind of run is not available yet",
+            Self::ManifestUnavailable => "no manifest exists for this ref yet",
             Self::GateNotSatisfied => "the merge gate is not satisfied",
             Self::MergeHeadChanged => "the change request has a newer commit than the one you saw; reload it",
             Self::MergeConflict => "the host cannot merge this change request (conflicts)",
@@ -437,6 +590,7 @@ impl IntoResponse for DbtHttpError {
             Json(ErrorBody {
                 error: self.message(),
                 code: self.body_code().map(str::to_string),
+                details: None,
             }),
         )
             .into_response()
@@ -454,6 +608,69 @@ mod tests {
     fn statuses_and_codes_are_stable() {
         let all = [
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
+            (DbtHttpError::PipelineNotFound, 404, "pipeline_not_found"),
+            (
+                DbtHttpError::PipelineNotDeployed,
+                409,
+                "pipeline_not_deployed",
+            ),
+            (DbtHttpError::PipelineInvalid, 409, "pipeline_invalid"),
+            (
+                DbtHttpError::PipelineOverlapSkipped,
+                409,
+                "pipeline_overlap_skipped",
+            ),
+            (DbtHttpError::PartitionRequired, 422, "partition_required"),
+            (
+                DbtHttpError::PartitionNotSupported,
+                422,
+                "partition_not_supported",
+            ),
+            (DbtHttpError::PartitionInvalid, 422, "partition_invalid"),
+            (DbtHttpError::PartitionRunning, 409, "partition_running"),
+            (
+                DbtHttpError::ConfirmationRequired,
+                422,
+                "confirmation_required",
+            ),
+            (DbtHttpError::InvalidVars, 422, "invalid_vars"),
+            (DbtHttpError::RetryUnavailable, 409, "retry_unavailable"),
+            (DbtHttpError::RunNotFinished, 409, "run_not_finished"),
+            (DbtHttpError::RunNotRerunnable, 409, "run_not_rerunnable"),
+            (DbtHttpError::RangeTooLarge, 422, "range_too_large"),
+            (DbtHttpError::PlanTokenInvalid, 422, "plan_token_invalid"),
+            (DbtHttpError::PlanMismatch, 422, "plan_mismatch"),
+            (DbtHttpError::PlanExpired, 409, "plan_expired"),
+            (DbtHttpError::PlanStale, 409, "plan_stale"),
+            (
+                DbtHttpError::MaxParallelExceedsPool,
+                422,
+                "max_parallel_exceeds_pool",
+            ),
+            (DbtHttpError::BackfillOverlap, 409, "backfill_overlap"),
+            (DbtHttpError::BackfillNotActive, 409, "backfill_not_active"),
+            (
+                DbtHttpError::BackfillAwaitingApproval,
+                409,
+                "backfill_awaiting_approval",
+            ),
+            (
+                DbtHttpError::BackfillNotAwaitingApproval,
+                409,
+                "backfill_not_awaiting_approval",
+            ),
+            (DbtHttpError::PoolUnknown, 422, "pool_unknown"),
+            (DbtHttpError::PoolExists, 409, "pool_exists"),
+            (DbtHttpError::PoolInUse, 409, "pool_in_use"),
+            (DbtHttpError::PoolNotFound, 404, "pool_not_found"),
+            (DbtHttpError::SlotsInvalid, 422, "slots_invalid"),
+            (DbtHttpError::InvalidCursor, 400, "invalid_cursor"),
+            (DbtHttpError::KindNotSupported, 400, "kind_not_supported"),
+            (
+                DbtHttpError::ManifestUnavailable,
+                409,
+                "manifest_unavailable",
+            ),
             (DbtHttpError::GateNotSatisfied, 409, "gate_not_satisfied"),
             (DbtHttpError::MergeHeadChanged, 409, "merge_head_changed"),
             (DbtHttpError::MergeConflict, 409, "merge_conflict"),

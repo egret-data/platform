@@ -422,6 +422,7 @@ impl IntoResponse for AppsHttpError {
                 Json(ErrorBody {
                     error: msg.to_string(),
                     code: None,
+                    details: None,
                 }),
             )
                 .into_response()
@@ -446,6 +447,7 @@ impl IntoResponse for AppsHttpError {
                 Json(ErrorBody {
                     error: STARTER_DRAFT_MSG.to_string(),
                     code: Some(STARTER_DRAFT_CODE.to_string()),
+                    details: None,
                 }),
             )
                 .into_response(),

@@ -84,6 +84,7 @@ impl IntoResponse for TrialResultTooLarge {
             Json(ErrorBody {
                 error: self.0,
                 code: None,
+                details: None,
             }),
         )
             .into_response()

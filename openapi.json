@@ -35745,6 +35745,455 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/pools": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List pools",
+        "description": "Workspace pools with their slots, use and waiting runs, by environment type. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_pools",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPoolList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a pool",
+        "description": "Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "create_pool",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreatePoolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPoolDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pool_exists`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`slots_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/pools/{name}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a pool",
+        "description": "Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "delete_pool",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pool_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pool_in_use`: pipelines still name it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Change a pool",
+        "description": "Lowering slots below the runs in use is allowed: they finish, new ones wait. Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "update_pool",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pool name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtUpdatePoolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPoolDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pool_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`slots_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects": {
       "get": {
         "tags": [
@@ -36277,6 +36726,1260 @@
           },
           "422": {
             "description": "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List backfills of a project",
+        "description": "Newest first. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_backfills",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pipeline",
+            "in": "query",
+            "description": "Pipeline name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtBackfillStatus"
+              }
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "description": "`partitions` to embed the partition list",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get a backfill",
+        "description": "With all its partitions. There is no stream: poll it every 3 seconds while it is active. P4.4 contract: 501 until its PR lands.",
+        "operationId": "get_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/approve": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Approve a backfill",
+        "description": "Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "approve_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:deploy, or the dbt module is disabled for this workspace; `self_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_not_awaiting_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/cancel": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Cancel a backfill",
+        "description": "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval. P4.4 contract: 501 until its PR lands.",
+        "operationId": "cancel_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCancelBackfillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_not_active`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/partitions/{key}/rerun": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Rerun one partition of a backfill",
+        "description": "A finished backfill goes back to `running`. P4.4 contract: 501 until its PR lands.",
+        "operationId": "rerun_backfill_partition",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "Partition key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`partition_running` or `backfill_awaiting_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/pause": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Pause a backfill",
+        "description": "Stops starting partitions; runs that are running finish. P4.4 contract: 501 until its PR lands.",
+        "operationId": "pause_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_not_active` or `backfill_awaiting_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/reject": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Reject a backfill",
+        "description": "A reason of 1 to 1000 characters is required. Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "reject_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRejectBackfillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`: reason missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_not_awaiting_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/rerun-failed": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Rerun every failed partition of a backfill",
+        "description": "P4.4 contract: 501 until its PR lands.",
+        "operationId": "rerun_backfill_failed",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRerunFailedResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_awaiting_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/resume": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Resume a backfill",
+        "description": "P4.4 contract: 501 until its PR lands.",
+        "operationId": "resume_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "backfill",
+            "in": "path",
+            "description": "Backfill id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`backfill_not_active` or `backfill_awaiting_approval`",
             "content": {
               "application/json": {
                 "schema": {
@@ -41281,6 +42984,456 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/pause": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Pause a pipeline's triggers in an environment",
+        "description": "Turns the triggers off without deleting anything. Run now and backfills still work. Idempotent. Send `{}` for no reason. P4.4 contract: 501 until its PR lands.",
+        "operationId": "pause_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPausePipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPipelinePauseState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pipeline_not_deployed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/resume": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Resume a pipeline's triggers in an environment",
+        "description": "Idempotent. P4.4 contract: 501 until its PR lands.",
+        "operationId": "resume_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPipelinePauseState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pipeline_not_deployed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/runs": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Run a pipeline now",
+        "description": "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. P4.4 contract: 501 until its PR lands.",
+        "operationId": "run_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRunPipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRunDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:manage and dbt:job:run, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`partition_required`, `partition_not_supported`, `partition_invalid`, `confirmation_required` or `invalid_vars`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/promotion-policy": {
       "patch": {
         "tags": [
@@ -43141,6 +45294,1326 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List pipelines of a project",
+        "description": "Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. P4.4. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_pipelines",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id: status, last run and partitions are for it",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "`release:<n>` or `branch:<name>`; default the release pinned in `env`, else the newest",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Name contains",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat; filters on the server so a cursor page stays complete",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtPipelineStatus"
+              }
+            }
+          },
+          {
+            "name": "trigger",
+            "in": "query",
+            "description": "`schedule` or `asset`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPipelinePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/convert": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Convert a pipeline between spec and yaml",
+        "description": "Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`. P4.4 contract: 501 until its PR lands.",
+        "operationId": "convert_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtConvertPipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtConvertPipelineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Both or neither of `spec` and `yaml`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:develop, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`yaml_syntax`: the yaml does not parse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Count the models a selector matches",
+        "description": "Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.",
+        "operationId": "selector_preview",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "select",
+            "in": "query",
+            "description": "dbt selector",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exclude",
+            "in": "query",
+            "description": "dbt exclude selector",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "`release:<n>` or `branch:<name>`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtSelectorPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`manifest_unavailable`: no manifest for the ref yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`selector_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/step-types": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List pipeline step types",
+        "description": "Static, generated from the same schema as validation. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_step_types",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtStepTypeList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/validate": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Validate a pipeline",
+        "description": "Pure: nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.",
+        "operationId": "validate_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtValidatePipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtValidatePipelineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Both or neither of `spec` and `yaml`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:develop, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get a pipeline",
+        "description": "The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment. P4.4 contract: 501 until its PR lands.",
+        "operationId": "get_pipeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "`release:<n>` or `branch:<name>`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPipelineDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Start a backfill",
+        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). Audited. P4.4 contract: 501 until its PR lands.",
+        "operationId": "create_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateBackfillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_expired`, `plan_stale` or `backfill_overlap`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large` or `max_parallel_exceeds_pool`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills/plan": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Preview a backfill",
+        "description": "Nothing runs. Returns `plan_token`, an HMAC over the request and the state it was computed from, valid 15 minutes. P4.4 contract: 501 until its PR lands.",
+        "operationId": "plan_backfill",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtBackfillPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBackfillPlan"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`pipeline_not_deployed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`range_too_large`, `partition_invalid`, `partition_not_supported` or `max_parallel_exceeds_pool`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/partitions": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Partition grid of a pipeline",
+        "description": "Latest state per key in an environment. `missing` keys are generated. At most 400 keys. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_pipeline_partitions",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Pipeline name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First key (default: `to` minus 13 days)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last key (default: today in the pipeline's time zone)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPartitionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`pipeline_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`range_too_large` or `partition_not_supported`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/policy": {
       "get": {
         "tags": [
@@ -44429,6 +47902,147 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/rerun": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Rerun a pipeline run",
+        "description": "`from=failed` uses `dbt retry` when the run is on the release the environment still pins and `run_results.json` is kept; otherwise 409 `retry_unavailable` and the client may ask again with `from=start`. P4.4 contract: 501 until its PR lands.",
+        "operationId": "rerun_run",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "run",
+            "in": "path",
+            "description": "Run id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRerunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRunDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and pipeline:manage and dbt:job:run, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -48575,6 +52189,240 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/runs": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List runs of every project in the workspace",
+        "description": "Newest queued first. One keyset page over pipeline and job runs, backfills and CI runs; the cursor is opaque. CI rows need `dbt:cr:read`: without it they are left out, not refused. `hidden.ci` counts the CI runs the filters left out. P4.4 contract: 501 until its PR lands.",
+        "operationId": "list_workspace_runs",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Repeat for several projects",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment names (not ids: names repeat across projects); repeat",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Default `pipeline`, `job`, `backfill`; add `ci` to include CI runs",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtRunRowKind"
+              }
+            }
+          },
+          {
+            "name": "pipeline",
+            "in": "query",
+            "description": "Pipeline or job name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "description": "Runs that built a model with this `name` (or the last segment of its `unique_id`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat; `waiting` is queued with a `waiting` reason",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtRunStatus"
+              }
+            }
+          },
+          {
+            "name": "triggered_by",
+            "in": "query",
+            "description": "Who or what started it",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DbtRunRowTrigger"
+            }
+          },
+          {
+            "name": "partition",
+            "in": "query",
+            "description": "`YYYY-MM-DD`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parent_id",
+            "in": "query",
+            "description": "Child runs of a backfill",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Queued at or after (sent by the client; none by default)",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Queued before",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtWorkspaceRunPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor` or `kind_not_supported`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -75086,6 +78934,510 @@
           "reject"
         ]
       },
+      "DbtBackfillApproval": {
+        "type": "object",
+        "required": [
+          "required",
+          "needed",
+          "approved"
+        ],
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "needed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "approved": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rejected_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          }
+        }
+      },
+      "DbtBackfillDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "pipeline",
+          "env",
+          "release_id",
+          "status",
+          "range",
+          "mode",
+          "full_refresh",
+          "max_parallel",
+          "progress",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pipeline": {
+            "type": "string"
+          },
+          "env": {
+            "$ref": "#/components/schemas/DbtEnvRef"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtBackfillStatus"
+          },
+          "range": {
+            "$ref": "#/components/schemas/DbtDateRange"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/DbtBackfillMode"
+          },
+          "select_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "full_refresh": {
+            "type": "boolean"
+          },
+          "max_parallel": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/DbtBackfillProgress"
+          },
+          "partitions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DbtBackfillPartition"
+            },
+            "description": "Always on `GET .../backfills/{id}`; on the list only with `include=partitions`."
+          },
+          "approval": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtBackfillApproval"
+              }
+            ]
+          },
+          "pool": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtBackfillPool"
+              }
+            ]
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/DbtUserRef"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtBackfillMode": {
+        "type": "string",
+        "enum": [
+          "missing",
+          "all"
+        ]
+      },
+      "DbtBackfillPage": {
+        "type": "object",
+        "description": "One page of backfills, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtBackfillDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtBackfillPartition": {
+        "type": "object",
+        "required": [
+          "key",
+          "status"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtBackfillPartitionStatus"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "error_short": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtBackfillPartitionStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "success",
+          "error",
+          "cancelled",
+          "skipped",
+          "blocked"
+        ]
+      },
+      "DbtBackfillPlan": {
+        "type": "object",
+        "description": "The preview of a backfill. Nothing has run. `plan_token` is an HMAC over the request and the\nstate it was computed from, good for 15 minutes.",
+        "required": [
+          "plan_token",
+          "expires_at",
+          "release_id",
+          "summary",
+          "models",
+          "partitions",
+          "needs_approval",
+          "confirm_required",
+          "warnings"
+        ],
+        "properties": {
+          "plan_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DbtBackfillPlanSummary"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtBackfillPlanModel"
+            }
+          },
+          "partitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanPartition"
+            }
+          },
+          "pool": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanPool"
+              }
+            ]
+          },
+          "needs_approval": {
+            "type": "boolean",
+            "description": "Production and more than one partition to build: waits for approval."
+          },
+          "confirm_required": {
+            "type": "boolean",
+            "description": "Production: `confirm` must equal the pipeline name."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanWarning"
+            }
+          }
+        }
+      },
+      "DbtBackfillPlanModel": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtBackfillPlanRequest": {
+        "type": "object",
+        "required": [
+          "env",
+          "from",
+          "to",
+          "mode"
+        ],
+        "properties": {
+          "env": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Environment id."
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/DbtBackfillMode"
+          },
+          "select_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "full_refresh": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Default 1; at most the pool's slots for this environment type, else 8."
+          }
+        }
+      },
+      "DbtBackfillPlanSummary": {
+        "type": "object",
+        "required": [
+          "partitions_total",
+          "partitions_build",
+          "partitions_skip",
+          "partitions_blocked",
+          "models_count",
+          "model_runs_total",
+          "model_runs_build",
+          "model_runs_skipped",
+          "model_runs_blocked",
+          "estimate_runs",
+          "max_parallel",
+          "estimate_basis"
+        ],
+        "properties": {
+          "partitions_total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partitions_build": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partitions_skip": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partitions_blocked": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Models the selector matches (8)."
+          },
+          "model_runs_total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`models_count` times `partitions_total` (56)."
+          },
+          "model_runs_build": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`model_runs_build + model_runs_skipped + model_runs_blocked == model_runs_total`; a\n`blocked` partition is all Blocked, a `skip` partition all Skip."
+          },
+          "model_runs_skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "model_runs_blocked": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "estimate_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "estimate_runs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Runs the estimate is the median of (the last 5 successful ones)."
+          },
+          "max_parallel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The parallelism the estimate assumes."
+          },
+          "estimate_basis": {
+            "$ref": "#/components/schemas/DbtEstimateBasis"
+          }
+        }
+      },
+      "DbtBackfillPool": {
+        "type": "object",
+        "required": [
+          "name",
+          "free",
+          "total"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "free": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtBackfillProgress": {
+        "type": "object",
+        "required": [
+          "total",
+          "done",
+          "failed",
+          "running",
+          "queued",
+          "skipped",
+          "blocked"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "done": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "blocked": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "DbtBackfillRange": {
         "type": "object",
         "description": "A range of daily partitions, both ends included.",
@@ -75104,6 +79456,20 @@
           }
         }
       },
+      "DbtBackfillStatus": {
+        "type": "string",
+        "enum": [
+          "awaiting_approval",
+          "queued",
+          "running",
+          "paused",
+          "succeeded",
+          "partially_failed",
+          "failed",
+          "cancelled",
+          "rejected"
+        ]
+      },
       "DbtBreaking": {
         "type": "string",
         "description": "`unknown` when the manifest cannot tell (a model without declared columns).",
@@ -75112,6 +79478,18 @@
           "no",
           "unknown"
         ]
+      },
+      "DbtCancelBackfillRequest": {
+        "type": "object",
+        "properties": {
+          "include_running": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also cancel the runs that are running now (default: let them finish)."
+          }
+        }
       },
       "DbtChangeClass": {
         "type": "string",
@@ -75731,6 +80109,58 @@
           }
         }
       },
+      "DbtConvertPipelineRequest": {
+        "type": "object",
+        "description": "Exactly one of `spec` (to yaml) and `yaml` (to spec).",
+        "properties": {
+          "spec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineSpec"
+              }
+            ]
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtConvertPipelineResponse": {
+        "type": "object",
+        "required": [
+          "has_comments"
+        ],
+        "properties": {
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the request carried a `spec`."
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineSpec",
+                "description": "Set when the request carried `yaml` that parsed."
+              }
+            ]
+          },
+          "has_comments": {
+            "type": "boolean",
+            "description": "The yaml had comments. The form editor must go read-only: a round trip drops them."
+          }
+        }
+      },
       "DbtCrAuthor": {
         "type": "object",
         "required": [
@@ -76266,6 +80696,62 @@
           }
         }
       },
+      "DbtCreateBackfillRequest": {
+        "type": "object",
+        "required": [
+          "env",
+          "from",
+          "to",
+          "mode",
+          "plan_token"
+        ],
+        "properties": {
+          "env": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Environment id."
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/DbtBackfillMode"
+          },
+          "select_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "full_refresh": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "plan_token": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "DbtCreateChangeRequestRequest": {
         "type": "object",
         "description": "Body of `POST .../change-requests`. The branch must already be on the remote (push it from the\nStudio session first).",
@@ -76534,6 +81020,27 @@
           }
         }
       },
+      "DbtCreatePoolRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "slots"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slots": {
+            "$ref": "#/components/schemas/DbtPoolSlots"
+          }
+        }
+      },
       "DbtCreateProjectRequest": {
         "type": "object",
         "required": [
@@ -76619,6 +81126,23 @@
             "type": "integer",
             "format": "int32",
             "description": "Seconds, 1 to 900."
+          }
+        }
+      },
+      "DbtDateRange": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
           }
         }
       },
@@ -77316,6 +81840,26 @@
           }
         }
       },
+      "DbtEnvRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "deployment_type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "deployment_type": {
+            "$ref": "#/components/schemas/DbtDeploymentType"
+          }
+        }
+      },
       "DbtEnvViewerCan": {
         "type": "object",
         "description": "What the caller may do in one environment, by the permission and the access list.",
@@ -77511,6 +82055,31 @@
           "size": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "DbtEstimateBasis": {
+        "type": "string",
+        "enum": [
+          "last_runs",
+          "none"
+        ]
+      },
+      "DbtFailingSince": {
+        "type": "object",
+        "description": "Since which release a pipeline fails in an environment.",
+        "required": [
+          "release_number",
+          "since"
+        ],
+        "properties": {
+          "release_number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -78386,6 +82955,59 @@
           }
         }
       },
+      "DbtGraphEdge": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtGraphNode": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "label",
+          "order"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/DbtStepType"
+          },
+          "label": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Run order (1-based): topological, ties in file order."
+          }
+        }
+      },
+      "DbtHiddenRuns": {
+        "type": "object",
+        "properties": {
+          "ci": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "CI runs that match the other filters but are not in `kind`; `null` when the CI source is\n`forbidden` or `error`."
+          }
+        }
+      },
       "DbtHostIdentity": {
         "type": "object",
         "description": "An admin-confirmed link between a host login and an egret user. Reviews from an unmapped login\ndo not count toward the gate.",
@@ -78476,7 +83098,10 @@
         "enum": [
           "deployment_approval",
           "failed_run",
-          "change_request"
+          "change_request",
+          "pipeline_failed",
+          "backfill_failed",
+          "backfill_approval"
         ]
       },
       "DbtInboxPage": {
@@ -78582,6 +83207,14 @@
             }
           }
         }
+      },
+      "DbtInputType": {
+        "type": "string",
+        "enum": [
+          "string",
+          "int",
+          "bool"
+        ]
       },
       "DbtInvocationDetailDto": {
         "allOf": [
@@ -79475,6 +84108,17 @@
           }
         }
       },
+      "DbtModelRunStatus": {
+        "type": "string",
+        "enum": [
+          "success",
+          "error",
+          "skipped",
+          "warn",
+          "pass",
+          "fail"
+        ]
+      },
       "DbtMoveFileRequest": {
         "type": "object",
         "required": [
@@ -79593,6 +84237,955 @@
           "approvals": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "DbtPartitionCell": {
+        "type": "object",
+        "description": "One cell of the partition strip on a list row.",
+        "required": [
+          "key",
+          "status"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtPartitionStatus"
+          }
+        }
+      },
+      "DbtPartitionDto": {
+        "type": "object",
+        "required": [
+          "key",
+          "status"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtPartitionStatus"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "error_short": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backfill_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "DbtPartitionKind": {
+        "type": "string",
+        "enum": [
+          "daily"
+        ]
+      },
+      "DbtPartitionList": {
+        "type": "object",
+        "description": "At most 400 keys; a `missing` key is generated, not stored.",
+        "required": [
+          "items",
+          "range",
+          "pipeline"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPartitionDto"
+            }
+          },
+          "range": {
+            "$ref": "#/components/schemas/DbtDateRange"
+          },
+          "pipeline": {
+            "$ref": "#/components/schemas/DbtPartitionPipeline"
+          }
+        }
+      },
+      "DbtPartitionPipeline": {
+        "type": "object",
+        "required": [
+          "name",
+          "partition"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "partition": {
+            "$ref": "#/components/schemas/DbtPipelinePartition"
+          }
+        }
+      },
+      "DbtPartitionStatus": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "running",
+          "queued",
+          "failed",
+          "missing",
+          "waiting_asset"
+        ]
+      },
+      "DbtPausePipelineRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 200 characters."
+          }
+        }
+      },
+      "DbtPipelineCompiled": {
+        "type": "object",
+        "required": [
+          "release_id",
+          "compiled_at",
+          "errors"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "compiled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "flow_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The hidden flow, for the Advanced link only."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineIssue"
+            }
+          }
+        }
+      },
+      "DbtPipelineDetail": {
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "ref",
+          "sha",
+          "spec",
+          "source_yaml",
+          "has_comments",
+          "envs",
+          "triggers_status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string",
+            "description": "Blob sha of the file, to guard a later overwrite."
+          },
+          "spec": {
+            "$ref": "#/components/schemas/DbtPipelineSpec"
+          },
+          "source_yaml": {
+            "type": "string"
+          },
+          "has_comments": {
+            "type": "boolean",
+            "description": "The file has comments that a form edit would drop."
+          },
+          "compiled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineCompiled"
+              }
+            ]
+          },
+          "envs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineEnvState"
+            }
+          },
+          "triggers_status": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineTriggerStatus"
+            },
+            "description": "For `env` when given, else for the first environment of `envs`."
+          },
+          "pool": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelinePoolState"
+              }
+            ]
+          }
+        }
+      },
+      "DbtPipelineEnvState": {
+        "type": "object",
+        "required": [
+          "env",
+          "status",
+          "paused"
+        ],
+        "properties": {
+          "env": {
+            "$ref": "#/components/schemas/DbtEnvRef"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtPipelineStatus"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "paused_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "paused_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtPipelineError": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPipelineGraph": {
+        "type": "object",
+        "required": [
+          "nodes",
+          "edges",
+          "parallel"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtGraphNode"
+            }
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtGraphEdge"
+            }
+          },
+          "parallel": {
+            "type": "boolean",
+            "description": "Steps in a row really run in parallel. `false` in the MVP."
+          }
+        }
+      },
+      "DbtPipelineInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/DbtInputType"
+          },
+          "default": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtPipelineIssue": {
+        "type": "object",
+        "description": "A validation finding. `code` is stable (see [`issue_codes`]).",
+        "required": [
+          "path",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Path in the spec, e.g. `steps[2].params.select`."
+          },
+          "step_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The step the finding belongs to, to jump to it."
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "column": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "With `line`, for a YAML error."
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A fix to offer, e.g. `fct_revenue` or `Asia/Ho_Chi_Minh`."
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPipelineLastRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtRunStatus"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtPipelineListItem": {
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "source",
+          "triggers",
+          "status",
+          "partition_summary"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/DbtPipelineSource"
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineTriggerInfo"
+            }
+          },
+          "partition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelinePartition"
+              }
+            ]
+          },
+          "pool": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtPipelineStatus",
+            "description": "For the requested `env`; without `env` only `not_deployed`, `invalid` or `ok`."
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "last_run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineLastRun"
+              }
+            ]
+          },
+          "partition_summary": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPartitionCell"
+            },
+            "description": "The 14 newest partitions; empty when the pipeline has none."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineError",
+                "description": "Set when `status` is `invalid`."
+              }
+            ]
+          }
+        }
+      },
+      "DbtPipelineNotify": {
+        "type": "object",
+        "properties": {
+          "on_failure": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineNotifyTarget"
+            }
+          }
+        }
+      },
+      "DbtPipelineNotifyTarget": {
+        "type": "object",
+        "required": [
+          "channel"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPipelineOverlap": {
+        "type": "string",
+        "enum": [
+          "skip",
+          "queue"
+        ]
+      },
+      "DbtPipelinePage": {
+        "type": "object",
+        "description": "One page of pipelines, by name. Pass `next_cursor` as `cursor` for the next page.",
+        "required": [
+          "items",
+          "summary"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineListItem"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DbtPipelineSummary"
+          }
+        }
+      },
+      "DbtPipelinePartition": {
+        "type": "object",
+        "required": [
+          "kind",
+          "timezone",
+          "start"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtPartitionKind"
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone the day boundary is cut in."
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "DbtPipelinePauseState": {
+        "type": "object",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "paused_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "paused_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtPipelinePoolState": {
+        "type": "object",
+        "description": "The pool of a pipeline for one environment type.",
+        "required": [
+          "name",
+          "slots",
+          "used",
+          "waiting"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPipelineSource": {
+        "type": "object",
+        "required": [
+          "ref",
+          "sha"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "`release:<n>` or `branch:<name>`."
+          },
+          "sha": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPipelineSpec": {
+        "type": "object",
+        "description": "`pipelines/<name>.yml` as JSON.",
+        "required": [
+          "name",
+          "steps"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`^[a-z][a-z0-9_]{0,62}$`, equal to the file name."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelinePartition"
+              }
+            ]
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineTrigger"
+            }
+          },
+          "pool": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A workspace pool; unknown names fail validation (`pool_unknown`)."
+          },
+          "on_overlap": {
+            "$ref": "#/components/schemas/DbtPipelineOverlap"
+          },
+          "notify": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineNotify"
+              }
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineInput"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineStepDto"
+            },
+            "description": "1 to 30 steps."
+          }
+        }
+      },
+      "DbtPipelineStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failing",
+          "running",
+          "paused",
+          "not_deployed",
+          "invalid"
+        ]
+      },
+      "DbtPipelineStepDto": {
+        "type": "object",
+        "description": "One step. `params` by type: `dbt.*` `{select?, exclude?, vars?, full_refresh?,\npass_partition?}` (a `true` `full_refresh` in a file is refused; `pass_partition` sets the dbt\nvar `partition_date`), `wait_asset` `{asset, partition? \"same\"|\"previous\" (default \"same\"),\ntimeout_s 60..172800}`, `notify` `{channel, message?, when? \"failure\"|\"always\"}`.",
+        "required": [
+          "id",
+          "type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`^[a-z][a-z0-9_]{0,40}$`, unique in the pipeline."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "$ref": "#/components/schemas/DbtStepType"
+          },
+          "params": {
+            "type": "object"
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Steps that must finish first. MVP runs steps in topological order, one at a time."
+          },
+          "on_failure": {
+            "$ref": "#/components/schemas/DbtStepOnFailure",
+            "description": "What to do when this step fails; the steps after it are `skipped` on `stop`."
+          },
+          "publish_assets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Assets this step publishes when it succeeds."
+          }
+        }
+      },
+      "DbtPipelineSummary": {
+        "type": "object",
+        "required": [
+          "failing",
+          "running",
+          "paused",
+          "missing_partitions_7d",
+          "backfills_running"
+        ],
+        "properties": {
+          "failing": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "missing_partitions_7d": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "backfills_running": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPipelineTrigger": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "cron",
+              "timezone",
+              "kind"
+            ],
+            "properties": {
+              "cron": {
+                "type": "string",
+                "description": "Five fields."
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "schedule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "asset",
+              "kind"
+            ],
+            "properties": {
+              "asset": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "asset"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "DbtPipelineTriggerInfo": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`schedule` or `asset`."
+          },
+          "cron": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "asset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtPipelineTriggerStatus": {
+        "type": "object",
+        "description": "Next and last firing of `spec.triggers[index]` in the requested environment.",
+        "required": [
+          "index"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_fired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtPlanAction": {
+        "type": "string",
+        "enum": [
+          "build",
+          "skip",
+          "blocked"
+        ]
+      },
+      "DbtPlanBlockedBy": {
+        "type": "object",
+        "required": [
+          "asset",
+          "partition"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "partition": {
+            "type": "string"
           }
         }
       },
@@ -79776,6 +85369,83 @@
           }
         }
       },
+      "DbtPlanPartition": {
+        "type": "object",
+        "required": [
+          "key",
+          "action",
+          "skip_models"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/DbtPlanAction"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanReason"
+              }
+            ]
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanBlockedBy"
+              }
+            ]
+          },
+          "skip_models": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Indexes into `models` that this partition skips."
+          }
+        }
+      },
+      "DbtPlanPool": {
+        "type": "object",
+        "required": [
+          "name",
+          "free",
+          "total",
+          "waiting"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "free": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPlanReason": {
+        "type": "string",
+        "enum": [
+          "already_built",
+          "asset_not_ready"
+        ]
+      },
       "DbtPlanSummary": {
         "type": "object",
         "required": [
@@ -79820,6 +85490,22 @@
           "exposures_affected": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "DbtPlanWarning": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`pool_contended`, `prod_write`, `full_refresh` or `release_changes_soon`."
+          },
+          "message": {
+            "type": "string"
           }
         }
       },
@@ -79938,6 +85624,99 @@
           "egret_yml",
           "default"
         ]
+      },
+      "DbtPoolDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "slots",
+          "used",
+          "waiting",
+          "pipelines",
+          "updated_at"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "`^[a-z][a-z0-9_]{0,40}$`."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slots": {
+            "$ref": "#/components/schemas/DbtPoolSlots"
+          },
+          "used": {
+            "$ref": "#/components/schemas/DbtPoolSlots",
+            "description": "Runs holding a slot now."
+          },
+          "waiting": {
+            "$ref": "#/components/schemas/DbtPoolSlots",
+            "description": "Runs `queued` because of this pool."
+          },
+          "pipelines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPoolPipelineRef"
+            },
+            "description": "From the releases the environments pin."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtPoolList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPoolDto"
+            }
+          }
+        }
+      },
+      "DbtPoolPipelineRef": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "name"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPoolSlots": {
+        "type": "object",
+        "description": "Slots by environment type: `deployment_type` has only two values, environment names are free.",
+        "required": [
+          "production",
+          "staging"
+        ],
+        "properties": {
+          "production": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "staging": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "DbtPreviewRequest": {
         "type": "object",
@@ -80292,6 +86071,18 @@
           }
         }
       },
+      "DbtRejectBackfillRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "1 to 1000 characters."
+          }
+        }
+      },
       "DbtRejectDeploymentRequest": {
         "type": "object",
         "required": [
@@ -80461,6 +86252,83 @@
           "skipped"
         ]
       },
+      "DbtRerunBlock": {
+        "type": "string",
+        "enum": [
+          "not_failed",
+          "release_not_active",
+          "artifact_expired",
+          "running"
+        ]
+      },
+      "DbtRerunFailedResponse": {
+        "type": "object",
+        "required": [
+          "queued"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Partitions queued again."
+          }
+        }
+      },
+      "DbtRerunFrom": {
+        "type": "string",
+        "enum": [
+          "failed",
+          "start"
+        ]
+      },
+      "DbtRerunRequest": {
+        "type": "object",
+        "required": [
+          "from"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/DbtRerunFrom"
+          },
+          "full_refresh": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtRerunState": {
+        "type": "object",
+        "description": "Whether `POST .../runs/{run}/rerun` would accept this run.",
+        "required": [
+          "can"
+        ],
+        "properties": {
+          "can": {
+            "type": "boolean"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRerunBlock"
+              }
+            ]
+          }
+        }
+      },
+      "DbtResourceType": {
+        "type": "string",
+        "enum": [
+          "model",
+          "test",
+          "seed",
+          "snapshot"
+        ]
+      },
       "DbtReviewNotCounted": {
         "type": "string",
         "description": "Why an otherwise valid review does not count toward the gate.",
@@ -80575,7 +86443,6 @@
         "type": "object",
         "required": [
           "id",
-          "job_id",
           "environment_id",
           "status",
           "triggered_by",
@@ -80590,8 +86457,12 @@
             "format": "uuid"
           },
           "job_id": {
-            "type": "string",
-            "format": "uuid"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` for a pipeline run (P4.4)."
           },
           "environment_id": {
             "type": "string",
@@ -80658,6 +86529,223 @@
             "items": {
               "$ref": "#/components/schemas/DbtRunArtifactDto"
             }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtRunKind"
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`."
+          },
+          "backfill_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "retry_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The run this one reruns."
+          },
+          "env": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtEnvRef"
+              }
+            ]
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunWaiting",
+                "description": "Why a `queued` run waits (pool or asset)."
+              }
+            ]
+          },
+          "inputs": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunInputs"
+              }
+            ]
+          },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DbtRunModel"
+            },
+            "description": "Per-model results from `run_results.json`. Only on `GET .../runs/{run}`; `null` in lists."
+          },
+          "trigger": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunTrigger",
+                "description": "Same as `triggered_by`, with the user's name and the asset. Prefer this one."
+              }
+            ]
+          },
+          "run_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The principal the run executed as."
+          },
+          "failing_since": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtFailingSince",
+                "description": "Set on a failed pipeline run that has failed since an earlier release."
+              }
+            ]
+          },
+          "failed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunFailed"
+              }
+            ]
+          },
+          "rerun": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRerunState"
+              }
+            ]
+          }
+        }
+      },
+      "DbtRunFailKind": {
+        "type": "string",
+        "enum": [
+          "model",
+          "test",
+          "asset_timeout",
+          "pool_timeout",
+          "infra",
+          "timeout"
+        ]
+      },
+      "DbtRunFailed": {
+        "type": "object",
+        "description": "Where a failed run broke. `message` is the first line of the dbt error, redacted, at most 300\ncharacters, with no absolute path.",
+        "required": [
+          "kind",
+          "message",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtRunFailKind"
+          },
+          "step_type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtStepType",
+                "description": "The step type, e.g. `dbt.build`."
+              }
+            ]
+          },
+          "step_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtRunInputs": {
+        "type": "object",
+        "description": "What the run was started with (`vars` hold values; they are never audited).",
+        "required": [
+          "vars",
+          "full_refresh"
+        ],
+        "properties": {
+          "vars": {
+            "type": "object"
+          },
+          "full_refresh": {
+            "type": "boolean"
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -80681,6 +86769,13 @@
             }
           }
         }
+      },
+      "DbtRunKind": {
+        "type": "string",
+        "enum": [
+          "job",
+          "pipeline"
+        ]
       },
       "DbtRunLogLine": {
         "type": "object",
@@ -80735,6 +86830,65 @@
           }
         }
       },
+      "DbtRunModel": {
+        "type": "object",
+        "description": "One node of `run_results.json`; empty until the run has results. `status` is `success`,\n`error`, `skipped` or `warn` for models, seeds and snapshots, `pass`, `fail`, `warn` or\n`error` for tests.",
+        "required": [
+          "unique_id",
+          "name",
+          "resource_type",
+          "status"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Matched by the `model` filter of `GET /dbt/runs`."
+          },
+          "resource_type": {
+            "$ref": "#/components/schemas/DbtResourceType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtModelRunStatus"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error_short": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "DbtRunPage": {
         "type": "object",
         "description": "One page of runs, newest first. Pass `next_cursor` as `cursor` for the next page.",
@@ -80755,6 +86909,319 @@
             ]
           }
         }
+      },
+      "DbtRunPipelineRequest": {
+        "type": "object",
+        "description": "Body of `POST .../environments/{env}/pipelines/{name}/runs`.",
+        "properties": {
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`; required when the pipeline has a partition, refused when it has none."
+          },
+          "full_refresh": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "On `production` needs `confirm` equal to the pipeline name. Never set by a trigger."
+          },
+          "vars": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Only keys the pipeline declares in `inputs`; at most 16 KB."
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtRunProgress": {
+        "type": "object",
+        "description": "Progress of a running run.",
+        "required": [
+          "models_done"
+        ],
+        "properties": {
+          "step_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models_done": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "DbtRunRowChildren": {
+        "type": "object",
+        "description": "Progress of a backfill row.",
+        "required": [
+          "done",
+          "total",
+          "failed",
+          "running"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtRunRowDto": {
+        "type": "object",
+        "description": "One row of the workspace Runs table: a pipeline or job run, a backfill, or a CI run.",
+        "required": [
+          "kind",
+          "id",
+          "project_id",
+          "project_name",
+          "name",
+          "status",
+          "triggered_by",
+          "queued_at"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtRunRowKind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Pipeline or job name; `CR #n` for CI."
+          },
+          "env": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtEnvRef"
+              }
+            ]
+          },
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtRunStatus",
+            "description": "`ci_runs` is mapped: `passed` to `success`, `failed` and `errored` to `error`,\n`superseded` to `cancelled`; the original is in `raw_status`."
+          },
+          "raw_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The CI status before mapping; `null` for every other kind."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunProgress",
+                "description": "Only while `running`."
+              }
+            ]
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunWaiting"
+              }
+            ]
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "range": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDateRange",
+                "description": "Only on `kind = backfill`: the whole range."
+              }
+            ]
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "release_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the release; the client writes `#12`."
+          },
+          "triggered_by": {
+            "$ref": "#/components/schemas/DbtRunTrigger"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The backfill a child run belongs to."
+          },
+          "children": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunRowChildren",
+                "description": "Only on `kind = backfill`."
+              }
+            ]
+          },
+          "error_short": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "DbtRunRowKind": {
+        "type": "string",
+        "enum": [
+          "pipeline",
+          "job",
+          "backfill",
+          "ci"
+        ]
+      },
+      "DbtRunRowTrigger": {
+        "type": "string",
+        "enum": [
+          "user",
+          "schedule",
+          "asset",
+          "backfill",
+          "api",
+          "webhook"
+        ]
+      },
+      "DbtRunSource": {
+        "type": "object",
+        "description": "How each source of the union answered. A failed source is a field here, never a 5xx.",
+        "required": [
+          "source",
+          "status"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DbtRunSourceKind"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtRunSourceStatus"
+          }
+        }
+      },
+      "DbtRunSourceKind": {
+        "type": "string",
+        "enum": [
+          "pipeline",
+          "job",
+          "backfill",
+          "ci"
+        ]
+      },
+      "DbtRunSourceStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "error",
+          "forbidden"
+        ]
       },
       "DbtRunStatus": {
         "type": "string",
@@ -80793,6 +87260,94 @@
             ],
             "format": "uuid",
             "description": "The step is an invocation: its log is read the way an invocation's is."
+          },
+          "step_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "P4.4: the pipeline step id; `null` for a job step."
+          },
+          "step_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "P4.4: the step type, e.g. `dbt.build`; `null` for a job step."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "P4.4: the step label."
+          }
+        }
+      },
+      "DbtRunTrigger": {
+        "type": "object",
+        "description": "Who or what started a run. Replaces `DbtTriggeredBy` (kept for old clients) on the new DTOs.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtRunRowTrigger"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "Set when `kind` is `user`."
+              }
+            ]
+          },
+          "asset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The asset key, when `kind` is `asset`."
+          }
+        }
+      },
+      "DbtRunWaiting": {
+        "type": "object",
+        "description": "Why a `queued` run has not started.",
+        "required": [
+          "kind",
+          "name",
+          "since"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtWaitKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The pool, or the asset key, it waits for."
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1-based place in the queue of the pool; `null` for an asset."
+          },
+          "partition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD` of the asset partition waited for; `null` for a pool."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -80845,6 +87400,81 @@
             "minimum": 0
           }
         }
+      },
+      "DbtSelectorMatch": {
+        "type": "object",
+        "required": [
+          "count",
+          "unit",
+          "truncated"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/DbtSelectorUnit",
+            "description": "`models` or `tests`."
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtSelectorModel": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtSelectorPreview": {
+        "type": "object",
+        "required": [
+          "count",
+          "models",
+          "truncated",
+          "source"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtSelectorModel"
+            },
+            "description": "At most 50."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DbtPipelineSource"
+          }
+        }
+      },
+      "DbtSelectorUnit": {
+        "type": "string",
+        "enum": [
+          "models",
+          "tests"
+        ]
       },
       "DbtSessionDeferDto": {
         "type": "object",
@@ -81036,6 +87666,60 @@
           "pending"
         ]
       },
+      "DbtStepOnFailure": {
+        "type": "string",
+        "enum": [
+          "stop",
+          "continue"
+        ]
+      },
+      "DbtStepType": {
+        "type": "string",
+        "enum": [
+          "dbt.build",
+          "dbt.run",
+          "dbt.test",
+          "dbt.seed",
+          "dbt.snapshot",
+          "dbt.source_freshness",
+          "wait_asset",
+          "notify"
+        ]
+      },
+      "DbtStepTypeDto": {
+        "type": "object",
+        "required": [
+          "type",
+          "label",
+          "params_schema"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/DbtStepType"
+          },
+          "label": {
+            "type": "string"
+          },
+          "params_schema": {
+            "type": "object",
+            "description": "JSON Schema of `params`."
+          }
+        }
+      },
+      "DbtStepTypeList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtStepTypeDto"
+            }
+          }
+        }
+      },
       "DbtSubmitReviewRequest": {
         "type": "object",
         "description": "Body of `POST .../change-requests/{n}/reviews`.",
@@ -81102,7 +87786,10 @@
         "enum": [
           "user",
           "schedule",
-          "api"
+          "api",
+          "asset",
+          "backfill",
+          "webhook"
         ]
       },
       "DbtTriggeredBy": {
@@ -81329,6 +88016,28 @@
           }
         }
       },
+      "DbtUpdatePoolRequest": {
+        "type": "object",
+        "description": "Absent fields stay as they are. Lowering `slots` below `used` is allowed.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slots": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPoolSlots"
+              }
+            ]
+          }
+        }
+      },
       "DbtUpdateProjectRequest": {
         "type": "object",
         "description": "Every field is optional; absent fields are left unchanged.",
@@ -81410,6 +88119,84 @@
           }
         }
       },
+      "DbtValidatePipelineRequest": {
+        "type": "object",
+        "description": "Exactly one of `spec` and `yaml`.",
+        "properties": {
+          "spec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPipelineSpec"
+              }
+            ]
+          },
+          "yaml": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where selectors are counted: `release:<n>` or `branch:<name>`."
+          },
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "DbtValidatePipelineResponse": {
+        "type": "object",
+        "required": [
+          "valid",
+          "errors",
+          "warnings",
+          "graph"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineIssue"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPipelineIssue"
+            }
+          },
+          "graph": {
+            "$ref": "#/components/schemas/DbtPipelineGraph"
+          },
+          "selector_matches": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "By step id; `null` (with a `manifest_unavailable` warning) when the ref has no manifest.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DbtSelectorMatch"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "DbtValidateScheduleRequest": {
         "type": "object",
         "required": [
@@ -81469,6 +88256,13 @@
             ]
           }
         }
+      },
+      "DbtWaitKind": {
+        "type": "string",
+        "enum": [
+          "pool",
+          "asset"
+        ]
       },
       "DbtWapAudit": {
         "type": "object",
@@ -81599,6 +88393,46 @@
           "secret": {
             "type": "string",
             "description": "Shown this once: paste it into the host's webhook settings."
+          }
+        }
+      },
+      "DbtWorkspaceRunPage": {
+        "type": "object",
+        "description": "One page of the workspace Runs list, newest queued first.",
+        "required": [
+          "items",
+          "sources"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRunRowDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque; an unusable one is refused with 400 `invalid_cursor`."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRunSource"
+            }
+          },
+          "hidden": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtHiddenRuns",
+                "description": "First page only, and only when `kind` leaves CI out."
+              }
+            ]
           }
         }
       },
@@ -83196,6 +90030,13 @@
             ],
             "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
+          },
+          "details": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Facts the client needs to act on `code`, e.g. `{ \"run_id\": \"..\" }`, `{ \"backfill_id\": \"..\" }`,\n`{ \"pipelines\": [\"..\"] }` or `{ \"field\": \"..\" }`. Omitted when there are none."
           }
         }
       },

@@ -11,6 +11,11 @@ use std::collections::BTreeMap;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::pipeline::{
+    DbtEnvRef, DbtFailingSince, DbtRerunState, DbtRunFailed, DbtRunInputs, DbtRunKind, DbtRunModel,
+    DbtRunTrigger, DbtRunWaiting,
+};
+
 // ── Environments ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -277,6 +282,12 @@ pub enum DbtTriggerKind {
     User,
     Schedule,
     Api,
+    /// A pipeline trigger on an asset (P4.4).
+    Asset,
+    /// A child run of a backfill (P4.4).
+    Backfill,
+    /// A webhook-started pipeline run (P4.4).
+    Webhook,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -294,6 +305,15 @@ pub struct DbtRunStepDto {
     pub status: DbtRunStatus,
     /// The step is an invocation: its log is read the way an invocation's is.
     pub invocation_id: Option<Uuid>,
+    /// P4.4: the pipeline step id; `null` for a job step.
+    #[serde(default)]
+    pub step_id: Option<String>,
+    /// P4.4: the step type, e.g. `dbt.build`; `null` for a job step.
+    #[serde(default)]
+    pub step_type: Option<String>,
+    /// P4.4: the step label.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -306,7 +326,8 @@ pub struct DbtRunArtifactDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtRunDto {
     pub id: Uuid,
-    pub job_id: Uuid,
+    /// `null` for a pipeline run (P4.4).
+    pub job_id: Option<Uuid>,
     pub environment_id: Uuid,
     pub status: DbtRunStatus,
     /// Commit the run checked out.
@@ -324,6 +345,33 @@ pub struct DbtRunDto {
     pub overlap_skipped: bool,
     pub steps: Vec<DbtRunStepDto>,
     pub artifacts: Vec<DbtRunArtifactDto>,
+    // P4.4 additions. All have defaults, so older clients keep working.
+    #[serde(default)]
+    pub kind: DbtRunKind,
+    pub pipeline: Option<String>,
+    /// `YYYY-MM-DD`.
+    pub partition: Option<String>,
+    pub backfill_id: Option<Uuid>,
+    /// The run this one reruns.
+    pub retry_of: Option<Uuid>,
+    pub env: Option<DbtEnvRef>,
+    /// Why a `queued` run waits (pool or asset).
+    pub waiting: Option<DbtRunWaiting>,
+    pub inputs: Option<DbtRunInputs>,
+    /// Per-model results from `run_results.json`. Only on `GET .../runs/{run}`; `null` in lists.
+    #[serde(default)]
+    pub models: Option<Vec<DbtRunModel>>,
+    /// Same as `triggered_by`, with the user's name and the asset. Prefer this one.
+    #[serde(default)]
+    pub trigger: Option<DbtRunTrigger>,
+    /// The principal the run executed as.
+    #[serde(default)]
+    pub run_as: Option<String>,
+    /// Set on a failed pipeline run that has failed since an earlier release.
+    #[serde(default)]
+    pub failing_since: Option<DbtFailingSince>,
+    pub failed: Option<DbtRunFailed>,
+    pub rerun: Option<DbtRerunState>,
 }
 
 /// One page of runs, newest first. Pass `next_cursor` as `cursor` for the next page.

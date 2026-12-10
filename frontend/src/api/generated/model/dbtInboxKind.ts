@@ -13,4 +13,7 @@ export const DbtInboxKind = {
   deployment_approval: 'deployment_approval',
   failed_run: 'failed_run',
   change_request: 'change_request',
+  pipeline_failed: 'pipeline_failed',
+  backfill_failed: 'backfill_failed',
+  backfill_approval: 'backfill_approval',
 } as const;
