@@ -36891,7 +36891,7 @@
           "dbt"
         ],
         "summary": "List backfills of a project",
-        "description": "Newest first. P4.4 contract: 501 until its PR lands.",
+        "description": "Newest first.",
         "operationId": "list_backfills",
         "parameters": [
           {
@@ -37042,16 +37042,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37070,7 +37060,7 @@
           "dbt"
         ],
         "summary": "Get a backfill",
-        "description": "With all its partitions. There is no stream: poll it every 3 seconds while it is active. P4.4 contract: 501 until its PR lands.",
+        "description": "With all its partitions. There is no stream: poll it every 3 seconds while it is active.",
         "operationId": "get_backfill",
         "parameters": [
           {
@@ -37161,16 +37151,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37189,7 +37169,7 @@
           "dbt"
         ],
         "summary": "Approve a backfill",
-        "description": "Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited.",
         "operationId": "approve_backfill",
         "parameters": [
           {
@@ -37290,16 +37270,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -37320,7 +37290,7 @@
           "dbt"
         ],
         "summary": "Cancel a backfill",
-        "description": "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval. P4.4 contract: 501 until its PR lands.",
+        "description": "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
         "operationId": "cancel_backfill",
         "parameters": [
           {
@@ -37424,16 +37394,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37732,7 +37692,7 @@
           "dbt"
         ],
         "summary": "Reject a backfill",
-        "description": "A reason of 1 to 1000 characters is required. Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "A reason of 1 to 1000 characters is required. Audited.",
         "operationId": "reject_backfill",
         "parameters": [
           {
@@ -37846,16 +37806,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -48062,7 +48012,7 @@
           "dbt"
         ],
         "summary": "Start a backfill",
-        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.",
+        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
         "operationId": "create_backfill",
         "parameters": [
           {
@@ -48113,8 +48063,8 @@
           "required": true
         },
         "responses": {
-          "202": {
-            "description": "Accepted",
+          "201": {
+            "description": "Created: `awaiting_approval` or on its way",
             "content": {
               "application/json": {
                 "schema": {

@@ -795,6 +795,105 @@ async fn list_workspace_runs(
     Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
 
+/// Everything a plan and a create share: who may ask, the pipeline of the pinned release, the
+/// request as it is signed, and what each day would do.
+struct Prepared {
+    env_type: DbtDeploymentType,
+    release: Uuid,
+    request: crate::backfill::Request,
+    partitions: Vec<DbtPlanPartition>,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_backfill(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    name: &str,
+    env: Uuid,
+    from: chrono::NaiveDate,
+    to: chrono::NaiveDate,
+    mode: DbtBackfillMode,
+    select_override: Option<String>,
+    full_refresh: Option<bool>,
+    max_parallel: Option<i32>,
+    what: &str,
+) -> DbtResult<Prepared> {
+    need_to(st, ctx, DBT_PIPELINE_BACKFILL, what).await?;
+    need_to(st, ctx, DBT_JOB_RUN, what).await?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let repo = PipelineRepo::new(st.projects.db());
+    let pin = repo
+        .envs(ws, id)
+        .await?
+        .into_iter()
+        .find(|p| p.env.id == env)
+        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
+    crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
+        .await?;
+    // A selector replaces what the file selects, so it needs what writing the file would.
+    if let Some(sel) = &select_override {
+        need_to(
+            st,
+            ctx,
+            DBT_PIPELINE_MANAGE,
+            "override the selector of a backfill",
+        )
+        .await?;
+        crate::backfill::check_selector(sel)?;
+    }
+    let stored = match pin.release_id {
+        Some(r) => repo.get(r, name).await?,
+        None => None,
+    };
+    let runs = crate::pipeline_run::PipelineRunRepo::new(st.projects.db());
+    let (Some(stored), Some(release)) = (stored, pin.release_id) else {
+        return Err(ApiError::Domain(if runs.known(id, name).await? {
+            DbtHttpError::PipelineNotDeployed
+        } else {
+            DbtHttpError::PipelineNotFound
+        }));
+    };
+    let invalid = stored.invalid();
+    let spec = match (stored.spec, invalid) {
+        (Some(s), false) => s,
+        _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
+    };
+    let Some(partition) = &spec.partition else {
+        return Err(ApiError::Domain(DbtHttpError::PartitionNotSupported));
+    };
+    let max_parallel = max_parallel.unwrap_or(1).max(1);
+    if max_parallel > crate::backfill::MAX_PARALLEL {
+        return Err(ApiError::Domain(DbtHttpError::MaxParallelExceedsPool));
+    }
+    let now = chrono::Utc::now();
+    let range = crate::backfill::days(from, to, partition, now)?;
+    let partitions =
+        crate::backfill::decide(&st.jobs.repo, env, &spec, release, mode, &range).await?;
+    let request = crate::backfill::Request {
+        project: id,
+        pipeline: name.to_string(),
+        env,
+        release,
+        user: ctx.principal.user_id.0,
+        from,
+        to,
+        mode,
+        select_override,
+        full_refresh: full_refresh.unwrap_or(false),
+        max_parallel,
+    };
+    Ok(Prepared {
+        env_type: pin.env.deployment_type,
+        release,
+        request,
+        partitions,
+        now,
+    })
+}
+
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills/plan",
@@ -823,84 +922,41 @@ async fn plan_backfill(
     Path((_ws, id, name)): Path<(String, Uuid, String)>,
     body: Result<Json<DbtBackfillPlanRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtBackfillPlan>> {
+    // The permission comes before the body, so a caller who may not plan is told so first.
     need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "plan backfills").await?;
-    need_to(&st, &ctx, DBT_JOB_RUN, "plan backfills").await?;
     let Json(req) = body.map_err(body_error)?;
-    let ws = ctx.workspace_id.0;
-    st.projects.get(ws, id).await?;
-    let repo = PipelineRepo::new(st.projects.db());
-    let pin = repo
-        .envs(ws, id)
-        .await?
-        .into_iter()
-        .find(|p| p.env.id == req.env)
-        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
-    crate::release_api::require_env_access(
+    let prep = prepare_backfill(
         &st,
         &ctx,
         id,
+        &name,
         req.env,
-        crate::env_access::Want::Request,
+        req.from,
+        req.to,
+        req.mode,
+        req.select_override.clone(),
+        req.full_refresh,
+        req.max_parallel,
+        "plan backfills",
     )
     .await?;
-    // A selector replaces what the file selects, so it needs what writing the file would.
-    if req.select_override.is_some() {
-        need_to(
-            &st,
-            &ctx,
-            DBT_PIPELINE_MANAGE,
-            "override the selector of a backfill",
-        )
-        .await?;
-    }
-    let stored = match pin.release_id {
-        Some(r) => repo.get(r, &name).await?,
-        None => None,
-    };
-    let runs = crate::pipeline_run::PipelineRunRepo::new(st.projects.db());
-    let (Some(stored), Some(release)) = (stored, pin.release_id) else {
-        return Err(ApiError::Domain(if runs.known(id, &name).await? {
-            DbtHttpError::PipelineNotDeployed
-        } else {
-            DbtHttpError::PipelineNotFound
-        }));
-    };
-    let spec = match (&stored.spec, stored.invalid()) {
-        (Some(s), false) => s,
-        _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
-    };
-    let Some(partition) = &spec.partition else {
-        return Err(ApiError::Domain(DbtHttpError::PartitionNotSupported));
-    };
-    let max_parallel = req.max_parallel.unwrap_or(1).max(1);
-    if max_parallel > crate::backfill::MAX_PARALLEL {
-        return Err(ApiError::Domain(DbtHttpError::MaxParallelExceedsPool));
-    }
-    let now = chrono::Utc::now();
-    let range = crate::backfill::days(req.from, req.to, partition, now)?;
-    let partitions =
-        crate::backfill::decide(&st.jobs.repo, req.env, spec, release, req.mode, &range).await?;
-    let (build, skip, blocked) = crate::backfill::counts(&partitions);
-    let request = crate::backfill::Request {
-        project: id,
-        pipeline: name.clone(),
-        env: req.env,
+    let Prepared {
+        env_type,
         release,
-        user: ctx.principal.user_id.0,
-        from: req.from,
-        to: req.to,
-        mode: req.mode,
-        select_override: req.select_override.clone(),
-        full_refresh: req.full_refresh.unwrap_or(false),
-        max_parallel,
-    };
+        request,
+        partitions,
+        now,
+        ..
+    } = prep;
+    let max_parallel = request.max_parallel;
+    let (build, skip, blocked) = crate::backfill::counts(&partitions);
     let (plan_token, expires_at) = crate::backfill::sign(
         &st.plan_key,
         &request,
         &crate::backfill::state_digest(release, &partitions),
         now,
     );
-    let production = pin.env.deployment_type == DbtDeploymentType::Production;
+    let production = env_type == DbtDeploymentType::Production;
     let mut warnings = Vec::new();
     if production {
         warnings.push(DbtPlanWarning {
@@ -947,7 +1003,7 @@ async fn plan_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills",
     summary = "Start a backfill",
-    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -956,7 +1012,7 @@ async fn plan_backfill(
     ),
     request_body = DbtCreateBackfillRequest,
     responses(
-        (status = 202, description = "Accepted", body = DbtBackfillDto),
+        (status = 201, description = "Created: `awaiting_approval` or on its way", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
@@ -969,19 +1025,113 @@ async fn plan_backfill(
 async fn create_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _name)): Path<(String, Uuid, String)>,
+    Path((_ws, id, name)): Path<(String, Uuid, String)>,
     body: Result<Json<DbtCreateBackfillRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtBackfillDto>)> {
     need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "start backfills").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let prep = prepare_backfill(
+        &st,
+        &ctx,
+        id,
+        &name,
+        req.env,
+        req.from,
+        req.to,
+        req.mode,
+        req.select_override.clone(),
+        req.full_refresh,
+        req.max_parallel,
+        "start backfills",
+    )
+    .await?;
+    if !st.jobs.enabled() {
+        return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+    }
+    // The token first: it says whether the caller is looking at what they were shown.
+    crate::backfill::verify(
+        &st.plan_key,
+        &req.plan_token,
+        &prep.request,
+        &crate::backfill::state_digest(prep.release, &prep.partitions),
+        prep.now,
+    )
+    .map_err(|e| ApiError::Domain(e.into()))?;
+    let production = prep.env_type == DbtDeploymentType::Production;
+    if production && req.confirm.as_deref() != Some(name.as_str()) {
+        return Err(ApiError::Domain(DbtHttpError::ConfirmationRequired));
+    }
+    let (build, _, _) = crate::backfill::counts(&prep.partitions);
+    if build == 0 {
+        return Err(ApiError::Domain(DbtHttpError::NothingToBuild));
+    }
+    // Same rule as a production deployment of this size.
+    let needed = crate::deploy_gate::required_approvals(0, true, production, Some(build as u32));
+    let ws = ctx.workspace_id.0;
+    let repo = crate::backfill_store::BackfillRepo::new(st.projects.db());
+    let backfill = repo
+        .create(
+            ws,
+            &crate::backfill_store::NewBackfill {
+                project: id,
+                env: req.env,
+                pipeline: name.clone(),
+                release: prep.release,
+                from: req.from,
+                to: req.to,
+                mode: req.mode,
+                select_override: prep.request.select_override.clone(),
+                full_refresh: prep.request.full_refresh,
+                max_parallel: prep.request.max_parallel,
+                approvals_needed: needed,
+                by: ctx.principal.user_id.0,
+                partitions: prep.partitions.clone(),
+            },
+        )
+        .await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.create",
+        backfill,
+        serde_json::json!({
+            "pipeline": name, "environment_id": req.env, "from": req.from, "to": req.to,
+            "mode": req.mode, "partitions": prep.partitions.len(), "build": build,
+            "full_refresh": prep.request.full_refresh,
+            "select_override": prep.request.select_override.is_some(),
+            "awaiting_approval": needed > 0,
+        }),
+    );
+    let _ = st.jobs.tick().await;
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(repo.get(ws, id, backfill, show).await?),
+    ))
+}
+
+fn audit_backfill(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    action: &str,
+    backfill: Uuid,
+    detail: serde_json::Value,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_backfill",
+        Some(backfill.to_string()),
+        detail,
+    ));
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills",
     summary = "List backfills of a project",
-    description = "Newest first. P4.4 contract: 501 until its PR lands.",
+    description = "Newest first.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1000,24 +1150,80 @@ async fn create_backfill(
         (status = 400, description = "`invalid_cursor`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_backfills(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtBackfillPage>> {
     need_to(&st, &ctx, DBT_RUN_READ, "read backfills").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let (mut pipeline, mut env, mut status, mut with, mut limit, mut cursor) =
+        (None, None, Vec::new(), false, 25usize, None);
+    for (k, v) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "pipeline" => pipeline = Some(v.into_owned()),
+            "env" => {
+                env =
+                    Some(v.parse::<Uuid>().map_err(|_| {
+                        ApiError::Domain(DbtHttpError::Validation("env is not an id"))
+                    })?)
+            }
+            "status" => status.push(
+                serde_json::from_value::<DbtBackfillStatus>(serde_json::Value::String(
+                    v.into_owned(),
+                ))
+                .map_err(|_| ApiError::Domain(DbtHttpError::Validation("unknown status")))?,
+            ),
+            "include" => with = v == "partitions",
+            "limit" => {
+                limit = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or(ApiError::Domain(DbtHttpError::Validation(
+                        "limit is 1 to 100",
+                    )))?
+            }
+            "cursor" => {
+                let bad = || ApiError::Domain(DbtHttpError::InvalidCursor);
+                let (t, i) = v.split_once('_').ok_or_else(bad)?;
+                let t = t
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(chrono::DateTime::from_timestamp_micros)
+                    .ok_or_else(bad)?;
+                cursor = Some((t, i.parse::<Uuid>().map_err(|_| bad())?));
+            }
+            _ => {}
+        }
+    }
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(
+        crate::backfill_store::BackfillRepo::new(st.projects.db())
+            .list(
+                ws,
+                id,
+                pipeline.as_deref(),
+                env,
+                &status,
+                with,
+                limit,
+                cursor,
+                show,
+            )
+            .await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}",
     summary = "Get a backfill",
-    description = "With all its partitions. There is no stream: poll it every 3 seconds while it is active. P4.4 contract: 501 until its PR lands.",
+    description = "With all its partitions. There is no stream: poll it every 3 seconds while it is active.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1030,16 +1236,20 @@ async fn list_backfills(
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
     need_to(&st, &ctx, DBT_RUN_READ, "read backfills").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(
+        crate::backfill_store::BackfillRepo::new(st.projects.db())
+            .get(ctx.workspace_id.0, id, backfill, show)
+            .await?,
+    ))
 }
 
 #[utoipa::path(
@@ -1106,7 +1316,7 @@ async fn resume_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/cancel",
     summary = "Cancel a backfill",
-    description = "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval. P4.4 contract: 501 until its PR lands.",
+    description = "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1121,25 +1331,47 @@ async fn resume_backfill(
         (status = 409, description = "`backfill_not_active`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn cancel_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtCancelBackfillRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
     need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "cancel backfills").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let req = match body {
+        Ok(Json(r)) => r,
+        // An empty body is the default request.
+        Err(JsonRejection::MissingJsonContentType(_)) => DbtCancelBackfillRequest::default(),
+        Err(e) => return Err(body_error(e)),
+    };
+    let ws = ctx.workspace_id.0;
+    let repo = crate::backfill_store::BackfillRepo::new(st.projects.db());
+    repo.cancel(ws, id, backfill).await?;
+    let include = req.include_running.unwrap_or(false);
+    let mut cancelled = 0;
+    for run in repo.open_runs(backfill, include).await? {
+        if st.jobs.cancel(run).await.unwrap_or(false) {
+            cancelled += 1;
+        }
+    }
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.cancel",
+        backfill,
+        serde_json::json!({"include_running": include, "runs_cancelled": cancelled}),
+    );
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/approve",
     summary = "Approve a backfill",
-    description = "Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1153,23 +1385,41 @@ async fn cancel_backfill(
         (status = 409, description = "`backfill_not_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn approve_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
     need_to(&st, &ctx, DBT_DEPLOY, "approve backfills").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let repo = crate::backfill_store::BackfillRepo::new(st.projects.db());
+    let env = repo.env_of(ws, id, backfill).await?;
+    crate::release_api::require_env_access(&st, &ctx, id, env, crate::env_access::Want::Approve)
+        .await?;
+    let started = repo
+        .approve(ws, id, backfill, ctx.principal.user_id.0)
+        .await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.approve",
+        backfill,
+        serde_json::json!({"started": started}),
+    );
+    if started {
+        let _ = st.jobs.tick().await;
+    }
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/reject",
     summary = "Reject a backfill",
-    description = "A reason of 1 to 1000 characters is required. Audited. P4.4 contract: 501 until its PR lands.",
+    description = "A reason of 1 to 1000 characters is required. Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1185,18 +1435,41 @@ async fn approve_backfill(
         (status = 409, description = "`backfill_not_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn reject_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtRejectBackfillRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
     need_to(&st, &ctx, DBT_DEPLOY, "reject backfills").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let reason_required = || {
+        ApiError::Domain(DbtHttpError::Validation(
+            "A reason of 1 to 1000 characters is required to reject",
+        ))
+    };
+    let Json(req) = body.map_err(|_| reason_required())?;
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return Err(reason_required());
+    }
+    let ws = ctx.workspace_id.0;
+    let repo = crate::backfill_store::BackfillRepo::new(st.projects.db());
+    let env = repo.env_of(ws, id, backfill).await?;
+    crate::release_api::require_env_access(&st, &ctx, id, env, crate::env_access::Want::Approve)
+        .await?;
+    repo.reject(ws, id, backfill, ctx.principal.user_id.0, reason)
+        .await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.reject",
+        backfill,
+        serde_json::json!({"reason_chars": reason.chars().count()}),
+    );
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(

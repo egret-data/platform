@@ -479,6 +479,14 @@ impl JobRunner {
     }
 
     async fn tick_inner(&self) -> Result<()> {
+        // Backfills first: the runs they make start in this same tick.
+        if self.exec.is_some() {
+            if let Err(e) =
+                crate::backfill_store::advance(&self.repo.db(), self.only_workspace).await
+            {
+                tracing::warn!(error = ?e, "advancing backfills failed");
+            }
+        }
         if self.exec.is_none() {
             return Ok(());
         }

@@ -8,6 +8,7 @@
 
 mod argv;
 pub mod backfill;
+mod backfill_store;
 mod change_api;
 mod change_inbox;
 mod change_store;
