@@ -333,6 +333,38 @@ fn router_of(st: &DbtState) -> axum::Router {
         )
 }
 
+/// Every notification a mounted runner sent: `(workspace, to, status, name, message)`. An address
+/// containing `broken` fails to send, as an SMTP server that is down would.
+#[allow(dead_code)]
+pub static MAIL: std::sync::Mutex<Vec<Mail>> = std::sync::Mutex::new(Vec::new());
+
+/// `(workspace, to, status, name, message)`.
+pub type Mail = (Uuid, String, String, String, Option<String>);
+
+struct MailRecorder;
+
+#[async_trait::async_trait]
+impl egret_dbt::RunNotifier for MailRecorder {
+    async fn send(
+        &self,
+        workspace: Uuid,
+        target: &egret_dbt_api::DbtNotifyTarget,
+        notice: &egret_dbt::RunNotice,
+    ) -> Result<(), String> {
+        MAIL.lock().unwrap().push((
+            workspace,
+            target.target.clone(),
+            notice.status.clone(),
+            notice.job_name.clone(),
+            notice.message.clone(),
+        ));
+        if target.target.contains("broken") {
+            return Err("smtp is down".into());
+        }
+        Ok(())
+    }
+}
+
 /// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
 /// egret process.
 #[allow(clippy::too_many_arguments)]
@@ -393,7 +425,8 @@ fn mount(
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_tx.clone(),
         )
-        .for_workspace(ws),
+        .for_workspace(ws)
+        .with_notifier(Arc::new(MailRecorder)),
         flows,
         pipeline_flows,
         changes: egret_dbt::ChangeRepo::new(db.clone()),

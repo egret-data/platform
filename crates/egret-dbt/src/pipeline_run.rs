@@ -100,7 +100,7 @@ fn type_name(t: DbtStepType) -> String {
 /// Refusals, in this order: the partition (`partition_required`, `partition_not_supported`,
 /// `partition_invalid`), a full refresh on production without `confirm` equal to the name
 /// (`confirmation_required`), `vars` (`invalid_vars`), then the file's steps. A step type the
-/// runner does not run yet (`notify`) is `kind_not_supported`.
+/// runner does not run yet (a `notify` step on a channel other than `email`) is `kind_not_supported`.
 pub fn plan(
     spec: &DbtPipelineSpec,
     req: &DbtRunPipelineRequest,
@@ -196,6 +196,36 @@ pub fn plan(
                 command: format!("wait_asset {asset}"),
                 params: Some(serde_json::json!({
                     "asset": asset, "partition": key, "timeout_s": timeout_s
+                })),
+            });
+            continue;
+        }
+        if step.step_type == DbtStepType::Notify {
+            // Only email is delivered; a webhook or a chat channel is a later change.
+            if step.params.get("channel").and_then(Value::as_str) != Some("email") {
+                return refuse(DbtHttpError::KindNotSupported);
+            }
+            let Some(to) = step
+                .params
+                .get("to")
+                .and_then(Value::as_str)
+                .filter(|t| crate::pipeline_notify::valid_recipient(t))
+            else {
+                return refuse(DbtHttpError::PipelineInvalid);
+            };
+            let when = match step.params.get("when").and_then(Value::as_str) {
+                None | Some("failure") => "failure",
+                Some("always") => "always",
+                Some(_) => return refuse(DbtHttpError::PipelineInvalid),
+            };
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                command: "notify email".into(),
+                params: Some(serde_json::json!({
+                    "channel": "email", "to": to, "when": when,
+                    "message": step.params.get("message").and_then(Value::as_str)
                 })),
             });
             continue;
@@ -631,6 +661,31 @@ mod tests {
         assert_eq!(p.steps[1].command, "source freshness");
         // What the run records is what the caller sent, not the defaults.
         assert_eq!(p.vars, Some(serde_json::json!({})));
+    }
+
+    #[test]
+    fn an_email_notify_step_is_planned_with_its_recipient_and_when() {
+        let s = spec("name: n\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ops@example.test\n      message: hi\n");
+        let p = plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].step_type, "notify");
+        assert_eq!(
+            p.steps[1].params,
+            Some(
+                serde_json::json!({"channel": "email", "to": "ops@example.test",
+                                    "when": "failure", "message": "hi"})
+            )
+        );
+    }
+
+    #[test]
+    fn an_email_notify_step_without_a_recipient_is_invalid() {
+        let s = spec(
+            "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n",
+        );
+        assert_eq!(
+            code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
     }
 
     #[test]

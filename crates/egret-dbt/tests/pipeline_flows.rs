@@ -63,6 +63,8 @@ const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 
 const RAW: &str = "name: raw\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    publish_assets: [raw.orders]\n";
+const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ops@example.test\n      message: all good\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: oncall@example.test\n";
+const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: broken@example.test\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: 00000000-0000-0000-0000-0000000000aa\n";
 const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
 const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
@@ -143,6 +145,8 @@ async fn world() -> (W, Arc<Rec>) {
             ("rawbad.yml", RAWBAD),
             ("mart.yml", MART),
             ("waiter.yml", WAITER),
+            ("pingok.yml", PINGOK),
+            ("pingbad.yml", PINGBAD),
         ],
     );
     let (s, r) = fx
@@ -430,7 +434,12 @@ async fn run_now(w: &W, env: Uuid, name: &str, partition: &str) -> Uuid {
             ),
             Some(&w.admin),
             true,
-            &json!({ "partition": partition }).to_string(),
+            &(if partition.is_empty() {
+                json!({})
+            } else {
+                json!({ "partition": partition })
+            })
+            .to_string(),
         )
         .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{r}");
@@ -590,4 +599,112 @@ async fn a_pipeline_of_the_same_name_takes_over_the_job_schedule() {
         .await
         .unwrap()
         .is_none());
+}
+
+fn mail_for(ws: Uuid, name: &str) -> Vec<(String, String, Option<String>)> {
+    common::MAIL
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.0 == ws && m.3 == name)
+        .map(|m| (m.1.clone(), m.2.clone(), m.4.clone()))
+        .collect()
+}
+
+async fn steps_of(w: &W, run: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx")
+        .bind(run)
+        .fetch_all(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// A notify step emails its recipient when the run ends: `when: always` on success, the default
+/// (`failure`) not; the step that sent is `success`, the one that did not apply stays out.
+#[tokio::test]
+async fn a_notify_step_emails_when_the_run_ends() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingok", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    assert_eq!(
+        mail_for(w.fx.ws.0, "pingok"),
+        [(
+            "ops@example.test".to_string(),
+            "success".to_string(),
+            Some("all good".to_string())
+        )]
+    );
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "success".to_string()),
+            ("n".to_string(), "success".to_string()),
+            ("f".to_string(), "cancelled".to_string())
+        ]
+    );
+}
+
+/// A failed run still tells the `failure` steps, though the run stopped before them; a recipient
+/// that cannot be reached, or who is nobody in this workspace, fails its step only, and is audited
+/// without the address.
+#[tokio::test]
+async fn a_notify_step_runs_after_a_failure_and_a_bad_recipient_fails_only_itself() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingbad", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Only the address that resolves reaches the notifier; the stranger's id never does.
+    let mail = mail_for(w.fx.ws.0, "pingbad");
+    assert_eq!(
+        mail.iter()
+            .map(|m| (m.0.as_str(), m.1.as_str()))
+            .collect::<Vec<_>>(),
+        [("broken@example.test", "error")]
+    );
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "error".to_string()),
+            ("n".to_string(), "error".to_string()),
+            ("m".to_string(), "error".to_string())
+        ]
+    );
+    assert_eq!(status(&w, run).await, "error");
+    let audit = format!("{:?}", w.fx.drain_audit().await);
+    assert!(audit.contains("dbt.run.notify_failed"), "{audit}");
+    assert!(
+        !audit.contains("broken@example.test"),
+        "no address in the audit"
+    );
+}
+
+/// `to` as a user id means a member of THIS workspace and nobody else.
+#[tokio::test]
+async fn a_user_id_recipient_must_be_a_member_of_the_workspace() {
+    let (w, _rec) = world().await;
+    let member = w.fx.member("ws_admin").await;
+    let other = common::Fixture::with_executor(Arc::new(Exec::default())).await;
+    let stranger = other.member("ws_admin").await;
+    let repo = egret_dbt::RunRepo::new(w.fx.db.clone());
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &member.id.to_string())
+            .await
+            .unwrap(),
+        Some(member.email.clone())
+    );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &stranger.id.to_string())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, "a@b.test").await.unwrap(),
+        Some("a@b.test".to_string())
+    );
 }

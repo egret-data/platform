@@ -709,6 +709,52 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// The pipeline a run is of (`None` for a job's run).
+    pub async fn pipeline_name(&self, run: Uuid) -> Result<Option<String>> {
+        let name: Option<Option<String>> =
+            sqlx::query_scalar("SELECT pipeline_name FROM dbt.job_runs WHERE id = $1")
+                .bind(run)
+                .fetch_optional(&self.db.pool)
+                .await
+                .map_err(internal)?;
+        Ok(name.flatten())
+    }
+
+    /// The address a `notify` step's `to` means in this workspace: an address as written, or the
+    /// email of an active user who is a member of the workspace. `None` when the id is nobody's
+    /// there, so a step cannot reach into another workspace's users.
+    pub async fn recipient_email(&self, workspace: Uuid, to: &str) -> Result<Option<String>> {
+        let Ok(user) = Uuid::parse_str(to.trim()) else {
+            return Ok(Some(to.trim().to_string()));
+        };
+        sqlx::query_scalar(
+            "SELECT u.email::text FROM users u JOIN access_grants g \
+               ON g.principal_type = 'user' AND g.principal_id = u.id \
+              WHERE u.id = $2 AND g.scope_type = 'workspace' AND g.scope_id = $1 \
+                AND u.status = 'active' LIMIT 1",
+        )
+        .bind(workspace)
+        .bind(user)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// A `notify` step was tried at the end of its run.
+    pub async fn step_notified(&self, run: Uuid, idx: i32, ok: bool) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status = $3, started_at = COALESCE(started_at, now()), \
+                    finished_at = now() WHERE run_id = $1 AND idx = $2",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(if ok { "success" } else { "error" })
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
     /// Whether this partition of the asset has been published in the environment.
     pub async fn asset_published(&self, env: Uuid, asset: &str, partition: &str) -> Result<bool> {
         sqlx::query_scalar(

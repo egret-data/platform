@@ -22,14 +22,19 @@ fn subject(n: &RunNotice) -> String {
         "timed_out" => "timed out",
         _ => "failed",
     };
-    format!("dbt job {} {what}", n.job_name)
+    let kind = if n.pipeline { "pipeline" } else { "job" };
+    format!("dbt {kind} {} {what}", n.job_name)
 }
 
 fn text(n: &RunNotice) -> String {
+    let kind = if n.pipeline { "pipeline" } else { "job" };
     let mut t = format!(
-        "dbt job: {}\nstatus: {}\nrun: {}\n",
+        "dbt {kind}: {}\nstatus: {}\nrun: {}\n",
         n.job_name, n.status, n.run_id
     );
+    if let Some(m) = &n.message {
+        t.push_str(&format!("{m}\n"));
+    }
     if let Some(e) = &n.error {
         t.push_str(&format!("error: {e}\n"));
     }
