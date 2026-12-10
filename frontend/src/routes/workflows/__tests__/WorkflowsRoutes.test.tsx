@@ -41,7 +41,7 @@ function renderAt(path: string) {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route
-            path="/explore/:workspace/workflows/*"
+            path="/explore/:workspace/settings/advanced/workflow-engine/*"
             element={
               <>
                 <WorkflowsRoutes />
@@ -58,40 +58,40 @@ function renderAt(path: string) {
 
 describe("WorkflowsRoutes", () => {
   it("sends the area's root to the flow list", () => {
-    renderAt("/explore/eng/workflows");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows");
+    renderAt("/explore/eng/settings/advanced/workflow-engine");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows");
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
   });
 
   it("sends a bare flow to its edit tab", () => {
-    renderAt("/explore/eng/workflows/flows/f-1");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/edit");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/edit");
   });
 
   it("keeps a known tab, and opens the flow page there", async () => {
-    renderAt("/explore/eng/workflows/flows/f-1/revisions");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/revisions");
     // The flow page is a lazy chunk that vitest transforms on first import, cold: measured at
     // 1.0–1.7 s on a loaded machine, at this commit and the one before it, so the default 1 s
     // wait failed on time alone. 4 s stays inside vitest's 5 s test timeout, which would
     // otherwise be the real bound.
     await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), { timeout: 4000 });
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/revisions");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/revisions");
   });
 
   it("sends an unknown tab to edit", async () => {
-    renderAt("/explore/eng/workflows/flows/f-1/nonsense");
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/edit"));
+    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/nonsense");
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/edit"));
   });
 
   it("matches flows/new as the create page, not as a flow id", async () => {
-    renderAt("/explore/eng/workflows/flows/new");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/new");
     expect(await screen.findByRole("heading", { level: 1, name: "New flow" })).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/new");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/new");
     expect(api.useWorkflowGetFlow).not.toHaveBeenCalledWith("eng", "new", expect.anything());
   });
 
   it("opens the executions list at executions, root executions only", async () => {
-    renderAt("/explore/eng/workflows/executions");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/executions");
     expect(screen.getByRole("heading", { level: 1, name: "Executions" })).toBeInTheDocument();
     await waitFor(() =>
       expect(api.workflowListExecutions).toHaveBeenCalledWith("eng", expect.objectContaining({ root_only: true }), expect.anything()),
@@ -100,35 +100,35 @@ describe("WorkflowsRoutes", () => {
   });
 
   it("sends a bare execution to its overview tab", async () => {
-    renderAt("/explore/eng/workflows/executions/e-1");
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/executions/e-1");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/executions/e-1/overview");
     // The execution page is a lazy chunk, cold on first import (see "keeps a known tab" above).
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
   });
 
   it.each(["gantt", "logs", "outputs", "metrics"])("keeps the execution's %s tab", async (tab) => {
-    renderAt(`/explore/eng/workflows/executions/e-1/${tab}`);
+    renderAt(`/explore/eng/settings/advanced/workflow-engine/executions/e-1/${tab}`);
     await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
-    expect(screen.getByTestId("path")).toHaveTextContent(`/explore/eng/workflows/executions/e-1/${tab}`);
+    expect(screen.getByTestId("path")).toHaveTextContent(`/explore/eng/settings/advanced/workflow-engine/executions/e-1/${tab}`);
   });
 
   it("sends an unknown execution tab to overview", async () => {
-    renderAt("/explore/eng/workflows/executions/e-1/nonsense");
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview"), {
+    renderAt("/explore/eng/settings/advanced/workflow-engine/executions/e-1/nonsense");
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/executions/e-1/overview"), {
       timeout: 4000,
     });
   });
 
   it("keeps the flow's Executions tab", async () => {
-    renderAt("/explore/eng/workflows/flows/f-1/executions");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/flows/f-1/executions");
     await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), { timeout: 4000 });
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/executions");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/flows/f-1/executions");
   });
 
   it("opens the workspace's Triggers page at triggers (W7e)", async () => {
-    renderAt("/explore/eng/workflows/triggers");
+    renderAt("/explore/eng/settings/advanced/workflow-engine/triggers");
     expect(screen.getByRole("heading", { level: 1, name: "Triggers" })).toBeInTheDocument();
-    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/triggers");
+    expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/settings/advanced/workflow-engine/triggers");
     await waitFor(() =>
       expect(api.useWorkflowListTriggers).toHaveBeenCalledWith("eng", expect.objectContaining({ limit: 50, offset: 0 }), expect.anything()),
     );

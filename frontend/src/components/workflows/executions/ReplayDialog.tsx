@@ -363,7 +363,7 @@ function ReplayBody({
   const goTo = (id: string) => {
     void queryClient.invalidateQueries({ queryKey: workflowsKeys.executions(ws) });
     // The new execution is the result: go there, no toast (FE-ACTION-2).
-    navigate(`/explore/${ws}/workflows/executions/${encodeURIComponent(id)}/overview`);
+    navigate(`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(id)}/overview`);
   };
 
   const runReplay = async (source: string) => {

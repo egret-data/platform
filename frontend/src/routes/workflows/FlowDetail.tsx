@@ -97,7 +97,7 @@ const errorMessage = (e: unknown, fallback: string) => (e instanceof Error && e.
 export default function FlowDetail() {
   const { workspace = "", id = "", tab } = useParams();
   if (!isFlowTab(tab)) {
-    return <Navigate to={`/explore/${workspace}/workflows/flows/${encodeURIComponent(id)}/edit`} replace />;
+    return <Navigate to={`/explore/${workspace}/settings/advanced/workflow-engine/flows/${encodeURIComponent(id)}/edit`} replace />;
   }
   return <FlowDetailLoader key={id} ws={workspace} id={id} tab={tab} />;
 }
@@ -105,7 +105,7 @@ export default function FlowDetail() {
 function FlowDetailLoader({ ws, id, tab }: { ws: string; id: string; tab: FlowTab }) {
   const query = useWorkflowGetFlow(ws, id, { query: { queryKey: workflowsKeys.flow(id) } });
   const flow = query.data?.status === 200 ? query.data.data : undefined;
-  const listHref = `/explore/${ws}/workflows/flows`;
+  const listHref = `/explore/${ws}/settings/advanced/workflow-engine/flows`;
 
   // Error first (FE-STATE-1), but only while nothing has loaded: a refetch that
   // fails after the editor opened must not unmount it and drop unsaved edits
@@ -203,7 +203,7 @@ function FlowWorkspace({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   const manage = flow.can_manage;
 
   const [baseline, setBaseline] = useState<Baseline>(() => ({ source: flow.source, updatedAt: flow.updated_at }));

@@ -58,9 +58,9 @@ function renderAt(tab = "revisions", search = "") {
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/flows/${FLOW_ID}/${tab}${search}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/${tab}${search}`]}>
         <Routes>
-          <Route path="/explore/:workspace/workflows/flows/:id/:tab" element={<FlowDetail />} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>

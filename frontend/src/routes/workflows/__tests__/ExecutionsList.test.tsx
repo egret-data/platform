@@ -117,7 +117,7 @@ function Where() {
 }
 const search = () => new URLSearchParams(screen.getByTestId("where").textContent!.split("?")[1] ?? "");
 
-function renderList(at = `/explore/${WS}/workflows/executions`, pinnedFlowId?: string) {
+function renderList(at = `/explore/${WS}/settings/advanced/workflow-engine/executions`, pinnedFlowId?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -125,7 +125,7 @@ function renderList(at = `/explore/${WS}/workflows/executions`, pinnedFlowId?: s
         <MemoryRouter initialEntries={[at]}>
           <Routes>
             <Route
-              path="/explore/:workspace/workflows/executions"
+              path="/explore/:workspace/settings/advanced/workflow-engine/executions"
               element={
                 <>
                   <ExecutionsList />
@@ -134,7 +134,7 @@ function renderList(at = `/explore/${WS}/workflows/executions`, pinnedFlowId?: s
               }
             />
             <Route
-              path="/explore/:workspace/workflows/flows/:id/executions"
+              path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/executions"
               element={
                 <>
                   <ExecutionsList pinnedFlowId={pinnedFlowId} />
@@ -191,12 +191,12 @@ describe("ExecutionsList: columns", () => {
     await screen.findByTestId("executions-table");
     const [first, , third] = bodyRows();
     const idLink = within(cell(first, "ID")).getByRole("link");
-    expect(idLink).toHaveAttribute("href", `/explore/${WS}/workflows/executions/${ROWS[0].id}`);
+    expect(idLink).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions/${ROWS[0].id}`);
     expect(idLink).toHaveTextContent("aaaaaaaa");
     expect(idLink).toHaveAttribute("title", ROWS[0].id);
     expect(within(cell(first, "Flow")).getByRole("link", { name: "hello" })).toHaveAttribute(
       "href",
-      `/explore/${WS}/workflows/flows/${FLOW}/edit`,
+      `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/edit`,
     );
     expect(within(cell(third, "Flow")).queryByRole("link")).toBeNull();
     expect(cell(third, "Flow")).toHaveTextContent("deleted-flow");
@@ -245,7 +245,7 @@ describe("ExecutionsList: columns", () => {
 describe("ExecutionsList: the flow's Executions tab", () => {
   it("pins the flow, hides the flow column and the flow and namespace filters, and has no page heading", async () => {
     const lists = serve(() => page([ROWS[0]]));
-    renderList(`/explore/${WS}/workflows/flows/${FLOW}/executions?flow=${OTHER_FLOW}`, FLOW);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/executions?flow=${OTHER_FLOW}`, FLOW);
     await screen.findByTestId("executions-table");
     expect(lists[0].get("flow_id")).toBe(FLOW);
     expect(lists[0].get("namespace")).toBeNull();
@@ -258,7 +258,7 @@ describe("ExecutionsList: the flow's Executions tab", () => {
 
   it("ignores a flow or namespace left in the URL: an empty flow says it has not run, not that filters match nothing", async () => {
     const lists = serve(() => page([]));
-    renderList(`/explore/${WS}/workflows/flows/${FLOW}/executions?flow=${OTHER_FLOW}&namespace=company&subns=1`, FLOW);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/executions?flow=${OTHER_FLOW}&namespace=company&subns=1`, FLOW);
     expect(await screen.findByText("This flow has not run yet")).toBeInTheDocument();
     expect(screen.queryByText("No executions match the current filters.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
@@ -269,7 +269,7 @@ describe("ExecutionsList: the flow's Executions tab", () => {
 
   it("says the flow has not run yet when it has no executions, without a link away", async () => {
     serve(() => page([]));
-    renderList(`/explore/${WS}/workflows/flows/${FLOW}/executions`, FLOW);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/executions`, FLOW);
     expect(await screen.findByText("This flow has not run yet")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Go to flows" })).toBeNull();
   });
@@ -305,7 +305,7 @@ describe("ExecutionsList: filters in the URL", () => {
   it("reads every filter back from a shared URL and sends it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse("2026-10-11T12:00:00.000Z") });
     const lists = serve(() => slice(120, 50));
-    renderList(`/explore/${WS}/workflows/executions?state=RUNNING,FAILED&namespace=company&flow=nightly&time=24h&child=1&page=2`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=RUNNING,FAILED&namespace=company&flow=nightly&time=24h&child=1&page=2`);
     await screen.findByTestId("executions-table");
     const q = lists[0];
     expect(q.get("state")).toBe("RUNNING,FAILED");
@@ -327,7 +327,7 @@ describe("ExecutionsList: filters in the URL", () => {
 
   it("writes a custom window to the URL as UTC instants", async () => {
     const lists = serve(() => page(ROWS));
-    renderList(`/explore/${WS}/workflows/executions?time=custom`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?time=custom`);
     await screen.findByTestId("executions-table");
     // KI-276: From is the app's calendar; the 15th exists in every month.
     const user = userEvent.setup();
@@ -342,7 +342,7 @@ describe("ExecutionsList: filters in the URL", () => {
 
   it("sends the namespace as namespace_prefix when child namespaces are included", async () => {
     const lists = serve(() => page(ROWS));
-    renderList(`/explore/${WS}/workflows/executions?namespace=company`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?namespace=company`);
     await screen.findByTestId("executions-table");
     expect(lists[0].get("namespace")).toBe("company");
     expect(lists[0].get("namespace_prefix")).toBeNull();
@@ -354,7 +354,7 @@ describe("ExecutionsList: filters in the URL", () => {
 
   it("still sends namespace_prefix when the flow list (the pickers' source) fails to load", async () => {
     const lists = serve(() => page(ROWS), { status: 503, body: { error: "the database is unavailable" } });
-    renderList(`/explore/${WS}/workflows/executions?namespace=company&subns=1`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?namespace=company&subns=1`);
     await screen.findByTestId("executions-table");
     expect(lists).toHaveLength(1);
     expect(lists[0].get("namespace_prefix")).toBe("company");
@@ -373,13 +373,13 @@ describe("ExecutionsList: states", () => {
     serve(() => page([]));
     renderList();
     expect(await screen.findByText("No executions yet")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Go to flows" })).toHaveAttribute("href", `/explore/${WS}/workflows/flows`);
+    expect(screen.getByRole("link", { name: "Go to flows" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/flows`);
     expect(screen.queryByText(/match the current filters/)).toBeNull();
   });
 
   it("says a filter matched nothing, not that there are none, and clears the filters on request", async () => {
     const lists = serve((q) => (q.get("state") ? page([]) : page(ROWS)));
-    renderList(`/explore/${WS}/workflows/executions?state=KILLED&child=1&page=2`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=KILLED&child=1&page=2`);
     expect(await screen.findByText("No executions match the current filters.")).toBeInTheDocument();
     expect(screen.queryByText("No executions yet")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -518,7 +518,7 @@ describe("ExecutionsList: the worker-off notice (KI-013)", () => {
 
   it("leaves it to the flow page on the flow's own tab", async () => {
     serve(() => page([exec("aaaaaaaa-0000-4000-8000-000000000001")], 1, 0, false));
-    renderList(`/explore/${WS}/workflows/flows/${FLOW}/executions`, FLOW);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW}/executions`, FLOW);
     await screen.findByTestId("executions-table");
     expect(screen.queryByTestId("worker-off-notice")).not.toBeInTheDocument();
   });
@@ -527,7 +527,7 @@ describe("ExecutionsList: the worker-off notice (KI-013)", () => {
 describe("ExecutionsList: distinct-backed filters and CSV export (7e)", () => {
   it("offers the namespaces executions exist in, and the chosen namespace's flow keys", async () => {
     serve(() => page(ROWS));
-    renderList(`/explore/${WS}/workflows/executions`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions`);
     await screen.findByTestId("executions-table");
     // No namespace yet: the flow picker says why it is off and asks for nothing.
     expect(screen.getByRole("combobox", { name: "Flow" })).toBeDisabled();
@@ -548,7 +548,7 @@ describe("ExecutionsList: distinct-backed filters and CSV export (7e)", () => {
 
   it("sends the chosen flow key as flow_key, and changing the namespace clears it", async () => {
     const lists = serve(() => page(ROWS));
-    renderList(`/explore/${WS}/workflows/executions?namespace=company&flow=nightly`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?namespace=company&flow=nightly`);
     await screen.findByTestId("executions-table");
     expect(lists[0].get("flow_key")).toBe("nightly");
     const user = userEvent.setup();
@@ -559,7 +559,7 @@ describe("ExecutionsList: distinct-backed filters and CSV export (7e)", () => {
 
   it("links Export CSV to export.csv carrying the current filters, and not the page", async () => {
     serve(() => page(ROWS));
-    renderList(`/explore/${WS}/workflows/executions?state=FAILED&namespace=company&flow=nightly&page=2`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED&namespace=company&flow=nightly&page=2`);
     await screen.findByTestId("executions-table");
     const href = screen.getByRole("link", { name: "Export CSV" }).getAttribute("href")!;
     const url = new URL(href, "http://x");

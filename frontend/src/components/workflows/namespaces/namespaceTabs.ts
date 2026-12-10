@@ -54,5 +54,5 @@ export interface NamespaceTabProps {
  * namespace never starts with a dot).
  */
 export function namespaceHref(ws: string, namespace: string, tab: NamespaceTab = "overview"): string {
-  return `/explore/${ws}/workflows/namespaces/${encodeURIComponent(namespace)}/${tab}`;
+  return `/explore/${ws}/settings/advanced/workflow-engine/namespaces/${encodeURIComponent(namespace)}/${tab}`;
 }

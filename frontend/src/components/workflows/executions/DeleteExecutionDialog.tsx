@@ -76,7 +76,7 @@ export function DeleteExecutionDialog({
       queryClient.removeQueries({ queryKey: workflowsKeys.execution(execution.id) });
       void queryClient.invalidateQueries({ queryKey: workflowsKeys.executions(ws) });
       onOpenChange(false);
-      navigate(`/explore/${ws}/workflows/executions`);
+      navigate(`/explore/${ws}/settings/advanced/workflow-engine/executions`);
       toast.success(`Deleted execution ${execution.id}`);
     } catch (e) {
       // A coded refusal says the page may be stale: read the execution again.
@@ -133,7 +133,7 @@ export function DeleteExecutionDialog({
                     <li key={dep}>
                       <Link
                         className="font-mono text-xs underline-offset-2 hover:underline"
-                        to={`/explore/${ws}/workflows/executions/${encodeURIComponent(dep)}/overview`}
+                        to={`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(dep)}/overview`}
                       >
                         {dep}
                       </Link>

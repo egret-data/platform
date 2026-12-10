@@ -140,7 +140,7 @@ describe("RunFlow: the container", () => {
     expect(within(confirm).getByText(/saved draft/)).toBeInTheDocument();
     expect(starts(calls)).toHaveLength(0);
     await userEvent.click(within(confirm).getByRole("button", { name: "Run" }));
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/workflows/executions/${EXEC}`));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}`));
     expect(starts(calls)).toHaveLength(1);
     expect(starts(calls)[0].body).toEqual({ inputs: {} });
     // Said, not left to `fetch`: a string body would go out as `text/plain`, which the route refuses (415).
@@ -303,7 +303,7 @@ describe("RunFlow: submitting", () => {
     renderRun(flowWith("  - id: who\n    type: STRING\n    defaults: ada"));
     await screen.findByRole("dialog");
     await userEvent.click(runButton());
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/workflows/executions/${EXEC}`));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}`));
   });
 });
 
@@ -353,7 +353,7 @@ describe("RunFlow: the server's check before the start (D15)", () => {
     await screen.findByRole("dialog");
     fireEvent.change(screen.getByLabelText(/^n/), { target: { value: "12" } });
     await userEvent.click(runButton());
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/workflows/executions/${EXEC}`));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}`));
     expect(calls.map((c) => c.path)).toEqual([VALIDATE, START]);
     expect(validations(calls)[0].body).toEqual({ inputs: { n: 12 } });
     expect(validations(calls)[0].body).toEqual(starts(calls)[0].body);

@@ -366,7 +366,7 @@ test.describe("W7f backfill: §6 scenarios 1-7 and the measurement", () => {
     await setTheme(page, "light");
     ws = (await firstWorkspace(page.request)).slug;
     api = `/api/ws/${ws}/workflows`;
-    base = `/explore/${ws}/workflows`;
+    base = `/explore/${ws}/settings/advanced/workflow-engine`;
     return csrf(context);
   }
 

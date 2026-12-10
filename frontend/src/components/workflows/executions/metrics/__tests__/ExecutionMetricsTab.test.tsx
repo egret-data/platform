@@ -8,7 +8,7 @@ import ExecutionMetricsTab from "@/components/workflows/executions/metrics/Execu
 import { FakeWorkflowServer, WS } from "@/routes/workflows/__tests__/fakeWorkflowServer";
 
 const EXEC_ID = "0e000000-0000-4000-8000-000000000009";
-const PATH = `/explore/${WS}/workflows/executions/${EXEC_ID}/metrics`;
+const PATH = `/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC_ID}/metrics`;
 
 const execution = {
   id: EXEC_ID,
@@ -47,7 +47,7 @@ function mount(server: FakeWorkflowServer, at = PATH) {
       <MemoryRouter initialEntries={[at]}>
         <Routes>
           <Route
-            path="/explore/:workspace/workflows/executions/:id/:tab"
+            path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab"
             element={<ExecutionMetricsTab ws={WS} execution={execution} />}
           />
         </Routes>

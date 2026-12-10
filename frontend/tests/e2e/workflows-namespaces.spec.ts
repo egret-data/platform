@@ -321,7 +321,7 @@ test.describe("W7d namespaces: list, files, KV, file tabs, 409, namespace change
     const ws = (await firstWorkspace(page.request)).slug;
     const api = `/api/ws/${ws}/workflows`;
     const h = await csrf(context);
-    const base = `/explore/${ws}/workflows`;
+    const base = `/explore/${ws}/settings/advanced/workflow-engine`;
     const nsApi = (ns: string) => `${api}/namespaces/${encodeURIComponent(ns)}`;
 
     // ── 1. The flows, through the API (W7a drives the editor), and a key in the parent ─────
