@@ -11,7 +11,7 @@ import type { DbtChangeRequestDto, DbtGateFix, DbtGateRequirement } from "@/api/
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { MergeControl } from "@/components/dbt/review/MergeControl";
-import { REQ_LABEL, REQ_TONE, gateProgress, shortSha, waitingText } from "@/components/dbt/review/reviewStatus";
+import { REQ_LABEL, REQ_TONE, gateProgress, shortSha, waitingId, waitingText, scrubIds } from "@/components/dbt/review/reviewStatus";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
 
 /** Where a fix action sends the user inside the change request page. */
@@ -115,7 +115,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
           {r.title}
           <StatusBadge tone={REQ_TONE[r.status]}>{REQ_LABEL[r.status]}</StatusBadge>
         </p>
-        <p className="text-sm text-muted-foreground">{r.summary}</p>
+        <p className="text-sm text-muted-foreground">{scrubIds(r.summary)}</p>
         {r.evidence.need != null && r.evidence.have != null ? (
           <div className="flex items-center gap-2" aria-hidden="true">
             <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
@@ -126,7 +126,10 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
         ) : null}
         {r.waiting_on.length > 0 && r.status !== "met" ? (
           <p className="text-xs text-muted-foreground" data-testid={`waiting-${r.id}`}>
-            Waiting on {r.waiting_on.map(waitingText).join(", ")}
+            Waiting on{" "}
+            {r.waiting_on.map((w, i) => (
+              <span key={i} title={waitingId(w) ? `User id ${waitingId(w)}` : undefined}>{i > 0 ? ", " : ""}{waitingText(w)}</span>
+            ))}
           </p>
         ) : null}
         {r.fix && r.status !== "met" && !settled && r.fix.text !== gate.next_step?.text ? <p className="text-sm">{r.fix.text}</p> : null}

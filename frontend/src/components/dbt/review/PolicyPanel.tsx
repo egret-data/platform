@@ -5,10 +5,10 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { useDbtGetPolicy } from "@/api/generated/dbt/dbt";
 import type { DbtOwnerRule } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
-import { shortSha } from "@/components/dbt/review/reviewStatus";
+import { ownerLabel, shortSha } from "@/components/dbt/review/reviewStatus";
 import { Forbidden } from "@/routes/Forbidden";
 
-const owner = (o: string) => o.replace(/^(user|role|group):/, (_, k: string) => `${k} `);
+const owner = ownerLabel;
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (

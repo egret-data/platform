@@ -22,6 +22,7 @@ export interface ReviewGateState {
   ownerGroup: Set<string>;
   approvalsNeeded: number;
   allowOverride: boolean;
+  rawOwner: boolean;
   /** Merge methods the policy allows. */
   methods: string[];
   policy: Rec | null;
@@ -44,6 +45,7 @@ export function newReviewGateState(): ReviewGateState {
     ownerGroup: new Set(["u3"]),
     approvalsNeeded: 1,
     allowOverride: false,
+    rawOwner: false,
     methods: ["squash", "merge"],
     policy: null,
     policyError: null,
@@ -85,7 +87,7 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
   reqs.push(req("approvals", "Approvals", approvals.length >= needA ? "met" : "unmet", `${approvals.length} of ${needA} approval${needA === 1 ? "" : "s"}.`, approvals.length >= needA ? null : { text: `Ask a reviewer for ${needA - approvals.length} more approval.`, action: { kind: isAuthor ? "request_review" : "approve", label: isAuthor ? "Request a review" : "Approve", target: null } }, approvals.length >= needA ? [] : [{ role: "editor" }], { have: approvals.length, need: needA, from: approvals.map((r) => r.reviewer.user).filter(Boolean) }));
   reqs.push(req("no_changes_requested", "No requested changes", changes.length ? "unmet" : "met", changes.length ? `${changes[0].reviewer.user?.display_name ?? changes[0].reviewer.host_login} asked for changes.` : "Nobody asked for changes.", changes.length ? { text: "Fix what was asked, then ask them to review again.", action: { kind: "request_review", label: "Request a review", target: null } } : null, changes.map((r) => ({ user: r.reviewer.user })).filter((w) => w.user), { from: changes.map((r) => r.reviewer.user).filter(Boolean) }));
   if (c.touches_finance !== false && (n === 13 || n === 12)) {
-    reqs.push(req("owners:finance-data", "Owner approval: finance-data", ownerApprovals.length ? "met" : "unmet", ownerApprovals.length ? "finance-data approved." : "models/marts/finance/ needs one approval from finance-data.", ownerApprovals.length ? null : { text: "Ask finance-data to approve.", action: { kind: "request_review", label: "Request a review", target: null } }, ownerApprovals.length ? [] : [{ group: "finance-data" }, { user: U.mai }], { have: ownerApprovals.length, need: 1, from: ownerApprovals.map((r) => r.reviewer.user) }));
+    reqs.push(req("owners:finance-data", "Owner approval: finance-data", ownerApprovals.length ? "met" : "unmet", ownerApprovals.length ? "finance-data approved." : st.rawOwner ? "models/marts/finance/ needs one approval from user:3f2b8c1e-5a44-4d0e-9b61-0c7d2e8f9a10." : "models/marts/finance/ needs one approval from finance-data.", ownerApprovals.length ? null : { text: "Ask finance-data to approve.", action: { kind: "request_review", label: "Request a review", target: null } }, ownerApprovals.length ? [] : (st.rawOwner ? [{ group: "user:3f2b8c1e-5a44-4d0e-9b61-0c7d2e8f9a10" }] : [{ group: "finance-data" }, { user: U.mai }]), { have: ownerApprovals.length, need: 1, from: ownerApprovals.map((r) => r.reviewer.user) }));
   }
   reqs.push(req("author_not_reviewer", "Reviewer is not the author", "met", "The author is not counted as a reviewer."));
   reqs.push(req("policy_valid", "Policy is valid", st.policy?.errors?.length ? "blocked" : "met", st.policy?.errors?.length ? "egret.yml has errors; the last valid policy is used." : "egret.yml is valid.", st.policy?.errors?.length ? { text: "Fix egret.yml on the base branch.", action: { kind: "open_policy", label: "Open policy", target: null } } : null));

@@ -213,17 +213,20 @@ export default function ChangeRequestPage() {
       <GateBar ws={ws} projectId={projectId} cr={cr} hostUrl={hostUrl} onTab={(t) => setTab(t)} />
 
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 border-b">
         <TabsList variant="underline" aria-label="Change request sections">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="impact">Impact</TabsTrigger>
           <TabsTrigger value="reviews">Reviews</TabsTrigger>
-          <TabsTrigger value="checks">
-            Checks <StatusBadge tone={CI_STATE_TONE[cr.ci.state]} className="ml-2">{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
-          </TabsTrigger>
+          <TabsTrigger value="checks">Checks</TabsTrigger>
           <TabsTrigger value="plan">Plan</TabsTrigger>
           {showPreview ? <TabsTrigger value="preview">Preview</TabsTrigger> : null}
         </TabsList>
+        <button type="button" className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="ci-pill" aria-label={`${CI_STATE_LABEL[cr.ci.state]}. Open checks`} onClick={() => setTab("checks")}>
+          <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
+        </button>
+        </div>
 
         <TabsContent value="overview" className="space-y-8 pt-4">
           {cr.description ? <p className="whitespace-pre-wrap break-words text-sm">{cr.description}</p> : null}

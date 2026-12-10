@@ -82,6 +82,24 @@ describe("merge status bar", () => {
     expect(within(bar).getByText(/rules met on commit/).textContent).toContain("9f8e7d6");
   });
 
+  it("never shows a raw user id for an owner it cannot name", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.rawOwner = true; });
+    const bar = await screen.findByTestId("gate-bar", undefined, LONG);
+    const waiting = within(bar).getByTestId("waiting-owners:finance-data");
+    expect(waiting.textContent).toBe("Waiting on Unknown user");
+    expect(waiting.querySelector("[title]")?.getAttribute("title")).toBe("User id 3f2b8c1e-5a44-4d0e-9b61-0c7d2e8f9a10");
+    expect(within(bar).getByTestId("req-owners:finance-data").textContent).toContain("an unknown user");
+    expect(bar.textContent).not.toMatch(/user:|3f2b8c1e/);
+  });
+
+  it("shows the CI state as a pill beside the tabs that opens the checks", async () => {
+    setup(crPath(12), MERGER);
+    const pill = await screen.findByTestId("ci-pill", undefined, LONG);
+    expect(pill.textContent).toBe("CI passed");
+    await userEvent.click(pill);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Checks" }).getAttribute("data-state")).toBe("active"));
+  });
+
   it("offers the fix as a button that opens the matching tab", async () => {
     setup(crPath(11), MERGER);
     const row = await screen.findByTestId("req-checks:slim-build", undefined, LONG);

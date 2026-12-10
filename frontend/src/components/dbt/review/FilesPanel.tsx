@@ -10,6 +10,7 @@ import type { DbtCrFile, DbtFileChangeStatus } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { safeHostUrl } from "@/routes/dbt/changes/crStatus";
+import { ownerLabel } from "@/components/dbt/review/reviewStatus";
 
 const STATUS_LABEL: Record<DbtFileChangeStatus, string> = { added: "Added", modified: "Modified", removed: "Removed", renamed: "Renamed" };
 const STATUS_TONE: Record<DbtFileChangeStatus, StatusTone> = { added: "success", modified: "primary", removed: "destructive", renamed: "neutral" };
@@ -82,7 +83,7 @@ function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl }: { f: DbtCrFil
       </button>
       {f.owners_hit.length > 0 ? (
         <p className="px-1 pt-1 text-xs text-muted-foreground" data-testid="owners-hit">
-          Needs approval from {f.owners_hit.join(", ")}
+          Needs approval from {f.owners_hit.map(ownerLabel).join(", ")}
         </p>
       ) : null}
       {open ? (

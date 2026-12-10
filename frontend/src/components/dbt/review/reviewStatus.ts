@@ -39,9 +39,29 @@ export const NOT_COUNTED_TEXT: Record<DbtReviewNotCounted, string> = {
   dismissed: "Not counted: dismissed.",
 };
 
+const RAW_USER = /^user:/i;
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+/** The id behind an unresolved owner, for a tooltip. */
+export function waitingId(w: DbtGateWaitingOn): string | null {
+  return !w.user && w.group && RAW_USER.test(w.group) ? w.group.replace(RAW_USER, "") : null;
+}
+
+/** An owner as the policy writes it (`group:x`, `role:x`, `user:<uuid>`) in words; a user id is never shown. */
+export function ownerLabel(o: string): string {
+  if (RAW_USER.test(o)) return "Unknown user";
+  return o.replace(/^(role|group):/, (_, k: string) => `${k} `);
+}
+
+/** A requirement sentence from the server with any raw `user:<uuid>` or bare uuid replaced by "an unknown user". */
+export function scrubIds(text: string): string {
+  return text.replace(/user:[0-9a-f-]{36}/gi, "an unknown user").replace(UUID, "an unknown user");
+}
+
 /** `finance-data` for a group, `admin` for a role, a person's name for a user. */
 export function waitingText(w: DbtGateWaitingOn): string {
   if (w.user) return w.user.display_name;
+  if (w.group && RAW_USER.test(w.group)) return "Unknown user";
   if (w.group) return `${w.group} (group)`;
   if (w.role) return `${w.role} (role)`;
   return "Someone";
