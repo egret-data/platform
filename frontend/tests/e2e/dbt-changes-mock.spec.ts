@@ -98,7 +98,10 @@ test.describe("dbt change requests on the mock API", () => {
     await expect(page.getByTestId("data-diff-model-orders_daily")).toBeVisible();
     await expect(page.getByTestId("data-diff-row-filter")).toBeVisible();
     await expect(page.getByTestId("data-diff-model-orders_daily").getByText("masked")).toBeVisible();
-    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/data-diff-on.png` });
+    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/cr-data-diff-light.png` });
+    await go(page, "changes/p1/12?tab=checks", "dark", 600);
+    await expect(page.getByTestId("data-diff-model-orders_daily")).toBeVisible();
+    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/cr-data-diff-narrow-dark.png` });
   });
 
   for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 768]] as const) {
