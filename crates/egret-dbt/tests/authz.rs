@@ -132,7 +132,7 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
             "POST",
             format!("/projects/{id}/pipelines/daily/backfills/plan"),
         ),
-        ("POST", format!("/projects/{id}/backfills/{bf}/cancel")),
+        ("POST", format!("/projects/{id}/backfills/{bf}/pause")),
         ("POST", format!("/projects/{id}/runs/{run}/rerun")),
         ("POST", "/pools".to_string()),
         ("DELETE", "/pools/lake_write".to_string()),

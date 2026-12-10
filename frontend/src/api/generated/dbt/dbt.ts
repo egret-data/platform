@@ -2547,15 +2547,10 @@ export type dbtListBackfillsResponse500 = {
   status: 500
 }
 
-export type dbtListBackfillsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListBackfillsResponseSuccess = (dbtListBackfillsResponse200) & {
   headers: Headers;
 };
-export type dbtListBackfillsResponseError = (dbtListBackfillsResponse400 | dbtListBackfillsResponse401 | dbtListBackfillsResponse403 | dbtListBackfillsResponse404 | dbtListBackfillsResponse500 | dbtListBackfillsResponse501) & {
+export type dbtListBackfillsResponseError = (dbtListBackfillsResponse400 | dbtListBackfillsResponse401 | dbtListBackfillsResponse403 | dbtListBackfillsResponse404 | dbtListBackfillsResponse500) & {
   headers: Headers;
 };
 
@@ -2587,7 +2582,7 @@ export const getDbtListBackfillsUrl = (workspace: string,
 }
 
 /**
- * Newest first. P4.4 contract: 501 until its PR lands.
+ * Newest first.
  * @summary List backfills of a project
  */
 export const dbtListBackfills = async (workspace: string,
@@ -2718,15 +2713,10 @@ export type dbtGetBackfillResponse500 = {
   status: 500
 }
 
-export type dbtGetBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetBackfillResponseSuccess = (dbtGetBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtGetBackfillResponseError = (dbtGetBackfillResponse401 | dbtGetBackfillResponse403 | dbtGetBackfillResponse404 | dbtGetBackfillResponse500 | dbtGetBackfillResponse501) & {
+export type dbtGetBackfillResponseError = (dbtGetBackfillResponse401 | dbtGetBackfillResponse403 | dbtGetBackfillResponse404 | dbtGetBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -2743,7 +2733,7 @@ export const getDbtGetBackfillUrl = (workspace: string,
 }
 
 /**
- * With all its partitions. There is no stream: poll it every 3 seconds while it is active. P4.4 contract: 501 until its PR lands.
+ * With all its partitions. There is no stream: poll it every 3 seconds while it is active.
  * @summary Get a backfill
  */
 export const dbtGetBackfill = async (workspace: string,
@@ -2879,15 +2869,10 @@ export type dbtApproveBackfillResponse500 = {
   status: 500
 }
 
-export type dbtApproveBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtApproveBackfillResponseSuccess = (dbtApproveBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtApproveBackfillResponseError = (dbtApproveBackfillResponse401 | dbtApproveBackfillResponse403 | dbtApproveBackfillResponse404 | dbtApproveBackfillResponse409 | dbtApproveBackfillResponse500 | dbtApproveBackfillResponse501) & {
+export type dbtApproveBackfillResponseError = (dbtApproveBackfillResponse401 | dbtApproveBackfillResponse403 | dbtApproveBackfillResponse404 | dbtApproveBackfillResponse409 | dbtApproveBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -2904,7 +2889,7 @@ export const getDbtApproveBackfillUrl = (workspace: string,
 }
 
 /**
- * Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited. P4.4 contract: 501 until its PR lands.
+ * Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited.
  * @summary Approve a backfill
  */
 export const dbtApproveBackfill = async (workspace: string,
@@ -2998,15 +2983,10 @@ export type dbtCancelBackfillResponse500 = {
   status: 500
 }
 
-export type dbtCancelBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCancelBackfillResponseSuccess = (dbtCancelBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtCancelBackfillResponseError = (dbtCancelBackfillResponse401 | dbtCancelBackfillResponse403 | dbtCancelBackfillResponse404 | dbtCancelBackfillResponse409 | dbtCancelBackfillResponse500 | dbtCancelBackfillResponse501) & {
+export type dbtCancelBackfillResponseError = (dbtCancelBackfillResponse401 | dbtCancelBackfillResponse403 | dbtCancelBackfillResponse404 | dbtCancelBackfillResponse409 | dbtCancelBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3023,7 +3003,7 @@ export const getDbtCancelBackfillUrl = (workspace: string,
 }
 
 /**
- * Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval. P4.4 contract: 501 until its PR lands.
+ * Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.
  * @summary Cancel a backfill
  */
 export const dbtCancelBackfill = async (workspace: string,
@@ -3363,15 +3343,10 @@ export type dbtRejectBackfillResponse500 = {
   status: 500
 }
 
-export type dbtRejectBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRejectBackfillResponseSuccess = (dbtRejectBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtRejectBackfillResponseError = (dbtRejectBackfillResponse400 | dbtRejectBackfillResponse401 | dbtRejectBackfillResponse403 | dbtRejectBackfillResponse404 | dbtRejectBackfillResponse409 | dbtRejectBackfillResponse500 | dbtRejectBackfillResponse501) & {
+export type dbtRejectBackfillResponseError = (dbtRejectBackfillResponse400 | dbtRejectBackfillResponse401 | dbtRejectBackfillResponse403 | dbtRejectBackfillResponse404 | dbtRejectBackfillResponse409 | dbtRejectBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3388,7 +3363,7 @@ export const getDbtRejectBackfillUrl = (workspace: string,
 }
 
 /**
- * A reason of 1 to 1000 characters is required. Audited. P4.4 contract: 501 until its PR lands.
+ * A reason of 1 to 1000 characters is required. Audited.
  * @summary Reject a backfill
  */
 export const dbtRejectBackfill = async (workspace: string,
@@ -12209,9 +12184,9 @@ export function useDbtGetPipeline<TData = Awaited<ReturnType<typeof dbtGetPipeli
 
 
 
-export type dbtCreateBackfillResponse202 = {
+export type dbtCreateBackfillResponse201 = {
   data: DbtBackfillDto
-  status: 202
+  status: 201
 }
 
 export type dbtCreateBackfillResponse401 = {
@@ -12249,7 +12224,7 @@ export type dbtCreateBackfillResponse501 = {
   status: 501
 }
 
-export type dbtCreateBackfillResponseSuccess = (dbtCreateBackfillResponse202) & {
+export type dbtCreateBackfillResponseSuccess = (dbtCreateBackfillResponse201) & {
   headers: Headers;
 };
 export type dbtCreateBackfillResponseError = (dbtCreateBackfillResponse401 | dbtCreateBackfillResponse403 | dbtCreateBackfillResponse404 | dbtCreateBackfillResponse409 | dbtCreateBackfillResponse422 | dbtCreateBackfillResponse500 | dbtCreateBackfillResponse501) & {
@@ -12269,7 +12244,7 @@ export const getDbtCreateBackfillUrl = (workspace: string,
 }
 
 /**
- * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.
+ * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.
  * @summary Start a backfill
  */
 export const dbtCreateBackfill = async (workspace: string,

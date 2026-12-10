@@ -137,6 +137,16 @@ pub fn verify(
     Ok(())
 }
 
+/// A selector the runner will accept, checked when the backfill is planned, not when its tenth
+/// day fails.
+pub fn check_selector(s: &str) -> DbtResult<()> {
+    crate::argv::check_select(s, "select_override").map_err(|_| {
+        ApiError::Domain(DbtHttpError::Validation(
+            "select_override: letters, digits and _ . : + @ * / , - and spaces only (at most 500), none starting with -",
+        ))
+    })
+}
+
 /// The days `from..=to`, once the range is known to be one a pipeline can have: not backwards,
 /// at most [`MAX_RANGE`] days, not before the pipeline's `start` and not after today in its zone.
 pub fn days(
