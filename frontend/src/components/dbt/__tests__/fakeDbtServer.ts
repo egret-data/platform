@@ -10,6 +10,7 @@
 import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeReviewGate";
 import { FakeWorkspaceRuns } from "./fakeWorkspaceRuns";
 import { pipelineRunDtos } from "./fakePipelineRuns";
+import { FakePipelines } from "./fakePipelines";
 
 export interface Reply {
   status: number;
@@ -114,6 +115,8 @@ interface Inv {
 export class FakeDbtServer {
   /** P4.4: `GET /dbt/runs`, the runs of every project. */
   wsRuns = new FakeWorkspaceRuns();
+  /** P4.4: the pipeline-as-code routes (`get`, `validate`, `convert`, `step-types`, `selector-preview`). */
+  pipelines = new FakePipelines();
   /** Makes `rerun from failed` answer 409 `retry_unavailable`. */
   retryUnavailable = false;
   /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
@@ -950,6 +953,8 @@ export class FakeDbtServer {
 
     const rgReply = handleReviewGate(this, method, rel, query, b);
     if (rgReply) return rgReply;
+    const pl = this.pipelines.handle(method, rel, query, b, this.permissions);
+    if (pl) return pl;
     const deploy = this.deploy(method, rel, query, b);
     if (deploy) return deploy;
     const release = this.release(method, rel, query, b);
