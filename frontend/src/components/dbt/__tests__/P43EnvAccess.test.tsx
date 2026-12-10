@@ -196,31 +196,31 @@ describe("environment access screen", () => {
   };
 
   it("is read-only without dbt:policy:manage", async () => {
-    const dialog = await openAccess([...DEPLOYER, "dbt:environment:read"], (s) => { s.rg.access.set("env1", LIST.items); });
+    const dialog = await openAccess([...DEPLOYER, "dbt:release:read"], (s) => { s.rg.access.set("env1", LIST.items); });
     expect((await within(dialog).findByTestId("access-table", undefined, LONG)).textContent).toContain("data-platform");
     expect(within(dialog).getByTestId("access-readonly").textContent).toContain("dbt:policy:manage");
     expect(within(dialog).queryByRole("button", { name: "Save access" })).toBeNull();
   });
 
   it("shows the empty state", async () => {
-    const dialog = await openAccess([...DEPLOYER, "dbt:environment:read"]);
+    const dialog = await openAccess([...DEPLOYER, "dbt:release:read"]);
     expect((await within(dialog).findByTestId("access-empty", undefined, LONG)).textContent).toContain("everyone with the dbt:deploy permission");
   });
 
   it("says no-permission when the list cannot be read", async () => {
-    const dialog = await openAccess([...DEPLOYER, "dbt:environment:read"], (s) => s.failNext.set("GET /environments/env1/access", { status: 403, body: { error: "forbidden" } }));
-    expect(await within(dialog).findByText(/dbt:environment:read/, undefined, LONG)).toBeTruthy();
+    const dialog = await openAccess([...DEPLOYER, "dbt:release:read"], (s) => s.failNext.set("GET /environments/env1/access", { status: 403, body: { error: "forbidden" } }));
+    expect(await within(dialog).findByText(/dbt:release:read/, undefined, LONG)).toBeTruthy();
   });
 
   it("shows an error with Try again", async () => {
-    const dialog = await openAccess([...DEPLOYER, "dbt:environment:read"], (s) => s.failNext.set("GET /environments/env1/access", { status: 500, body: { error: "access store down" } }));
+    const dialog = await openAccess([...DEPLOYER, "dbt:release:read"], (s) => s.failNext.set("GET /environments/env1/access", { status: 500, body: { error: "access store down" } }));
     expect(await within(dialog).findByText("access store down", undefined, LONG)).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
     expect(await within(dialog).findByTestId("access-empty", undefined, LONG)).toBeTruthy();
   });
 
   it("lets a policy manager add a group and save the whole list", async () => {
-    const dialog = await openAccess([...MANAGER, "dbt:environment:read"], (s) => { s.rg.access.set("env1", LIST.items); });
+    const dialog = await openAccess([...MANAGER, "dbt:release:read"], (s) => { s.rg.access.set("env1", LIST.items); });
     await within(dialog).findByTestId("access-table", undefined, LONG);
     await userEvent.type(within(dialog).getByLabelText("Name"), "finance");
     await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));

@@ -23,7 +23,7 @@ const toPut = (i: DbtEnvAccessItem): DbtEnvAccessPut => ({ principal_kind: i.pri
 
 /**
  * Who may request, approve and roll back deployments in one environment, on top of `dbt:deploy`.
- * Everyone can read it (`dbt:environment:read`); `canEdit` (`dbt:policy:manage`) replaces the whole list.
+ * Everyone can read it (`dbt:release:read`); `canEdit` (`dbt:policy:manage`) replaces the whole list.
  */
 export function EnvironmentAccessDialog({ ws, projectId, envId, envName, canEdit = false, onClose }: { ws: string; projectId: string; envId: string; envName: string; canEdit?: boolean; onClose: () => void }) {
   const qc = useQueryClient();
