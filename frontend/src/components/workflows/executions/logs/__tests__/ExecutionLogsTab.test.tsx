@@ -71,9 +71,9 @@ function renderAt(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/executions/${EXEC}/${path}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${path}`]}>
         <Routes>
-          <Route path="/explore/:workspace/workflows/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -173,7 +173,7 @@ describe("ExecutionLogsTab", () => {
     renderAt("logs?level=ERROR");
     expect(await screen.findByText("No lines match the filters")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(where()).toBe(`/explore/${WS}/workflows/executions/${EXEC}/logs`);
+    expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/logs`);
     expect(await screen.findByText("only info")).toBeInTheDocument();
   });
 });

@@ -78,7 +78,7 @@ interface Section {
  */
 export default function FlowsList({ pinnedNamespace }: { pinnedNamespace?: string } = {}) {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   const pinned = pinnedNamespace !== undefined;
 
   const query = useWorkflowListFlows(ws, undefined, { query: { queryKey: workflowsKeys.flows(ws) } });

@@ -56,7 +56,7 @@ export default function FlowTriggersTab({
   /** Open the editor at this trigger's YAML. */
   onEditTrigger?: (triggerId: string) => void;
 }) {
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   const query = useWorkflowListFlowTriggers(ws, flowId, {
     query: {
       queryKey: workflowsKeys.flowTriggers(flowId),

@@ -7,7 +7,7 @@ import FlowTriggersTab from "@/components/workflows/triggers/FlowTriggersTab";
 import { FakeWorkflowServer, FLOW_ID, WS } from "@/routes/workflows/__tests__/fakeWorkflowServer";
 import { TRIGGERS_SOURCE } from "./triggerFixtures";
 
-export const TAB_PATH = `/explore/${WS}/workflows/flows/${FLOW_ID}/triggers`;
+export const TAB_PATH = `/explore/${WS}/settings/advanced/workflow-engine/flows/${FLOW_ID}/triggers`;
 
 function Where() {
   const l = useLocation();
@@ -29,7 +29,7 @@ export function renderTriggersTab(server: FakeWorkflowServer, { manage = true, a
         <MemoryRouter initialEntries={[at]}>
           <Routes>
             <Route
-              path="/explore/:workspace/workflows/flows/:id/:tab"
+              path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab"
               element={<FlowTriggersTab ws={WS} flowId={FLOW_ID} source={source} manage={manage} onEditTrigger={onEdit} />}
             />
           </Routes>

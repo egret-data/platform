@@ -64,7 +64,7 @@ export const PARENT_ONLY_TITLE =
  */
 export default function NamespacesList() {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
 
   const query = useWorkflowListNamespaces(ws, undefined, { query: { queryKey: workflowsKeys.namespaces(ws) } });
   const rows: WorkflowNamespaceDto[] | undefined = query.data?.status === 200 ? query.data.data : undefined;

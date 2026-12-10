@@ -296,7 +296,7 @@ function ChildExecutions({ ws, execution, now }: { ws: string; execution: Execut
 }
 
 function ChildTable({ ws, rows }: { ws: string; rows: ExecutionListItemDto[] }) {
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   return (
     <Table>
       <TableHeader>
@@ -398,7 +398,7 @@ function TaskRuns({ ws, execution, now, canManage }: { ws: string; execution: Ex
       onSuccess: () => toast.success(`Changed ${run.task_id} to ${state.charAt(0)}${state.slice(1).toLowerCase()}`),
     });
 
-  const gantt = `/explore/${ws}/workflows/executions/${encodeURIComponent(execution.id)}/gantt`;
+  const gantt = `/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(execution.id)}/gantt`;
   if (execution.runs.length === 0) {
     return (
       <EmptyState

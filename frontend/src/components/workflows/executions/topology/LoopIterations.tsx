@@ -90,7 +90,7 @@ export function LoopIterations({
                 <TableCell>
                   <Link
                     className="font-mono text-xs hover:underline"
-                    to={`/explore/${ws}/workflows/executions/${encodeURIComponent(run.child_execution_id)}/topology${search}`}
+                    to={`/explore/${ws}/settings/advanced/workflow-engine/executions/${encodeURIComponent(run.child_execution_id)}/topology${search}`}
                     title={run.child_execution_id}
                   >
                     {run.child_execution_id.slice(0, 8)}

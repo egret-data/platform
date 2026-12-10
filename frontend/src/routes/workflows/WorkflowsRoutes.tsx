@@ -58,7 +58,7 @@ function FlowPage({ children }: { children: ReactNode }) {
  */
 export default function WorkflowsRoutes() {
   const ws = useParams().workspace!;
-  const base = `/explore/${ws}/workflows`;
+  const base = `/explore/${ws}/settings/advanced/workflow-engine`;
   return (
     <Routes>
       <Route index element={<Navigate to={`${base}/flows`} replace />} />

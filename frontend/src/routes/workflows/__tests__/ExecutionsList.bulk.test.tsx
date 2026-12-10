@@ -80,14 +80,14 @@ function serve(total = ROWS.length, bulk: (c: Call) => Reply = () => ({ status: 
   return calls;
 }
 
-function renderList(at = `/explore/${WS}/workflows/executions`) {
+function renderList(at = `/explore/${WS}/settings/advanced/workflow-engine/executions`) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <MemoryRouter initialEntries={[at]}>
           <Routes>
-            <Route path="/explore/:workspace/workflows/executions" element={<ExecutionsList />} />
+            <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions" element={<ExecutionsList />} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -159,7 +159,7 @@ describe("bulk toolbar", () => {
 describe("select all matching the filter", () => {
   it("switches the action to by-query, sending the filter and no ids", async () => {
     const calls = serve(120, () => ({ status: 200, body: { count: 120 } }));
-    renderList(`/explore/${WS}/workflows/executions?state=FAILED&namespace=company`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED&namespace=company`);
     await screen.findByTestId("executions-table");
     const user = userEvent.setup();
     await user.click(screen.getByRole("checkbox", { name: "Select all executions on this page" }));
@@ -272,7 +272,7 @@ describe("bulk Unqueue and Force run (package 8b)", () => {
 
   it("select all: unqueue sends the filter and target_state, force run sends the filter", async () => {
     const calls = serve(120, undefined, rows);
-    renderList(`/explore/${WS}/workflows/executions?state=QUEUED&namespace=company`);
+    renderList(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=QUEUED&namespace=company`);
     await screen.findByTestId("executions-table");
     const user = userEvent.setup();
     await user.click(screen.getByRole("checkbox", { name: "Select all executions on this page" }));
@@ -305,7 +305,7 @@ async function selectAllMatching(user: ReturnType<typeof userEvent.setup>, total
   await user.click(screen.getByRole("button", { name: `Select all ${total} matching this filter` }));
 }
 
-const FILTER = `/explore/${WS}/workflows/executions?state=FAILED&namespace=company`;
+const FILTER = `/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED&namespace=company`;
 const expectFilter = (c: Call) => {
   expect(c.search.get("state")).toBe("FAILED");
   expect(c.search.get("namespace")).toBe("company");

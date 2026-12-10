@@ -97,7 +97,7 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
     await expect(page.getByRole("button", { name: /^Workflows$/ })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Executions" })).toHaveCount(0);
 
-    await page.goto(`/explore/${WS}/workflows/executions?state=FAILED`);
+    await page.goto(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED`);
     await expect(page).toHaveURL(new RegExp(`/explore/${WS}/settings/advanced/workflow-engine/executions\\?state=FAILED`));
     await expect(page.getByTestId("workflow-engine-banner")).toContainText("Pipelines are managed from Data processing");
     await expect(page.getByRole("link", { name: "Concurrency pools" }).first()).toBeVisible();

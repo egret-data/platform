@@ -209,10 +209,10 @@ function renderTab(exec: ExecutionDto, search = "") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (e: ExecutionDto) => (
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/executions/${EXEC}/topology${search}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/topology${search}`]}>
         <Routes>
           <Route
-            path="/explore/:workspace/workflows/executions/:id/:tab"
+            path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab"
             element={
               <div style={{ width: 800, height: 600 }}>
                 <ExecutionTopologyTab ws={WS} execution={e} slots={SLOTS} now={Date.parse(T3)} />
@@ -358,7 +358,7 @@ describe("ExecutionTopologyTab: selection (spec §6.3)", () => {
     expect(within(rows[2]).getByText("Failed")).toBeInTheDocument();
     expect(within(rows[1]).getByRole("link")).toHaveAttribute(
       "href",
-      `/explore/${WS}/workflows/executions/${iterationId(1)}/topology?node=tasks.body`,
+      `/explore/${WS}/settings/advanced/workflow-engine/executions/${iterationId(1)}/topology?node=tasks.body`,
     );
     expect(screen.queryByTestId("gantt-run-panel")).toBeNull();
     expect(where()).toContain("?node=tasks.loop.body");
@@ -410,7 +410,7 @@ describe("ExecutionTopologyTab: Subflow expansion", () => {
 
     await userEvent.click(x);
     const link = await screen.findByRole("link", { name: /Open the child execution/ });
-    expect(link).toHaveAttribute("href", `/explore/${WS}/workflows/executions/${CHILD}/topology?node=tasks.x`);
+    expect(link).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/executions/${CHILD}/topology?node=tasks.x`);
     expect(server.listReads()).toHaveLength(0);
 
     // Escape from inside the panel closes it and gives focus back to the node.
@@ -432,7 +432,7 @@ describe("ExecutionTopologyTab: Subflow expansion", () => {
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(await screen.findByRole("link", { name: /Open the child execution/ })).toHaveAttribute(
       "href",
-      `/explore/${WS}/workflows/executions/${CHILD}/topology?node=tasks.x`,
+      `/explore/${WS}/settings/advanced/workflow-engine/executions/${CHILD}/topology?node=tasks.x`,
     );
     await userEvent.click(screen.getByRole("button", { name: "Close the child task" }));
     expect(screen.queryByRole("link", { name: /Open the child execution/ })).toBeNull();

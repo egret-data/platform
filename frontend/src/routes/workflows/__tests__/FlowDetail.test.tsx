@@ -43,10 +43,10 @@ function renderAt(tab = "edit", id = FLOW_ID) {
     <QueryClientProvider client={client}>
       {/* The app's shell provides it (`AppShell.tsx`); the Executions tab's Refresh is a tooltip button. */}
       <TooltipProvider>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/flows/${id}/${tab}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/flows/${id}/${tab}`]}>
         <Routes>
-          <Route path="/explore/:workspace/workflows/flows/:id/:tab" element={<FlowDetail />} />
-          <Route path="/explore/:workspace/workflows/flows" element={<h1>The flow list</h1>} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows/:id/:tab" element={<FlowDetail />} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/flows" element={<h1>The flow list</h1>} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -644,8 +644,8 @@ describe("FlowDetail: Delete", () => {
     expect(server.callsTo("DELETE", FLOW_PATH)).toHaveLength(0);
     await userEvent.type(within(dialog).getByRole("textbox"), "delete");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/workflows/flows`));
-    expect(screen.getByTestId("path").textContent).toBe(`/explore/${WS}/workflows/flows`);
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/flows`));
+    expect(screen.getByTestId("path").textContent).toBe(`/explore/${WS}/settings/advanced/workflow-engine/flows`);
     expect(server.callsTo("DELETE", FLOW_PATH)).toHaveLength(1);
     expect(toast.success).not.toHaveBeenCalled();
   });
@@ -674,7 +674,7 @@ describe("FlowDetail: routing and states", () => {
     server = new FakeWorkflowServer(null);
     renderAt();
     expect(await screen.findByRole("heading", { level: 1, name: "Flow not found" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to flows" })).toHaveAttribute("href", `/explore/${WS}/workflows/flows`);
+    expect(screen.getByRole("link", { name: "Back to flows" })).toHaveAttribute("href", `/explore/${WS}/settings/advanced/workflow-engine/flows`);
     expect(screen.queryByRole("textbox", { name: "Flow source" })).not.toBeInTheDocument();
   });
 

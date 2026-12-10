@@ -82,9 +82,9 @@ function renderAt(path: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/explore/${WS}/workflows/executions/${EXEC}/${path}`]}>
+      <MemoryRouter initialEntries={[`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/${path}`]}>
         <Routes>
-          <Route path="/explore/:workspace/workflows/executions/:id/:tab" element={<ExecutionDetail />} />
+          <Route path="/explore/:workspace/settings/advanced/workflow-engine/executions/:id/:tab" element={<ExecutionDetail />} />
         </Routes>
         <Where />
       </MemoryRouter>
@@ -114,7 +114,7 @@ describe("ExecutionOutputsTab", () => {
     renderAt("outputs");
     const list = await screen.findByRole("navigation", { name: "Task runs with outputs" });
     await userEvent.click(within(list).getByRole("link", { name: /load/ }));
-    expect(where()).toBe(`/explore/${WS}/workflows/executions/${EXEC}/outputs?run=2`);
+    expect(where()).toBe(`/explore/${WS}/settings/advanced/workflow-engine/executions/${EXEC}/outputs?run=2`);
     expect(screen.getByRole("tree", { name: "Outputs of load" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: /load/ })).toHaveAttribute("aria-current", "true");
     const files = screen.getByRole("region", { name: "Files" });

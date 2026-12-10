@@ -45,7 +45,7 @@ export default function NamespaceDependenciesTab({ ws, namespace }: NamespaceTab
     },
   });
   const deps = query.data?.status === 200 ? query.data.data : undefined;
-  const flowHref = (id: string) => `/explore/${ws}/workflows/flows/${encodeURIComponent(id)}/edit`;
+  const flowHref = (id: string) => `/explore/${ws}/settings/advanced/workflow-engine/flows/${encodeURIComponent(id)}/edit`;
 
   let body;
   if (query.isError && !deps) {

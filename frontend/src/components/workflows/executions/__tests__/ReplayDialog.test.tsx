@@ -143,7 +143,7 @@ describe("ReplayDialog: replay", () => {
     expect(call.query.get("source")).toBe("frozen");
     expect(call.query.get("taskRunId")).toBeNull();
     expect(call.body).toEqual({});
-    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/workflows/executions/${NEW}/overview`));
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(`/explore/${WS}/settings/advanced/workflow-engine/executions/${NEW}/overview`));
     expect(toast.success).not.toHaveBeenCalled();
   });
 

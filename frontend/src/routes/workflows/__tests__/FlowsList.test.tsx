@@ -72,10 +72,10 @@ function renderAt(search = "") {
   return render(
     <QueryClientProvider client={qc}>
     <TooltipProvider>
-      <MemoryRouter initialEntries={[`/explore/eng/workflows/flows${search}`]}>
+      <MemoryRouter initialEntries={[`/explore/eng/settings/advanced/workflow-engine/flows${search}`]}>
         <Routes>
           <Route
-            path="/explore/:workspace/workflows/flows"
+            path="/explore/:workspace/settings/advanced/workflow-engine/flows"
             element={
               <>
                 <FlowsList />
@@ -148,7 +148,7 @@ describe("FlowsList — the three states", () => {
     const empty = screen.getByText("No flows yet").parentElement as HTMLElement;
     expect(within(empty).getByRole("link", { name: "New flow" })).toHaveAttribute(
       "href",
-      "/explore/eng/workflows/flows/new",
+      "/explore/eng/settings/advanced/workflow-engine/flows/new",
     );
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
@@ -169,7 +169,7 @@ describe("FlowsList — the three states", () => {
     mockFlows(FLOWS);
     renderAt();
     expect(screen.getByRole("heading", { level: 1, name: "Flows" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "New flow" })).toHaveAttribute("href", "/explore/eng/workflows/flows/new");
+    expect(screen.getByRole("link", { name: "New flow" })).toHaveAttribute("href", "/explore/eng/settings/advanced/workflow-engine/flows/new");
   });
 });
 
@@ -186,7 +186,7 @@ describe("FlowsList — the namespace tree", () => {
     renderAt();
     expect(screen.getByRole("link", { name: "etl" })).toHaveAttribute(
       "href",
-      "/explore/eng/workflows/flows/id-company.team-etl/edit",
+      "/explore/eng/settings/advanced/workflow-engine/flows/id-company.team-etl/edit",
     );
   });
 
