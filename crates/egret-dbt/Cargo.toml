@@ -33,6 +33,7 @@ base64.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
+metrics.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true
 rand.workspace = true
