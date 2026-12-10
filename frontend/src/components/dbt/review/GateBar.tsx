@@ -5,13 +5,13 @@ import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusBadge } from "@/components/ui/status-badge";
 import { getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, useDbtCreateCiRun, useDbtGetGate } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDto, DbtGateFix, DbtGateRequirement } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { MergeControl } from "@/components/dbt/review/MergeControl";
-import { REQ_LABEL, REQ_TONE, gateProgress, shortSha, waitingId, waitingText, scrubIds } from "@/components/dbt/review/reviewStatus";
+import { gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
+import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
 
 /** Where a fix action sends the user inside the change request page. */
@@ -109,37 +109,16 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
   const openReqs = settled ? [] : gate.requirements.filter((r) => r.status !== "met");
   const metReqs = settled ? gate.requirements : gate.requirements.filter((r) => r.status === "met");
   const renderReq = (r: DbtGateRequirement) => (
-    <li key={r.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between" data-testid={`req-${r.id}`}>
-      <div className="min-w-0 space-y-1">
-        <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-          {r.title}
-          <StatusBadge tone={REQ_TONE[r.status]}>{REQ_LABEL[r.status]}</StatusBadge>
-        </p>
-        <p className="text-sm text-muted-foreground">{scrubIds(r.summary)}</p>
-        {r.evidence.need != null && r.evidence.have != null ? (
-          <div className="flex items-center gap-2" aria-hidden="true">
-            <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
-              <div className="h-full bg-primary" style={{ width: `${Math.min(100, Math.round((r.evidence.have / Math.max(1, r.evidence.need)) * 100))}%` }} />
-            </div>
-            <span className="text-xs tabular-nums text-muted-foreground">{r.evidence.have}/{r.evidence.need}</span>
-          </div>
-        ) : null}
-        {r.waiting_on.length > 0 && r.status !== "met" ? (
-          <p className="text-xs text-muted-foreground" data-testid={`waiting-${r.id}`}>
-            Waiting on{" "}
-            {r.waiting_on.map((w, i) => (
-              <span key={i} title={waitingId(w) ? `User id ${waitingId(w)}` : undefined}>{i > 0 ? ", " : ""}{waitingText(w)}</span>
-            ))}
-          </p>
-        ) : null}
-        {r.fix && r.status !== "met" && !settled && r.fix.text !== gate.next_step?.text ? <p className="text-sm">{r.fix.text}</p> : null}
-      </div>
-      {r.fix && r.status !== "met" && !settled ? (
-        <div className="shrink-0">
+    <GateRequirementRow
+      key={r.id}
+      r={r}
+      hideFixText={settled || r.fix?.text === gate.next_step?.text}
+      action={
+        r.fix && r.status !== "met" && !settled ? (
           <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} canRerun={cr.viewer_can.rerun_ci} rerun={() => void doRerun()} onTab={onTab} ws={ws} projectId={projectId} />
-        </div>
-      ) : null}
-    </li>
+        ) : null
+      }
+    />
   );
 
   return (

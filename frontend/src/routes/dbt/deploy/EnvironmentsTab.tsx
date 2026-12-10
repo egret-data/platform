@@ -197,7 +197,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           onClose={() => setEditing(null)}
         />
       ) : null}
-      {accessFor ? <EnvironmentAccessDialog ws={ws} projectId={projectId} envId={accessFor.id} envName={accessFor.name} onClose={() => setAccessFor(null)} /> : null}
+      {accessFor ? <EnvironmentAccessDialog ws={ws} projectId={projectId} envId={accessFor.id} envName={accessFor.name} canEdit={canPolicy} onClose={() => setAccessFor(null)} /> : null}
       {policyFor ? (
         <PromotionPolicyDialog ws={ws} projectId={projectId} env={policyFor} environments={envs} onClose={() => setPolicyFor(null)} />
       ) : null}

@@ -226,7 +226,8 @@ export default function DeploymentPage() {
               {dep.viewer_can.approve ? (
                 <Button
                   size="sm"
-                  disabled={approve.isPending}
+                  disabled={approve.isPending || env?.viewer_can?.approve === false}
+                  title={env?.viewer_can?.approve === false ? `You are not on the access list of ${envName} for approving.` : undefined}
                   onClick={() => void run(() => approve.mutateAsync({ workspace: ws, id: projectId, dep: depId }), "Deployment approved", "Could not approve the deployment.")}
                 >
                   Approve
@@ -236,6 +237,11 @@ export default function DeploymentPage() {
           ) : null
         }
       />
+      {dep.status === "pending_approval" && dep.viewer_can.approve && env?.viewer_can?.approve === false ? (
+        <Alert className="mb-4" role="note" data-testid="approve-no-access">
+          <AlertDescription>You cannot approve this: {envName} has an access list and you are not on it for approving. Ask someone who manages its access.</AlertDescription>
+        </Alert>
+      ) : null}
       {error && !rejecting ? (
         <Alert variant="destructive" role="alert" className="mb-4">
           <AlertDescription>{error}</AlertDescription>

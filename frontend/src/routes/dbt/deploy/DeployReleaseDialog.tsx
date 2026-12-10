@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getDbtListDeploymentsQueryKey, getDbtListEnvironmentsQueryKey, useDbtCreateDeployment } from "@/api/generated/dbt/dbt";
-import type { DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
+import type { DbtDeployGate, DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { DeployGatePanel, BACKFILL_APPROVAL_ABOVE } from "@/components/dbt/deploy/DeployGatePanel";
 import { releaseLabel, statusLabel, waitingDeployments } from "@/routes/dbt/deploy/deployStatus";
 
 /**
@@ -50,12 +51,23 @@ export function DeployReleaseDialog({
   // The server refused with 409 wap_adoption_required: the first deployment of a safe-publish environment moves its tables.
   const [adopting, setAdopting] = useState(false);
 
+  const [partitionsText, setPartitionsText] = useState("");
+  const [gate, setGate] = useState<DbtDeployGate | undefined>(undefined);
+  const onGate = useCallback((g: DbtDeployGate | undefined) => setGate(g), []);
+
   const env = environments.find((e) => e.id === envId);
   const rollback = kind === "rollback";
   const needs = env?.promotion_policy.required_approvals ?? 0;
   const pinned = env?.release_id ?? null;
   const choices = releases.filter((r) => r.id !== pinned);
-  const ready = envId !== "" && releaseId !== "";
+  const partitions = partitionsText.trim() === "" ? null : Math.max(0, Math.floor(Number(partitionsText)) || 0);
+  const production = env?.deployment_type === "production";
+  const backfillNeedsApproval = !rollback && production && partitions != null && partitions > BACKFILL_APPROVAL_ABOVE;
+  // `viewer_can` is the environment's access list for this caller; absent (older server) means no restriction is known.
+  const allowed = (e: DbtEnvironmentDto | undefined) => (rollback ? e?.viewer_can?.rollback : e?.viewer_can?.request) !== false;
+  const noAccess = env !== undefined && !allowed(env);
+  const gateBlocks = gate !== undefined && !gate.viewer.can_request;
+  const ready = envId !== "" && releaseId !== "" && !noAccess && !gateBlocks;
   const waiting = rollback ? waitingDeployments(deployments, envId) : [];
 
   const releaseNumber = releases.find((r) => r.id === releaseId)?.number;
@@ -68,7 +80,7 @@ export function DeployReleaseDialog({
         workspace: ws,
         id: projectId,
         env: envId,
-        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}) },
+        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}), ...(!rollback && partitions != null && partitions > 0 ? { backfill_partitions: partitions } : {}) },
       });
       await Promise.all([
         qc.invalidateQueries({ queryKey: getDbtListDeploymentsQueryKey(ws, projectId) }),
@@ -143,8 +155,9 @@ export function DeployReleaseDialog({
               </SelectTrigger>
               <SelectContent>
                 {environments.map((x) => (
-                  <SelectItem key={x.id} value={x.id}>
+                  <SelectItem key={x.id} value={x.id} disabled={!allowed(x)}>
                     {x.name}
+                    {!allowed(x) ? " (no access)" : ""}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -169,7 +182,26 @@ export function DeployReleaseDialog({
             <Label htmlFor="deploy-note">Note (optional)</Label>
             <Input id="deploy-note" className="focus-visible:ring-2 focus-visible:ring-ring" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
           </div>
-          {env && !rollback && needs > 0 ? (
+          {noAccess ? (
+            <Alert role="note" data-testid="env-no-access">
+              <AlertDescription>
+                You cannot {rollback ? "roll back" : "deploy to"} {env?.name}: it has an access list and you are not on it for this. Ask someone who manages its access.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {!rollback && production ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="deploy-partitions">Backfill partitions (optional)</Label>
+              <Input id="deploy-partitions" inputMode="numeric" className="w-32 focus-visible:ring-2 focus-visible:ring-ring" value={partitionsText} onChange={(e) => setPartitionsText(e.target.value.replace(/[^0-9]/g, ""))} maxLength={6} />
+              {backfillNeedsApproval ? (
+                <p className="text-sm text-muted-foreground" data-testid="backfill-note">
+                  A backfill over more than {BACKFILL_APPROVAL_ABOVE} partition in production needs 1 approval, whatever the policy says. The deployment waits for it.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {ready || gateBlocks ? <DeployGatePanel ws={ws} projectId={projectId} releaseId={releaseId} envId={envId} kind={kind === "rollback" ? "rollback" : "promote"} partitions={rollback ? null : partitions} onGate={onGate} /> : null}
+          {env && !rollback && needs > 0 && !backfillNeedsApproval ? (
             <p className="text-sm text-muted-foreground">
               {env.name} needs {needs} {needs === 1 ? "approval" : "approvals"} before the release goes live.
             </p>
