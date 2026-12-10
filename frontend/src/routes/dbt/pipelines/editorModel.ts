@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client";
 import type { DbtPipelineIssue, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
 
 /** Pure helpers of the pipeline editor: no React, no network. */
@@ -96,16 +97,54 @@ export function issueWhere(issue: DbtPipelineIssue, spec: DbtPipelineSpec | null
   return i >= 0 && spec ? `Step ${spec.steps[i].id}` : "";
 }
 
-/** The steps that can run in parallel with each other: the same `after` set. Rows for the Design list. */
+/**
+ * The Design list: one row per "level". A step with no `after` is level 0; any other is one level below its
+ * deepest `after`. Steps in a row do not wait for each other (today they still run one at a time). Rows are
+ * in the order the pipeline runs; inside a row, in file order. An unknown or circular `after` is ignored here:
+ * `validate` reports it.
+ */
 export function stepRows(steps: DbtPipelineStepDto[]): number[][] {
+  const byId = new Map(steps.map((s, i) => [s.id, i]));
+  const level: number[] = [];
+  const depth = (i: number, seen: Set<number>): number => {
+    if (level[i] !== undefined) return level[i];
+    if (seen.has(i)) return 0;
+    seen.add(i);
+    let d = 0;
+    for (const a of steps[i].after ?? []) {
+      const j = byId.get(a);
+      if (j !== undefined && j !== i) d = Math.max(d, depth(j, seen) + 1);
+    }
+    seen.delete(i);
+    return (level[i] = d);
+  };
+  steps.forEach((_, i) => depth(i, new Set()));
   const rows: number[][] = [];
-  const key = (s: DbtPipelineStepDto) => [...(s.after ?? [])].sort().join(",");
-  steps.forEach((s, i) => {
-    const prev = rows[rows.length - 1];
-    if (prev && key(steps[prev[0]]) === key(s) && key(s) !== "") prev.push(i);
-    else rows.push([i]);
-  });
-  return rows;
+  steps.forEach((_, i) => (rows[level[i]] ??= []).push(i));
+  return rows.filter(Boolean);
+}
+
+export const MAX_STEPS = 30;
+export const MIN_WAIT_MIN = 1;
+export const MAX_WAIT_MIN = 2880;
+/** `timeout_s` as whole minutes for the box (never rounds a short wait down to 0). */
+export const timeoutMinutes = (seconds: number) => Math.max(MIN_WAIT_MIN, Math.ceil((Number.isFinite(seconds) ? seconds : 3600) / 60));
+
+/** The params that survive a change of command: select and exclude stay between dbt commands, the rest go. */
+export function keptParams(from: string, to: string, params: Record<string, unknown>): Record<string, unknown> {
+  if (isDbtStep(from) && isDbtStep(to)) return { ...params };
+  return from === to ? { ...params } : {};
+}
+
+/** One plain sentence for a call that did not work: not "syntax error" for everything. `doing` is e.g. "check the pipeline". */
+export function callProblem(err: unknown, doing: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 501 || err.code === "not_implemented") return `The server cannot ${doing} yet.`;
+    if (err.status === 401 || err.status === 403) return `You are not allowed to ${doing}.`;
+    if ((err.status === 400 || err.status === 422) && err.message) return err.message;
+    if (err.status >= 500) return `The server could not ${doing}. Try again in a moment.`;
+  }
+  return `Could not ${doing}. Check your connection and try again.`;
 }
 
 /** A short line for the Triggers card. */

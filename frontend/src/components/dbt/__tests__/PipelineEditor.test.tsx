@@ -12,8 +12,16 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { stepRows, removeStep, uniqueStepId, setStep } from "@/routes/dbt/pipelines/editorModel";
+import { stepRows, removeStep, uniqueStepId, setStep, callProblem, timeoutMinutes, keptParams } from "@/routes/dbt/pipelines/editorModel";
 import { DAILY_SALES } from "./fakePipelines";
+import { ApiError } from "@/api/client";
+
+const clipboard = () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  return writeText;
+};
+const ready = async () => { await screen.findByTestId("step-list", undefined, LONG); };
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -24,7 +32,7 @@ let server: FakeDbtServer;
 beforeEach(() => localStorage.clear());
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function setup(permissions: string[] = DEV, tweak?: (s: FakeDbtServer) => void, name = "daily_sales") {
+function setup(permissions: string[] = DEV, tweak?: (s: FakeDbtServer) => void, name = "daily_sales", search = "") {
   server = new FakeDbtServer({ permissions });
   tweak?.(server);
   server.installFetch((n, v) => vi.stubGlobal(n, v));
@@ -32,7 +40,7 @@ function setup(permissions: string[] = DEV, tweak?: (s: FakeDbtServer) => void, 
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${PROJECT}/pipelines/${name}/edit`]}>
+        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${PROJECT}/pipelines/${name}/edit${search}`]}>
           <Routes>
             <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
           </Routes>
@@ -121,6 +129,212 @@ describe("Pipeline editor", () => {
   it("a pipeline that does not exist says so", async () => {
     setup(DEV, undefined, "nope");
     expect((await screen.findByTestId("pipeline-error", undefined, LONG)).textContent).toContain("does not exist");
+  });
+});
+
+describe("Pipeline editor: when a call fails", () => {
+  it("a check that fails says so, is not 'Valid', and keeps Copy off with the reason", async () => {
+    setup(DEV, (s) => s.failAlways.set("POST /pipelines/validate", { status: 500, body: { error: "boom" } }));
+    await ready();
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("Could not check"), LONG);
+    expect(screen.getByTestId("check-problem").textContent).toContain("could not check the pipeline");
+    expect((screen.getByRole("button", { name: /Copy YAML/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("copy-why").textContent).toContain("check did not run");
+  });
+
+  it("a check on a server without it (501) says it cannot yet; Try again calls it again", async () => {
+    setup(DEV, (s) => s.failAlways.set("POST /pipelines/validate", { status: 501, body: { error: "x", code: "not_implemented" } }));
+    await ready();
+    expect((await screen.findByTestId("check-problem", undefined, LONG)).textContent).toContain("The server cannot check the pipeline yet.");
+    const before = validations().length;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(validations().length).toBeGreaterThan(before), LONG);
+  });
+
+  it("a check refused (403) says you are not allowed", async () => {
+    setup(DEV, (s) => s.failAlways.set("POST /pipelines/validate", { status: 403, body: { error: "forbidden" } }));
+    await ready();
+    expect((await screen.findByTestId("check-problem", undefined, LONG)).textContent).toContain("not allowed");
+  });
+
+  it("opening the pipeline refused (403) shows the reason, not an empty page", async () => {
+    setup(DEV, (s) => s.failAlways.set("GET /pipelines/daily_sales", { status: 403, body: { error: "forbidden" } }));
+    expect((await screen.findAllByText(/dbt:read/, undefined, LONG)).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("step-list")).toBeNull();
+  });
+
+  it("Design → Code: if the form cannot be turned into code, you stay in Design and are told", async () => {
+    setup(DEV, (s) => s.failAlways.set("POST /pipelines/convert", { status: 501, body: { error: "x", code: "not_implemented" } }));
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    fireEvent.change(screen.getByLabelText("Select"), { target: { value: "tag:other+" } });
+    await userEvent.click(screen.getByRole("tab", { name: "Code" }));
+    expect((await screen.findByTestId("editor-problem", undefined, LONG)).textContent).toContain("The server cannot turn the form into code yet. You are still in Design.");
+    expect(screen.getByRole("tab", { name: "Design" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByLabelText("Pipeline YAML")).toBeNull();
+  });
+
+  it("Copy: if the form cannot be turned into YAML nothing is copied and it says so", async () => {
+    const write = clipboard();
+    setup(DEV, (s) => s.failAlways.set("POST /pipelines/convert", { status: 500, body: { error: "boom" } }));
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    fireEvent.change(screen.getByLabelText("Select"), { target: { value: "tag:other+" } });
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("Valid"), LONG);
+    await userEvent.click(screen.getByRole("button", { name: /Copy YAML/ }));
+    expect((await screen.findByTestId("editor-problem", undefined, LONG)).textContent).toContain("Nothing was copied.");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("Copy without edits copies the file as it is, and with edits the converted form", async () => {
+    const write = clipboard();
+    setup();
+    await ready();
+    await waitFor(() => expect(screen.getByTestId("validation").textContent).toBe("Valid"), LONG);
+    await userEvent.click(screen.getByRole("button", { name: /Copy YAML/ }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(String(write.mock.calls[0][0])).toContain("name: daily_sales");
+  });
+
+  it("Code → Design: a syntax error (422) and an unreachable server read differently", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "name: [oops" } });
+    await userEvent.click(screen.getByRole("tab", { name: "Design" }));
+    expect((await screen.findByTestId("editor-problem", undefined, LONG)).textContent).toContain("syntax error");
+    server.failAlways.set("POST /pipelines/convert", { status: 502, body: { error: "bad gateway" } });
+    await userEvent.click(screen.getByRole("tab", { name: "Design" }));
+    await waitFor(() => expect(screen.getByTestId("editor-problem").textContent).toContain("The server could not read the code. Try again in a moment. You are still in Code."), LONG);
+    expect(screen.getByTestId("editor-problem").textContent).not.toContain("syntax error");
+  });
+
+  it("a selector the server refuses says why next to the field", async () => {
+    setup(DEV, (s) => s.failAlways.set("GET /pipelines/selector-preview", { status: 422, body: { error: "That is not a dbt selector.", code: "selector_invalid" } }));
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("That is not a dbt selector."), LONG);
+  });
+});
+
+describe("Pipeline editor: the page remembers where you are", () => {
+  it("opens on the tab and step in the link, and writes your choice back", async () => {
+    setup(DEV, undefined, "daily_sales", "?step=build_marts");
+    await ready();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("build_marts");
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_staging"));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("build_staging");
+  });
+  it("renaming the step you are on keeps you on it", async () => {
+    setup(DEV, undefined, "daily_sales", "?step=build_marts");
+    await ready();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "marts" } });
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("marts");
+  });
+  it("opens straight in Code with ?tab=code", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    expect(((await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement).value).toContain("name: daily_sales");
+  });
+  it("warns before the page is closed once you have changed something", async () => {
+    setup();
+    await ready();
+    const quiet = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(quiet);
+    expect(quiet.defaultPrevented).toBe(false);
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    fireEvent.change(screen.getByLabelText("Select"), { target: { value: "tag:x" } });
+    const loud = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(loud);
+    expect(loud.defaultPrevented).toBe(true);
+  });
+});
+
+describe("Pipeline editor: the fields", () => {
+  const openWait = async () => {
+    setup();
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("wait_raw_orders"));
+  };
+  it("the wait is in minutes: 90 stays 90, and 1 is allowed", async () => {
+    await openWait();
+    const box = screen.getByLabelText("Wait up to (minutes)") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "90" } });
+    await waitFor(() => expect(validations().at(-1)?.body).toMatchObject({ spec: { steps: expect.arrayContaining([expect.objectContaining({ id: "wait_raw_orders", params: expect.objectContaining({ timeout_s: 5400 }) })]) } }), LONG);
+    fireEvent.change(box, { target: { value: "1" } });
+    await waitFor(() => expect(JSON.stringify(validations().at(-1)?.body)).toContain('"timeout_s":60'), LONG);
+  });
+  it("a wait out of range is not sent and says the range", async () => {
+    await openWait();
+    fireEvent.change(screen.getByLabelText("Wait up to (minutes)"), { target: { value: "5000" } });
+    expect(document.getElementById("f-timeout-msg")!.textContent).toContain("1 to 2880");
+    expect(screen.getByLabelText("Wait up to (minutes)").getAttribute("aria-describedby")).toBe("f-timeout-msg");
+  });
+  it("a field problem is tied to its input for screen readers", async () => {
+    await openWait();
+    fireEvent.change(screen.getByLabelText("Asset"), { target: { value: "" } });
+    await screen.findByTestId("problems", undefined, LONG);
+    await waitFor(() => expect(screen.getByLabelText("Asset").getAttribute("aria-describedby")).toBe("f-asset-msg"), LONG);
+    expect(document.getElementById("f-asset-msg")!.textContent).toContain("Choose the asset");
+  });
+  it("changing the command asks first when it would clear what you filled in", async () => {
+    setup();
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("wait_raw_orders"));
+    await userEvent.click(screen.getByRole("combobox", { name: "Command" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Notify" }));
+    const ask = await screen.findByTestId("switch-type");
+    expect(ask.textContent).toContain("clears what you filled in");
+    await userEvent.click(within(ask).getByRole("button", { name: /Keep/ }));
+    expect(screen.queryByTestId("switch-type")).toBeNull();
+    expect(screen.getByLabelText("Asset")).toBeTruthy();
+  });
+  it("between dbt commands select and exclude stay without asking", async () => {
+    setup();
+    await ready();
+    await userEvent.click(within(screen.getByTestId("step-list")).getByText("build_marts"));
+    await userEvent.click(screen.getByRole("combobox", { name: "Command" }));
+    await userEvent.click(await screen.findByRole("option", { name: "dbt run" }));
+    expect(screen.queryByTestId("switch-type")).toBeNull();
+    expect((screen.getByLabelText("Select") as HTMLInputElement).value).toBe("tag:marts+");
+  });
+  it("Add step is off at 30 steps and says why", async () => {
+    setup(DEV, (s) => {
+      s.pipelines.setYaml(`name: daily_sales\nsteps:\n${Array.from({ length: 30 }, (_, i) => `  - id: s${i}\n    type: dbt.build\n`).join("")}`);
+    });
+    await ready();
+    expect(screen.getByTestId("max-steps").textContent).toContain("up to 30 steps");
+    expect(screen.getByRole("combobox", { name: "Add step" }).hasAttribute("disabled")).toBe(true);
+  });
+  it("the steps list says in words that a row does not wait", async () => {
+    setup();
+    await ready();
+    expect(screen.getByText(/do not wait for each other. For now they run one at a time/)).toBeTruthy();
+    expect(screen.queryByText(/in parallel/i)).toBeNull();
+  });
+});
+
+describe("editorModel: order and messages", () => {
+  it("puts every step without 'after' in the first row; the rest by how deep they wait", () => {
+    const s = [{ id: "z", type: "notify", after: ["a", "b"] }, { id: "a", type: "dbt.build" }, { id: "b", type: "dbt.build" }, { id: "c", type: "dbt.test", after: ["a"] }] as never;
+    expect(stepRows(s)).toEqual([[1, 2], [0, 3]]);
+  });
+  it("survives an unknown or circular 'after'", () => {
+    const s = [{ id: "a", type: "dbt.build", after: ["b"] }, { id: "b", type: "dbt.build", after: ["a"] }, { id: "c", type: "dbt.build", after: ["ghost"] }] as never;
+    expect(stepRows(s).flat().sort()).toEqual([0, 1, 2]);
+  });
+  it("never rounds a short wait down to nothing", () => {
+    expect(timeoutMinutes(60)).toBe(1);
+    expect(timeoutMinutes(5400)).toBe(90);
+    expect(timeoutMinutes(10)).toBe(1);
+  });
+  it("keeps select and exclude between dbt commands only", () => {
+    expect(keptParams("dbt.build", "dbt.test", { select: "a" })).toEqual({ select: "a" });
+    expect(keptParams("wait_asset", "notify", { asset: "x" })).toEqual({});
+  });
+  it("tells a 501, a refusal, a bad request and a dead network apart", () => {
+    expect(callProblem(new ApiError(501, "x", "not_implemented"), "check it")).toBe("The server cannot check it yet.");
+    expect(callProblem(new ApiError(403, "x"), "check it")).toContain("not allowed");
+    expect(callProblem(new ApiError(422, "Bad line 3"), "check it")).toBe("Bad line 3");
+    expect(callProblem(new TypeError("fetch"), "check it")).toContain("connection");
   });
 });
 

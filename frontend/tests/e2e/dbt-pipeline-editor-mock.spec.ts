@@ -52,7 +52,7 @@ test.describe("dbt pipeline editor on the mock API", () => {
     for (const width of [1440, 768]) {
       test(`design, a problem, and code: ${theme} ${width}px`, async ({ page }) => {
         await mockApi(page, new FakeDbtServer({ permissions: PERMS }));
-        await go(page, EDIT, theme, width);
+        await go(page, EDIT, theme, width, width < 1000 ? 1900 : 1500);
         await page.getByTestId("step-list").getByText("build_marts").click();
         await expect(page.getByTestId("selector-matches")).toContainText("Matches 4 models");
         await expect(page.getByTestId("validation")).toHaveText("Valid");
@@ -67,6 +67,8 @@ test.describe("dbt pipeline editor on the mock API", () => {
 
         await page.getByRole("tab", { name: "Code" }).click();
         await expect(page.getByLabel("Pipeline YAML")).toContainText("name: daily_sales");
+        await expect(page.getByTestId("validation")).not.toHaveText("Checking");
+        await expect(page).toHaveURL(/tab=code/);
         expect(await noHScroll(page)).toBe(true);
         await page.screenshot({ path: `${SHOTS}/editor-code-${theme}-${width}.png`, fullPage: true });
       });
