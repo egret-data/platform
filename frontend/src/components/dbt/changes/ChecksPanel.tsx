@@ -15,6 +15,7 @@ import {
 } from "@/api/generated/dbt/dbt";
 import { rawText } from "@/api/mutator";
 import type { DbtChangeRequestDto, DbtCiRunDto } from "@/api/generated/model";
+import { DataDiffPanel } from "@/components/dbt/changes/DataDiffPanel";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { CHECK_STATUS_LABEL, CHECK_STATUS_TONE, CHECK_TITLE, crActions, isCiActive, orderedChecks } from "@/routes/dbt/changes/crStatus";
 
@@ -125,6 +126,7 @@ export function ChecksPanel({ ws, projectId, cr, run }: { ws: string; projectId:
               );
             })}
           </ul>
+          {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} /> : null}
         </>
       )}
     </section>

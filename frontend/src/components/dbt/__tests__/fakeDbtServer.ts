@@ -606,6 +606,13 @@ export class FakeDbtServer {
       const rows = [["2026-12-06", 118, "10432.50"], ["2026-12-07", 131, "11980.00"], ["2026-12-08", 64, "5120.75"]].map((r) => r.map((v, i) => (cols[i].masked ? null : v)));
       return { status: 200, body: { columns: cols, rows, truncated: false, schema: c.schema?.name ?? `ci_cr${n}`, ci_run_id: c.ci.run_id } };
     }
+    if (sub === "data-diff" && method === "GET") {
+      const d = need("dbt:cr:read");
+      if (d) return d;
+      const run = this.ciRuns.find((r) => r.change_request === n && r.checks.some((k: any) => k.name === "data-diff"));
+      if (!run) return err(404, "data_diff_not_found", "This CI run has no data diff.");
+      return { status: 200, body: this.dataDiffBody(run) };
+    }
     if (sub === "ci-runs" && method === "GET") return { status: 200, body: { items: this.ciRuns.filter((r) => r.change_request === n), next_cursor: null } };
     if (sub === "ci-runs" && method === "POST") {
       const d = need("dbt:ci:run");
@@ -635,6 +642,54 @@ export class FakeDbtServer {
       return { status: 200, body: run };
     }
     return null;
+  }
+
+  /** Adds a `data-diff` check to the latest CI run of CR 12: `off`, `ok` (all kinds of models) or `errored`. */
+  seedDataDiff(mode: "off" | "ok" | "errored") {
+    const run = this.ciRuns.find((r) => r.change_request === 12)!;
+    const summary = { off: "data diff is off (checks.data_diff.enabled)", ok: "3 compared, 2 changed, 1 skipped", errored: "the engine cannot be read from CI" }[mode];
+    const status = mode === "off" ? "skipped" : mode === "ok" ? "passed" : "errored";
+    run.checks.push({ name: "data-diff", status, started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary, log_url: null, counts: null });
+    this.dataDiffMode = mode;
+  }
+
+  dataDiffMode: "off" | "ok" | "errored" = "off";
+
+  private dataDiffBody(run: any) {
+    const base = { ci_run_id: run.id, head_sha: run.head_sha, baseline: { release_id: "rel1", release_label: "r1" } };
+    if (this.dataDiffMode !== "ok") return { ...base, status: this.dataDiffMode === "off" ? "skipped" : "errored", baseline: null, compared: 0, changed: 0, skipped: 0, models: [] };
+    const model = (o: Record<string, any>) => ({ skip_reason: null, primary_key: null, keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 120, ...o });
+    return {
+      ...base,
+      status: "passed",
+      compared: 3,
+      changed: 2,
+      skipped: 1,
+      models: [
+        model({
+          unique_id: "model.shop.orders_daily",
+          name: "orders_daily",
+          result: "changed",
+          rows: { before: 1000, after: 1042 },
+          primary_key: ["order_day"],
+          keys: { added: 45, removed: 3, changed: 12, unchanged: 940, duplicate_after: 0 },
+          columns: [
+            { name: "revenue", changed_rows: 12, changed_pct: 1.2, masked: false },
+            { name: "email", changed_rows: null, changed_pct: null, masked: true },
+          ],
+        }),
+        model({
+          unique_id: "model.shop.customers",
+          name: "customers",
+          result: "changed",
+          rows: { before: 500, after: 520 },
+          filter: "region = 'EU'",
+          columns: [{ name: "email", changed_rows: null, changed_pct: null, masked: true }],
+          warnings: ["filtered"],
+        }),
+        model({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "skipped", skip_reason: "view", rows: { before: null, after: null } }),
+      ],
+    };
   }
 
   /** The P3 routes: environments, jobs, validate-schedule. `null` when `rel` is none of them. */

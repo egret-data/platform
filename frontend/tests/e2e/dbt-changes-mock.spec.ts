@@ -83,6 +83,24 @@ test.describe("dbt change requests on the mock API", () => {
     await expect(page.getByTestId("plan-cost")).toHaveCount(0);
   });
 
+  test("data diff: the hint when off, counts and 'masked' when on", async ({ page }) => {
+    const server = fresh();
+    await mockApi(page, server);
+    await go(page, "changes/p1/12?tab=checks");
+    await expect(page.getByTestId("data-diff-off")).toContainText("checks.data_diff.enabled: true");
+    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/data-diff-off.png` });
+
+    const on = fresh();
+    on.seedDataDiff("ok");
+    await page.unrouteAll();
+    await mockApi(page, on);
+    await go(page, "changes/p1/12?tab=checks");
+    await expect(page.getByTestId("data-diff-model-orders_daily")).toBeVisible();
+    await expect(page.getByTestId("data-diff-row-filter")).toBeVisible();
+    await expect(page.getByTestId("data-diff-model-orders_daily").getByText("masked")).toBeVisible();
+    await page.getByTestId("data-diff").screenshot({ path: `${SHOTS}/data-diff-on.png` });
+  });
+
   for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 768]] as const) {
     test(`screenshots ${theme} ${width}`, async ({ page }) => {
       const server = fresh();
