@@ -1,0 +1,85 @@
+import { test, expect, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+
+/**
+ * The pipeline run detail in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
+ * the real routes are 501 stubs for now). Proves layout and the rerun flow; proves nothing about the real backend.
+ * Opt-in: EGRET_E2E_DBT_MOCK=1 with Vite on :5173. Screenshots go to EGRET_E2E_SHOTS, never into the repo.
+ */
+const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
+const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-run-detail-shots";
+const PERMS = ["dbt:read", "dbt:run:read", "dbt:cr:read", "pipeline:manage", "dbt:job:run"];
+
+async function mockApi(page: Page, server: FakeDbtServer) {
+  await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === "/api/auth/me") return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
+    if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
+    if (path === "/api/me/workspaces") {
+      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
+    }
+    if (path === `/api/ws/${WS}/databases`) return json([{ id: "db1", name: "StarRocks dev", kind: "starrocks" }]);
+    if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+      const raw = req.postData();
+      const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
+      if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: "text/event-stream", body: r.text });
+      return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
+    }
+    return json({ error: "not mocked" }, 404);
+  });
+}
+
+async function go(page: Page, path: string, theme: "light" | "dark" = "light", width = 1440) {
+  await page.clock.install({ time: new Date(RUNS_NOW) });
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+  await page.goto(`/explore/${WS}/dbt/${path}`);
+}
+const noHScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+test.describe("dbt pipeline run detail on the mock API", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
+  test.setTimeout(60_000);
+  mkdirSync(SHOTS, { recursive: true });
+
+  function fresh() {
+    const server = new FakeDbtServer({ permissions: PERMS });
+    server.wsRuns.seed();
+    server.seedPipelineRuns();
+    return server;
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 768]) {
+      test(`failed run and waiting run: ${theme} ${width}px`, async ({ page }) => {
+        await mockApi(page, fresh());
+        await go(page, `${PROJECT}/runs/r-failed`, theme, width);
+        await expect(page.getByTestId("run-failed")).toBeVisible();
+        await expect(page.getByTestId("run-model-fct_revenue")).toBeVisible();
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/run-failed-${theme}-${width}.png`, fullPage: true });
+        // The page scrolls inside the layout, so the models table is shot on its own.
+        await page.getByRole("region", { name: "Models" }).scrollIntoViewIfNeeded();
+        await page.getByRole("region", { name: "Models" }).evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.screenshot({ path: `${SHOTS}/run-models-${theme}-${width}.png` });
+        await page.goto(`/explore/${WS}/dbt/${PROJECT}/runs/r-waiting`);
+        await expect(page.getByTestId("run-waiting")).toBeVisible();
+        expect(await noHScroll(page)).toBe(true);
+        await page.screenshot({ path: `${SHOTS}/run-waiting-${theme}-${width}.png`, fullPage: true });
+      });
+    }
+  }
+
+  test("rerun from the failed model opens the new run", async ({ page }) => {
+    await mockApi(page, fresh());
+    await go(page, `${PROJECT}/runs/r-failed`);
+    await page.getByRole("button", { name: "Rerun from failed model" }).click();
+    await expect(page).toHaveURL(/\/runs\/r-failed-again$/);
+    await expect(page.getByText(/Rerun of/)).toBeVisible();
+  });
+});

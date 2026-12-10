@@ -33,6 +33,7 @@ export const TRIGGER_FILTERS: { value: DbtRunRowTrigger; label: string }[] = [
 /** What the filters in the URL ask for. */
 export type RunFilters = {
   project: string;
+  env: string;
   pipeline: string;
   model: string;
   status: DbtRunStatus | "";
@@ -46,6 +47,7 @@ const oneOf = <T extends string>(list: readonly { value: T }[], v: string | null
 export function filtersFromParams(p: URLSearchParams): RunFilters {
   return {
     project: p.get("project") ?? "",
+    env: p.get("env") ?? "",
     pipeline: p.get("pipeline") ?? "",
     model: p.get("model") ?? "",
     status: oneOf(STATUS_FILTERS, p.get("status")),
@@ -56,7 +58,7 @@ export function filtersFromParams(p: URLSearchParams): RunFilters {
 }
 
 /** Anything but the default view counts as filtered. */
-export const isFiltered = (f: RunFilters) => f.project !== "" || f.pipeline !== "" || f.model !== "" || f.status !== "" || f.by !== "" || f.ci;
+export const isFiltered = (f: RunFilters) => f.project !== "" || f.env !== "" || f.pipeline !== "" || f.model !== "" || f.status !== "" || f.by !== "" || f.ci;
 
 /** The request for these filters. `now` is a parameter so a test can pin the window. */
 export function toParams(f: RunFilters, now: number, limit: number): DbtListWorkspaceRunsParams {
@@ -65,6 +67,7 @@ export function toParams(f: RunFilters, now: number, limit: number): DbtListWork
     limit,
     ...(f.project ? { project: [f.project] } : {}),
     ...(f.ci ? { kind: ["pipeline", "job", "backfill", "ci"] as DbtListWorkspaceRunsParams["kind"] } : {}),
+    ...(f.env ? { env: [f.env] } : {}),
     ...(f.pipeline ? { pipeline: f.pipeline } : {}),
     ...(f.model ? { model: f.model } : {}),
     ...(f.status ? { status: [f.status] } : {}),
@@ -122,13 +125,7 @@ export function detailText(r: DbtRunRowDto): { text: string; tone: "muted" | "er
     return { text: `${c.done} of ${c.total} partitions${c.failed > 0 ? ` · ${c.failed} failed` : ""}`, tone: "muted" };
   }
   if (isWaiting(r) && r.waiting) {
-    const w = r.waiting;
-    return {
-      text: w.kind === "pool"
-        ? `Waiting for pool ${w.name}${w.position ? `, position ${w.position}` : ""}`
-        : `Waiting for asset ${w.name}${w.partition ? ` (${dayLabel(w.partition)})` : ""}`,
-      tone: "muted",
-    };
+    return { text: waitingText(r.waiting), tone: "muted" };
   }
   if (r.status === "running" && r.progress) {
     const p = r.progress;
@@ -156,4 +153,11 @@ export function durationText(r: DbtRunRowDto, now: number): string {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** Why a queued run has not started: `Waiting for pool lake_write, position 2`. */
+export function waitingText(w: { kind: "pool" | "asset"; name: string; position?: number | null; partition?: string | null }): string {
+  return w.kind === "pool"
+    ? `Waiting for pool ${w.name}${w.position ? `, position ${w.position}` : ""}`
+    : `Waiting for asset ${w.name}${w.partition ? ` (${dayLabel(w.partition)})` : ""}`;
 }

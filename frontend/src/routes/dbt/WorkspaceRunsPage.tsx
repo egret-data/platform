@@ -15,7 +15,7 @@ import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { RelativeTime } from "@/components/explore/RelativeTime";
-import { dbtListWorkspaceRuns, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { dbtListWorkspaceRuns, useDbtListEnvironments, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtListWorkspaceRunsParams, DbtRunRowDto, DbtRunSource } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
@@ -54,7 +54,7 @@ function RunName({ ws, r, showProject }: { ws: string; r: DbtRunRowDto; showProj
   const cls = "rounded-sm text-sm font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const label = r.kind === "backfill" ? `Backfill ${r.name}` : r.kind === "ci" ? `${r.name} checks` : r.name;
   const n = crNumber(r);
-  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" ? `/explore/${ws}/dbt/${r.project_id}/runs/${r.id}` : null;
+  const to = r.kind === "ci" && n !== null ? crPath(ws, r.project_id, n) : r.kind === "job" || r.kind === "pipeline" ? `/explore/${ws}/dbt/${r.project_id}/runs/${r.id}` : null;
   return (
     <>
       {to ? <Link to={to} className={cls}>{label}</Link> : <span className="text-sm font-medium">{label}</span>}
@@ -162,6 +162,11 @@ export default function WorkspaceRunsPage() {
   const projectsQ = useDbtListProjects(ws, { query: { retry: false, enabled: allowed } });
   const projects = useMemo(() => (projectsQ.data?.status === 200 ? projectsQ.data.data : []), [projectsQ.data]);
 
+  // Environments are listed per project, so the filter shows when one project is in view.
+  const envProject = f.project || (projects.length === 1 ? projects[0].id : "");
+  const envsQ = useDbtListEnvironments(ws, envProject, { query: { retry: false, enabled: allowed && !!envProject && can("dbt:environment:read") } });
+  const envNames = useMemo(() => (envsQ.data?.status === 200 ? envsQ.data.data.map((e) => e.name) : []), [envsQ.data]);
+
   // The window is fixed when the filters change, not on every render, so the query key is stable.
   const filterKey = JSON.stringify(f);
   const query = useInfiniteQuery({
@@ -220,6 +225,7 @@ export default function WorkspaceRunsPage() {
             <Input id="runs-pipeline" className="w-44" placeholder="e.g. daily_sales" value={pipelineDraft} onChange={(e) => setPipelineDraft(e.target.value)} onBlur={() => set("pipeline", pipelineDraft.trim() || null)} />
           </div>
           {projects.length > 1 ? pick("Project", "runs-project", f.project, (v) => set("project", v || null), "All projects", projects.map((p) => ({ value: p.id, label: p.name }))) : null}
+          {envProject && envNames.length > 0 ? pick("Environment", "runs-env", f.env, (v) => set("env", v || null), "All environments", envNames.map((n) => ({ value: n, label: n })), "w-40") : null}
           {pick("Status", "runs-status", f.status, (v) => set("status", v || null), "All statuses", STATUS_FILTERS)}
           {pick("Triggered by", "runs-by", f.by, (v) => set("by", v || null), "Anyone or anything", TRIGGER_FILTERS)}
           {pick("Period", "runs-since", f.since === DEFAULT_SINCE ? "" : f.since, (v) => set("since", v || null), SINCE_OPTIONS[0].label, SINCE_OPTIONS.slice(1))}
