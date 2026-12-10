@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { changeTargets, type ChangeTarget } from "@/components/workflows/executions/actions";
+import { changeTargets, type ChangeTarget } from "@/components/workflows/executions/changeTargets";
 
 /** `FAILED` → `Failed`, the state chip's own word. */
 const stateWord = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();

@@ -1,6 +1,7 @@
 import { ApiError } from "@/api/client";
-import type { ExecutionDto, ExecutionListItemDto } from "@/api/generated/model";
+import type { ExecutionDto } from "@/api/generated/model";
 import type { Enablement } from "@/components/workflows/draftState";
+import { changeTargets, isLoopIteration, showsChangeStatus, type ChangeTarget, type LoopFields } from "@/components/workflows/executions/changeTargets";
 import { executionLive, isTerminalState, type LiveExecution } from "@/components/workflows/executionState";
 
 /**
@@ -41,13 +42,6 @@ function aPauseIsWaiting(execution: Pick<ExecutionDto, "runs">): boolean {
 /** Resume, for an execution that `showsResume`: enabled when it was paused by hand or a `Pause` task waits (spec §5.2; 7c D1). */
 export function canResume(execution: Pick<ExecutionDto, "runs" | "paused_by_hand">): Enablement {
   return execution.paused_by_hand || aPauseIsWaiting(execution) ? { ok: true } : { ok: false, reason: LOOP_WAIT_REASON };
-}
-
-type LoopFields = Pick<ExecutionListItemDto, "parent_execution_id" | "loop_index">;
-
-/** A loop iteration: a child with a `loop_index`. A subflow child has a parent but no index. */
-export function isLoopIteration(execution: LoopFields): boolean {
-  return execution.parent_execution_id != null && execution.loop_index != null;
 }
 
 const iterationReason = (execution: LoopFields, action: string) =>
@@ -236,15 +230,6 @@ export function resumeFeedback(answeredState: string): { tone: "success" | "warn
  * All need `workflow:manage`, which hides them like the others.
  */
 
-/** The four states a state change can set (`StateChangeTarget`), in the order the select lists them. */
-const CHANGE_TARGETS = ["SUCCESS", "WARNING", "FAILED", "CANCELLED"] as const;
-export type ChangeTarget = (typeof CHANGE_TARGETS)[number];
-
-/** The targets a select offers: the four, minus the state the run or execution is in. */
-export function changeTargets(current: string): ChangeTarget[] {
-  return CHANGE_TARGETS.filter((s) => s !== current);
-}
-
 /** Restart is shown for an execution that failed or waits (D10); a running or finished-well one has nothing to restart. */
 export function showsRestart(execution: Pick<ExecutionDto, "state">): boolean {
   return execution.state === "FAILED" || execution.state === "PAUSED";
@@ -253,11 +238,6 @@ export function showsRestart(execution: Pick<ExecutionDto, "state">): boolean {
 /** Restart, for an execution that `showsRestart`: not a loop iteration, which only its loop's execution restarts. */
 export function canRestart(execution: LoopFields): Enablement {
   return isLoopIteration(execution) ? { ok: false, reason: iterationReason(execution, "Restart") } : { ok: true };
-}
-
-/** Change status and Change state: an ended execution, `KILLED` excepted (D11). */
-export function showsChangeStatus(execution: Pick<ExecutionDto, "state">): boolean {
-  return isTerminalState(execution.state) && execution.state !== "KILLED";
 }
 
 export const showsChangeTaskRunState = showsChangeStatus;
@@ -349,3 +329,6 @@ export function stateChangeRefusal(kind: "status" | "task_run", code: string | u
       return null;
   }
 }
+
+export { changeTargets, isLoopIteration, showsChangeStatus };
+export type { ChangeTarget };
