@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -106,18 +106,32 @@ async function pick(dialog: HTMLElement, env: string, rel = /r2/) {
 }
 
 describe("deploy gate in the deploy dialog", () => {
-  it("shows the rules before deploying and sends the backfill partitions", async () => {
+  it("shows the rules before deploying and sends the backfill range", async () => {
     open("deploy", DEPLOYER, (s) => seed(s));
     const dialog = await openDeploy();
     await pick(dialog, "prod");
     expect(await within(dialog).findByTestId("deploy-gate", undefined, LONG)).toBeTruthy();
     expect(within(dialog).getByTestId("deploy-gate-headline").textContent).toContain("Ready to deploy");
-    await userEvent.type(within(dialog).getByLabelText(/Backfill partitions/), "12");
-    expect((await within(dialog).findByTestId("backfill-note")).textContent).toContain("needs 1 approval");
+    fireEvent.change(within(dialog).getByLabelText("Backfill from"), { target: { value: "2026-12-01" } });
+    fireEvent.change(within(dialog).getByLabelText("Backfill to"), { target: { value: "2026-12-12" } });
     await userEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(sent("POST", "/environments/env1/deployments")).toHaveLength(1), LONG);
-    expect(sent("POST", "/environments/env1/deployments")[0].body).toMatchObject({ kind: "promote", backfill_partitions: 12 });
-    expect(server.calls.some((c) => c.path.includes("/deploy-gate") && c.query.get("partitions") === "12")).toBe(true);
+    expect(sent("POST", "/environments/env1/deployments")[0].body).toMatchObject({ kind: "promote", backfill: { from: "2026-12-01", to: "2026-12-12" } });
+    expect(sent("POST", "/environments/env1/deployments")[0].body).not.toHaveProperty("backfill_partitions");
+    await waitFor(() => expect(server.calls.some((c) => c.path.includes("/deploy-gate") && c.query.get("backfill_from") === "2026-12-01" && c.query.get("backfill_to") === "2026-12-12")).toBe(true), LONG);
+  });
+
+  it("refuses a backfill whose first day is after its last day", async () => {
+    open("deploy", DEPLOYER, (s) => seed(s));
+    const dialog = await openDeploy();
+    await pick(dialog, "prod");
+    fireEvent.change(within(dialog).getByLabelText("Backfill from"), { target: { value: "2026-12-12" } });
+    fireEvent.change(within(dialog).getByLabelText("Backfill to"), { target: { value: "2026-12-01" } });
+    expect((await within(dialog).findByTestId("backfill-range-error")).textContent).toContain("must not be after");
+    expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Backfill to"), { target: { value: "" } });
+    expect((await within(dialog).findByTestId("backfill-range-error")).textContent).toContain("both days");
+    expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("disables Deploy and says why when the gate is not met", async () => {

@@ -71,6 +71,12 @@ const crPath = (n: number, tab = "") => `changes/${PROJECT}/${n}${tab ? `?tab=${
 const mergeCalls = () => server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/merge"));
 
 describe("merge status bar", () => {
+  it("treats an unclassified change like one that adds public models", async () => {
+    setup(crPath(13), MERGER, (s) => { s.rg.classUnknown = true; });
+    const bar = await screen.findByTestId("gate-bar", undefined, LONG);
+    expect(within(bar).getByText(/could not tell what this change does, so it needs more review/)).toBeTruthy();
+  });
+
   it("leads with the next step and lists every rule with who it waits on", async () => {
     setup(crPath(13), MERGER);
     const bar = await screen.findByTestId("gate-bar", undefined, LONG);
@@ -349,7 +355,7 @@ describe("policy", () => {
     expect(within(panel).getByTestId("policy-source").textContent).toContain("5c1d9e0");
     expect(panel.textContent).toContain("models/marts/finance/**");
     expect(panel.textContent).toContain("group finance-data");
-    expect(panel.textContent).toContain("(2 when public models are added)");
+    expect(panel.textContent).toContain("(2 when public models are added or the change cannot be classified)");
     expect(within(panel).queryByRole("button", { name: /save/i })).toBeNull();
   });
 

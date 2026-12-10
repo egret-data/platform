@@ -133,7 +133,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab }: { ws: string; pro
           {!merged && !closed ? (
             <p className="text-sm text-muted-foreground">
               {met} of {total} rules met on commit <span className="font-mono text-xs">{shortSha(gate.head_sha)}</span>
-              {gate.classification.class === "model_extending" ? " · This change adds public models, so it needs more review." : ""}
+              {gate.classification.class === "model_extending" ? " · This change adds public models, so it needs more review." : gate.classification.class === "unknown" ? " · Egret could not tell what this change does, so it needs more review." : ""}
             </p>
           ) : null}
         </div>

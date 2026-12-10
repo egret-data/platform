@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { getDbtListDeploymentsQueryKey, getDbtListEnvironmentsQueryKey, useDbtCreateDeployment } from "@/api/generated/dbt/dbt";
 import type { DbtDeployGate, DbtDeploymentDto, DbtDeploymentKind, DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
-import { DeployGatePanel, BACKFILL_APPROVAL_ABOVE } from "@/components/dbt/deploy/DeployGatePanel";
+import { DeployGatePanel } from "@/components/dbt/deploy/DeployGatePanel";
 import { releaseLabel, statusLabel, waitingDeployments } from "@/routes/dbt/deploy/deployStatus";
 
 /**
@@ -51,7 +51,8 @@ export function DeployReleaseDialog({
   // The server refused with 409 wap_adoption_required: the first deployment of a safe-publish environment moves its tables.
   const [adopting, setAdopting] = useState(false);
 
-  const [partitionsText, setPartitionsText] = useState("");
+  const [fromDay, setFromDay] = useState("");
+  const [toDay, setToDay] = useState("");
   const [gate, setGate] = useState<DbtDeployGate | undefined>(undefined);
   const onGate = useCallback((g: DbtDeployGate | undefined) => setGate(g), []);
 
@@ -60,14 +61,17 @@ export function DeployReleaseDialog({
   const needs = env?.promotion_policy.required_approvals ?? 0;
   const pinned = env?.release_id ?? null;
   const choices = releases.filter((r) => r.id !== pinned);
-  const partitions = partitionsText.trim() === "" ? null : Math.max(0, Math.floor(Number(partitionsText)) || 0);
   const production = env?.deployment_type === "production";
-  const backfillNeedsApproval = !rollback && production && partitions != null && partitions > BACKFILL_APPROVAL_ABOVE;
+  // A backfill is a range of days; the server counts its partitions and says in the gate whether it needs an approval.
+  const backfill = fromDay !== "" && toDay !== "" && fromDay <= toDay ? { from: fromDay, to: toDay } : null;
+  const rangeBackwards = fromDay !== "" && toDay !== "" && fromDay > toDay;
+  const rangeHalf = !rollback && production && (fromDay === "") !== (toDay === "");
+  const rangeBad = !rollback && production && (rangeBackwards || rangeHalf);
   // `viewer_can` is the environment's access list for this caller; absent (older server) means no restriction is known.
   const allowed = (e: DbtEnvironmentDto | undefined) => (rollback ? e?.viewer_can?.rollback : e?.viewer_can?.request) !== false;
   const noAccess = env !== undefined && !allowed(env);
   const gateBlocks = gate !== undefined && !gate.viewer.can_request;
-  const ready = envId !== "" && releaseId !== "" && !noAccess && !gateBlocks;
+  const ready = envId !== "" && releaseId !== "" && !noAccess && !gateBlocks && !rangeBad;
   const waiting = rollback ? waitingDeployments(deployments, envId) : [];
 
   const releaseNumber = releases.find((r) => r.id === releaseId)?.number;
@@ -80,7 +84,7 @@ export function DeployReleaseDialog({
         workspace: ws,
         id: projectId,
         env: envId,
-        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}), ...(!rollback && partitions != null && partitions > 0 ? { backfill_partitions: partitions } : {}) },
+        data: { release_id: releaseId, kind, note: note.trim() || null, ...(confirmAdopt ? { confirm_adopt: true } : {}), ...(!rollback && production && backfill ? { backfill } : {}) },
       });
       await Promise.all([
         qc.invalidateQueries({ queryKey: getDbtListDeploymentsQueryKey(ws, projectId) }),
@@ -190,18 +194,25 @@ export function DeployReleaseDialog({
             </Alert>
           ) : null}
           {!rollback && production ? (
-            <div className="space-y-1.5">
-              <Label htmlFor="deploy-partitions">Backfill partitions (optional)</Label>
-              <Input id="deploy-partitions" inputMode="numeric" className="w-32 focus-visible:ring-2 focus-visible:ring-ring" value={partitionsText} onChange={(e) => setPartitionsText(e.target.value.replace(/[^0-9]/g, ""))} maxLength={6} />
-              {backfillNeedsApproval ? (
-                <p className="text-sm text-muted-foreground" data-testid="backfill-note">
-                  A backfill over more than {BACKFILL_APPROVAL_ABOVE} partition in production needs 1 approval, whatever the policy says. The deployment waits for it.
+            <fieldset className="space-y-1.5">
+              <legend className="text-sm font-medium">Backfill days (optional)</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                <Label htmlFor="deploy-backfill-from" className="sr-only">Backfill from</Label>
+                <Input id="deploy-backfill-from" type="date" className="w-40 focus-visible:ring-2 focus-visible:ring-ring" value={fromDay} max={toDay || undefined} onChange={(e) => setFromDay(e.target.value)} />
+                <span className="text-sm text-muted-foreground" aria-hidden>to</span>
+                <Label htmlFor="deploy-backfill-to" className="sr-only">Backfill to</Label>
+                <Input id="deploy-backfill-to" type="date" className="w-40 focus-visible:ring-2 focus-visible:ring-ring" value={toDay} min={fromDay || undefined} onChange={(e) => setToDay(e.target.value)} />
+              </div>
+              <p className="text-sm text-muted-foreground">Both days are included. Leave both empty for a normal deployment.</p>
+              {rangeBackwards || rangeHalf ? (
+                <p className="text-sm text-destructive" role="alert" data-testid="backfill-range-error">
+                  {rangeBackwards ? "The first day must not be after the last day." : "Fill in both days, or clear both."}
                 </p>
               ) : null}
-            </div>
+            </fieldset>
           ) : null}
-          {ready || gateBlocks ? <DeployGatePanel ws={ws} projectId={projectId} releaseId={releaseId} envId={envId} kind={kind === "rollback" ? "rollback" : "promote"} partitions={rollback ? null : partitions} onGate={onGate} /> : null}
-          {env && !rollback && needs > 0 && !backfillNeedsApproval ? (
+          {ready || gateBlocks ? <DeployGatePanel ws={ws} projectId={projectId} releaseId={releaseId} envId={envId} kind={kind === "rollback" ? "rollback" : "promote"} backfill={rollback || !production ? null : backfill} onGate={onGate} /> : null}
+          {env && !rollback && needs > 0 ? (
             <p className="text-sm text-muted-foreground">
               {env.name} needs {needs} {needs === 1 ? "approval" : "approvals"} before the release goes live.
             </p>

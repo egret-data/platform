@@ -9,9 +9,6 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
 import { Forbidden } from "@/routes/Forbidden";
 
-/** More than this many partitions in production always needs one approval (server rule `BACKFILL_APPROVAL_ABOVE`). */
-export const BACKFILL_APPROVAL_ABOVE = 1;
-
 /**
  * What would happen if this release were deployed to this environment now: the same rule list as the merge
  * gate, read from `GET …/releases/{release}/deploy-gate`. `onGate` hands the result up so the dialog can
@@ -23,7 +20,7 @@ export function DeployGatePanel({
   releaseId,
   envId,
   kind,
-  partitions,
+  backfill,
   onGate,
 }: {
   ws: string;
@@ -31,10 +28,10 @@ export function DeployGatePanel({
   releaseId: string;
   envId: string;
   kind: DbtDeployGateKind;
-  partitions?: number | null;
+  backfill?: { from: string; to: string } | null;
   onGate?: (g: DbtDeployGate | undefined) => void;
 }) {
-  const q = useDbtGetDeployGate(ws, projectId, releaseId, { environment: envId, kind, ...(partitions != null && partitions > 0 ? { partitions } : {}) }, { query: { retry: false } });
+  const q = useDbtGetDeployGate(ws, projectId, releaseId, { environment: envId, kind, ...(backfill ? { backfill_from: backfill.from, backfill_to: backfill.to } : {}) }, { query: { retry: false } });
   const gate = q.data?.status === 200 ? q.data.data : undefined;
   useEffect(() => {
     onGate?.(gate);

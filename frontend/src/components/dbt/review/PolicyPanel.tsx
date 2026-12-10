@@ -85,7 +85,7 @@ export function PolicyPanel({ ws, projectId }: { ws: string; projectId: string }
         </Alert>
       ) : null}
       <dl className="divide-y rounded-md border px-4">
-        <Row k="Approvals needed">{e.review.required_approvals}{e.review.model_extending ? ` (${e.review.model_extending.required_approvals} when public models are added)` : ""}</Row>
+        <Row k="Approvals needed">{e.review.required_approvals}{e.review.model_extending ? ` (${e.review.model_extending.required_approvals} when public models are added or the change cannot be classified)` : ""}</Row>
         <Row k="Old approvals">{e.review.dismiss_stale ? "Go out of date when new commits are pushed" : "Stay valid after new commits"}</Row>
         <Row k="Author may approve">{e.review.allow_self_approval ? "Yes" : "No"}</Row>
         <Row k="Merge methods">{e.merge.methods.join(", ")}{e.merge.require_mergeable ? ", no conflicts allowed" : ""}</Row>

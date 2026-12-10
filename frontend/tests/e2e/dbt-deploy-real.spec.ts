@@ -66,8 +66,10 @@ test.describe("dbt Access screen and deploy gate on the real backend", () => {
       await expect(d.getByTestId("deploy-gate")).toBeVisible();
       await expect(d.getByTestId("deploy-gate-headline")).toBeVisible();
       await shot(page, `deploy-gate-${t}-${width}`);
-      await d.getByLabel(/Backfill partitions/).fill("5");
-      await expect(d.getByTestId("backfill-note")).toContainText("1 approval");
+      const gateAgain = page.waitForResponse((r) => r.url().includes("/deploy-gate") && r.url().includes("backfill_from=2026-12-01") && r.url().includes("backfill_to=2026-12-05"));
+      await d.getByLabel("Backfill from").fill("2026-12-01");
+      await d.getByLabel("Backfill to").fill("2026-12-05");
+      expect((await gateAgain).status()).toBe(200);
       await shot(page, `deploy-backfill-${t}-${width}`);
       expect(await noSideScroll(page)).toBe(true);
     });
