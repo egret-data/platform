@@ -17,6 +17,8 @@ type Props = {
   /** Present when the pipeline is partitioned. */
   partitioned: boolean; start?: string; today?: string; defaultDay: string | null;
   inputs: DbtPipelineInput[]; disabledReason: string | null;
+  /** Open on first render: the Pipelines list's Run link. */
+  initiallyOpen?: boolean;
 };
 
 /**
@@ -26,7 +28,7 @@ type Props = {
 export function RunNowPopover(p: Props) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!p.initiallyOpen);
   const [day, setDay] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const [confirm, setConfirm] = useState("");

@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useQueries } from "@tanstack/react-query";
-import { Workflow } from "lucide-react";
+import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
+import { Pause, Play, Workflow } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { ListPageShell } from "@/components/explore/ListPageShell";
 import { ListStates } from "@/components/explore/ListStates";
 import { EmptyState } from "@/components/explore/EmptyState";
@@ -11,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { dbtListPipelines, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { dbtListPipelines, dbtPausePipeline, dbtResumePipeline, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineListItem, DbtPipelineStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
@@ -40,6 +42,19 @@ export default function PipelinesListPage() {
   const ws = useParams().workspace!;
   const [params, setParams] = useSearchParams();
   const env = params.get("env") === "staging" ? "staging" : "production";
+  const can = useWorkspacePermission();
+  const qc = useQueryClient();
+  const [rowError, setRowError] = useState<{ key: string; text: string } | null>(null);
+  const pause = useMutation({
+    mutationFn: async (v: { projectId: string; name: string; paused: boolean }) => {
+      const fn = v.paused ? dbtResumePipeline : dbtPausePipeline;
+      const r = await fn(ws, v.projectId, env, v.name, {});
+      if (r.status !== 200) throw new ApiError(r.status, "Could not change the schedule.");
+    },
+    onMutate: () => setRowError(null),
+    onError: (e, v) => setRowError({ key: `${v.projectId}/${v.name}`, text: e instanceof ApiError && e.status === 403 ? "You need the pipeline:manage permission." : "Could not change the schedule." }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["dbt", ws, "pipelines"] }),
+  });
   const projectsQ = useDbtListProjects(ws, { query: { retry: false } });
   const projects = useMemo(() => (projectsQ.data?.status === 200 ? projectsQ.data.data : []), [projectsQ.data]);
   const wanted = params.get("project") ?? ALL;
@@ -105,7 +120,7 @@ export default function PipelinesListPage() {
         error={projectsQ.error}
         errorText="Could not load projects."
         hasData={rows.length > 0}
-        skeletonCols={6}
+        skeletonCols={7}
         empty={failed.length > 0 ? <span /> : <EmptyState icon={Workflow} title="No pipelines yet" description="A pipeline runs dbt on a schedule or when data arrives. Add pipelines/<name>.yml to the project, or use New pipeline in its editor." />}
       >
         <ScrollX>
@@ -118,11 +133,23 @@ export default function PipelinesListPage() {
                 <TableHead>Last run</TableHead>
                 <TableHead>Partitions (14 days)</TableHead>
                 <TableHead>Pool</TableHead>
+                <TableHead><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map(({ project, item }) => {
                 const st = STATUS[item.status];
+                const rowKey = `${project.id}/${item.name}`;
+                const detailHref = `/explore/${ws}/dbt/${project.id}/pipelines/${encodeURIComponent(item.name)}${env === "production" ? "" : `?env=${env}`}`;
+                const deployed = item.status !== "not_deployed" && item.status !== "invalid";
+                const scheduled = item.triggers.some((t) => t.kind === "schedule");
+                const noPerm = (perm: string) => (can(perm) ? null : `You need the ${perm} permission.`);
+                const notDeployed = deployed ? null : `Not deployed to ${env} yet.`;
+                const runReason = noPerm("pipeline:manage") ?? noPerm("dbt:job:run") ?? notDeployed;
+                const backfillReason = !item.partition ? "This pipeline has no partitions." : noPerm("pipeline:backfill") ?? notDeployed;
+                const pauseReason = noPerm("pipeline:manage") ?? notDeployed;
+                const paused = item.status === "paused";
+                const lock = (reason: string | null) => ({ "aria-disabled": reason ? ("true" as const) : undefined, title: reason ?? undefined, className: reason ? "opacity-50" : undefined });
                 return (
                   <TableRow key={`${project.id}/${item.name}`} data-testid={`pipeline-${item.name}`}>
                     <TableCell>
@@ -154,6 +181,23 @@ export default function PipelinesListPage() {
                       )}
                     </TableCell>
                     <TableCell className="text-sm">{item.pool ?? "—"}</TableCell>
+                    <TableCell>
+                      <div className="flex justify-end gap-1">
+                        {/* Run and Backfill need the pipeline's inputs and partition range, which the detail page loads: they open its form. */}
+                        <Button asChild={!runReason} size="sm" variant="outline" {...lock(runReason)} data-testid={`run-${item.name}`}>
+                          {runReason ? <span>Run</span> : <Link to={`${detailHref}${detailHref.includes("?") ? "&" : "?"}action=run`}>Run</Link>}
+                        </Button>
+                        <Button asChild={!backfillReason} size="sm" variant="outline" {...lock(backfillReason)} data-testid={`backfill-${item.name}`}>
+                          {backfillReason ? <span>Backfill</span> : <Link to={`${detailHref}${detailHref.includes("?") ? "&" : "?"}action=backfill`}>Backfill</Link>}
+                        </Button>
+                        {scheduled ? (
+                          <Button size="sm" variant="ghost" {...lock(pauseReason)} disabled={pause.isPending} onClick={() => { if (!pauseReason) pause.mutate({ projectId: project.id, name: item.name, paused }); }} data-testid={`pause-${item.name}`}>
+                            {paused ? <><Play className="mr-1 h-4 w-4" aria-hidden />Resume schedule</> : <><Pause className="mr-1 h-4 w-4" aria-hidden />Pause schedule</>}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {rowError?.key === rowKey ? <p role="alert" className="mt-1 text-right text-xs text-destructive" data-testid={`row-error-${item.name}`}>{rowError.text}</p> : null}
+                    </TableCell>
                   </TableRow>
                 );
               })}
