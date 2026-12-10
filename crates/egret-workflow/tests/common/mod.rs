@@ -1085,7 +1085,11 @@ impl egret_workflow::worker::Registry for Answering {
 /// tests do, in their fixture), and nothing here asserts on the others.
 pub async fn drive_to(db: &Db, execution: Uuid, state: &str) {
     let reg = Answering(state == "SUCCESS");
-    for _ in 0..50 {
+    // `tick` is global, so a tick of a concurrent test can hold this run's claim while it executes
+    // it; our own ticks then find nothing to claim. A fixed count of back-to-back ticks ran out in
+    // milliseconds in that case, so wait on a deadline instead.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
         egret_workflow::worker::tick(&db.pool, 64, &reg)
             .await
             .expect("a worker tick");
@@ -1097,8 +1101,16 @@ pub async fn drive_to(db: &Db, execution: Uuid, state: &str) {
         if now == state {
             return;
         }
+        assert!(
+            !matches!(now.as_str(), "SUCCESS" | "FAILED" | "KILLED" | "WARNING"),
+            "execution {execution} ended {now}, not {state}"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "execution {execution} did not reach {state} within 30 s (last state {now})"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    panic!("execution {execution} did not reach {state} in 50 ticks");
 }
 
 /// Every outbox event, oldest first: `(source execution, state)`.
