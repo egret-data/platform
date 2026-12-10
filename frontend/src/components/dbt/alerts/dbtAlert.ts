@@ -1,0 +1,113 @@
+import type { CreateSchedule, DbtAlertCondition, DbtAlertKind, DbtAlertScope, DbtAlertScopeKind } from "@/api/generated/model";
+
+/** What the person picks in "When", in the words of the UX draft. */
+export const ALERT_KIND_LABEL: Record<DbtAlertKind, string> = {
+  node_failed: "A model or test fails",
+  freshness_error: "Data is late (freshness error)",
+  freshness_warn: "Data is late (freshness warn)",
+  pipeline_failed: "A pipeline fails",
+  build_time_above: "Build time is above a limit",
+};
+
+export const ALERT_KINDS = Object.keys(ALERT_KIND_LABEL) as DbtAlertKind[];
+
+export const SCOPE_KIND_LABEL: Record<DbtAlertScopeKind, string> = {
+  project: "The whole project",
+  node: "This model",
+  tag: "A tag",
+  pipeline: "A pipeline",
+};
+
+/** The scopes that make sense for a kind: a pipeline alert watches a pipeline, the others watch nodes. */
+export function scopeKindsFor(kind: DbtAlertKind, hasNode: boolean): DbtAlertScopeKind[] {
+  if (kind === "pipeline_failed") return ["project", "pipeline"];
+  return hasNode ? ["node", "tag", "project"] : ["tag", "project"];
+}
+
+/** "Check every": how often the alert looks, as the cron the Alerts engine runs. */
+export const CHECK_EVERY: { value: string; label: string; cron: string }[] = [
+  { value: "5m", label: "5 minutes", cron: "*/5 * * * *" },
+  { value: "15m", label: "15 minutes", cron: "*/15 * * * *" },
+  { value: "1h", label: "1 hour", cron: "0 * * * *" },
+];
+
+/** "Quiet period": after it fires, stay silent this long (seconds). */
+export const QUIET_PERIOD: { value: string; label: string; seconds: number }[] = [
+  { value: "1h", label: "1 hour", seconds: 3600 },
+  { value: "4h", label: "4 hours", seconds: 14400 },
+  { value: "24h", label: "24 hours", seconds: 86400 },
+];
+
+export interface DbtAlertDraft {
+  kind: DbtAlertKind;
+  scopeKind: DbtAlertScopeKind;
+  scopeValue: string;
+  thresholdPct: string;
+  checkEvery: string;
+  quiet: string;
+  emails: string;
+  sendResolved: boolean;
+}
+
+export const defaultDraft = (kind: DbtAlertKind, node: string | null, emails: string): DbtAlertDraft => ({
+  kind,
+  scopeKind: node ? "node" : "project",
+  scopeValue: node ?? "",
+  thresholdPct: "50",
+  checkEvery: "5m",
+  quiet: "4h",
+  emails,
+  sendResolved: true,
+});
+
+/** The thing a person has to fix before "Create alert" works; `null` when the draft is complete. */
+export function draftProblem(d: DbtAlertDraft): string | null {
+  if (d.scopeKind !== "project" && d.scopeValue.trim() === "") return d.scopeKind === "tag" ? "Enter the tag to watch." : d.scopeKind === "pipeline" ? "Enter the pipeline to watch." : "Choose the model to watch.";
+  if (d.kind === "build_time_above") {
+    const n = Number(d.thresholdPct);
+    if (!Number.isInteger(n) || n < 10 || n > 1000) return "The limit is a whole number from 10 to 1000.";
+  }
+  if (d.emails.split(",").map((a) => a.trim()).filter(Boolean).length === 0) return "Add at least one email address to send to.";
+  return null;
+}
+
+export function scopeOf(d: Pick<DbtAlertDraft, "scopeKind" | "scopeValue">): DbtAlertScope {
+  return d.scopeKind === "project" ? { kind: "project", value: null } : { kind: d.scopeKind, value: d.scopeValue.trim() };
+}
+
+/** `name` for the schedule: what it watches, so the Alerts list reads on its own. */
+export function alertName(d: DbtAlertDraft, nodeName: string | null): string {
+  const what = d.scopeKind === "node" ? (nodeName ?? d.scopeValue) : d.scopeKind === "project" ? "project" : `${d.scopeKind} ${d.scopeValue.trim()}`;
+  return `dbt: ${ALERT_KIND_LABEL[d.kind].toLowerCase()} · ${what}`;
+}
+
+export function buildDbtAlert(d: DbtAlertDraft, ctx: { projectId: string; environmentId: string; nodeName: string | null; timezone: string }): CreateSchedule {
+  const condition: DbtAlertCondition = {
+    kind: d.kind,
+    project_id: ctx.projectId,
+    environment_id: ctx.environmentId,
+    scope: scopeOf(d),
+    threshold_pct: d.kind === "build_time_above" ? Number(d.thresholdPct) : null,
+    send_resolved: d.sendResolved,
+  };
+  return {
+    type: "dbt_alert",
+    name: alertName(d, ctx.nodeName),
+    active: true,
+    crontab: CHECK_EVERY.find((c) => c.value === d.checkEvery)?.cron ?? CHECK_EVERY[0].cron,
+    timezone: ctx.timezone,
+    dbt_condition: condition,
+    // Each kind counts open incidents; the alert fires when there is at least one.
+    validator_type: "operator",
+    validator_config: { op: ">", threshold: 0 },
+    grace_period_s: QUIET_PERIOD.find((q) => q.value === d.quiet)?.seconds ?? 14400,
+    recipients: [{ kind: "email", config: { addresses: d.emails.split(",").map((a) => a.trim()).filter(Boolean) } }],
+  };
+}
+
+/** One line for the Alerts list and detail: what a dbt alert watches. */
+export function conditionLine(c: DbtAlertCondition): string {
+  const base = c.kind === "build_time_above" ? `Build time is above ${c.threshold_pct ?? "?"}% of the 14-day median` : ALERT_KIND_LABEL[c.kind];
+  const scope = c.scope.kind === "project" ? "in the whole project" : c.scope.kind === "node" ? `on ${c.scope.value?.split(".").pop() ?? "a model"}` : `on ${c.scope.kind} ${c.scope.value ?? ""}`.trim();
+  return `${base} ${scope}`;
+}

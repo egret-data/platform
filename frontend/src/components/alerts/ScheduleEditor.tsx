@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { conditionLine } from "@/components/dbt/alerts/dbtAlert";
 import {
   useSchedule,
   useScheduleMutations,
@@ -366,6 +367,8 @@ export function ScheduleEditor({
 
   const isAlert = type === "alert";
   const isDataapiAlert = type === "dataapi_alert";
+  /** A dbt alert is created from the Catalog or Health; here only its notice settings change and its condition is kept as saved. */
+  const isDbtAlert = type === "dbt_alert";
   /** A stored owner is a user id; a chip has to show the person. An id with no
    *  matching member is shown as itself rather than hidden — a former member
    *  still owns the schedule, and silently dropping them from the field would
@@ -411,6 +414,17 @@ export function ScheduleEditor({
       custom_width: customWidth.trim() ? num(customWidth, 0) : null,
       custom_height: customHeight.trim() ? num(customHeight, 0) : null,
     };
+
+    if (isDbtAlert) {
+      return {
+        ...shared,
+        type: "dbt_alert" as const,
+        // PUT replaces: the condition must travel back unchanged or it would be deleted.
+        dbt_condition: existing?.dbt_condition ?? null,
+        validator_type: "operator" as const,
+        validator_config: { op, threshold: Number(threshold) },
+      };
+    }
 
     if (isDataapiAlert) {
       return {
@@ -754,6 +768,12 @@ export function ScheduleEditor({
               </div>
             </ConfigTableRow>
           </ConfigTable>
+        </ConfigSection>
+      ) : isDbtAlert ? (
+        <ConfigSection level={2} title="Alert condition" description="What in dbt makes this fire. Create a new alert from the Catalog or Health to watch something else.">
+          <p className="rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
+            {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved."}
+          </p>
         </ConfigSection>
       ) : isDataapiAlert ? (
         <ConfigSection
@@ -1175,7 +1195,7 @@ export function ScheduleEditor({
                 value={emailSubject}
                 onChange={(e) => setEmailSubject(e.target.value)}
                 placeholder={
-                  isAlert || isDataapiAlert
+                  isAlert || isDataapiAlert || isDbtAlert
                     ? `[egret] ${name || "name"} triggered`
                     : `[egret] ${name || "name"}`
                 }
@@ -1391,7 +1411,7 @@ export function ScheduleEditor({
             _alert doc comment) — so it gets neither the CSV note above nor
             the report preview below, both of which describe things it does
             not have. */}
-        {isDataapiAlert && (
+        {(isDataapiAlert || isDbtAlert) && (
           <p className="text-xs text-muted-foreground">
             There are no query rows to attach — the measured value is the whole result, shown
             in the message itself.
@@ -1404,7 +1424,7 @@ export function ScheduleEditor({
             has room for; it moves below the table for the same reason the
             "+ Add another" button did in the Contents section: a bare,
             non-field element is illegal inside a table body. */}
-        {!isAlert && !isDataapiAlert && (
+        {!isAlert && !isDataapiAlert && !isDbtAlert && (
           <p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
             {reportFormat === "png"
               ? "The rendered image goes here, inside the message."

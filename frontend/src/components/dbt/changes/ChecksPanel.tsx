@@ -38,7 +38,7 @@ function CheckLog({ ws, projectId, n, run, check }: { ws: string; projectId: str
 }
 
 /** The five checks of the latest CI run, each with its log; Re-run and Cancel for who may run CI. */
-export function ChecksPanel({ ws, projectId, cr, run }: { ws: string; projectId: string; cr: DbtChangeRequestDto; run: DbtCiRunDto | undefined }) {
+export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: string; projectId: string; cr: DbtChangeRequestDto; run: DbtCiRunDto | undefined; onPreviewRows?: (model: string) => void }) {
   const qc = useQueryClient();
   const rerun = useDbtCreateCiRun();
   const cancel = useDbtCancelCiRun();

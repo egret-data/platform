@@ -1282,3 +1282,46 @@ describe("Schedule section opened by a deep link (S2)", () => {
     expect(body.timezone).toBe(timezone);
   });
 });
+
+describe("dbt alert in the editor (P4.5)", () => {
+  const condition = { kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "node", value: "model.shop.orders" }, threshold_pct: null, send_resolved: true };
+
+  function renderDbtEditor() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Harness() {
+      const [section, setSection] = useState<SectionKey>("what");
+      return (
+        <>
+          <ScheduleEditor ws="eng" type="dbt_alert" scheduleId="s1" section={section} onDone={() => {}} />
+          <button type="button" onClick={() => setSection("what")}>what</button>
+          <button type="submit" form={FORM_ID}>Save</button>
+        </>
+      );
+    }
+    return render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={["/explore/eng/alerts/s1"]}>
+            <Harness />
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows what the alert watches and sends the condition back unchanged on save", async () => {
+    scheduleMock.mockReturnValue({
+      data: { ...row({ type: "dbt_alert" }), dbt_condition: condition, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+      isLoading: false,
+    });
+    const user = userEvent.setup();
+    renderDbtEditor();
+    expect((await screen.findByTestId("dbt-condition")).textContent).toBe("A model or test fails on orders");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    const body = updateMutate.mock.calls.at(-1)![0].body;
+    expect(body.dbt_condition).toEqual(condition);
+    expect(body.validator_type).toBe("operator");
+    expect("type" in body).toBe(false);
+  });
+});

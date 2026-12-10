@@ -13,6 +13,7 @@ import type { DbtCatalogNode } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { AlertMeButton } from "@/components/dbt/alerts/AlertMeButton";
 import { EnvPicker, useEnvScope } from "@/routes/dbt/observability/useEnvScope";
 import { NODE_HEALTH_VIEW, catalogPath } from "@/routes/dbt/observability/obsModel";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -120,6 +121,7 @@ export default function CatalogNodePage() {
         actions={
           <>
             <EnvPicker environments={environments} value={envId} onChange={setEnv} />
+            <AlertMeButton ws={ws} projectId={projectId} envId={envId} preset={{ kind: n.resource_type === "source" ? "freshness_error" : "node_failed", node: { uniqueId: n.unique_id, name: n.name }, owner: n.owner }} ariaLabel={`Alert me about ${n.name}`} />
             {n.resource_type !== "source" ? (
               <Button variant="outline" size="sm" asChild>
                 <Link to={`/explore/${ws}/dbt/${projectId}/studio`}>Open in Studio</Link>
