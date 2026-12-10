@@ -707,6 +707,9 @@ pub struct DbtConfig {
     /// Job runs one workspace may have running at once; further runs wait `queued` until one
     /// ends (P3). Other workspaces are not held back. 1 to 64.
     pub max_concurrent_runs_per_workspace: usize,
+    /// Days of per-node run history (Health, Catalog) kept, 7 to 3650
+    /// (`EGRET_DBT__HISTORY_RETENTION_DAYS`, default 180). Older rows are deleted.
+    pub history_retention_days: u32,
     /// What runs a job: `none` (default: runs answer 501 `not_implemented`), or `process`
     /// (dev/demo only: a checkout in a host directory and dbt as a child process, no isolation;
     /// needs `allow_dev_launcher`), or `kubernetes` (one hardened Pod per run in `job_namespace`,
@@ -927,6 +930,9 @@ impl DbtConfig {
         if !(1..=365).contains(&self.ci_stale_days) {
             return Err("dbt.ci_stale_days must be between 1 and 365".into());
         }
+        if !(7..=3650).contains(&self.history_retention_days) {
+            return Err("dbt.history_retention_days must be between 7 and 3650".into());
+        }
         if !(1..=64).contains(&self.max_concurrent_runs_per_workspace) {
             return Err("dbt.max_concurrent_runs_per_workspace must be between 1 and 64".into());
         }
@@ -1030,6 +1036,7 @@ impl Default for DbtConfig {
             preview_enabled: false,
             ci_stale_days: 14,
             max_concurrent_runs_per_workspace: 4,
+            history_retention_days: 180,
             job_executor: "none".into(),
             job_executor_dir: "data/dbt-jobs".into(),
             job_executor_command: "dbt".into(),

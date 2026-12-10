@@ -1,0 +1,902 @@
+//! P4.5 PR-B: run history, Health and Catalog on a real database.
+//!
+//! What a run did to each node is stored (also when the run failed), `node_state` says since
+//! when a node fails, Health and Catalog read it back, and a workspace never sees another's.
+
+mod common;
+use axum::http::StatusCode;
+use chrono::{Duration as Days, Utc};
+use common::{engine, noread_role, only_role, set_pipelines, Fixture, User};
+use egret_dbt::history_store::{HistoryRepo, RunInfo};
+use egret_dbt::run_results;
+use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const ORDERS: &str = "model.shop.orders";
+const STG: &str = "model.shop.stg_orders";
+const SRC: &str = "source.shop.raw.orders";
+const T_UNIQUE: &str = "test.shop.unique_orders_id.1a";
+const T_NOT_NULL: &str = "test.shop.not_null_orders_status.2b";
+
+/// A pod whose `run_results.json` and `manifest.json` the test chooses. A step whose command
+/// contains `fail` fails (and still leaves its results, as dbt does).
+#[derive(Default)]
+struct Pod {
+    results: Mutex<Option<Vec<u8>>>,
+    manifest: Mutex<Option<Vec<u8>>>,
+}
+
+#[async_trait::async_trait]
+impl JobExecutor for Pod {
+    async fn put_state(&self, pod: &str, _m: &[u8]) -> Result<String, String> {
+        Ok(format!("/state/{pod}"))
+    }
+    async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+        Ok(Started {
+            pod_ref: format!("pod-{}", run.id),
+            git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        })
+    }
+    async fn run_step(
+        &self,
+        _pod: &str,
+        _i: usize,
+        command: &str,
+        _engine: &Value,
+        _timeout: Duration,
+        _logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        if command.contains("fail") {
+            StepEnd::Failed("dbt exited with status 1".into())
+        } else {
+            StepEnd::Success
+        }
+    }
+    async fn artifact(&self, _pod: &str, name: &str) -> Option<Vec<u8>> {
+        match name {
+            "run_results.json" => self.results.lock().unwrap().clone(),
+            "manifest.json" => self
+                .manifest
+                .lock()
+                .unwrap()
+                .clone()
+                .or_else(|| Some(b"{}".to_vec())),
+            _ => None,
+        }
+    }
+    async fn abandon(&self, _run: &RunPlanRow) {}
+    async fn cancel(&self, _pod: &str) {}
+    async fn stop(&self, _pod: &str) {}
+    async fn pods(&self) -> Vec<String> {
+        vec![]
+    }
+}
+
+fn manifest() -> Value {
+    json!({
+      "nodes": {
+        ORDERS: {"name": "orders", "package_name": "shop", "path": "marts/orders.sql",
+          "original_file_path": "models/marts/orders.sql", "schema": "analytics__r3",
+          "database": "lake", "alias": "orders", "description": "One row per order",
+          "config": {"materialized": "table", "contract": {"enforced": true}, "unique_key": "id"},
+          "meta": {"owner": "data@acme.test", "grain": "order"}, "tags": ["core"],
+          "columns": {"id": {"name": "id", "data_type": "bigint", "description": "key"}},
+          "depends_on": {"nodes": [STG, SRC]}},
+        STG: {"name": "stg_orders", "package_name": "shop", "path": "staging/stg_orders.sql",
+          "original_file_path": "models/staging/stg_orders.sql", "schema": "analytics",
+          "config": {"materialized": "view"}, "depends_on": {"nodes": [SRC]}},
+        T_UNIQUE: {"name": "unique_orders_id", "column_name": "id",
+          "attached_node": ORDERS, "test_metadata": {"name": "unique"},
+          "config": {"severity": "ERROR"}, "depends_on": {"nodes": [ORDERS]}},
+        T_NOT_NULL: {"name": "not_null_orders_status", "column_name": "status",
+          "attached_node": ORDERS, "test_metadata": {"name": "not_null"},
+          "config": {"severity": "warn"}, "depends_on": {"nodes": [ORDERS]}}
+      },
+      "sources": {
+        SRC: {"name": "orders", "package_name": "shop", "schema": "raw", "database": "lake",
+          "identifier": "orders_raw", "original_file_path": "models/sources.yml"}
+      }
+    })
+}
+
+/// A `run_results.json`: `(unique_id, status, seconds, rows, message)`.
+fn results(rows: &[(&str, &str, f64, Option<i64>, &str)]) -> Vec<u8> {
+    let r: Vec<Value> = rows
+        .iter()
+        .map(|(id, status, secs, n, msg)| {
+            json!({"unique_id": id, "status": status, "execution_time": secs,
+                   "adapter_response": {"rows_affected": n}, "message": msg,
+                   "failures": if id.starts_with("test.") { json!(3) } else { Value::Null }})
+        })
+        .collect();
+    serde_json::to_vec(&json!({"results": r})).unwrap()
+}
+
+struct Env {
+    fx: Fixture,
+    admin: User,
+    pod: Arc<Pod>,
+    project: Uuid,
+    env: Uuid,
+    release: Uuid,
+}
+
+impl Env {
+    async fn new() -> Env {
+        let pod = Arc::new(Pod::default());
+        let fx = Fixture::with_executor(pod.clone()).await;
+        fx.set_feature(true).await;
+        let admin = fx.member("ws_admin").await;
+        let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+        let (s, p) = fx
+            .send_json(
+                "POST",
+                "/projects",
+                Some(&admin),
+                true,
+                &json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+                        "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+        let sha = "c".repeat(40);
+        set_pipelines(&sha, &[]);
+        let (s, r) = fx
+            .send_json(
+                "POST",
+                &format!("/projects/{project}/releases"),
+                Some(&admin),
+                true,
+                &json!({ "sha": sha }).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+        let (s, e) = fx
+            .send_json(
+                "POST",
+                &format!("/projects/{project}/environments"),
+                Some(&admin),
+                true,
+                &json!({"name": "prod", "deployment_type": "production",
+                        "target_catalog": "analytics", "target_schema": "prod"})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+        sqlx::query("UPDATE dbt.environments SET release_id = $2 WHERE id = $1")
+            .bind(env)
+            .bind(release)
+            .execute(&fx.db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(project)
+        .bind(release)
+        .bind(serde_json::to_vec(&manifest()).unwrap())
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+        Env {
+            fx,
+            admin,
+            pod,
+            project,
+            env,
+            release,
+        }
+    }
+
+    fn history(&self) -> HistoryRepo {
+        self.fx.state.jobs.repo.history()
+    }
+
+    async fn get(&self, who: &User, rest: &str) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "GET",
+                &format!("/projects/{}{rest}", self.project),
+                Some(who),
+                true,
+                "",
+            )
+            .await
+    }
+    async fn cat(&self, q: &str) -> Value {
+        self.ok(&format!("/catalog?env={}{q}", self.env)).await
+    }
+    async fn ok(&self, rest: &str) -> Value {
+        let (s, b) = self.get(&self.admin, rest).await;
+        assert_eq!(s, StatusCode::OK, "{rest}: {b}");
+        b
+    }
+
+    /// Store one run's nodes as the runner would, finishing `ago` minutes ago.
+    async fn record(&self, run: Uuid, ago_min: i64, rows: &[(&str, &str, f64, Option<i64>, &str)]) {
+        let m = serde_json::to_vec(&manifest()).unwrap();
+        let nodes = run_results::parse(&results(rows), Some(&m));
+        self.history()
+            .record(
+                &RunInfo {
+                    run_id: run,
+                    project_id: self.project,
+                    environment_id: self.env,
+                    release_id: Some(self.release),
+                    ended_at: Utc::now() - Days::minutes(ago_min),
+                },
+                &nodes,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn job(&self) -> String {
+        let (s, j) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/jobs", self.project),
+                Some(&self.admin),
+                true,
+                &json!({"name": "nightly", "environment_id": self.env, "steps": ["build"],
+                        "on_overlap": "queue", "timeout_s": 60})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{j}");
+        j["id"].as_str().unwrap().to_string()
+    }
+
+    /// Run the job once and wait for it to end; returns the run id.
+    async fn run(&self, job: &str, step: &str) -> Uuid {
+        let (s, r) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/jobs/{job}/run", self.project),
+                Some(&self.admin),
+                true,
+                &json!({"steps": [step]}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+        let id = r["id"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            let (_, r) = self
+                .fx
+                .send_json(
+                    "GET",
+                    &format!("/projects/{}/runs/{id}", self.project),
+                    Some(&self.admin),
+                    true,
+                    "",
+                )
+                .await;
+            if matches!(
+                r["status"].as_str(),
+                Some("success" | "error" | "timed_out")
+            ) {
+                return id.parse().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("run {id} never ended");
+    }
+
+    async fn rows_of(&self, run: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM dbt.run_models WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_still_records_its_nodes_and_health_shows_it() {
+    let e = Env::new().await;
+    *e.pod.manifest.lock().unwrap() = Some(serde_json::to_vec(&manifest()).unwrap());
+    *e.pod.results.lock().unwrap() = Some(results(&[
+        (STG, "success", 2.0, Some(10), ""),
+        (
+            ORDERS,
+            "error",
+            5.0,
+            None,
+            "Database Error in model orders (models/marts/orders.sql)\n  boom",
+        ),
+        (T_UNIQUE, "fail", 1.0, None, "Got 3 results"),
+        (T_NOT_NULL, "warn", 1.0, None, "Got 1 result"),
+        ("exposure.shop.x", "success", 0.0, None, ""),
+    ]));
+    let job = e.job().await;
+    let run = e.run(&job, "build --select fail").await;
+    let st: String = sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(st, "error");
+    assert_eq!(
+        e.rows_of(run).await,
+        4,
+        "the exposure is not a node of the history"
+    );
+
+    let h = e.ok("/health").await;
+    assert_eq!(h["timezone"], "UTC");
+    assert_eq!(h["release_id"], e.release.to_string());
+    assert_eq!(h["totals"]["runs"], 1);
+    assert_eq!(h["totals"]["failed_runs"], 1);
+    assert_eq!(h["totals"]["models_built"], 1);
+    assert_eq!(h["totals"]["tests_failed"], 1);
+    assert_eq!(h["totals"]["tests_warn"], 1);
+    assert_eq!(h["failures_total"], 3);
+    let kinds: Vec<&str> = h["failures_preview"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["build_error", "test_fail", "test_warn"]);
+    let first = &h["failures_preview"][0];
+    assert_eq!(first["unique_id"], ORDERS);
+    let msg = first["last_error_short"].as_str().unwrap();
+    assert!(!msg.contains('/'), "no path reaches the UI: {msg}");
+    assert_eq!(first["failing_since"]["run_id"], run.to_string());
+    assert_eq!(h["failures_preview"][1]["attached_node"], ORDERS);
+    assert_eq!(h["slowest"][0]["unique_id"], STG);
+    assert_eq!(h["slowest"][0]["trend"].as_array().unwrap().len(), 14);
+
+    // The summary of the Home counts the same day.
+    let (s, sm) =
+        e.fx.send_json("GET", "/health/summary", Some(&e.admin), true, "")
+            .await;
+    assert_eq!(s, StatusCode::OK, "{sm}");
+    assert_eq!(sm["tests"]["failing"], 1);
+    assert_eq!(sm["tests"]["warn"], 1);
+    assert_eq!(sm["tests"]["total"], 2);
+    assert_eq!(sm["pipelines"]["total"], 1);
+    assert_eq!(sm["pipelines"]["failing"], 1);
+    let row = sm["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["project_id"] == e.project.to_string())
+        .unwrap();
+    assert_eq!(row["health"], "failing");
+    assert_eq!(sm["build_time"]["today_s"], 2.0);
+}
+
+#[tokio::test]
+async fn failing_since_follows_a_fail_fail_pass_fail_series() {
+    let e = Env::new().await;
+    let runs: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+    let state = || async {
+        let r: (Option<Uuid>, String, Uuid) = sqlx::query_as(
+            "SELECT failing_since_run_id, last_status, last_run_id FROM dbt.node_state \
+             WHERE environment_id = $1 AND unique_id = $2",
+        )
+        .bind(e.env)
+        .bind(ORDERS)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap();
+        r
+    };
+    e.record(runs[0], 40, &[(ORDERS, "error", 1.0, None, "boom")])
+        .await;
+    assert_eq!(state().await.0, Some(runs[0]));
+    e.record(runs[1], 30, &[(ORDERS, "error", 1.0, None, "boom")])
+        .await;
+    let s = state().await;
+    assert_eq!(
+        (s.0, s.2),
+        (Some(runs[0]), runs[1]),
+        "the second failure keeps the first"
+    );
+    // A node dbt skipped says nothing about it.
+    e.record(Uuid::new_v4(), 25, &[(ORDERS, "skipped", 0.0, None, "")])
+        .await;
+    assert_eq!(state().await.0, Some(runs[0]));
+    e.record(runs[2], 20, &[(ORDERS, "success", 3.0, Some(5), "")])
+        .await;
+    let s = state().await;
+    assert_eq!((s.0, s.1.as_str()), (None, "success"), "a pass clears it");
+    e.record(runs[3], 10, &[(ORDERS, "error", 1.0, None, "boom")])
+        .await;
+    assert_eq!(
+        state().await.0,
+        Some(runs[3]),
+        "a new failure starts a new streak"
+    );
+    // Storing an older run late (an import) does not move the state back.
+    e.record(runs[2], 20, &[(ORDERS, "success", 3.0, Some(5), "")])
+        .await;
+    let s = state().await;
+    assert_eq!((s.0, s.2), (Some(runs[3]), runs[3]));
+    // The same run twice is one row per node.
+    assert_eq!(e.rows_of(runs[3]).await, 1);
+    let node = e
+        .ok(&format!("/catalog/nodes/{ORDERS}?env={}", e.env))
+        .await;
+    assert_eq!(node["health"], "failing");
+    assert_eq!(node["last_build"]["run_id"], runs[3].to_string());
+}
+
+#[tokio::test]
+async fn importing_the_history_twice_does_not_duplicate_it() {
+    let e = Env::new().await;
+    *e.pod.results.lock().unwrap() = Some(results(&[
+        (STG, "success", 2.0, Some(10), ""),
+        (ORDERS, "success", 5.0, Some(7), ""),
+    ]));
+    let job = e.job().await;
+    let run = e.run(&job, "build").await;
+    assert_eq!(e.rows_of(run).await, 2);
+    // Pretend the run happened before the history existed.
+    sqlx::query("DELETE FROM dbt.run_models WHERE run_id = $1")
+        .bind(run)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM dbt.node_state WHERE environment_id = $1")
+        .bind(e.env)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let h = e.history();
+    assert!(h.import_recent(30, 1000).await.unwrap() >= 1);
+    assert_eq!(e.rows_of(run).await, 2);
+    assert_eq!(
+        h.import_recent(30, 1000).await.unwrap(),
+        0,
+        "already imported"
+    );
+    assert_eq!(e.rows_of(run).await, 2);
+    let state: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.node_state WHERE environment_id = $1")
+            .bind(e.env)
+            .fetch_one(&e.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, 2);
+    // A run older than the window is left alone.
+    sqlx::query("DELETE FROM dbt.run_models WHERE run_id = $1")
+        .bind(run)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dbt.job_runs SET finished_at = now() - interval '31 days' WHERE id = $1")
+        .bind(run)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    h.import_recent(30, 1000).await.unwrap();
+    assert_eq!(e.rows_of(run).await, 0);
+    // The history is pruned by its own clock.
+    e.record(Uuid::new_v4(), 5, &[(STG, "success", 1.0, None, "")])
+        .await;
+    sqlx::query(
+        "UPDATE dbt.run_models SET finished_at = now() - interval '200 days' WHERE project_id = $1",
+    )
+    .bind(e.project)
+    .execute(&e.fx.db.pool)
+    .await
+    .ok();
+    assert!(h.prune(180).await.unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn health_pages_its_failures_and_refuses_what_it_cannot_read() {
+    let e = Env::new().await;
+    e.record(
+        Uuid::new_v4(),
+        5,
+        &[
+            (ORDERS, "error", 5.0, None, "boom"),
+            (T_UNIQUE, "fail", 1.0, None, "Got 3 results"),
+            (T_NOT_NULL, "warn", 1.0, None, ""),
+        ],
+    )
+    .await;
+    let f = e.ok("/health/failures").await;
+    assert_eq!(f["items"].as_array().unwrap().len(), 3);
+    assert_eq!(f["next_cursor"], Value::Null);
+    assert_eq!(f["truncated_by_retention"], false);
+
+    for (rest, status, code) in [
+        (
+            "/health?day=2999-01-01",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "day_invalid",
+        ),
+        (
+            "/health?day=banana",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "day_invalid",
+        ),
+        (
+            "/health/failures?cursor=zz",
+            StatusCode::BAD_REQUEST,
+            "invalid_cursor",
+        ),
+    ] {
+        let (s, b) = e.get(&e.admin, rest).await;
+        assert_eq!(
+            s,
+            StatusCode::from_u16(status.as_u16()).unwrap(),
+            "{rest}: {b}"
+        );
+        assert_eq!(b["code"], code, "{rest}: {b}");
+    }
+    // A day older than what is kept: 200, empty, and it says why.
+    let old = (Utc::now() - Days::days(400))
+        .format("%Y-%m-%d")
+        .to_string();
+    let h = e.ok(&format!("/health?day={old}")).await;
+    assert_eq!(h["truncated_by_retention"], true);
+    assert_eq!(h["failures_total"], 0);
+    // An environment with no release: 200 and nothing.
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(e.env)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let h = e.ok("/health").await;
+    assert_eq!(h["release_id"], Value::Null);
+    assert_eq!(h["failures_preview"].as_array().unwrap().len(), 0);
+    let c = e.ok(&format!("/catalog?env={}", e.env)).await;
+    assert_eq!(c["release_id"], Value::Null);
+    assert_eq!(c["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_catalog_lists_reads_and_follows_a_node() {
+    let e = Env::new().await;
+    e.record(
+        Uuid::new_v4(),
+        60,
+        &[
+            (STG, "success", 2.0, Some(10), ""),
+            (ORDERS, "success", 4.0, Some(7), ""),
+            (T_UNIQUE, "pass", 1.0, None, ""),
+            (T_NOT_NULL, "warn", 1.0, None, "Got 1 result"),
+        ],
+    )
+    .await;
+    let run2 = Uuid::new_v4();
+    e.record(
+        run2,
+        5,
+        &[
+            (ORDERS, "success", 6.0, Some(9), ""),
+            (T_UNIQUE, "fail", 1.0, None, "Got 3"),
+        ],
+    )
+    .await;
+
+    let env = e.env;
+    let list = e.ok(&format!("/catalog?env={env}")).await;
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["orders", "orders", "stg_orders"],
+        "models and sources, no tests"
+    );
+    let orders = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["unique_id"] == ORDERS)
+        .unwrap();
+    assert_eq!(orders["schema"], "analytics", "no __r suffix");
+    assert_eq!(orders["owner"], "data@acme.test");
+    assert_eq!(orders["layer"], "marts");
+    assert_eq!(orders["has_contract"], true);
+    assert_eq!(orders["health"], "tests_failing");
+    assert_eq!(
+        orders["tests"],
+        json!({"total": 2, "failing": 1, "warn": 1})
+    );
+    assert_eq!(orders["last_build"]["status"], "success");
+    assert_eq!(orders["trend_7d"].as_array().unwrap().len(), 7);
+    let src = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["unique_id"] == SRC)
+        .unwrap();
+    assert_eq!(src["health"], "unknown");
+
+    assert_eq!(
+        e.cat("&type=source").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        e.cat("&type=test").await["items"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(e.cat("&q=STG").await["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        e.cat("&layer=staging").await["items"][0]["name"],
+        "stg_orders"
+    );
+    assert_eq!(
+        e.cat("&owner=data@acme.test").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        e.cat("&status=tests_failing").await["items"][0]["unique_id"],
+        ORDERS
+    );
+    let p1 = e.cat("&limit=1").await;
+    assert_eq!(p1["items"].as_array().unwrap().len(), 1);
+    let cur = p1["next_cursor"].as_str().unwrap();
+    let p2 = e.cat(&format!("&limit=2&cursor={cur}")).await;
+    assert_eq!(p2["items"].as_array().unwrap().len(), 2);
+    assert_eq!(p2["next_cursor"], Value::Null);
+    let (s, b) = e
+        .get(&e.admin, &format!("/catalog?env={env}&cursor=zz"))
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_cursor"))
+    );
+
+    let node = e.ok(&format!("/catalog/nodes/{ORDERS}?env={env}")).await;
+    assert_eq!(node["in_release"], true);
+    assert_eq!(node["description"], "One row per order");
+    assert_eq!(node["grain"], "order");
+    assert_eq!(node["unique_key"], json!(["id"]));
+    assert_eq!(node["columns"][0]["tests"], json!(["unique"]));
+    assert_eq!(
+        node["published_table"],
+        json!({"catalog": "lake", "schema": "analytics", "table": "orders"})
+    );
+    assert_eq!(node["last_7d"]["runs"], 2);
+    assert_eq!(node["last_7d"]["success_pct"], 100.0);
+    assert_eq!(node["last_7d"]["last_rows"], 9);
+
+    let hist = e
+        .ok(&format!("/catalog/nodes/{ORDERS}/history?env={env}"))
+        .await;
+    assert_eq!(hist["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(hist["runs"][0]["run_id"], run2.to_string(), "newest first");
+    assert_eq!(hist["points"][0]["runs"], 2);
+    assert_eq!(hist["points"][0]["duration_s"], 5.0);
+    assert_eq!(hist["releases"][0]["release_id"], e.release.to_string());
+    let (s, b) = e
+        .get(
+            &e.admin,
+            &format!("/catalog/nodes/{ORDERS}/history?env={env}&days=181"),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("days_out_of_range"))
+    );
+
+    let tests = e
+        .ok(&format!("/catalog/nodes/{ORDERS}/tests?env={env}"))
+        .await;
+    let items = tests["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let u = items.iter().find(|t| t["unique_id"] == T_UNIQUE).unwrap();
+    assert_eq!(u["test_type"], "unique");
+    assert_eq!(u["severity"], "error");
+    assert_eq!(u["last"]["status"], "fail");
+    assert_eq!(u["history"].as_array().unwrap().len(), 2);
+    let n = items.iter().find(|t| t["unique_id"] == T_NOT_NULL).unwrap();
+    assert_eq!(n["severity"], "warn");
+
+    let lin = e
+        .ok(&format!(
+            "/catalog/lineage?env={env}&node={ORDERS}&up=1&down=0"
+        ))
+        .await;
+    let ids: Vec<&str> = lin["lineage"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["unique_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [ORDERS, STG, SRC]);
+    assert_eq!(lin["lineage"]["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(lin["health"][ORDERS], "tests_failing");
+    assert_eq!(lin["health"][SRC], "unknown");
+
+    // Freshness of a node waits for PR-C: 200 and "not configured".
+    let fr = e
+        .ok(&format!("/catalog/nodes/{SRC}/freshness?env={env}"))
+        .await;
+    assert_eq!(fr["current"]["status"], "not_configured");
+    assert_eq!(fr["current"]["resource_type"], "source");
+
+    // A node the release dropped but whose history is kept: 200, `in_release` false.
+    e.record(
+        Uuid::new_v4(),
+        3,
+        &[("model.shop.old", "success", 1.0, None, "")],
+    )
+    .await;
+    let old = e
+        .ok(&format!("/catalog/nodes/model.shop.old?env={env}"))
+        .await;
+    assert_eq!(old["in_release"], false);
+    let (s, b) = e
+        .get(
+            &e.admin,
+            &format!("/catalog/nodes/model.shop.nope?env={env}"),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("node_not_found"))
+    );
+    let (s, b) = e
+        .get(
+            &e.admin,
+            &format!("/catalog/lineage?env={env}&node=model.shop.nope"),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("node_not_found"))
+    );
+    // A release with no manifest: 409.
+    sqlx::query("DELETE FROM dbt.release_manifests WHERE release_id = $1")
+        .bind(e.release)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = e.get(&e.admin, &format!("/catalog?env={env}")).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("manifest_unavailable"))
+    );
+}
+
+#[tokio::test]
+async fn another_workspace_gets_404_everywhere() {
+    let e = Env::new().await;
+    e.record(Uuid::new_v4(), 5, &[(ORDERS, "error", 1.0, None, "boom")])
+        .await;
+    // A second workspace with its own admin.
+    let other = Fixture::new().await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    let (p, env) = (e.project, e.env);
+    for rest in [
+        format!("/projects/{p}/health?env={env}"),
+        format!("/projects/{p}/health/failures?env={env}"),
+        format!("/projects/{p}/catalog?env={env}"),
+        format!("/projects/{p}/catalog/nodes/{ORDERS}?env={env}"),
+        format!("/projects/{p}/catalog/nodes/{ORDERS}/history?env={env}"),
+        format!("/projects/{p}/catalog/nodes/{ORDERS}/tests?env={env}"),
+        format!("/projects/{p}/catalog/nodes/{ORDERS}/freshness?env={env}"),
+        format!("/projects/{p}/catalog/lineage?env={env}&node={ORDERS}"),
+        // The release is the first workspace's, the project the stranger's own.
+        format!("/projects/{p}/catalog?env={env}&release={}", e.release),
+    ] {
+        let (s, b) = other
+            .send_json("GET", &rest, Some(&stranger), true, "")
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{rest}: {b}");
+    }
+    // The stranger's own project does not show our environment or release either.
+    let eng = engine(&other, other.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, mine) = other
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&stranger),
+            true,
+            &json!({"name": "Mine", "repo_url": "https://git.example.test:1/acme/mine.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{mine}");
+    let mine = mine["id"].as_str().unwrap();
+    for rest in [
+        format!("/projects/{mine}/health?env={env}"),
+        format!("/projects/{mine}/catalog?env={env}"),
+        format!("/projects/{mine}/catalog/nodes/{ORDERS}/history?env={env}"),
+    ] {
+        let (s, b) = other
+            .send_json("GET", &rest, Some(&stranger), true, "")
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{rest}: {b}");
+    }
+    // The summary of the other workspace counts none of our projects.
+    let (s, sm) = other
+        .send_json("GET", "/health/summary", Some(&stranger), true, "")
+        .await;
+    assert_eq!(s, StatusCode::OK, "{sm}");
+    assert!(sm["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["project_id"] != p.to_string()));
+}
+
+#[tokio::test]
+async fn health_needs_dbt_read_and_run_read_and_the_catalog_only_dbt_read() {
+    let e = Env::new().await;
+    let env = e.env;
+    let health = [
+        "/health".to_string(),
+        "/health/failures".to_string(),
+        format!("/catalog/nodes/{ORDERS}/history?env={env}"),
+        format!("/catalog/nodes/{ORDERS}/tests?env={env}"),
+    ];
+    let catalog = [
+        format!("/catalog?env={env}"),
+        format!("/catalog/nodes/{ORDERS}?env={env}"),
+        format!("/catalog/lineage?env={env}&node={ORDERS}"),
+        format!("/catalog/nodes/{ORDERS}/freshness?env={env}"),
+    ];
+    e.record(Uuid::new_v4(), 5, &[(ORDERS, "success", 1.0, None, "")])
+        .await;
+    // dbt:read without dbt:run:read.
+    let reader = e.fx.member(&only_role("dbt:job:read")).await;
+    // dbt:run:read without dbt:read.
+    let runs_only = e.fx.member(&noread_role("dbt:run:read")).await;
+    // Both.
+    let both = e.fx.member(&only_role("dbt:run:read")).await;
+    for rest in &health {
+        assert_eq!(
+            e.get(&reader, rest).await.0,
+            StatusCode::FORBIDDEN,
+            "reader {rest}"
+        );
+        assert_eq!(
+            e.get(&runs_only, rest).await.0,
+            StatusCode::FORBIDDEN,
+            "runs-only {rest}"
+        );
+        assert_eq!(e.get(&both, rest).await.0, StatusCode::OK, "both {rest}");
+    }
+    for rest in &catalog {
+        assert_eq!(
+            e.get(&reader, rest).await.0,
+            StatusCode::OK,
+            "reader {rest}"
+        );
+        assert_eq!(
+            e.get(&runs_only, rest).await.0,
+            StatusCode::FORBIDDEN,
+            "runs-only {rest}"
+        );
+    }
+    let (s, _) =
+        e.fx.send_json("GET", "/health/summary", Some(&reader), true, "")
+            .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) =
+        e.fx.send_json("GET", "/health/summary", Some(&both), true, "")
+            .await;
+    assert_eq!(s, StatusCode::OK);
+}

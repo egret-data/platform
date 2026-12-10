@@ -717,15 +717,10 @@ export type dbtHealthSummaryResponse500 = {
   status: 500
 }
 
-export type dbtHealthSummaryResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtHealthSummaryResponseSuccess = (dbtHealthSummaryResponse200) & {
   headers: Headers;
 };
-export type dbtHealthSummaryResponseError = (dbtHealthSummaryResponse401 | dbtHealthSummaryResponse403 | dbtHealthSummaryResponse422 | dbtHealthSummaryResponse500 | dbtHealthSummaryResponse501) & {
+export type dbtHealthSummaryResponseError = (dbtHealthSummaryResponse401 | dbtHealthSummaryResponse403 | dbtHealthSummaryResponse422 | dbtHealthSummaryResponse500) & {
   headers: Headers;
 };
 
@@ -748,7 +743,7 @@ export const getDbtHealthSummaryUrl = (workspace: string,
 }
 
 /**
- * Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day. P4.5 contract: 501 until its PR lands.
+ * Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day.
  * @summary Health cards for the dbt Home
  */
 export const dbtHealthSummary = async (workspace: string,
@@ -3902,15 +3897,10 @@ export type dbtListCatalogResponse500 = {
   status: 500
 }
 
-export type dbtListCatalogResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListCatalogResponseSuccess = (dbtListCatalogResponse200) & {
   headers: Headers;
 };
-export type dbtListCatalogResponseError = (dbtListCatalogResponse400 | dbtListCatalogResponse401 | dbtListCatalogResponse403 | dbtListCatalogResponse409 | dbtListCatalogResponse500 | dbtListCatalogResponse501) & {
+export type dbtListCatalogResponseError = (dbtListCatalogResponse400 | dbtListCatalogResponse401 | dbtListCatalogResponse403 | dbtListCatalogResponse409 | dbtListCatalogResponse500) & {
   headers: Headers;
 };
 
@@ -3942,7 +3932,7 @@ export const getDbtListCatalogUrl = (workspace: string,
 }
 
 /**
- * Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`. P4.5 contract: 501 until its PR lands.
+ * Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`.
  * @summary List the nodes of the catalog
  */
 export const dbtListCatalog = async (workspace: string,
@@ -4078,15 +4068,10 @@ export type dbtCatalogLineageResponse500 = {
   status: 500
 }
 
-export type dbtCatalogLineageResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCatalogLineageResponseSuccess = (dbtCatalogLineageResponse200) & {
   headers: Headers;
 };
-export type dbtCatalogLineageResponseError = (dbtCatalogLineageResponse401 | dbtCatalogLineageResponse403 | dbtCatalogLineageResponse404 | dbtCatalogLineageResponse409 | dbtCatalogLineageResponse500 | dbtCatalogLineageResponse501) & {
+export type dbtCatalogLineageResponseError = (dbtCatalogLineageResponse401 | dbtCatalogLineageResponse403 | dbtCatalogLineageResponse404 | dbtCatalogLineageResponse409 | dbtCatalogLineageResponse500) & {
   headers: Headers;
 };
 
@@ -4110,7 +4095,7 @@ export const getDbtCatalogLineageUrl = (workspace: string,
 }
 
 /**
- * Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node. P4.5 contract: 501 until its PR lands.
+ * Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node.
  * @summary Lineage of a release around a node
  */
 export const dbtCatalogLineage = async (workspace: string,
@@ -4246,15 +4231,10 @@ export type dbtGetCatalogNodeResponse500 = {
   status: 500
 }
 
-export type dbtGetCatalogNodeResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCatalogNodeResponseSuccess = (dbtGetCatalogNodeResponse200) & {
   headers: Headers;
 };
-export type dbtGetCatalogNodeResponseError = (dbtGetCatalogNodeResponse401 | dbtGetCatalogNodeResponse403 | dbtGetCatalogNodeResponse404 | dbtGetCatalogNodeResponse409 | dbtGetCatalogNodeResponse500 | dbtGetCatalogNodeResponse501) & {
+export type dbtGetCatalogNodeResponseError = (dbtGetCatalogNodeResponse401 | dbtGetCatalogNodeResponse403 | dbtGetCatalogNodeResponse404 | dbtGetCatalogNodeResponse409 | dbtGetCatalogNodeResponse500) & {
   headers: Headers;
 };
 
@@ -4279,7 +4259,7 @@ export const getDbtGetCatalogNodeUrl = (workspace: string,
 }
 
 /**
- * Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`. P4.5 contract: 501 until its PR lands.
+ * Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`.
  * @summary One node of the catalog
  */
 export const dbtGetCatalogNode = async (workspace: string,
@@ -4422,15 +4402,10 @@ export type dbtGetCatalogNodeFreshnessResponse500 = {
   status: 500
 }
 
-export type dbtGetCatalogNodeFreshnessResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCatalogNodeFreshnessResponseSuccess = (dbtGetCatalogNodeFreshnessResponse200) & {
   headers: Headers;
 };
-export type dbtGetCatalogNodeFreshnessResponseError = (dbtGetCatalogNodeFreshnessResponse401 | dbtGetCatalogNodeFreshnessResponse403 | dbtGetCatalogNodeFreshnessResponse404 | dbtGetCatalogNodeFreshnessResponse422 | dbtGetCatalogNodeFreshnessResponse500 | dbtGetCatalogNodeFreshnessResponse501) & {
+export type dbtGetCatalogNodeFreshnessResponseError = (dbtGetCatalogNodeFreshnessResponse401 | dbtGetCatalogNodeFreshnessResponse403 | dbtGetCatalogNodeFreshnessResponse404 | dbtGetCatalogNodeFreshnessResponse422 | dbtGetCatalogNodeFreshnessResponse500) & {
   headers: Headers;
 };
 
@@ -4455,7 +4430,7 @@ export const getDbtGetCatalogNodeFreshnessUrl = (workspace: string,
 }
 
 /**
- * The current freshness and the lag over the last `days`. P4.5 contract: 501 until its PR lands.
+ * The current freshness and the lag over the last `days`.
  * @summary Freshness of a node
  */
 export const dbtGetCatalogNodeFreshness = async (workspace: string,
@@ -4603,15 +4578,10 @@ export type dbtGetCatalogNodeHistoryResponse500 = {
   status: 500
 }
 
-export type dbtGetCatalogNodeHistoryResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCatalogNodeHistoryResponseSuccess = (dbtGetCatalogNodeHistoryResponse200) & {
   headers: Headers;
 };
-export type dbtGetCatalogNodeHistoryResponseError = (dbtGetCatalogNodeHistoryResponse400 | dbtGetCatalogNodeHistoryResponse401 | dbtGetCatalogNodeHistoryResponse403 | dbtGetCatalogNodeHistoryResponse404 | dbtGetCatalogNodeHistoryResponse422 | dbtGetCatalogNodeHistoryResponse500 | dbtGetCatalogNodeHistoryResponse501) & {
+export type dbtGetCatalogNodeHistoryResponseError = (dbtGetCatalogNodeHistoryResponse400 | dbtGetCatalogNodeHistoryResponse401 | dbtGetCatalogNodeHistoryResponse403 | dbtGetCatalogNodeHistoryResponse404 | dbtGetCatalogNodeHistoryResponse422 | dbtGetCatalogNodeHistoryResponse500) & {
   headers: Headers;
 };
 
@@ -4636,7 +4606,7 @@ export const getDbtGetCatalogNodeHistoryUrl = (workspace: string,
 }
 
 /**
- * Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days. P4.5 contract: 501 until its PR lands.
+ * Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days.
  * @summary Runs and cost of a node
  */
 export const dbtGetCatalogNodeHistory = async (workspace: string,
@@ -4779,15 +4749,10 @@ export type dbtGetCatalogNodeTestsResponse500 = {
   status: 500
 }
 
-export type dbtGetCatalogNodeTestsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetCatalogNodeTestsResponseSuccess = (dbtGetCatalogNodeTestsResponse200) & {
   headers: Headers;
 };
-export type dbtGetCatalogNodeTestsResponseError = (dbtGetCatalogNodeTestsResponse401 | dbtGetCatalogNodeTestsResponse403 | dbtGetCatalogNodeTestsResponse404 | dbtGetCatalogNodeTestsResponse422 | dbtGetCatalogNodeTestsResponse500 | dbtGetCatalogNodeTestsResponse501) & {
+export type dbtGetCatalogNodeTestsResponseError = (dbtGetCatalogNodeTestsResponse401 | dbtGetCatalogNodeTestsResponse403 | dbtGetCatalogNodeTestsResponse404 | dbtGetCatalogNodeTestsResponse422 | dbtGetCatalogNodeTestsResponse500) & {
   headers: Headers;
 };
 
@@ -4812,7 +4777,7 @@ export const getDbtGetCatalogNodeTestsUrl = (workspace: string,
 }
 
 /**
- * The tests attached to the node with their last result and history. P4.5 contract: 501 until its PR lands.
+ * The tests attached to the node with their last result and history.
  * @summary Tests of a node
  */
 export const dbtGetCatalogNodeTests = async (workspace: string,
@@ -12102,15 +12067,10 @@ export type dbtProjectHealthResponse500 = {
   status: 500
 }
 
-export type dbtProjectHealthResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtProjectHealthResponseSuccess = (dbtProjectHealthResponse200) & {
   headers: Headers;
 };
-export type dbtProjectHealthResponseError = (dbtProjectHealthResponse401 | dbtProjectHealthResponse403 | dbtProjectHealthResponse422 | dbtProjectHealthResponse500 | dbtProjectHealthResponse501) & {
+export type dbtProjectHealthResponseError = (dbtProjectHealthResponse401 | dbtProjectHealthResponse403 | dbtProjectHealthResponse422 | dbtProjectHealthResponse500) & {
   headers: Headers;
 };
 
@@ -12134,7 +12094,7 @@ export const getDbtProjectHealthUrl = (workspace: string,
 }
 
 /**
- * Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists. P4.5 contract: 501 until its PR lands.
+ * Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists.
  * @summary Health of a project in an environment
  */
 export const dbtProjectHealth = async (workspace: string,
@@ -12270,15 +12230,10 @@ export type dbtHealthFailuresResponse500 = {
   status: 500
 }
 
-export type dbtHealthFailuresResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtHealthFailuresResponseSuccess = (dbtHealthFailuresResponse200) & {
   headers: Headers;
 };
-export type dbtHealthFailuresResponseError = (dbtHealthFailuresResponse400 | dbtHealthFailuresResponse401 | dbtHealthFailuresResponse403 | dbtHealthFailuresResponse422 | dbtHealthFailuresResponse500 | dbtHealthFailuresResponse501) & {
+export type dbtHealthFailuresResponseError = (dbtHealthFailuresResponse400 | dbtHealthFailuresResponse401 | dbtHealthFailuresResponse403 | dbtHealthFailuresResponse422 | dbtHealthFailuresResponse500) & {
   headers: Headers;
 };
 
@@ -12302,7 +12257,7 @@ export const getDbtHealthFailuresUrl = (workspace: string,
 }
 
 /**
- * Every failing build, test failure and test warning of the day, one keyset page. P4.5 contract: 501 until its PR lands.
+ * Every failing build, test failure and test warning of the day, one keyset page.
  * @summary Failing nodes of a day
  */
 export const dbtHealthFailures = async (workspace: string,
