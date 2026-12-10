@@ -26,6 +26,10 @@ pub enum ScheduleType {
     /// vocabulary (`schedule_type_valid`, migration 0128).
     #[serde(rename = "dataapi_alert")]
     DataapiAlert,
+    /// Watches a dbt project's health (failed nodes, freshness, build time). P4.5: declared in
+    /// the contract; the API answers 501 `not_implemented` for it until the alert PR lands.
+    #[serde(rename = "dbt_alert")]
+    DbtAlert,
 }
 
 impl ScheduleType {
@@ -37,6 +41,7 @@ impl ScheduleType {
             ScheduleType::Alert => "alert",
             ScheduleType::Report => "report",
             ScheduleType::DataapiAlert => "dataapi_alert",
+            ScheduleType::DbtAlert => "dbt_alert",
         }
     }
 
@@ -45,6 +50,7 @@ impl ScheduleType {
             "alert" => Some(ScheduleType::Alert),
             "report" => Some(ScheduleType::Report),
             "dataapi_alert" => Some(ScheduleType::DataapiAlert),
+            "dbt_alert" => Some(ScheduleType::DbtAlert),
             _ => None,
         }
     }
@@ -249,6 +255,57 @@ pub struct RecipientInput {
     pub config: serde_json::Value,
 }
 
+/// What a `dbt_alert` measures (P4.5). Each kind counts open incidents; the validator
+/// (`operator`, default `> 0`) decides when that count fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtAlertKind {
+    /// A node in `scope` has a failing build or test in the environment.
+    NodeFailed,
+    /// A source or model in `scope` is past its freshness `error_after`.
+    FreshnessError,
+    /// A source or model in `scope` is past its freshness `warn_after`.
+    FreshnessWarn,
+    /// The last run of the pipeline in `scope` failed.
+    PipelineFailed,
+    /// Today's build time is above the 14-day median by `threshold_pct`.
+    BuildTimeAbove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtAlertScopeKind {
+    Project,
+    Node,
+    Tag,
+    Pipeline,
+}
+
+/// Which nodes a `dbt_alert` looks at.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DbtAlertScope {
+    pub kind: DbtAlertScopeKind,
+    /// The node `unique_id`, tag or pipeline name; `null` for the whole project.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// The condition of a `dbt_alert` (P4.5). Required when `type` is `dbt_alert`, refused
+/// otherwise.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DbtAlertCondition {
+    pub kind: DbtAlertKind,
+    pub project_id: Uuid,
+    pub environment_id: Uuid,
+    pub scope: DbtAlertScope,
+    /// Only for `build_time_above`: 10 to 1000.
+    #[serde(default)]
+    pub threshold_pct: Option<i32>,
+    /// Send one "resolved" message when the open incidents drop to zero (default true).
+    #[serde(default = "default_true")]
+    pub send_resolved: bool,
+}
+
 /// One row of the list page.
 ///
 /// `last_state` is the column the page exists for, so it is on the summary
@@ -330,6 +387,10 @@ pub struct ScheduleDetailDto {
     pub dataapi_error_code: Option<String>,
     pub dataapi_window_s: Option<i32>,
 
+    // dbt alert block (P4.5). `null` unless `type` is `dbt_alert`.
+    #[serde(default)]
+    pub dbt_condition: Option<DbtAlertCondition>,
+
     // Advanced.
     pub grace_period_s: i32,
     pub working_timeout_s: i32,
@@ -405,6 +466,9 @@ pub struct CreateSchedule {
     pub dataapi_error_code: Option<String>,
     #[serde(default)]
     pub dataapi_window_s: Option<i32>,
+    /// Required when `type` is `dbt_alert` (P4.5), refused otherwise.
+    #[serde(default)]
+    pub dbt_condition: Option<DbtAlertCondition>,
 
     #[serde(default)]
     pub grace_period_s: Option<i32>,
@@ -483,6 +547,9 @@ pub struct UpdateSchedule {
     pub dataapi_error_code: Option<String>,
     #[serde(default)]
     pub dataapi_window_s: Option<i32>,
+    /// Required when `type` is `dbt_alert` (P4.5), refused otherwise.
+    #[serde(default)]
+    pub dbt_condition: Option<DbtAlertCondition>,
 
     #[serde(default)]
     pub grace_period_s: Option<i32>,

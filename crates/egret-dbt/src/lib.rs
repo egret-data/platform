@@ -27,6 +27,7 @@ mod env_access;
 mod gate;
 mod gate_ops;
 mod gate_store;
+mod observability_api;
 mod pipeline_api;
 pub mod pipeline_spec;
 pub mod pipeline_store;

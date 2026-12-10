@@ -380,6 +380,8 @@ pub enum DbtInboxKind {
     BackfillFailed,
     /// A backfill waiting for the caller's approval (P4.4).
     BackfillApproval,
+    /// A source or model the caller has a freshness alert on is past its limit (P4.5).
+    FreshnessLate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
