@@ -8,7 +8,10 @@ import { ScrollX } from "@/components/ui/scroll-cue";
 import { useDbtPreviewChangeRequest } from "@/api/generated/dbt/dbt";
 import type { DbtCrPreviewDto, DbtPlanDto } from "@/api/generated/model";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { dbtErrorKind, dbtErrorMessage, isPreviewSwitchedOff, PREVIEW_LIMIT_MESSAGE, PREVIEW_MAX_ROWS } from "@/components/dbt/dbtErrors";
+
+const MASKED_HINT = "A column mask applies to you, so every value in this column shows as null. The stored data is not changed.";
 
 const cell = (v: unknown) => (v === null || v === undefined ? "null" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
@@ -24,6 +27,7 @@ export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: st
   const [result, setResult] = useState<DbtCrPreviewDto | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [rows, setRows] = useState("20");
+  const maskedNames = result?.columns.filter((c) => c.masked).map((c) => c.name) ?? [];
   const limit = Number(rows);
   const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= PREVIEW_MAX_ROWS;
 
@@ -103,6 +107,11 @@ export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: st
             From schema <span className="font-mono">{result.schema}</span>
             {result.truncated ? `, first ${result.rows.length} rows` : `, ${result.rows.length} rows`}.
           </p>
+          {maskedNames.length > 0 ? (
+            <p className="text-sm text-muted-foreground" data-testid="preview-masked-note">
+              {maskedNames.length === 1 ? `${maskedNames[0]} is masked for you` : `${maskedNames.join(", ")} are masked for you`}. {maskedNames.length === 1 ? "Its" : "Their"} values show as null.
+            </p>
+          ) : null}
           <ScrollX>
             <Table>
               <TableHeader>
@@ -110,6 +119,16 @@ export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: st
                   {result.columns.map((c) => (
                     <TableHead key={c.name} title={c.type}>
                       {c.name}
+                      {c.masked ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button type="button" className="ml-2 rounded-sm border px-1.5 py-0.5 text-xs font-normal text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid={`masked-${c.name}`} aria-label={`${c.name} is masked. ${MASKED_HINT}`}>
+                              masked
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-xs">{MASKED_HINT}</TooltipContent>
+                        </Tooltip>
+                      ) : null}
                     </TableHead>
                   ))}
                 </TableRow>
@@ -118,7 +137,7 @@ export function PreviewPanel({ ws, projectId, n, plan, onSwitchedOff }: { ws: st
                 {result.rows.map((r, i) => (
                   <TableRow key={i}>
                     {r.map((v, j) => (
-                      <TableCell key={j} className="font-mono text-xs">
+                      <TableCell key={j} className={`font-mono text-xs ${result.columns[j]?.masked ? "text-muted-foreground" : ""}`}>
                         {cell(v)}
                       </TableCell>
                     ))}

@@ -49,6 +49,21 @@ export type DbtErrorKind =
   | "wap_macro_conflict"
   | "wap_catalog_mismatch"
   | "release_data_gone"
+  | "gate_not_satisfied"
+  | "merge_head_changed"
+  | "merge_conflict"
+  | "merge_blocked_by_host"
+  | "merge_method_not_allowed"
+  | "merge_in_progress"
+  | "change_request_not_open"
+  | "review_head_changed"
+  | "self_review"
+  | "override_disabled"
+  | "self_override"
+  | "override_reason_required"
+  | "file_not_in_diff"
+  | "deploy_not_allowed_in_env"
+  | "policy_invalid"
   | "deploy_in_progress"
   | "freeze_window"
   | "self_approval"
@@ -116,6 +131,21 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "wap_macro_conflict":
     case "wap_catalog_mismatch":
     case "release_data_gone":
+    case "gate_not_satisfied":
+    case "merge_head_changed":
+    case "merge_conflict":
+    case "merge_blocked_by_host":
+    case "merge_method_not_allowed":
+    case "merge_in_progress":
+    case "change_request_not_open":
+    case "review_head_changed":
+    case "self_review":
+    case "override_disabled":
+    case "self_override":
+    case "override_reason_required":
+    case "file_not_in_diff":
+    case "deploy_not_allowed_in_env":
+    case "policy_invalid":
       return error.code;
   }
   // A bad preview `limit` is a plain 400 without a code ("limit must be between 1 and 100").
@@ -252,6 +282,36 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "The checks have not finished yet, so this is not available. Wait for CI to pass on the latest commit.";
     case "plan_not_ready":
       return "The plan is ready after CI passes. It is built from the checks of the latest run, so wait for CI to finish on this commit.";
+    case "gate_not_satisfied":
+      return "The merge rules are not met yet. The list above shows what is missing.";
+    case "merge_head_changed":
+      return "New commits were pushed while you were on this page. Reload to see them; reviews and checks start again on the new commit.";
+    case "merge_conflict":
+      return "This branch has conflicts with the base branch. Resolve them on the Git host, then try again.";
+    case "merge_blocked_by_host":
+      return "The Git host refused the merge because of its branch protection. Check the rules on the host, or ask a repository admin.";
+    case "merge_method_not_allowed":
+      return "This merge method is not allowed here. Choose one of the methods in the list.";
+    case "merge_in_progress":
+      return "A merge of this change request is already running. Wait a moment and reload.";
+    case "change_request_not_open":
+      return "This change request is merged or closed, so it cannot be reviewed or merged.";
+    case "review_head_changed":
+      return "The branch has new commits since you opened the page. Reload, look at the new changes, then review again.";
+    case "self_review":
+      return "You wrote this change, so you cannot approve it or request changes. You can still leave a comment.";
+    case "override_disabled":
+      return "This workspace does not allow merging past unmet rules, or you do not have the dbt:gate:override permission. Meet the rules, or ask an admin.";
+    case "self_override":
+      return "You cannot override the rules on your own change request. Ask another admin.";
+    case "override_reason_required":
+      return "Write a reason of at least 10 characters. It is saved in the audit log.";
+    case "file_not_in_diff":
+      return "This file is not part of the change request any more. Reload the file list.";
+    case "deploy_not_allowed_in_env":
+      return "You do not have deploy access to this environment. Ask someone who manages its access list.";
+    case "policy_invalid":
+      return "The policy file has errors, so the last valid one stays in use. Fix egret.yml and reload.";
     case "model_not_built":
       return "This model was not built by CI, because the change does not touch it or anything upstream of it. Choose a model that is listed as changed.";
     case "no_baseline_release":

@@ -261,6 +261,28 @@ describe("Change request page", () => {
     expect(screen.getByRole("tab", { name: "Preview" })).toBeTruthy();
   });
 
+  it("labels a masked column and says what null means there (guard: masked)", async () => {
+    sessionStorage.clear();
+    setup("changes/p1/12?tab=preview", ALL, (s) => {
+      s.previewMasked = ["revenue"];
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    const label = await screen.findByTestId("masked-revenue", undefined, LONG);
+    expect(label.textContent).toBe("masked");
+    expect(label.getAttribute("aria-label")).toContain("shows as null");
+    expect(screen.getByTestId("preview-masked-note").textContent).toContain("revenue is masked for you");
+    expect(screen.queryByTestId("masked-orders")).toBeNull();
+  });
+
+  it("shows no masked label when no column is masked (guard: default false)", async () => {
+    sessionStorage.clear();
+    setup("changes/p1/12?tab=preview");
+    await userEvent.click(await screen.findByRole("button", { name: "Show first rows" }, LONG));
+    await screen.findByText("order_day", undefined, LONG);
+    expect(screen.queryByTestId("preview-masked-note")).toBeNull();
+    expect(screen.queryByText("masked")).toBeNull();
+  });
+
   it("explains CI not passed (ci_not_ready) and a row count outside 1-100 (guard: limit)", async () => {
     sessionStorage.clear();
     setup("changes/p1/12?tab=preview", ALL, (s) => {

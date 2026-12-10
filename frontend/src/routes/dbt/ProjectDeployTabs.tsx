@@ -2,6 +2,7 @@ import type { ProjectTabId } from "@/routes/dbt/projectTabs";
 import { EnvironmentsTab } from "@/routes/dbt/deploy/EnvironmentsTab";
 import { JobsTab } from "@/routes/dbt/deploy/JobsTab";
 import { GitConnectionTab } from "@/routes/dbt/deploy/GitConnectionTab";
+import { PolicyPanel } from "@/components/dbt/review/PolicyPanel";
 import { RunsTab } from "@/routes/dbt/deploy/RunsTab";
 
 /**
@@ -10,6 +11,7 @@ import { RunsTab } from "@/routes/dbt/deploy/RunsTab";
 export function DeployTabPanel({ id, ws, projectId }: { id: Exclude<ProjectTabId, "overview">; ws: string; projectId: string }) {
   if (id === "environments") return <EnvironmentsTab ws={ws} projectId={projectId} />;
   if (id === "jobs") return <JobsTab ws={ws} projectId={projectId} />;
+  if (id === "policy") return <PolicyPanel ws={ws} projectId={projectId} />;
   if (id === "git") return <GitConnectionTab ws={ws} projectId={projectId} />;
   return <RunsTab ws={ws} projectId={projectId} />;
 }
