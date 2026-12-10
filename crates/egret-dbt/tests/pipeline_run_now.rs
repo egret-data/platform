@@ -426,3 +426,52 @@ async fn vars_and_the_partition_reach_dbt_as_one_json_argument() {
     .unwrap();
     assert_eq!(n, 1);
 }
+
+/// QA M2: the values of `vars` are for who may run pipelines; a reader sees the names only.
+#[tokio::test]
+async fn run_detail_shows_var_values_only_to_who_may_run_pipelines() {
+    let w = world().await;
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "withvars",
+            json!({"partition": "2026-02-02", "vars": {"region": "s3cr3t-eu", "days": 7}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        b["inputs"]["vars"]["region"], "s3cr3t-eu",
+        "the starter sees them"
+    );
+
+    let reader = w.fx.member("ws_editor").await;
+    let one = format!("/projects/{}/runs/{run}", w.project);
+    let many = format!("/projects/{}/runs", w.project);
+
+    let (s, d) = get(&w, &w.admin, &one).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(
+        d["inputs"]["vars"],
+        json!({"region": "s3cr3t-eu", "days": 7})
+    );
+
+    let (s, d) = get(&w, &reader, &one).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["inputs"]["vars"], json!({"region": null, "days": null}));
+    assert_eq!(
+        d["inputs"]["partition"], "2026-02-02",
+        "the rest of inputs stays"
+    );
+
+    let (s, page) = get(&w, &reader, &many).await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    assert!(!page.to_string().contains("s3cr3t-eu"), "{page}");
+    let (_, page) = get(&w, &w.admin, &many).await;
+    assert!(page.to_string().contains("s3cr3t-eu"));
+}
+
+async fn get(w: &W, who: &User, rest: &str) -> (StatusCode, Value) {
+    w.fx.send_json("GET", rest, Some(who), false, "").await
+}

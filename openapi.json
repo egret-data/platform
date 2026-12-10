@@ -86733,7 +86733,7 @@
       },
       "DbtRunInputs": {
         "type": "object",
-        "description": "What the run was started with (`vars` hold values; they are never audited).",
+        "description": "What the run was started with. `vars` hold values, never audited; whoever may not run\npipelines sees the names with `null` values.",
         "required": [
           "vars",
           "full_refresh"
