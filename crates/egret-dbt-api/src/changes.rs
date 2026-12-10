@@ -486,6 +486,8 @@ pub struct DbtPlanDto {
     pub sources_changed: Vec<String>,
     /// Always `null` in P4.2 (no reliable estimate); see `prod_last_duration_s`.
     pub cost_estimate: Option<serde_json::Value>,
+    /// `minor` or `model_extending`, from the manifest diff. `null` until P4.3 computes it.
+    pub classification: Option<crate::review::DbtCrClassification>,
 }
 
 /// Body of `POST .../change-requests/{n}/preview`.

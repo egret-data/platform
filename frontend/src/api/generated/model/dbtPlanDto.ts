@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtCiBaseline } from './dbtCiBaseline';
+import type { DbtCrClassification } from './dbtCrClassification';
 import type { DbtPlanDownstream } from './dbtPlanDownstream';
 import type { DbtPlanExposure } from './dbtPlanExposure';
 import type { DbtPlanModel } from './dbtPlanModel';
@@ -24,4 +25,5 @@ export interface DbtPlanDto {
   sources_changed: string[];
   /** Always `null` in P4.2 (no reliable estimate); see `prod_last_duration_s`. */
   cost_estimate?: unknown;
+  classification?: null | DbtCrClassification;
 }

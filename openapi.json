@@ -35197,6 +35197,287 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/host-identities": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Host logins mapped to egret users",
+        "description": "Reviews from a login that is not listed here do not count toward the gate.",
+        "operationId": "list_host_identities",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtHostIdentityList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Map a host login to an egret user",
+        "description": "An admin confirms that the host login belongs to the user; self-declared mappings are not accepted. Audited.",
+        "operationId": "put_host_identity",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPutHostIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtHostIdentity"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/host-identities/{login}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Remove a host login mapping",
+        "description": "Audited.",
+        "operationId": "delete_host_identity",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "login",
+            "in": "path",
+            "description": "Host login",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Mapping not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/inbox": {
       "get": {
         "tags": [
@@ -35281,6 +35562,204 @@
             "session_cookie": []
           },
           {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/policy-floor": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Workspace floor of the review and merge policy",
+        "description": "",
+        "operationId": "get_policy_floor",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPolicyFloor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Set the workspace floor",
+        "description": "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+        "operationId": "put_policy_floor",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPolicyFloor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPolicyFloor"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:gate:floor, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
             "session_cookie_host": []
           }
         ]
@@ -37048,6 +37527,147 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Raise the class of a change request",
+        "description": "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
+        "operationId": "raise_classification",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRaiseClassificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrClassification"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`classification_downgrade`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/close": {
       "post": {
         "tags": [
@@ -37138,6 +37758,652 @@
           },
           "409": {
             "description": "`change_request_merged`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/diff": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Unified diff of one file",
+        "description": "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+        "operationId": "get_cr_diff",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Path of the file, as listed by `/files`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrDiff"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found, or `file_not_in_diff`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/files": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Files changed by a change request",
+        "description": "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
+        "operationId": "list_cr_files",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrFiles"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Merge gate of a change request",
+        "description": "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.",
+        "operationId": "get_gate",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtMergeGate"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/manifest-diff": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "dbt-level diff of a change request",
+        "description": "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
+        "operationId": "get_manifest_diff",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtManifestDiff"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found, or `plan_not_ready`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/merge": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Merge a change request",
+        "description": "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
+        "operationId": "merge_change_request",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtMergeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtMergeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`override_reason_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:merge (or `override_disabled` / `self_override`), or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`gate_not_satisfied` (body has the gate), `merge_head_changed`, `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress` or `change_request_not_open`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtMergeErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`merge_method_not_allowed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -37539,6 +38805,385 @@
           },
           "501": {
             "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List reviews of a change request",
+        "description": "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
+        "operationId": "list_reviews",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrReviewList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Approve, request changes or comment",
+        "description": "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+        "operationId": "submit_review",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtSubmitReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`: missing body for request_changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:review, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`review_head_changed` or `change_request_not_open`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews/{review}/dismiss": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Dismiss a review",
+        "description": "`reason` is required. The review's author can withdraw their own; dismissing someone else's needs `dbt:policy:manage`. The review stays in the history. Audited.",
+        "operationId": "dismiss_review",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number (the pull request number on the host)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "review",
+            "in": "path",
+            "description": "Review id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtDismissReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrReview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:review (and dbt:policy:manage for another person's review), or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Change request or review not found (`review_not_found`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -41333,6 +42978,236 @@
             "session_cookie": []
           },
           {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/policy": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Effective review and merge policy of a project",
+        "description": "The project's `egret.yml` as read from the base branch, combined with the workspace floor (the floor wins). An invalid `egret.yml` never loosens the policy: the last valid one stays and `errors` says what is wrong.",
+        "operationId": "get_policy",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/policy/reload": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Reload `egret.yml` from the default branch",
+        "description": "Also runs by itself on a push to the default branch. 422 `policy_invalid` or `policy_below_floor` when the file is not usable; the previous policy stays in force. Audited.",
+        "operationId": "reload_policy",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`policy_invalid` or `policy_below_floor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
             "session_cookie_host": []
           }
         ]
@@ -72889,6 +74764,14 @@
           "unknown"
         ]
       },
+      "DbtChangeClass": {
+        "type": "string",
+        "enum": [
+          "minor",
+          "model_extending",
+          "unknown"
+        ]
+      },
       "DbtChangeRequestDetailDto": {
         "allOf": [
           {
@@ -73146,6 +75029,21 @@
           "errored",
           "cancelled"
         ]
+      },
+      "DbtChecksPolicy": {
+        "type": "object",
+        "required": [
+          "required"
+        ],
+        "properties": {
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`."
+          }
+        }
       },
       "DbtCiBaseline": {
         "type": "object",
@@ -73531,6 +75429,87 @@
           }
         }
       },
+      "DbtCrClassification": {
+        "type": "object",
+        "required": [
+          "class",
+          "reasons",
+          "computed_for_head"
+        ],
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/DbtChangeClass"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`public_model_added:<name>`, `source_added:<s>`, `grain_changed:<m>`,\n`contract_changed:<m>`."
+          },
+          "computed_for_head": {
+            "type": "string"
+          },
+          "overridden_to": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtChangeClass",
+                "description": "Set when a person raised the class; a class is never lowered."
+              }
+            ]
+          }
+        }
+      },
+      "DbtCrDiff": {
+        "type": "object",
+        "required": [
+          "path",
+          "language",
+          "truncated",
+          "too_large",
+          "head_sha"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "patch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Unified patch; null when the file is binary or too large."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "too_large": {
+            "type": "boolean"
+          },
+          "host_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host's page for the file, when the patch is not served."
+          },
+          "base_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head_sha": {
+            "type": "string"
+          }
+        }
+      },
       "DbtCrEvent": {
         "type": "object",
         "description": "One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`.",
@@ -73585,6 +75564,96 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtCrFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "status",
+          "additions",
+          "deletions",
+          "kind",
+          "owners_hit",
+          "too_large"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtFileChangeStatus"
+          },
+          "previous_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "additions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "deletions": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtCrFileKind"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The dbt `unique_id` of the model the file defines, when it is one."
+          },
+          "owners_hit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Owner groups of `owners` rules this file touches."
+          },
+          "too_large": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtCrFileKind": {
+        "type": "string",
+        "enum": [
+          "model",
+          "source",
+          "test",
+          "macro",
+          "yaml",
+          "seed",
+          "snapshot",
+          "other"
+        ]
+      },
+      "DbtCrFiles": {
+        "type": "object",
+        "required": [
+          "head_sha",
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "head_sha": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtCrFile"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The host lists at most 3000 files."
           }
         }
       },
@@ -73681,6 +75750,95 @@
             "format": "int32",
             "description": "1 to 100 (default 20).",
             "minimum": 0
+          }
+        }
+      },
+      "DbtCrReview": {
+        "type": "object",
+        "required": [
+          "id",
+          "verdict",
+          "state",
+          "reviewer",
+          "source",
+          "head_sha",
+          "submitted_at",
+          "counts_toward_gate"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/DbtReviewVerdict"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtReviewState"
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/DbtReviewer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DbtReviewSource"
+          },
+          "head_sha": {
+            "type": "string",
+            "description": "The commit the reviewer looked at."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dismissed_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "dismiss_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counts_toward_gate": {
+            "type": "boolean"
+          },
+          "not_counted_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtReviewNotCounted"
+              }
+            ]
+          }
+        }
+      },
+      "DbtCrReviewList": {
+        "type": "object",
+        "description": "Newest first; stale and dismissed reviews are included so the UI can say why they do not count.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtCrReview"
+            }
           }
         }
       },
@@ -74557,6 +76715,42 @@
           }
         }
       },
+      "DbtDesignGatePolicy": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "path",
+          "status",
+          "require"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "require": {
+            "type": "string",
+            "description": "`changed` or `exists`."
+          }
+        }
+      },
+      "DbtDismissReviewRequest": {
+        "type": "object",
+        "description": "Body of `POST .../reviews/{review}/dismiss`.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "DbtEnvironmentDto": {
         "type": "object",
         "description": "A deployment environment of a project. The development environment is the IDE session and is\nnot listed here.",
@@ -74724,6 +76918,15 @@
           }
         }
       },
+      "DbtFileChangeStatus": {
+        "type": "string",
+        "enum": [
+          "added",
+          "modified",
+          "removed",
+          "renamed"
+        ]
+      },
       "DbtFileContentDto": {
         "type": "object",
         "required": [
@@ -74881,6 +77084,278 @@
           "tz": {
             "type": "string",
             "description": "IANA zone the crontab is evaluated in."
+          }
+        }
+      },
+      "DbtGateAction": {
+        "type": "object",
+        "required": [
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtGateActionKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the action opens (a check name, a path); null when the kind needs none."
+          }
+        }
+      },
+      "DbtGateActionKind": {
+        "type": "string",
+        "enum": [
+          "rerun_ci",
+          "open_check",
+          "request_review",
+          "approve",
+          "undraft",
+          "open_conflicts",
+          "open_design_record",
+          "open_policy",
+          "none"
+        ]
+      },
+      "DbtGateCheckEvidence": {
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "DbtGateEvidence": {
+        "type": "object",
+        "required": [
+          "from"
+        ],
+        "properties": {
+          "have": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "need": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtUserRef"
+            }
+          },
+          "check": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtGateCheckEvidence"
+              }
+            ]
+          }
+        }
+      },
+      "DbtGateFix": {
+        "type": "object",
+        "required": [
+          "text",
+          "action"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/DbtGateAction"
+          }
+        }
+      },
+      "DbtGateMethods": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "default"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtMergeMethod"
+            }
+          },
+          "default": {
+            "$ref": "#/components/schemas/DbtMergeMethod"
+          }
+        }
+      },
+      "DbtGateNextStep": {
+        "type": "object",
+        "required": [
+          "requirement_id",
+          "text"
+        ],
+        "properties": {
+          "requirement_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtGatePolicy": {
+        "type": "object",
+        "required": [
+          "source",
+          "floor_applied",
+          "errors"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DbtPolicySource"
+          },
+          "source_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "floor_applied": {
+            "type": "boolean",
+            "description": "The workspace floor raised a value the project asked to lower."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "DbtGateRequirement": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "summary",
+          "waiting_on",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`open`, `not_draft`, `mergeable`, `fresh_head`, `checks:<name>`, `approvals`,\n`no_changes_requested`, `owners:<group>`, `author_not_reviewer`, `design_record`,\n`host_protection`, `policy_valid` or `custom:<name>`."
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtRequirementStatus"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "fix": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtGateFix"
+              }
+            ]
+          },
+          "waiting_on": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtGateWaitingOn"
+            }
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/DbtGateEvidence"
+          }
+        }
+      },
+      "DbtGateViewer": {
+        "type": "object",
+        "required": [
+          "can_review",
+          "can_merge",
+          "can_override"
+        ],
+        "properties": {
+          "can_review": {
+            "type": "boolean"
+          },
+          "can_merge": {
+            "type": "boolean"
+          },
+          "can_override": {
+            "type": "boolean"
+          },
+          "why_not_merge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the Merge button is off for this caller, when it is."
+          }
+        }
+      },
+      "DbtGateWaitingOn": {
+        "type": "object",
+        "description": "Who can do what the requirement waits for: an egret user, a role or a group.",
+        "properties": {
+          "user": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -75304,6 +77779,55 @@
             "format": "int32",
             "description": "Number of changed paths in the working tree.",
             "minimum": 0
+          }
+        }
+      },
+      "DbtHostIdentity": {
+        "type": "object",
+        "description": "An admin-confirmed link between a host login and an egret user. Reviews from an unmapped login\ndo not count toward the gate.",
+        "required": [
+          "host_kind",
+          "login",
+          "user",
+          "confirmed_at"
+        ],
+        "properties": {
+          "host_kind": {
+            "$ref": "#/components/schemas/DbtGitHostKind"
+          },
+          "login": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/DbtUserRef"
+          },
+          "confirmed_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "confirmed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtHostIdentityList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHostIdentity"
+            }
           }
         }
       },
@@ -75985,6 +78509,48 @@
           }
         }
       },
+      "DbtManifestDiff": {
+        "type": "object",
+        "required": [
+          "head_sha",
+          "models",
+          "sources_added",
+          "sources_removed"
+        ],
+        "properties": {
+          "head_sha": {
+            "type": "string"
+          },
+          "baseline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCiBaseline"
+              }
+            ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtManifestModelDiff"
+            }
+          },
+          "sources_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sources_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "DbtManifestIndexDto": {
         "type": "object",
         "description": "Names for editor autocomplete.",
@@ -76005,6 +78571,303 @@
             "items": {
               "$ref": "#/components/schemas/DbtIndexMacroDto"
             }
+          }
+        }
+      },
+      "DbtManifestModelDiff": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "change",
+          "columns_added",
+          "columns_removed",
+          "columns_changed",
+          "contract_changed",
+          "checksum_changed"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "change": {
+            "$ref": "#/components/schemas/DbtPlanChange"
+          },
+          "columns_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "columns_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "columns_changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "materialization": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtValueChange"
+              }
+            ]
+          },
+          "grain": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtValueChange"
+              }
+            ]
+          },
+          "unique_key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtValueChange"
+              }
+            ]
+          },
+          "access": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtValueChange"
+              }
+            ]
+          },
+          "contract_changed": {
+            "type": "boolean"
+          },
+          "checksum_changed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtMergeErrorBody": {
+        "type": "object",
+        "description": "Error body of `POST .../merge`: the usual `error` and `code`, plus the gate that was evaluated\nwhen the code is `gate_not_satisfied`, so the UI shows the reasons without another request.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtMergeGate"
+              }
+            ]
+          }
+        }
+      },
+      "DbtMergeGate": {
+        "type": "object",
+        "description": "The merge gate of one change request at its current head. Computed from the database only; it\nwrites nothing and does not call the host.",
+        "required": [
+          "head_sha",
+          "evaluated_at",
+          "can_merge",
+          "classification",
+          "policy",
+          "requirements",
+          "methods",
+          "viewer"
+        ],
+        "properties": {
+          "head_sha": {
+            "type": "string"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "can_merge": {
+            "type": "boolean"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/DbtCrClassification"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/DbtGatePolicy"
+          },
+          "next_step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtGateNextStep"
+              }
+            ]
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtGateRequirement"
+            },
+            "description": "Fixed order; `unmet` and `blocked` first."
+          },
+          "methods": {
+            "$ref": "#/components/schemas/DbtGateMethods"
+          },
+          "viewer": {
+            "$ref": "#/components/schemas/DbtGateViewer"
+          }
+        }
+      },
+      "DbtMergeMethod": {
+        "type": "string",
+        "enum": [
+          "squash",
+          "merge",
+          "rebase"
+        ]
+      },
+      "DbtMergeOverride": {
+        "type": "object",
+        "description": "Override of an unmet gate. Accepted only when the workspace floor allows it and the caller\nholds `dbt:gate:override`; never for the author's own change request.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "At least 10 characters."
+          }
+        }
+      },
+      "DbtMergePolicy": {
+        "type": "object",
+        "required": [
+          "methods",
+          "require_mergeable"
+        ],
+        "properties": {
+          "methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtMergeMethod"
+            }
+          },
+          "require_mergeable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtMergeRequest": {
+        "type": "object",
+        "description": "Body of `POST .../change-requests/{n}/merge`.",
+        "required": [
+          "head_sha"
+        ],
+        "properties": {
+          "method": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtMergeMethod",
+                "description": "Default: the gate's default method (`squash`)."
+              }
+            ]
+          },
+          "head_sha": {
+            "type": "string",
+            "description": "The head the caller saw; a different current head is 409 `merge_head_changed`."
+          },
+          "commit_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default `\"<title> (#<n>)\"`, so a release can still read the pull request number."
+          },
+          "commit_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "override": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtMergeOverride"
+              }
+            ]
+          }
+        }
+      },
+      "DbtMergeResult": {
+        "type": "object",
+        "required": [
+          "merged_sha",
+          "method",
+          "overridden"
+        ],
+        "properties": {
+          "merged_sha": {
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/DbtMergeMethod"
+          },
+          "overridden": {
+            "type": "boolean",
+            "description": "The merge went through an override."
+          }
+        }
+      },
+      "DbtModelExtendingPolicy": {
+        "type": "object",
+        "required": [
+          "required_approvals",
+          "require"
+        ],
+        "properties": {
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "require": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`project_owner` requires an approval of a project owner."
           }
         }
       },
@@ -76102,6 +78965,33 @@
           "queue"
         ]
       },
+      "DbtOwnerRule": {
+        "type": "object",
+        "required": [
+          "paths",
+          "owners",
+          "approvals"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`user:<uuid>`, `role:<name>` or `group:<name>`."
+          },
+          "approvals": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "DbtPlanChange": {
         "type": "string",
         "enum": [
@@ -76184,6 +79074,17 @@
           },
           "cost_estimate": {
             "description": "Always `null` in P4.2 (no reliable estimate); see `prod_last_duration_s`."
+          },
+          "classification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCrClassification",
+                "description": "`minor` or `model_extending`, from the manifest diff. `null` until P4.3 computes it."
+              }
+            ]
           }
         }
       },
@@ -76317,6 +79218,122 @@
             "format": "int32"
           }
         }
+      },
+      "DbtPolicyDto": {
+        "type": "object",
+        "description": "Body of `GET .../policy`.",
+        "required": [
+          "source",
+          "effective",
+          "floor",
+          "errors",
+          "overridden_by_floor"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DbtPolicySource"
+          },
+          "source_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loaded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/DbtProjectPolicyDoc"
+          },
+          "floor": {
+            "$ref": "#/components/schemas/DbtPolicyFloor"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPolicyError"
+            },
+            "description": "Why the last `egret.yml` was not taken; the gate keeps the last valid one meanwhile."
+          },
+          "overridden_by_floor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys whose project value the workspace floor raised."
+          }
+        }
+      },
+      "DbtPolicyError": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "column": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPolicyFloor": {
+        "type": "object",
+        "description": "The workspace floor: a project may be stricter, never looser.",
+        "required": [
+          "min_approvals",
+          "forbid_self_approval",
+          "required_checks",
+          "allow_override"
+        ],
+        "properties": {
+          "min_approvals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "forbid_self_approval": {
+            "type": "boolean"
+          },
+          "required_checks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allow_override": {
+            "type": "boolean",
+            "description": "Whether `platform_admin` may override a merge gate. Off by default."
+          },
+          "require_design_gate": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtPolicySource": {
+        "type": "string",
+        "enum": [
+          "egret_yml",
+          "default"
+        ]
       },
       "DbtPreviewRequest": {
         "type": "object",
@@ -76493,6 +79510,56 @@
           }
         }
       },
+      "DbtProjectPolicyDoc": {
+        "type": "object",
+        "description": "The review and merge part of `egret.yml`, as the server understands it.",
+        "required": [
+          "version",
+          "review",
+          "merge",
+          "checks",
+          "owners",
+          "project_owners",
+          "protected_paths",
+          "design_gate"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "review": {
+            "$ref": "#/components/schemas/DbtReviewPolicy"
+          },
+          "merge": {
+            "$ref": "#/components/schemas/DbtMergePolicy"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/DbtChecksPolicy"
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtOwnerRule"
+            }
+          },
+          "project_owners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "protected_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "design_gate": {
+            "$ref": "#/components/schemas/DbtDesignGatePolicy"
+          }
+        }
+      },
       "DbtPromotionMode": {
         "type": "string",
         "enum": [
@@ -76566,6 +79633,43 @@
             "type": "string",
             "format": "uuid",
             "description": "A basic-auth workspace secret whose password is the token (fine-grained PAT: contents,\npull requests and commit statuses read/write)."
+          }
+        }
+      },
+      "DbtPutHostIdentityRequest": {
+        "type": "object",
+        "description": "Body of `PUT .../host-identities`.",
+        "required": [
+          "host_kind",
+          "login",
+          "user_id"
+        ],
+        "properties": {
+          "host_kind": {
+            "$ref": "#/components/schemas/DbtGitHostKind"
+          },
+          "login": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "DbtRaiseClassificationRequest": {
+        "type": "object",
+        "description": "Body of `POST .../change-requests/{n}/classification`. Only `model_extending` is accepted;\nlowering is 422 `classification_downgrade`.",
+        "required": [
+          "class",
+          "reason"
+        ],
+        "properties": {
+          "class": {
+            "$ref": "#/components/schemas/DbtChangeClass"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },
@@ -76727,6 +79831,97 @@
           "ci",
           "manual"
         ]
+      },
+      "DbtRequirementStatus": {
+        "type": "string",
+        "enum": [
+          "met",
+          "unmet",
+          "pending",
+          "blocked",
+          "skipped"
+        ]
+      },
+      "DbtReviewNotCounted": {
+        "type": "string",
+        "description": "Why an otherwise valid review does not count toward the gate.",
+        "enum": [
+          "stale",
+          "author",
+          "missing_permission",
+          "unmapped_login",
+          "dismissed"
+        ]
+      },
+      "DbtReviewPolicy": {
+        "type": "object",
+        "required": [
+          "required_approvals",
+          "dismiss_stale",
+          "allow_self_approval",
+          "model_extending"
+        ],
+        "properties": {
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "dismiss_stale": {
+            "type": "boolean"
+          },
+          "allow_self_approval": {
+            "type": "boolean"
+          },
+          "model_extending": {
+            "$ref": "#/components/schemas/DbtModelExtendingPolicy"
+          }
+        }
+      },
+      "DbtReviewSource": {
+        "type": "string",
+        "enum": [
+          "egret",
+          "github"
+        ]
+      },
+      "DbtReviewState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "stale",
+          "dismissed"
+        ]
+      },
+      "DbtReviewVerdict": {
+        "type": "string",
+        "enum": [
+          "approve",
+          "request_changes",
+          "comment"
+        ]
+      },
+      "DbtReviewer": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "The egret user, when known (an egret review, or a host login that is mapped)."
+              }
+            ]
+          },
+          "host_login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host login, for a review that came from the host."
+          }
+        }
       },
       "DbtRunArtifactDto": {
         "type": "object",
@@ -77222,6 +80417,30 @@
           "pending"
         ]
       },
+      "DbtSubmitReviewRequest": {
+        "type": "object",
+        "description": "Body of `POST .../change-requests/{n}/reviews`.",
+        "required": [
+          "verdict",
+          "head_sha"
+        ],
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/DbtReviewVerdict"
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for `request_changes`."
+          },
+          "head_sha": {
+            "type": "string",
+            "description": "The commit the reviewer is looking at. It must be the change request's current head,\notherwise the answer is 409 `review_head_changed`."
+          }
+        }
+      },
       "DbtSyncState": {
         "type": "string",
         "enum": [
@@ -77611,6 +80830,24 @@
               "format": "date-time"
             },
             "description": "The next 5 start times in UTC; empty when not valid."
+          }
+        }
+      },
+      "DbtValueChange": {
+        "type": "object",
+        "description": "A value before and after.",
+        "properties": {
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

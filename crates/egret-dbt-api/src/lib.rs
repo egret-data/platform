@@ -7,11 +7,13 @@ pub mod changes;
 pub mod deploy;
 pub mod ports;
 pub mod release;
+pub mod review;
 pub mod types;
 
 pub use changes::*;
 pub use deploy::*;
 pub use release::*;
+pub use review::*;
 pub use types::*;
 
 /// Machine-readable `ErrorBody.code` values this API returns, beside the HTTP status.
@@ -114,4 +116,38 @@ pub mod codes {
     pub const PREVIEW_FAILED: &str = "preview_failed";
     /// 409: the defer environment has no release.
     pub const NO_BASELINE_RELEASE: &str = "no_baseline_release";
+    /// 409: the gate is not satisfied; the body is the gate's `requirements`.
+    pub const GATE_NOT_SATISFIED: &str = "gate_not_satisfied";
+    /// 409: the head changed since the caller looked, or the host says so.
+    pub const MERGE_HEAD_CHANGED: &str = "merge_head_changed";
+    /// 409: the host cannot merge it (conflicts).
+    pub const MERGE_CONFLICT: &str = "merge_conflict";
+    /// 409: branch protection or a ruleset on the host refused the merge.
+    pub const MERGE_BLOCKED_BY_HOST: &str = "merge_blocked_by_host";
+    /// 422: the method is outside the policy or the repository does not allow it.
+    pub const MERGE_METHOD_NOT_ALLOWED: &str = "merge_method_not_allowed";
+    /// 409: another merge of this change request is running.
+    pub const MERGE_IN_PROGRESS: &str = "merge_in_progress";
+    /// 409: the change request is merged or closed.
+    pub const CHANGE_REQUEST_NOT_OPEN: &str = "change_request_not_open";
+    /// 409: the review was sent for an older head.
+    pub const REVIEW_HEAD_CHANGED: &str = "review_head_changed";
+    /// 403: the author reviews their own change request.
+    pub const SELF_REVIEW: &str = "self_review";
+    /// 404: no such review.
+    pub const REVIEW_NOT_FOUND: &str = "review_not_found";
+    /// 403: the workspace floor does not allow override, or the caller lacks `dbt:gate:override`.
+    pub const OVERRIDE_DISABLED: &str = "override_disabled";
+    /// 403: the author overrides their own change request.
+    pub const SELF_OVERRIDE: &str = "self_override";
+    /// 400: an override needs a reason of at least 10 characters.
+    pub const OVERRIDE_REASON_REQUIRED: &str = "override_reason_required";
+    /// 422: `egret.yml` is invalid (on reload; the gate keeps using the last valid one).
+    pub const POLICY_INVALID: &str = "policy_invalid";
+    /// 422: a value is below the workspace floor.
+    pub const POLICY_BELOW_FLOOR: &str = "policy_below_floor";
+    /// 404: the path is not part of the change request.
+    pub const FILE_NOT_IN_DIFF: &str = "file_not_in_diff";
+    /// 422: a class cannot be lowered.
+    pub const CLASSIFICATION_DOWNGRADE: &str = "classification_downgrade";
 }

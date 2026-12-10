@@ -3,7 +3,7 @@
 
 mod common;
 use axum::http::StatusCode;
-use common::{engine, forge_change, forge_open, Fixture};
+use common::{engine, forge_change, forge_open, forge_review, Fixture};
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -415,4 +415,73 @@ async fn a_body_over_one_mebibyte_is_413_and_a_missing_delivery_header_is_404() 
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
     assert_eq!(c.deliveries().await, 0);
+}
+
+/// A review left on the host arrives as `pull_request_review`; what is stored is read back from
+/// the host, so a payload that lies about the review changes nothing.
+#[tokio::test]
+async fn a_signed_review_event_syncs_the_hosts_reviews() {
+    let c = setup().await;
+    let n = forge_open(&c.repo, "feat-r", false);
+    let head = format!("{:040x}", n as u128 * 104729);
+    let (s, _) = c
+        .signed("pull_request", "r-0", &c.payload("opened", n, &c.repo))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let reviews = || c.n("SELECT count(*) FROM dbt.cr_reviews WHERE project_id = $1");
+    assert_eq!(reviews().await, 0);
+
+    forge_review(
+        &c.repo,
+        n,
+        "w1",
+        "octo",
+        egret_dbt::githost::HostReviewState::Approved,
+        &head,
+    );
+    // Other actions of the event are not ours.
+    let (s, b) = c
+        .signed(
+            "pull_request_review",
+            "r-1",
+            &c.payload("edited_by_nobody", n, &c.repo),
+        )
+        .await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("ignored"))
+    );
+    assert_eq!(reviews().await, 0);
+    let (s, b) = c
+        .signed(
+            "pull_request_review",
+            "r-2",
+            &c.payload("submitted", n, &c.repo),
+        )
+        .await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("accepted")),
+        "{b}"
+    );
+    assert_eq!(reviews().await, 1);
+    // A fork's review event is not adopted, and a bad signature is the usual 404.
+    let (s, _) = c
+        .signed(
+            "pull_request_review",
+            "r-3",
+            &c.payload("submitted", n, "evil/fork"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = c
+        .post(
+            "pull_request_review",
+            "r-4",
+            &c.payload("submitted", n, &c.repo),
+            "sha256=00",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(reviews().await, 1);
 }

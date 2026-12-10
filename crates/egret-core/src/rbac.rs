@@ -345,7 +345,7 @@ pub static PERMISSIONS: &[Permission] = &[
     perm!(
         "dbt:policy:manage",
         "dbt Studio",
-        "Change an environment's promotion policy",
+        "Change promotion policy, review policy and environment access",
         Scope::Workspace
     ),
     perm!(
@@ -371,6 +371,30 @@ pub static PERMISSIONS: &[Permission] = &[
         "dbt Studio",
         "Preview model data from a change request's CI schema",
         Scope::Workspace
+    ),
+    perm!(
+        "dbt:review",
+        "dbt Studio",
+        "Approve, request changes on and comment on change requests",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:merge",
+        "dbt Studio",
+        "Merge a change request whose gate is satisfied",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:gate:override",
+        "dbt Studio",
+        "Override an unmet merge gate with a recorded reason",
+        Scope::Platform
+    ),
+    perm!(
+        "dbt:gate:floor",
+        "dbt Studio",
+        "Set the workspace floor of the dbt review and merge policy",
+        Scope::Platform
     ),
     perm!(
         "policy:read",

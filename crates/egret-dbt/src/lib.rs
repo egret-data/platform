@@ -21,6 +21,8 @@ mod deploy_store;
 mod deploy_validate;
 mod engine;
 mod engine_sql;
+mod review_api;
+mod review_store;
 
 /// Called after a release is made, off the request: it can prepare things (the baseline
 /// manifest) and never decides whether the release exists.
@@ -134,3 +136,7 @@ pub const DBT_CR_READ: &str = "dbt:cr:read";
 pub const DBT_CR_CREATE: &str = "dbt:cr:create";
 pub const DBT_CI_RUN: &str = "dbt:ci:run";
 pub const DBT_CI_PREVIEW: &str = "dbt:ci:preview";
+pub const DBT_REVIEW: &str = "dbt:review";
+pub const DBT_MERGE: &str = "dbt:merge";
+pub const DBT_GATE_OVERRIDE: &str = "dbt:gate:override";
+pub const DBT_GATE_FLOOR: &str = "dbt:gate:floor";

@@ -190,23 +190,29 @@ async fn process(
     event: &str,
     body: &[u8],
 ) -> DbtResult<&'static str> {
-    if event != "pull_request" {
+    if !matches!(event, "pull_request" | "pull_request_review") {
         // `ping` and everything else we did not subscribe to.
         return Ok("ignored");
     }
+    let review_event = event == "pull_request_review";
     let v: serde_json::Value = serde_json::from_slice(body)
         .map_err(|_| Error::InvalidInput("the payload is not JSON".into()))?;
     let action = v["action"].as_str().unwrap_or("");
-    if !matches!(
-        action,
-        "opened"
-            | "reopened"
-            | "synchronize"
-            | "edited"
-            | "closed"
-            | "ready_for_review"
-            | "converted_to_draft"
-    ) {
+    let wanted = if review_event {
+        matches!(action, "submitted" | "dismissed" | "edited")
+    } else {
+        matches!(
+            action,
+            "opened"
+                | "reopened"
+                | "synchronize"
+                | "edited"
+                | "closed"
+                | "ready_for_review"
+                | "converted_to_draft"
+        )
+    };
+    if !wanted {
         return Ok("ignored");
     }
     let Some(number) = v["pull_request"]["number"]
@@ -231,6 +237,20 @@ async fn process(
     if pr.from_fork() {
         return Ok("ignored");
     }
-    st.changes.apply_pr(ws, project, &pr, None, None).await?;
+    let applied = st.apply_pr_settled(ws, project, &pr, None, None).await?;
+    if review_event {
+        // The payload only says that a review moved; what is stored is read back from the host.
+        crate::review_api::sync_reviews(
+            st,
+            ws,
+            project,
+            &*host,
+            &repo,
+            applied.id,
+            pr.number,
+            &pr.head_sha,
+        )
+        .await;
+    }
     Ok("accepted")
 }

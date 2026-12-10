@@ -1,0 +1,1101 @@
+//! P4.3 review, merge gate, diff views, policy and host identities. P4.3-A is real: reviews, the
+//! host-login identity map and the `egret/review` commit status. The other routes (gate, merge,
+//! diff views, policy, classification) authorise, then answer 501 `not_implemented` until their
+//! PRs land. The shapes are final; see `egret-dbt-api::review` and `drafts/p4.3-api-contract.md`.
+
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use egret_core::http::{ApiError, ErrorBody};
+use egret_core::ids::{GroupId, UserId, WorkspaceId};
+use egret_core::{Error, WorkspacePath};
+use egret_dbt_api::*;
+use egret_workspace::context::WsContext;
+use utoipa::IntoParams;
+use uuid::Uuid;
+
+use crate::change_api::need_to;
+use crate::change_store::CrRow;
+use crate::error::{DbtHttpError, DbtResult};
+use crate::review_store::{IdentityRow, ReviewRow, ReviewWrite};
+use crate::routes::DbtState;
+use crate::{
+    DBT_CR_READ, DBT_GATE_FLOOR, DBT_GATE_OVERRIDE, DBT_MERGE, DBT_POLICY_MANAGE, DBT_REVIEW,
+};
+
+/// `?path=` of `GET .../diff`.
+#[derive(serde::Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // read when the handler lands
+pub struct DbtCrDiffQuery {
+    /// Path of the file, as listed by `/files`.
+    pub path: String,
+}
+
+const MAX_REVIEW_BODY: usize = 10_000;
+/// Approvals the `egret/review` status asks for until the project policy (P4.3-C) sets it.
+const REQUIRED_APPROVALS: usize = 1;
+
+fn audit(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    action: &str,
+    kind: &str,
+    id: Uuid,
+    detail: serde_json::Value,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        kind,
+        Some(id.to_string()),
+        detail,
+    ));
+}
+
+fn write_error(e: ReviewWrite) -> ApiError<DbtHttpError> {
+    match e {
+        ReviewWrite::NotOpen => ApiError::Domain(DbtHttpError::ChangeRequestNotOpen),
+        ReviewWrite::HeadChanged => ApiError::Domain(DbtHttpError::ReviewHeadChanged),
+        ReviewWrite::NotFound => ApiError::Domain(DbtHttpError::ReviewNotFound),
+        ReviewWrite::Db(e) => e.into(),
+    }
+}
+
+async fn cr_of(st: &DbtState, ws: Uuid, project: Uuid, n: i32) -> DbtResult<CrRow> {
+    st.changes
+        .get_cr(ws, project, n)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ChangeRequestNotFound))
+}
+
+/// A GitHub login: letters, digits, `-`, `_` and the `[bot]` suffix, up to 64.
+fn valid_login(l: &str) -> bool {
+    !l.is_empty()
+        && l.len() <= 64
+        && l.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '[' | ']'))
+}
+
+/// The egret users who count as the author of the change request: whoever opened it through
+/// egret, and the user an admin mapped the pull request's host login to.
+async fn author_users(st: &DbtState, ws: Uuid, cr: &CrRow) -> DbtResult<Vec<Uuid>> {
+    let mut v: Vec<Uuid> = cr.author_user_id.into_iter().collect();
+    if let Some(u) = st.changes.identity_user(ws, &cr.author_login).await? {
+        v.push(u);
+    }
+    Ok(v)
+}
+
+async fn holds_review(st: &DbtState, ws: Uuid, user: Uuid) -> bool {
+    let groups = st.changes.group_ids_of(user).await.unwrap_or_default();
+    let subject = egret_core::authz::Subject {
+        user_id: UserId(user),
+        group_ids: groups.into_iter().map(GroupId).collect(),
+    };
+    st.pdp
+        .probe(
+            &subject,
+            DBT_REVIEW,
+            &egret_core::authz::Resource::Workspace(WorkspaceId(ws)),
+        )
+        .await
+        .is_ok_and(|d| d.allow)
+}
+
+pub(crate) struct Evaluated {
+    row: ReviewRow,
+    counts: bool,
+    reason: Option<DbtReviewNotCounted>,
+}
+
+/// Which reviews count toward the gate, and why the others do not. `rows` is newest first. Only
+/// the newest verdict of each reviewer counts.
+pub(crate) async fn evaluate(
+    st: &DbtState,
+    ws: Uuid,
+    cr: &CrRow,
+    rows: Vec<ReviewRow>,
+) -> Vec<Evaluated> {
+    let authors = author_users(st, ws, cr).await.unwrap_or_default();
+    let mut perm: std::collections::HashMap<Uuid, bool> = Default::default();
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let reason = if row.state == "dismissed" {
+            Some(DbtReviewNotCounted::Dismissed)
+        } else if row.state == "stale" || row.head_sha != cr.head_sha {
+            Some(DbtReviewNotCounted::Stale)
+        } else if row.verdict == "comment" {
+            None
+        } else if row
+            .login
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case(&cr.author_login))
+            || row.user_id.is_some_and(|u| authors.contains(&u))
+        {
+            Some(DbtReviewNotCounted::Author)
+        } else if let Some(u) = row.user_id {
+            let ok = match perm.get(&u) {
+                Some(b) => *b,
+                None => {
+                    let b = holds_review(st, ws, u).await;
+                    perm.insert(u, b);
+                    b
+                }
+            };
+            if !ok {
+                Some(DbtReviewNotCounted::MissingPermission)
+            } else if !seen.insert(u.to_string()) {
+                Some(DbtReviewNotCounted::Dismissed)
+            } else {
+                None
+            }
+        } else {
+            Some(DbtReviewNotCounted::UnmappedLogin)
+        };
+        let counts = reason.is_none() && row.verdict != "comment";
+        out.push(Evaluated {
+            row,
+            counts,
+            reason,
+        });
+    }
+    out
+}
+
+fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
+    id.map(|id| DbtUserRef {
+        id,
+        display_name: name.unwrap_or_default(),
+    })
+}
+
+fn review_dto(e: Evaluated) -> DbtCrReview {
+    let r = e.row;
+    DbtCrReview {
+        id: r.id,
+        verdict: match r.verdict.as_str() {
+            "approve" => DbtReviewVerdict::Approve,
+            "request_changes" => DbtReviewVerdict::RequestChanges,
+            _ => DbtReviewVerdict::Comment,
+        },
+        state: match r.state.as_str() {
+            "stale" => DbtReviewState::Stale,
+            "dismissed" => DbtReviewState::Dismissed,
+            _ => DbtReviewState::Active,
+        },
+        reviewer: DbtReviewer {
+            user: user_ref(r.user_id, r.user_name),
+            host_login: r.login,
+        },
+        source: if r.source == "github" {
+            DbtReviewSource::Github
+        } else {
+            DbtReviewSource::Egret
+        },
+        head_sha: r.head_sha,
+        body: r.body,
+        submitted_at: r.submitted_at,
+        dismissed_by: user_ref(r.dismissed_by, r.dismissed_by_name),
+        dismiss_reason: r.dismiss_reason,
+        counts_toward_gate: e.counts,
+        not_counted_reason: e.reason,
+    }
+}
+
+async fn one_review(st: &DbtState, ws: Uuid, cr: &CrRow, id: Uuid) -> DbtResult<DbtCrReview> {
+    let row = st
+        .changes
+        .get_review(ws, cr.id, id)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ReviewNotFound))?;
+    // The newest-first order matters to `evaluate`: give it the whole list and pick the row.
+    let all = st.changes.list_reviews(ws, cr.id).await?;
+    let found = evaluate(st, ws, cr, all)
+        .await
+        .into_iter()
+        .find(|e| e.row.id == id);
+    Ok(review_dto(found.unwrap_or(Evaluated {
+        row,
+        counts: false,
+        reason: Some(DbtReviewNotCounted::Stale),
+    })))
+}
+
+fn identity_dto(r: IdentityRow) -> DbtHostIdentity {
+    DbtHostIdentity {
+        host_kind: DbtGitHostKind::Github,
+        login: r.login,
+        user: DbtUserRef {
+            id: r.user_id,
+            display_name: r.user_name.unwrap_or_default(),
+        },
+        confirmed_by: user_ref(r.confirmed_by, r.confirmed_by_name),
+        confirmed_at: r.confirmed_at,
+    }
+}
+
+/// The `egret/review` status the reviews of one head add up to.
+pub(crate) fn review_status(evals: &[Evaluated]) -> (&'static str, String) {
+    let counted = |v: &str| {
+        evals
+            .iter()
+            .filter(|e| e.counts && e.row.verdict == v)
+            .count()
+    };
+    let changes = counted("request_changes");
+    let approvals = counted("approve");
+    if changes > 0 {
+        (
+            "failure",
+            format!("Changes requested by {changes} reviewer(s)"),
+        )
+    } else if approvals >= REQUIRED_APPROVALS {
+        ("success", format!("Approved by {approvals} reviewer(s)"))
+    } else {
+        ("pending", "Waiting for a review".to_string())
+    }
+}
+
+/// Posts (queues) the `egret/review` status of an open change request's current head. Never
+/// fails the caller's work.
+pub(crate) async fn refresh_status(st: &DbtState, ws: Uuid, project: Uuid, n: i32) {
+    let Ok(Some(cr)) = st.changes.get_cr(ws, project, n).await else {
+        return;
+    };
+    if cr.status != "open" {
+        return;
+    }
+    let Ok(rows) = st.changes.list_reviews(ws, cr.id).await else {
+        return;
+    };
+    let evals = evaluate(st, ws, &cr, rows).await;
+    let (state, desc) = review_status(&evals);
+    st.changes
+        .enqueue_review_status(project, &cr.head_sha, state, &desc)
+        .await;
+}
+
+/// A mapping changed: the reviews of that login may now count, or stop counting.
+async fn refresh_for_login(st: &DbtState, ws: Uuid, login: &str) {
+    for (project, n) in st
+        .changes
+        .open_crs_reviewed_by(ws, login)
+        .await
+        .unwrap_or_default()
+    {
+        refresh_status(st, ws, project, n).await;
+    }
+}
+
+/// Reads the host's reviews of a pull request into the change request, then refreshes the
+/// status. A host that cannot be asked is logged and skipped: reviews are never invented.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_reviews(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    host: &dyn crate::githost::GitHost,
+    repo: &str,
+    cr: Uuid,
+    n: i32,
+    head_sha: &str,
+) {
+    match host.list_reviews(repo, n).await {
+        Ok(reviews) => {
+            match st
+                .changes
+                .sync_host_reviews(project, cr, head_sha, &reviews)
+                .await
+            {
+                Ok(_) => refresh_status(st, ws, project, n).await,
+                Err(e) => tracing::warn!(%project, n, error = %e, "dbt reviews: sync failed"),
+            }
+        }
+        Err(e) => tracing::warn!(%project, n, error = ?e, "dbt reviews: host reviews not read"),
+    }
+}
+
+impl DbtState {
+    /// `apply_pr`, then the `egret/review` status of a new change request or a new head.
+    pub(crate) async fn apply_pr_settled(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        pr: &crate::githost::PrInfo,
+        author_user: Option<Uuid>,
+        actor: Option<Uuid>,
+    ) -> egret_core::Result<crate::change_store::Applied> {
+        let a = self
+            .changes
+            .apply_pr(ws, project, pr, author_user, actor)
+            .await?;
+        if pr.state == crate::githost::PrState::Open
+            && a.kinds
+                .iter()
+                .any(|k| matches!(*k, "opened" | "head_updated"))
+        {
+            refresh_status(self, ws, project, pr.number).await;
+        }
+        Ok(a)
+    }
+}
+
+pub fn review_router() -> Router<DbtState> {
+    Router::new()
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
+            get(list_reviews).post(submit_review),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews/{review}/dismiss",
+            post(dismiss_review),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification",
+            post(raise_classification),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
+            get(get_gate),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/merge",
+            post(merge_change_request),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/files",
+            get(list_cr_files),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/diff",
+            get(get_cr_diff),
+        )
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/manifest-diff",
+            get(get_manifest_diff),
+        )
+        .route("/ws/{workspace}/dbt/projects/{id}/policy", get(get_policy))
+        .route(
+            "/ws/{workspace}/dbt/projects/{id}/policy/reload",
+            post(reload_policy),
+        )
+        .route(
+            "/ws/{workspace}/dbt/policy-floor",
+            get(get_policy_floor).put(put_policy_floor),
+        )
+        .route(
+            "/ws/{workspace}/dbt/host-identities",
+            get(list_host_identities).put(put_host_identity),
+        )
+        .route(
+            "/ws/{workspace}/dbt/host-identities/{login}",
+            delete(delete_host_identity),
+        )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
+    summary = "List reviews of a change request",
+    description = "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtCrReviewList),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn list_reviews(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+) -> DbtResult<Json<DbtCrReviewList>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read reviews").await?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let items = evaluate(&st, ws, &cr, st.changes.list_reviews(ws, cr.id).await?)
+        .await
+        .into_iter()
+        .map(review_dto)
+        .collect();
+    Ok(Json(DbtCrReviewList { items }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
+    summary = "Approve, request changes or comment",
+    description = "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    request_body = DbtSubmitReviewRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtCrReview),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:review, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 409, description = "`review_head_changed` or `change_request_not_open`", body = ErrorBody),
+        (status = 400, description = "`validation`: missing body for request_changes", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn submit_review(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    body: Result<Json<DbtSubmitReviewRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtCrReview>> {
+    need_to(&st, &ctx, DBT_REVIEW, "review change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "review change requests").await?;
+    let Json(req) = body.map_err(crate::change_api::body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let body = req.body.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    if req.verdict == DbtReviewVerdict::RequestChanges && body.is_none() {
+        return Err(Error::InvalidInput("a request for changes needs a body".into()).into());
+    }
+    if body.is_some_and(|b| b.chars().count() > MAX_REVIEW_BODY) {
+        return Err(
+            Error::InvalidInput(format!("the body is over {MAX_REVIEW_BODY} characters")).into(),
+        );
+    }
+    let user = ctx.principal.user_id.0;
+    if req.verdict != DbtReviewVerdict::Comment && author_users(&st, ws, &cr).await?.contains(&user)
+    {
+        return Err(ApiError::Domain(DbtHttpError::SelfReview));
+    }
+    let verdict = match req.verdict {
+        DbtReviewVerdict::Approve => "approve",
+        DbtReviewVerdict::RequestChanges => "request_changes",
+        DbtReviewVerdict::Comment => "comment",
+    };
+    let rid = st
+        .changes
+        .submit_review(id, n, req.head_sha.trim(), user, verdict, body)
+        .await
+        .map_err(write_error)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_review:submit",
+        "dbt_review",
+        rid,
+        serde_json::json!({"change_request": n, "verdict": verdict}),
+    );
+    refresh_status(&st, ws, id, n).await;
+    let cr = cr_of(&st, ws, id, n).await?;
+    one_review(&st, ws, &cr, rid).await.map(Json)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews/{review}/dismiss",
+    summary = "Dismiss a review",
+    description = "`reason` is required. The review's author can withdraw their own; dismissing someone else's needs `dbt:policy:manage`. The review stays in the history. Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("review" = Uuid, Path, description = "Review id"),
+    ),
+    request_body = DbtDismissReviewRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtCrReview),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:review (and dbt:policy:manage for another person's review), or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request or review not found (`review_not_found`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn dismiss_review(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, n, review)): Path<(String, Uuid, i32, Uuid)>,
+    body: Result<Json<DbtDismissReviewRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtCrReview>> {
+    need_to(&st, &ctx, DBT_REVIEW, "dismiss a review").await?;
+    let Json(req) = body.map_err(crate::change_api::body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let cr = cr_of(&st, ws, id, n).await?;
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > MAX_REVIEW_BODY {
+        return Err(Error::InvalidInput(format!(
+            "reason is required, up to {MAX_REVIEW_BODY} characters"
+        ))
+        .into());
+    }
+    let user = ctx.principal.user_id.0;
+    let row = st
+        .changes
+        .get_review(ws, cr.id, review)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ReviewNotFound))?;
+    // Withdrawing your own review needs `dbt:review`; anyone else's needs `dbt:policy:manage`.
+    if row.source != "egret" || row.user_id != Some(user) {
+        need_to(
+            &st,
+            &ctx,
+            DBT_POLICY_MANAGE,
+            "dismiss another person's review",
+        )
+        .await?;
+    }
+    st.changes
+        .dismiss_review(id, n, review, user, reason)
+        .await
+        .map_err(write_error)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_review:dismiss",
+        "dbt_review",
+        review,
+        serde_json::json!({"change_request": n, "own": row.user_id == Some(user)}),
+    );
+    refresh_status(&st, ws, id, n).await;
+    one_review(&st, ws, &cr, review).await.map(Json)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification",
+    summary = "Raise the class of a change request",
+    description = "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    request_body = DbtRaiseClassificationRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtCrClassification),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 422, description = "`classification_downgrade`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn raise_classification(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    _body: Result<Json<DbtRaiseClassificationRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtCrClassification>> {
+    // §8: raising the class belongs to `dbt:policy:manage`, not to every reviewer.
+    need_to(
+        &st,
+        &ctx,
+        DBT_POLICY_MANAGE,
+        "raise the class of a change request",
+    )
+    .await?;
+    need_to(
+        &st,
+        &ctx,
+        DBT_CR_READ,
+        "raise the class of a change request",
+    )
+    .await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
+    summary = "Merge gate of a change request",
+    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtMergeGate),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_gate(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+) -> DbtResult<Json<DbtMergeGate>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read the merge gate").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/merge",
+    summary = "Merge a change request",
+    description = "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    request_body = DbtMergeRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtMergeResult),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:merge (or `override_disabled` / `self_override`), or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 409, description = "`gate_not_satisfied` (body has the gate), `merge_head_changed`, `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress` or `change_request_not_open`", body = DbtMergeErrorBody),
+        (status = 422, description = "`merge_method_not_allowed`", body = ErrorBody),
+        (status = 400, description = "`override_reason_required`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn merge_change_request(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    body: Result<Json<DbtMergeRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtMergeResult>> {
+    need_to(&st, &ctx, DBT_MERGE, "merge change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "merge change requests").await?;
+    // A body that does not parse is refused; it is never read as "no override".
+    let body = body.map_err(crate::change_api::body_error)?;
+    // An override is a second, platform-level right on top of `dbt:merge`; without it the
+    // answer is `override_disabled`, so the UI can tell it from a missing `dbt:merge`.
+    if body.r#override.is_some() {
+        match egret_core::authz::require(&*st.pdp, &ctx, DBT_GATE_OVERRIDE).await {
+            Err(egret_core::Error::Forbidden) => {
+                return Err(ApiError::Domain(DbtHttpError::OverrideDisabled));
+            }
+            other => other?,
+        }
+    }
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/files",
+    summary = "Files changed by a change request",
+    description = "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtCrFiles),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn list_cr_files(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+) -> DbtResult<Json<DbtCrFiles>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read the changed files").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/diff",
+    summary = "Unified diff of one file",
+    description = "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        DbtCrDiffQuery,
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtCrDiff),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found, or `file_not_in_diff`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_cr_diff(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+    _q: Result<Query<DbtCrDiffQuery>, QueryRejection>,
+) -> DbtResult<Json<DbtCrDiff>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read a file diff").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/manifest-diff",
+    summary = "dbt-level diff of a change request",
+    description = "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtManifestDiff),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Change request not found, or `plan_not_ready`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_manifest_diff(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _n)): Path<(String, Uuid, i32)>,
+) -> DbtResult<Json<DbtManifestDiff>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read the manifest diff").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/policy",
+    summary = "Effective review and merge policy of a project",
+    description = "The project's `egret.yml` as read from the base branch, combined with the workspace floor (the floor wins). An invalid `egret.yml` never loosens the policy: the last valid one stays and `errors` says what is wrong.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtPolicyDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_policy(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id)): Path<(String, Uuid)>,
+) -> DbtResult<Json<DbtPolicyDto>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read the project policy").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/policy/reload",
+    summary = "Reload `egret.yml` from the default branch",
+    description = "Also runs by itself on a push to the default branch. 422 `policy_invalid` or `policy_below_floor` when the file is not usable; the previous policy stays in force. Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtPolicyDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project not found", body = ErrorBody),
+        (status = 422, description = "`policy_invalid` or `policy_below_floor`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn reload_policy(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id)): Path<(String, Uuid)>,
+) -> DbtResult<Json<DbtPolicyDto>> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "reload the project policy").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/policy-floor",
+    summary = "Workspace floor of the review and merge policy",
+    description = "",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtPolicyFloor),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn get_policy_floor(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path(_ws): Path<String>,
+) -> DbtResult<Json<DbtPolicyFloor>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read the workspace policy floor").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/dbt/policy-floor",
+    summary = "Set the workspace floor",
+    description = "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    request_body = DbtPolicyFloor,
+    responses(
+        (status = 200, description = "OK", body = DbtPolicyFloor),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:gate:floor, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 400, description = "`validation`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+    ),
+)]
+async fn put_policy_floor(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path(_ws): Path<String>,
+    _body: Result<Json<DbtPolicyFloor>, JsonRejection>,
+) -> DbtResult<Json<DbtPolicyFloor>> {
+    need_to(&st, &ctx, DBT_GATE_FLOOR, "set the workspace policy floor").await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/host-identities",
+    summary = "Host logins mapped to egret users",
+    description = "Reviews from a login that is not listed here do not count toward the gate.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtHostIdentityList),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn list_host_identities(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path(_ws): Path<String>,
+) -> DbtResult<Json<DbtHostIdentityList>> {
+    need_to(&st, &ctx, DBT_CR_READ, "read host identities").await?;
+    let items = st
+        .changes
+        .list_identities(ctx.workspace_id.0)
+        .await?
+        .into_iter()
+        .map(identity_dto)
+        .collect();
+    Ok(Json(DbtHostIdentityList { items }))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/ws/{workspace}/dbt/host-identities",
+    summary = "Map a host login to an egret user",
+    description = "An admin confirms that the host login belongs to the user; self-declared mappings are not accepted. Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+    ),
+    request_body = DbtPutHostIdentityRequest,
+    responses(
+        (status = 200, description = "OK", body = DbtHostIdentity),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "User not found", body = ErrorBody),
+        (status = 400, description = "`validation`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn put_host_identity(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path(_ws): Path<String>,
+    body: Result<Json<DbtPutHostIdentityRequest>, JsonRejection>,
+) -> DbtResult<Json<DbtHostIdentity>> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "map a host login to a user").await?;
+    let Json(req) = body.map_err(crate::change_api::body_error)?;
+    let ws = ctx.workspace_id.0;
+    let login = req.login.trim();
+    if !valid_login(login) {
+        return Err(Error::InvalidInput("login is not a valid host login".into()).into());
+    }
+    // A user of another workspace is "not found", the same as one that does not exist.
+    if !st.changes.is_workspace_user(ws, req.user_id).await? {
+        return Err(Error::NotFound("user".into()).into());
+    }
+    let row = st
+        .changes
+        .put_identity(ws, login, req.user_id, ctx.principal.user_id.0)
+        .await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt_host_identity:set",
+        "dbt_host_identity",
+        Some(login.to_ascii_lowercase()),
+        serde_json::json!({"user_id": req.user_id}),
+    ));
+    refresh_for_login(&st, ws, login).await;
+    Ok(Json(identity_dto(row)))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/ws/{workspace}/dbt/host-identities/{login}",
+    summary = "Remove a host login mapping",
+    description = "Audited.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("login" = String, Path, description = "Host login"),
+    ),
+    responses(
+        (status = 200, description = "Removed"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Mapping not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn delete_host_identity(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, login)): Path<(String, String)>,
+) -> DbtResult<StatusCode> {
+    need_to(&st, &ctx, DBT_POLICY_MANAGE, "remove a host login mapping").await?;
+    let ws = ctx.workspace_id.0;
+    if !st.changes.delete_identity(ws, &login).await? {
+        return Err(Error::NotFound("host identity".into()).into());
+    }
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt_host_identity:delete",
+        "dbt_host_identity",
+        Some(login.to_ascii_lowercase()),
+        serde_json::json!({}),
+    ));
+    refresh_for_login(&st, ws, &login).await;
+    Ok(StatusCode::OK)
+}
+
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        list_reviews,
+        submit_review,
+        dismiss_review,
+        raise_classification,
+        get_gate,
+        merge_change_request,
+        list_cr_files,
+        get_cr_diff,
+        get_manifest_diff,
+        get_policy,
+        reload_policy,
+        get_policy_floor,
+        put_policy_floor,
+        list_host_identities,
+        put_host_identity,
+        delete_host_identity,
+    ),
+    components(schemas(
+        DbtReviewVerdict,
+        DbtReviewState,
+        DbtReviewSource,
+        DbtReviewNotCounted,
+        DbtReviewer,
+        DbtCrReview,
+        DbtCrReviewList,
+        DbtSubmitReviewRequest,
+        DbtDismissReviewRequest,
+        DbtChangeClass,
+        DbtCrClassification,
+        DbtRaiseClassificationRequest,
+        DbtRequirementStatus,
+        DbtGateActionKind,
+        DbtGateAction,
+        DbtGateFix,
+        DbtGateWaitingOn,
+        DbtGateCheckEvidence,
+        DbtGateEvidence,
+        DbtGateRequirement,
+        DbtMergeMethod,
+        DbtPolicySource,
+        DbtGatePolicy,
+        DbtGateMethods,
+        DbtGateViewer,
+        DbtGateNextStep,
+        DbtMergeGate,
+        DbtMergeOverride,
+        DbtMergeRequest,
+        DbtMergeResult,
+        DbtFileChangeStatus,
+        DbtCrFileKind,
+        DbtCrFile,
+        DbtCrFiles,
+        DbtCrDiff,
+        DbtValueChange,
+        DbtManifestModelDiff,
+        DbtManifestDiff,
+        DbtModelExtendingPolicy,
+        DbtReviewPolicy,
+        DbtMergePolicy,
+        DbtChecksPolicy,
+        DbtOwnerRule,
+        DbtDesignGatePolicy,
+        DbtProjectPolicyDoc,
+        DbtPolicyFloor,
+        DbtPolicyError,
+        DbtPolicyDto,
+        DbtHostIdentity,
+        DbtHostIdentityList,
+        DbtPutHostIdentityRequest,
+        DbtMergeErrorBody,
+    ))
+)]
+pub struct ReviewApi;

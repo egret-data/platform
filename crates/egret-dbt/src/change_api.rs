@@ -21,12 +21,12 @@ use crate::{
     DBT_CI_PREVIEW, DBT_CI_RUN, DBT_CR_CREATE, DBT_CR_READ, DBT_MANAGE, DBT_POLICY_MANAGE, DBT_READ,
 };
 
-fn body_error(e: JsonRejection) -> DbtApiError {
+pub(crate) fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
 /// `dbt:read` plus the route's own permission, with a 403 that names the missing one.
-async fn need_to(
+pub(crate) async fn need_to(
     st: &DbtState,
     ctx: &WorkspaceContext,
     perm: &'static str,

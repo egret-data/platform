@@ -362,6 +362,7 @@ pub fn build_plan(
         exposures,
         sources_changed,
         cost_estimate: None,
+        classification: None,
     }
 }
 

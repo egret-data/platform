@@ -1207,3 +1207,70 @@ async fn p42_routes_answer_501_after_authorisation() {
         assert_eq!(s, want, "{m} {rest}: {b}");
     }
 }
+
+/// P4.3 contract stage (reviews, merge gate, diff views, policy, host identities): an allowed
+/// caller reaches the handler, which answers 501; a caller without the route's permission gets a
+/// 403 that names it, and `ws_viewer` (no `dbt:cr:read`) is refused the reads.
+#[tokio::test]
+async fn p43_routes_answer_501_after_authorisation() {
+    let c = setup().await;
+    let editor = c.fx.member("ws_editor").await;
+    let viewer = c.fx.member("ws_viewer").await;
+    let rid = Uuid::new_v4();
+    let reads = [
+        "/change-requests/1/gate",
+        "/change-requests/1/files",
+        "/change-requests/1/diff?path=models/a.sql",
+        "/change-requests/1/manifest-diff",
+        "/policy",
+    ];
+    let _ = rid; // reviews and host identities are real since P4.3-A (tests/reviews.rs)
+    let writes: [(&str, String, &str); 2] = [
+        ("POST", "/change-requests/1/merge".into(), "dbt:merge"),
+        ("POST", "/policy/reload".into(), "dbt:policy:manage"),
+    ];
+    for rest in reads {
+        let (s, b) = c.fx.send("GET", &c.p(rest), Some(&c.admin), true).await;
+        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "GET {rest}: {b}");
+        assert_eq!(b["code"], "not_implemented");
+        let (s, b) = c.fx.send("GET", &c.p(rest), Some(&viewer), true).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "viewer GET {rest}: {b}");
+    }
+    for (m, rest, perm) in &writes {
+        let body = r#"{"head_sha":"abc"}"#;
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&c.admin), true, body)
+                .await;
+        assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{m} {rest}: {b}");
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&viewer), true, body)
+                .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "viewer {m} {rest}: {b}");
+        assert!(
+            b["error"].as_str().unwrap_or_default().contains("dbt:"),
+            "the 403 names a permission ({perm}): {b}"
+        );
+    }
+    // The editor reviews and merges (never reloads the policy).
+    for (m, rest, perm) in &writes {
+        let (s, b) =
+            c.fx.send_json(m, &c.p(rest), Some(&editor), true, r#"{"head_sha":"abc"}"#)
+                .await;
+        let want = if *perm == "dbt:policy:manage" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::NOT_IMPLEMENTED
+        };
+        assert_eq!(s, want, "editor {m} {rest}: {b}");
+    }
+    let (s, b) =
+        c.fx.send(
+            "POST",
+            &c.p("/change-requests/1/classification"),
+            Some(&editor),
+            true,
+        )
+        .await;
+    // Raising a class is `dbt:policy:manage` (QA #1055 D1), so the editor is refused.
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}

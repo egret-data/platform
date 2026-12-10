@@ -7,7 +7,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use egret_dbt::githost::{GitHost, GitHostError, GitHubHost, NewPr, PrState, StatusState};
+use egret_dbt::githost::{
+    GitHost, GitHostError, GitHubHost, HostReviewState, NewPr, PrState, StatusState,
+};
 use egret_egress::{SsrfPolicy, SystemResolver};
 use serde_json::{json, Value};
 
@@ -200,4 +202,41 @@ async fn errors_are_classified_and_never_carry_the_token() {
     let dead = host("http://127.0.0.1:9");
     let e = dead.check("acme/shop").await.unwrap_err();
     assert_eq!(e, GitHostError::Unreachable);
+}
+
+#[tokio::test]
+async fn reviews_are_read_with_their_state_commit_and_reviewer() {
+    let seen: Shared = Default::default();
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop/pulls/7/reviews",
+            get(|State(s): State<Shared>, h: HeaderMap| async move {
+                note(&s, &h, None);
+                Json(json!([
+                    {"id": 11, "state": "APPROVED", "commit_id": "a".repeat(40),
+                     "submitted_at": "2026-01-02T03:04:05Z", "body": "",
+                     "user": {"login": "octo"}},
+                    {"id": 12, "state": "CHANGES_REQUESTED", "commit_id": "b".repeat(40),
+                     "body": "no", "user": {"login": "hubot"}},
+                    {"id": 13, "state": "PENDING", "commit_id": "b".repeat(40),
+                     "user": {"login": "octo"}},
+                    {"id": 14, "state": "COMMENTED", "commit_id": "b".repeat(40), "user": null}
+                ]))
+            }),
+        )
+        .with_state(seen.clone());
+    let api = serve(app).await;
+    let r = host(&api).list_reviews("acme/shop", 7).await.unwrap();
+    // A review by a deleted account has no login and is dropped.
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[0].id, "11");
+    assert_eq!(r[0].login, "octo");
+    assert_eq!(r[0].state, HostReviewState::Approved);
+    assert_eq!(r[0].commit_id, "a".repeat(40));
+    assert!(r[0].submitted_at.is_some());
+    assert_eq!(r[0].body, None, "an empty body is no body");
+    assert_eq!(r[1].state, HostReviewState::ChangesRequested);
+    assert_eq!(r[1].body.as_deref(), Some("no"));
+    assert_eq!(r[2].state, HostReviewState::Pending);
+    assert_eq!(seen.lock().unwrap().auth, vec![format!("Bearer {TOKEN}")]);
 }

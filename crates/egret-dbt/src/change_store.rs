@@ -10,10 +10,10 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct ChangeRepo {
-    db: Db,
+    pub(crate) db: Db,
 }
 
-fn internal(e: sqlx::Error) -> Error {
+pub(crate) fn internal(e: sqlx::Error) -> Error {
     Error::Internal(e.into())
 }
 
@@ -363,6 +363,7 @@ impl ChangeRepo {
         .await
         .map_err(internal)?;
         let mut kinds: Vec<&'static str> = Vec::new();
+        let mut stale_from: Option<String> = None;
         let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
         let (id, created) = match cur {
             None => {
@@ -412,6 +413,7 @@ impl ChangeRepo {
                     events.push(("draft_changed", serde_json::json!({"draft": pr.draft})));
                 }
                 if old_sha != pr.head_sha {
+                    stale_from = Some(old_sha.clone());
                     kinds.push("head_updated");
                     events.push((
                         "head_updated",
@@ -478,6 +480,10 @@ impl ChangeRepo {
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
+        }
+        // A new head: the reviews of the old one stay in the history and stop counting.
+        if stale_from.is_some() {
+            crate::review_store::mark_stale(&mut tx, project, id, &pr.head_sha, actor).await?;
         }
         tx.commit().await.map_err(internal)?;
         // A new change request or a new head starts CI when the project has it configured
