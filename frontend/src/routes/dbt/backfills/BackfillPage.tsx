@@ -19,7 +19,7 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { PartitionGrid, type GridCell } from "../pipelines/PartitionGrid";
 import {
   BACKFILL_LABEL, BACKFILL_PART_CLASS, BACKFILL_PART_LABEL, BACKFILL_PART_MARK, BACKFILL_TONE, canCancel, canPause, isLiveBackfill,
-  pipelineErrorText, progressPercent, progressText,
+  pipelineErrorText, partitionReasonText, progressPercent, progressText,
 } from "../pipelines/pipelineModel";
 
 const POLL_MS = 3000;
@@ -76,7 +76,7 @@ export default function BackfillPage() {
   const parts = b.partitions ?? [];
   const cells: GridCell[] = parts.map((p) => ({
     key: p.key, label: BACKFILL_PART_LABEL[p.status], mark: BACKFILL_PART_MARK[p.status], className: BACKFILL_PART_CLASS[p.status],
-    detail: p.error_short ?? undefined,
+    detail: p.error_short ?? partitionReasonText(p) ?? undefined,
   }));
   const selected = params.get("day");
   const part = parts.find((p) => p.key === selected);
@@ -157,6 +157,7 @@ export default function BackfillPage() {
           <div className="rounded-md border p-3 text-sm" data-testid="bf-cell-detail">
             <p className="font-medium">{part.key}: {BACKFILL_PART_LABEL[part.status]}</p>
             {part.error_short ? <p className="text-destructive">{part.error_short}</p> : null}
+            {partitionReasonText(part) ? <p className="text-muted-foreground" data-testid="bf-part-reason">{partitionReasonText(part)}</p> : null}
             {part.finished_at ? <p className="text-muted-foreground">Finished <RelativeTime iso={part.finished_at} />{part.duration_s ? `, ${Math.round(part.duration_s / 60)} min` : ""}</p> : null}
             <div className="mt-2 flex gap-2">
               {part.run_id ? <Button asChild variant="outline" size="sm"><Link to={`/explore/${ws}/dbt/runs/${projectId}/${part.run_id}`}>Open run</Link></Button> : null}

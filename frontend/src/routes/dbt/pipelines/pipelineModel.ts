@@ -113,3 +113,10 @@ export function progressPercent(b: Pick<DbtBackfillDto, "progress">): number {
   const p = b.progress;
   return p.total ? Math.round(((p.done + p.failed + p.skipped + p.blocked) / p.total) * 100) : 0;
 }
+
+/** Why a partition got no run, in plain words; null when it did (or the server gave no reason). */
+export function partitionReasonText(p: { reason?: string | null; blocked_by?: { asset: string; partition: string } | null }): string | null {
+  if (p.reason === "already_built") return "Already built, so no run was made.";
+  if (p.reason === "asset_not_ready") return p.blocked_by ? `No run: ${p.blocked_by.asset} for ${p.blocked_by.partition} was not ready.` : "No run: an input was not ready.";
+  return null;
+}

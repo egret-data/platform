@@ -155,7 +155,7 @@ describe("Backfill detail", () => {
   const BF = `backfills/${PROJECT}/bf-1`;
   it("shows progress, the day grid and the failed day with its error", async () => {
     setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
-    expect((await screen.findByTestId("progress-text", undefined, LONG)).textContent).toBe("12/31 partitions");
+    expect((await screen.findByTestId("progress-text", undefined, LONG)).textContent).toBe("14/31 partitions");
     expect(screen.getByRole("heading", { name: /Backfill daily_sales/ })).toBeTruthy();
     expect(screen.getByTestId("backfill-grid").children.length).toBe(31);
     await user().click(within(screen.getByTestId("cell-2026-11-21")).getByRole("button"));
@@ -163,6 +163,15 @@ describe("Backfill detail", () => {
     expect(panel.textContent).toContain("Failed");
     expect(panel.textContent).toContain('Column "currency" not found');
     expect(within(panel).getByRole("link", { name: "Open run" })).toBeTruthy();
+  });
+
+  it("says why a day got no run: already built, or which input was not ready", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await screen.findByTestId("progress-text", undefined, LONG);
+    await user().click(within(screen.getByTestId("cell-2026-11-30")).getByRole("button"));
+    expect((await screen.findByTestId("bf-part-reason")).textContent).toContain("Already built");
+    await user().click(within(screen.getByTestId("cell-2026-12-01")).getByRole("button"));
+    expect((await screen.findByTestId("bf-part-reason")).textContent).toContain("raw_orders for 2026-12-01 was not ready");
   });
 
   it("pauses, resumes and reruns the failed days", async () => {
@@ -204,6 +213,6 @@ describe("Backfill detail", () => {
     server.permissions = [];
     // The page asks again every 3 s; a refused poll keeps the days on screen and says updates stopped.
     expect((await screen.findByTestId("live-paused", undefined, { timeout: 8000 })).textContent).toContain("Live updates paused.");
-    expect(screen.getByTestId("progress-text").textContent).toBe("12/31 partitions");
+    expect(screen.getByTestId("progress-text").textContent).toBe("14/31 partitions");
   });
 });

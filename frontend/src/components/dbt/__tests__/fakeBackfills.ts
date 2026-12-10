@@ -61,6 +61,8 @@ export class FakeBackfills {
     const from = "2026-11-10", to = "2026-12-10";
     const keys = range(from, to);
     const parts: BPart[] = keys.map((key, i) => {
+      if (i === 20) return { key, status: "skipped", run_id: null, started_at: null, finished_at: null, duration_s: null, error_short: null, reason: "already_built", blocked_by: null };
+      if (i === 21) return { key, status: "blocked", run_id: null, started_at: null, finished_at: null, duration_s: null, error_short: null, reason: "asset_not_ready", blocked_by: { asset: "raw_orders", partition: key } };
       const st = i < 11 ? "success" : i === 11 ? "error" : i === 12 ? "running" : "queued";
       return { key, status: st, run_id: st === "queued" ? null : `bf-run-${i}`, started_at: st === "queued" ? null : iso(-90 + i), finished_at: st === "success" || st === "error" ? iso(-89 + i) : null, duration_s: st === "success" ? 240 + i : st === "error" ? 61 : null, error_short: st === "error" ? 'Column "currency" not found in table "stg_payments"' : null };
     });
