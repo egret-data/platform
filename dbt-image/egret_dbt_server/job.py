@@ -86,6 +86,33 @@ def project_dir(subdirectory):
     return os.path.join(repo_dir(), sub) if sub else repo_dir()
 
 
+MAX_VARS = 16 * 1024
+_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def vars_value(v):
+    """The one `--vars` argument a pipeline run may carry (`deploy_validate::vars_arg`): a compact
+    JSON object of strings, integers and booleans under plain names. It is one argv element given
+    to dbt, never a shell; it has no whitespace of any kind (the API writes it as \\uXXXX), so the
+    split of the step on whitespace cannot cut it."""
+    if not v.startswith("{") or len(v) > MAX_VARS or v != "".join(v.split()):
+        raise Refused("invalid value for --vars")
+    try:
+        obj = json.loads(v, parse_float=_no_float, parse_constant=_no_float)
+    except (ValueError, RecursionError):
+        raise Refused("invalid value for --vars")
+    if not isinstance(obj, dict):
+        raise Refused("invalid value for --vars")
+    for k, x in obj.items():
+        if not _VAR_NAME.match(k) or not (isinstance(x, (str, bool)) or type(x) is int):
+            raise Refused("invalid value for --vars")
+    return v
+
+
+def _no_float(_):
+    raise ValueError("not an integer")
+
+
 def build_args(command, state):
     """The dbt arguments of a step, or Refused. Only what `deploy_validate::step` allows, plus the
     `--defer --state <state>` egret itself appends (and only with the staged directory)."""
@@ -111,6 +138,11 @@ def build_args(command, state):
             if not _SELECTOR.match(v):
                 raise Refused(f"invalid value for {t}")
             out += [t, v]
+            i += 2
+        elif t == "--vars":
+            if out[:2] == ["source", "freshness"]:
+                raise Refused("source freshness does not take --vars")
+            out += [t, vars_value(rest[i + 1] if i + 1 < len(rest) else "")]
             i += 2
         elif t == "--threads":
             v = rest[i + 1] if i + 1 < len(rest) else ""

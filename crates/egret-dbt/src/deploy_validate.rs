@@ -246,6 +246,68 @@ pub fn step(raw: &str) -> Result<String, Error> {
     Ok(out.join(" "))
 }
 
+/// Most bytes of the `--vars` argument of one step (before and after escaping).
+pub const MAX_VARS_ARG: usize = 16 * 1024;
+
+fn var_name_ok(k: &str) -> bool {
+    let mut c = k.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && k.len() <= 64
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The value of `--vars` for these variables: one compact JSON object that no whitespace splits.
+/// Only the pipeline run builds this (a job step still cannot carry `--vars`). The values are
+/// strings, integers and booleans, nothing nested; every whitespace or control character of a
+/// string is written as `\uXXXX`, so the argument stays ONE token for every reader that splits a
+/// step on whitespace (this module, the process executor and `job.py`), and dbt, which reads
+/// `--vars` as YAML, decodes the escapes back. It goes to dbt as an argv element, never to a shell.
+pub fn vars_arg(vars: &serde_json::Map<String, serde_json::Value>) -> Result<String, Error> {
+    use serde_json::Value;
+    for (k, v) in vars {
+        if !var_name_ok(k) {
+            return Err(bad(format!("variable name {k:?} is not allowed")));
+        }
+        let scalar = match v {
+            Value::String(_) | Value::Bool(_) => true,
+            Value::Number(n) => n.is_i64(),
+            _ => false,
+        };
+        if !scalar {
+            return Err(bad(format!(
+                "variable {k:?} must be a string, an integer or a boolean"
+            )));
+        }
+    }
+    let json = serde_json::to_string(vars).map_err(|e| bad(e.to_string()))?;
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_whitespace() || c.is_control() {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    if out.len() > MAX_VARS_ARG {
+        return Err(bad("variables are over 16 KB"));
+    }
+    Ok(out)
+}
+
+/// [`step`] for a pipeline run: the same command with `--vars <vars_arg>` after the flags, on the
+/// commands that take it (not `source freshness`).
+pub fn step_with_vars(
+    raw: &str,
+    vars: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, Error> {
+    let base = step(raw)?;
+    if vars.is_empty() || base.starts_with("source freshness") {
+        return Ok(base);
+    }
+    Ok(format!("{base} --vars {}", vars_arg(vars)?))
+}
+
 pub fn steps(raw: &[String]) -> Result<Vec<String>, Error> {
     if raw.is_empty() || raw.len() > MAX_STEPS {
         return Err(bad(format!("a job has 1 to {MAX_STEPS} steps")));
@@ -327,6 +389,69 @@ pub fn principal_for(workspace_slug: &str, env_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn obj(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn vars_stay_one_token_whatever_the_text_holds() {
+        let nasty = "a b\tc\nd;rm -rf /;`x`$(y) 'q' \"dq\" \\ \u{a0}\u{2028}é";
+        let arg = vars_arg(&obj(
+            serde_json::json!({"region": nasty, "n": 3, "on": true}),
+        ))
+        .unwrap();
+        assert_eq!(arg.split_whitespace().count(), 1, "{arg}");
+        // Reading it back as JSON gives the same text.
+        let back: serde_json::Value = serde_json::from_str(&arg).unwrap();
+        assert_eq!(back["region"], nasty);
+        let cmd = step_with_vars(
+            "build --select tag:x",
+            &obj(serde_json::json!({"region": nasty})),
+        )
+        .unwrap();
+        assert_eq!(cmd.split_whitespace().count(), 5, "{cmd}");
+        // A job step still cannot carry the flag.
+        assert!(step(&cmd).is_err());
+        assert!(step("build --vars {}").is_err());
+    }
+
+    #[test]
+    fn vars_are_flat_scalars_with_plain_names() {
+        for bad in [
+            serde_json::json!({"a": null}),
+            serde_json::json!({"a": [1]}),
+            serde_json::json!({"a": {"b": 1}}),
+            serde_json::json!({"a": 1.5}),
+            serde_json::json!({"a-b": 1}),
+            serde_json::json!({"1a": 1}),
+            serde_json::json!({"": 1}),
+            serde_json::json!({"a b": 1}),
+        ] {
+            assert!(vars_arg(&obj(bad.clone())).is_err(), "{bad}");
+        }
+        assert!(vars_arg(&obj(serde_json::json!({"x".repeat(MAX_VARS_ARG): 1}))).is_err());
+        let big = serde_json::json!({"a": "\u{a0}".repeat(MAX_VARS_ARG / 4)});
+        assert!(
+            vars_arg(&obj(big)).is_err(),
+            "escaping counts toward the limit"
+        );
+    }
+
+    #[test]
+    fn source_freshness_and_no_vars_leave_the_command_alone() {
+        let v = obj(serde_json::json!({"a": 1}));
+        assert_eq!(
+            step_with_vars("source freshness", &v).unwrap(),
+            "source freshness"
+        );
+        assert_eq!(
+            step_with_vars("test", &obj(serde_json::json!({}))).unwrap(),
+            "test"
+        );
+    }
+
     /// F6: the job pod filters env names with the same rules as this module (the pod is "the last
     /// line"): both read one list, and this is the check that the file is that list.
     #[test]
