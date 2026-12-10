@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtBackfillRange } from './dbtBackfillRange';
 import type { DbtDeploymentKind } from './dbtDeploymentKind';
 
 /**
@@ -23,9 +24,11 @@ export interface DbtCreateDeploymentRequest {
      * @nullable
      */
   confirm_adopt?: boolean | null;
+  backfill?: null | DbtBackfillRange;
   /**
-     * A backfill over this many partitions. More than one partition in a production environment
-     * always needs an approval, whatever the promotion policy says.
+     * Only says "this is a backfill". Its number is NOT trusted: without `backfill` the server
+     * cannot count the partitions and treats the deployment as a backfill over many, so a
+     * production deployment waits for an approval. Send `backfill` instead.
      * @minimum 0
      * @nullable
      */

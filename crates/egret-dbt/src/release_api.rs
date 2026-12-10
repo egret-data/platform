@@ -818,7 +818,7 @@ async fn require_env_access(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/access",
     summary = "Who may deploy to an environment",
-    description = "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name.",
+    description = "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name. Reading needs `dbt:read` and `dbt:release:read` (ws_admin by default), not `dbt:environment:read`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -888,7 +888,13 @@ struct DeployGateQuery {
     environment: Uuid,
     /// `promote` (default) or `rollback`.
     kind: Option<DbtDeployGateKind>,
-    /// A backfill over this many partitions.
+    /// First daily partition of a backfill. The server counts the partitions from
+    /// `backfill_from` and `backfill_to` (both included).
+    backfill_from: Option<chrono::NaiveDate>,
+    /// Last daily partition of a backfill.
+    backfill_to: Option<chrono::NaiveDate>,
+    /// Only says "this is a backfill". The number is not trusted: without a range the server
+    /// treats it as a backfill over many partitions.
     partitions: Option<u32>,
 }
 
@@ -896,7 +902,7 @@ struct DeployGateQuery {
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}/deploy-gate",
     summary = "Why a release cannot go to an environment yet",
-    description = "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition (`partitions`) always needs an approval.",
+    description = "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -906,6 +912,7 @@ struct DeployGateQuery {
     ),
     responses(
         (status = 200, description = "OK", body = DbtDeployGate),
+        (status = 400, description = "The backfill range ends before it starts", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, release or environment not found", body = ErrorBody),
@@ -922,6 +929,9 @@ async fn get_deploy_gate(
     let holds = egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY)
         .await
         .is_ok();
+    let partitions =
+        crate::deploy_gate::count_partitions(q.partitions, q.backfill_from.zip(q.backfill_to))
+            .map_err(|e| ApiError::Domain(DbtHttpError::Validation(e)))?;
     let facts = crate::deploy_gate::gather(
         &st.projects.db(),
         ctx.workspace_id.0,
@@ -929,7 +939,7 @@ async fn get_deploy_gate(
         release,
         q.environment,
         q.kind.unwrap_or(DbtDeployGateKind::Promote),
-        q.partitions,
+        partitions,
         ctx.principal.user_id.0,
         holds,
     )

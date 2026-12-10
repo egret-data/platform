@@ -330,7 +330,17 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         "approvals",
         "Approvals",
         if have >= need { Met } else { Unmet },
-        format!("{have} of {need} approvals."),
+        if i.classification.overridden_to.is_none()
+            && i.classification.class == DbtChangeClass::Unknown
+        {
+            // `unknown` is treated as model-extending (the safe side); say so.
+            format!(
+                "{have} of {need} approvals. The change is not classified yet (the plan is not \
+                 ready), so the rule for model-extending changes applies."
+            )
+        } else {
+            format!("{have} of {need} approvals.")
+        },
     );
     r.evidence.have = Some(have);
     r.evidence.need = Some(need);
@@ -737,6 +747,30 @@ mod tests {
             st(&evaluate_merge_gate(&i), "approvals"),
             DbtRequirementStatus::Unmet
         );
+    }
+
+    #[test]
+    fn an_unclassified_change_says_why_it_needs_the_stricter_approvals() {
+        let said = |i: &GateInput| {
+            evaluate_merge_gate(i)
+                .requirements
+                .into_iter()
+                .find(|r| r.id == "approvals")
+                .unwrap()
+                .summary
+        };
+        let mut i = input();
+        i.classification.class = DbtChangeClass::Unknown;
+        let t = said(&i);
+        assert!(t.contains(" of 2 approvals"), "{t}");
+        assert!(t.contains("not classified yet"), "{t}");
+        // Classified, the reason is not repeated.
+        i.classification.class = DbtChangeClass::Minor;
+        assert!(!said(&i).contains("classified"), "{}", said(&i));
+        // A person raising an unknown change names the class, not a missing plan.
+        i.classification.class = DbtChangeClass::Unknown;
+        i.classification.overridden_to = Some(DbtChangeClass::ModelExtending);
+        assert!(!said(&i).contains("not classified yet"), "{}", said(&i));
     }
 
     #[test]

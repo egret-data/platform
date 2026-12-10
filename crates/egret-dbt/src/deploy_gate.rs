@@ -12,6 +12,29 @@ use uuid::Uuid;
 /// A backfill over more partitions than this, in production, always needs an approval.
 pub const BACKFILL_APPROVAL_ABOVE: u32 = 1;
 
+/// Partitions counted for a backfill whose size the server cannot work out: many.
+pub const UNKNOWN_PARTITIONS: u32 = u32::MAX;
+
+/// The partitions a request backfills, worked out by the server. `None`: the request is not a
+/// backfill. A declared count without a range cannot be checked, so it counts as many (fail
+/// closed); the client's number is never used. `Err` when the range ends before it starts.
+pub fn count_partitions(
+    declared: Option<u32>,
+    range: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+) -> Result<Option<u32>, &'static str> {
+    match (range, declared) {
+        (Some((from, to)), _) => {
+            if to < from {
+                return Err("the backfill range ends before it starts");
+            }
+            let days = (to - from).num_days() + 1;
+            Ok(Some(u32::try_from(days).unwrap_or(UNKNOWN_PARTITIONS)))
+        }
+        (None, Some(_)) => Ok(Some(UNKNOWN_PARTITIONS)),
+        (None, None) => Ok(None),
+    }
+}
+
 /// Whether a backfill of `partitions` in this environment must wait for an approval.
 pub fn backfill_needs_approval(production: bool, partitions: Option<u32>) -> bool {
     production && partitions.is_some_and(|p| p > BACKFILL_APPROVAL_ABOVE)
@@ -96,7 +119,7 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
         "not_already_deployed",
         "Not already running",
         Met,
-        "The environment runs another release.",
+        "The environment does not run this release yet.",
     );
     if f.current {
         r.status = Unmet;
@@ -114,7 +137,14 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
         // A rollback replaces a waiting deployment; only a running one stops it.
         if promote || o.status == "deploying" {
             r.status = Unmet;
-            r.summary = format!("A deployment is {} in this environment.", o.status);
+            r.summary = match o.status.as_str() {
+                "deploying" => "Another deployment is running in this environment.".to_string(),
+                "pending_approval" => {
+                    "Another deployment is waiting for approval in this environment.".to_string()
+                }
+                _ => "Another deployment is approved and waiting to start in this environment."
+                    .to_string(),
+            };
         }
     }
     rs.push(r);
@@ -148,7 +178,10 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
         },
     );
     if need > 0 {
-        r.summary = format!("The deployment waits for {need} approval(s) after you request it.");
+        // Not a blocker for the request itself: it is "skipped" and says what happens next.
+        r.summary = format!(
+            "Does not block the request; the deployment then waits for {need} approval(s)."
+        );
         r.evidence.need = Some(need);
     }
     rs.push(r);
@@ -161,10 +194,14 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
     );
     if backfill {
         r.status = Met;
-        r.summary = format!(
-            "A backfill over {} partitions in production needs an approval; the deployment will wait for one.",
-            f.partitions.unwrap_or(0)
-        );
+        let n = f.partitions.unwrap_or(0);
+        let size = if n == UNKNOWN_PARTITIONS {
+            "a backfill of unknown size".to_string()
+        } else {
+            format!("A backfill over {n} partitions")
+        };
+        r.summary =
+            format!("{size} in production needs an approval; the deployment will wait for one.");
     }
     rs.push(r);
 
@@ -184,7 +221,7 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
             r.summary = "You requested this deployment, so someone else has to approve it.".into();
         } else {
             r.status = Met;
-            r.summary = "You did not request it.".into();
+            r.summary = "Someone else requested it, so you may approve it.".into();
         }
     }
     rs.push(r);
@@ -344,6 +381,90 @@ mod tests {
         // A rollback asks for another flag.
         f.kind = DbtDeployGateKind::Rollback;
         assert!(evaluate_deploy_gate(&f).can_deploy);
+    }
+
+    #[test]
+    fn every_requirement_says_what_is_true_in_each_state() {
+        let all = |f: &DeployFacts| {
+            evaluate_deploy_gate(f)
+                .requirements
+                .into_iter()
+                .map(|r| (r.id, r.status, r.summary))
+                .collect::<Vec<_>>()
+        };
+        let say = |f: &DeployFacts, id: &str| {
+            all(f)
+                .into_iter()
+                .find(|r| r.0 == id)
+                .unwrap_or_else(|| panic!("{id}"))
+        };
+        let mut f = facts();
+        // Met: the environment runs something else. Unmet: it runs this very release.
+        let (_, st, text) = say(&f, "not_already_deployed");
+        assert_eq!(st, DbtRequirementStatus::Met);
+        assert_eq!(text, "The environment does not run this release yet.");
+        f.current = true;
+        let (_, st, text) = say(&f, "not_already_deployed");
+        assert_eq!(st, DbtRequirementStatus::Unmet);
+        assert_eq!(text, "The environment already runs this release.");
+        f.current = false;
+        // A met requirement never reads as a refusal and an unmet one never as a pass.
+        for status in ["deploying", "pending_approval", "approved"] {
+            f.open = Some(OpenFact {
+                status: status.into(),
+                requested_by: None,
+            });
+            let (_, st, text) = say(&f, "no_deploy_in_progress");
+            assert_eq!(st, DbtRequirementStatus::Unmet, "{status}");
+            assert!(text.starts_with("Another deployment is"), "{text}");
+            assert!(!text.contains("is deploying in"), "{text}");
+        }
+        f.open = Some(OpenFact {
+            status: "pending_approval".into(),
+            requested_by: Some(f.viewer),
+        });
+        f.kind = DbtDeployGateKind::Promote;
+        f.open = None;
+        f.policy_required = 1;
+        let (_, st, text) = say(&f, "approvals");
+        assert_eq!(st, DbtRequirementStatus::Skipped, "{text}");
+        assert!(text.contains("then waits for 1 approval"), "{text}");
+    }
+
+    #[test]
+    fn partitions_are_counted_by_the_server_and_an_unknown_count_fails_closed() {
+        use chrono::NaiveDate as D;
+        let d = |m, day| D::from_ymd_opt(2026, m, day).unwrap();
+        assert_eq!(count_partitions(None, None), Ok(None));
+        assert_eq!(
+            count_partitions(None, Some((d(1, 1), d(1, 1)))),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            count_partitions(None, Some((d(1, 1), d(1, 31)))),
+            Ok(Some(31))
+        );
+        // The client's number does not count when a range is there.
+        assert_eq!(
+            count_partitions(Some(1), Some((d(1, 1), d(1, 31)))),
+            Ok(Some(31))
+        );
+        // A number alone cannot be checked: many.
+        assert_eq!(
+            count_partitions(Some(1), None),
+            Ok(Some(UNKNOWN_PARTITIONS))
+        );
+        assert!(count_partitions(None, Some((d(2, 1), d(1, 1)))).is_err());
+        assert!(backfill_needs_approval(true, Some(UNKNOWN_PARTITIONS)));
+        let mut f = facts();
+        f.partitions = Some(UNKNOWN_PARTITIONS);
+        let g = evaluate_deploy_gate(&f);
+        let r = g
+            .requirements
+            .iter()
+            .find(|r| r.id == "backfill_approval")
+            .unwrap();
+        assert!(r.summary.contains("unknown size"), "{}", r.summary);
     }
 
     #[test]

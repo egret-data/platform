@@ -466,13 +466,41 @@ async fn a_production_backfill_over_many_partitions_needs_approval_even_when_the
     c.policy(&prod, pol("manual", 0)).await;
     c.policy(&stage, pol("manual", 0)).await;
 
-    let g = c.gate(&r1, &prod, &c.admin, "&partitions=30").await;
+    let g = c
+        .gate(
+            &r1,
+            &prod,
+            &c.admin,
+            "&backfill_from=2026-01-01&backfill_to=2026-01-30",
+        )
+        .await;
     assert_eq!(status_of(&g, "backfill_approval"), "met");
-    let g = c.gate(&r1, &stage, &c.admin, "&partitions=30").await;
+    let g = c
+        .gate(
+            &r1,
+            &stage,
+            &c.admin,
+            "&backfill_from=2026-01-01&backfill_to=2026-01-30",
+        )
+        .await;
+    assert_eq!(status_of(&g, "backfill_approval"), "skipped");
+    // A number the client claims cannot be checked: treated as many, not trusted as one.
+    let g = c.gate(&r1, &prod, &c.admin, "&partitions=1").await;
+    assert_eq!(status_of(&g, "backfill_approval"), "met");
+    let g = c
+        .gate(
+            &r1,
+            &prod,
+            &c.admin,
+            "&backfill_from=2026-01-01&backfill_to=2026-01-01&partitions=99",
+        )
+        .await;
     assert_eq!(status_of(&g, "backfill_approval"), "skipped");
 
-    let body =
-        |rel: &str, n: u32| json!({"release_id": rel, "kind": "promote", "backfill_partitions": n});
+    let body = |rel: &str, n: i64| {
+        json!({"release_id": rel, "kind": "promote",
+               "backfill": {"from": "2026-01-01", "to": format!("2026-01-{n:02}")}})
+    };
     // Staging: no approval.
     let (s, d) = c
         .call(
@@ -532,7 +560,8 @@ async fn a_production_backfill_over_many_partitions_needs_approval_even_when_the
             "POST",
             &format!("/environments/{prod}/deployments"),
             &c.admin,
-            json!({"release_id": r1, "kind": "rollback", "backfill_partitions": 90}),
+            json!({"release_id": r1, "kind": "rollback",
+                   "backfill": {"from": "2026-01-01", "to": "2026-03-31"}}),
         )
         .await;
     assert_eq!(
@@ -541,4 +570,61 @@ async fn a_production_backfill_over_many_partitions_needs_approval_even_when_the
         "{d}"
     );
     let _ = r3;
+}
+
+#[tokio::test]
+async fn a_backfill_count_the_client_claims_is_not_trusted() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let (r1, r2) = (c.release('a').await, c.release('b').await);
+    c.policy(&prod, pol("manual", 0)).await;
+    // Claiming one partition without saying which is a backfill of unknown size: it waits.
+    let (s, d) = c
+        .call(
+            "POST",
+            &format!("/environments/{prod}/deployments"),
+            &c.admin,
+            json!({"release_id": r1, "kind": "promote", "backfill_partitions": 1}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(d["status"], "pending_approval", "{d}");
+    assert_eq!(d["required_approvals"], 1);
+    let (s, _) = c.act(&id(&d), "cancel", &c.admin).await;
+    assert!(s.is_success());
+    // A range that ends before it starts is refused.
+    let (s, d) = c
+        .call(
+            "POST",
+            &format!("/environments/{prod}/deployments"),
+            &c.admin,
+            json!({"release_id": r2, "kind": "promote",
+                   "backfill": {"from": "2026-02-01", "to": "2026-01-01"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{d}");
+}
+
+#[tokio::test]
+async fn reading_the_access_list_needs_dbt_release_read_not_dbt_environment_read() {
+    let c = setup().await;
+    let prod = id(&c.env("prod", "production").await);
+    let path = format!("/environments/{prod}/access");
+    // `ws_admin` holds `dbt:release:read` (and `dbt:read`).
+    let (s, _) = c.call("GET", &path, &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::OK);
+    // `ws_editor` and `ws_viewer` hold `dbt:read` but not `dbt:release:read`: refused, and the
+    // message names the permission that is missing.
+    for role in ["ws_editor", "ws_viewer"] {
+        let u = c.fx.member(role).await;
+        let (s, b) = c.call("GET", &path, &u, json!({})).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{role}: {b}");
+        assert!(
+            !b.to_string().contains("dbt:environment:read"),
+            "{role}: {b}"
+        );
+        if role == "ws_editor" {
+            assert!(b.to_string().contains("dbt:release:read"), "{role}: {b}");
+        }
+    }
 }

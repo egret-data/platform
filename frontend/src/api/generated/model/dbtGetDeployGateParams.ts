@@ -17,7 +17,19 @@ environment: string;
  */
 kind?: null | DbtDeployGateKind;
 /**
- * A backfill over this many partitions.
+ * First daily partition of a backfill. The server counts the partitions from
+ * `backfill_from` and `backfill_to` (both included).
+ * @nullable
+ */
+backfill_from?: string | null;
+/**
+ * Last daily partition of a backfill.
+ * @nullable
+ */
+backfill_to?: string | null;
+/**
+ * Only says "this is a backfill". The number is not trusted: without a range the server
+ * treats it as a backfill over many partitions.
  * @minimum 0
  * @nullable
  */

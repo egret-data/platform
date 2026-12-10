@@ -333,10 +333,24 @@ pub struct DbtCreateDeploymentRequest {
     /// `wap_adoption_required`.
     #[serde(default)]
     pub confirm_adopt: Option<bool>,
-    /// A backfill over this many partitions. More than one partition in a production environment
-    /// always needs an approval, whatever the promotion policy says.
+    /// The daily partitions this deployment backfills. The server counts them itself (`to` minus
+    /// `from`, both included); the count is never taken from the client. More than one partition
+    /// in a production environment always needs an approval, whatever the promotion policy says.
+    /// `to` before `from` is 400 `validation`.
+    #[serde(default)]
+    pub backfill: Option<DbtBackfillRange>,
+    /// Only says "this is a backfill". Its number is NOT trusted: without `backfill` the server
+    /// cannot count the partitions and treats the deployment as a backfill over many, so a
+    /// production deployment waits for an approval. Send `backfill` instead.
     #[serde(default)]
     pub backfill_partitions: Option<u32>,
+}
+
+/// A range of daily partitions, both ends included.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+pub struct DbtBackfillRange {
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

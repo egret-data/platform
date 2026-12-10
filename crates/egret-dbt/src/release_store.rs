@@ -810,6 +810,12 @@ impl ReleaseRepo {
                 return Err(domain(DbtHttpError::ReleaseDataGone));
             }
         }
+        // The server counts the partitions; the client's number is never trusted.
+        let partitions = crate::deploy_gate::count_partitions(
+            req.backfill_partitions,
+            req.backfill.map(|b| (b.from, b.to)),
+        )
+        .map_err(|e| core(Error::InvalidInput(e.into())))?;
         let mut notes = Vec::new();
         let (dep, ready) = insert_request(
             &mut tx,
@@ -819,7 +825,7 @@ impl ReleaseRepo {
             req.kind,
             req.note.as_deref(),
             Some(by),
-            req.backfill_partitions,
+            partitions,
             &mut notes,
         )
         .await?;

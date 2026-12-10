@@ -40898,7 +40898,7 @@
           "dbt"
         ],
         "summary": "Who may deploy to an environment",
-        "description": "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name.",
+        "description": "The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name. Reading needs `dbt:read` and `dbt:release:read` (ws_admin by default), not `dbt:environment:read`.",
         "operationId": "get_env_access",
         "parameters": [
           {
@@ -43754,7 +43754,7 @@
           "dbt"
         ],
         "summary": "Why a release cannot go to an environment yet",
-        "description": "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition (`partitions`) always needs an approval.",
+        "description": "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.",
         "operationId": "get_deploy_gate",
         "parameters": [
           {
@@ -43813,9 +43813,35 @@
             }
           },
           {
+            "name": "backfill_from",
+            "in": "query",
+            "description": "First daily partition of a backfill. The server counts the partitions from\n`backfill_from` and `backfill_to` (both included).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            }
+          },
+          {
+            "name": "backfill_to",
+            "in": "query",
+            "description": "Last daily partition of a backfill.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            }
+          },
+          {
             "name": "partitions",
             "in": "query",
-            "description": "A backfill over this many partitions.",
+            "description": "Only says \"this is a backfill\". The number is not trusted: without a range the server\ntreats it as a backfill over many partitions.",
             "required": false,
             "schema": {
               "type": [
@@ -43842,6 +43868,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DbtDeployGate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The backfill range ends before it starts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -75050,6 +75086,24 @@
           "reject"
         ]
       },
+      "DbtBackfillRange": {
+        "type": "object",
+        "description": "A range of daily partitions, both ends included.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
       "DbtBreaking": {
         "type": "string",
         "description": "`unknown` when the manifest cannot tell (a model without declared columns).",
@@ -76268,13 +76322,24 @@
             ],
             "description": "Must be `true` for the first deployment of a WAP environment whose tables were not\nadopted yet: the tables in the published schema are renamed into the release schema and\nthe published names become views. Without it that deployment is refused with 409\n`wap_adoption_required`."
           },
+          "backfill": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtBackfillRange",
+                "description": "The daily partitions this deployment backfills. The server counts them itself (`to` minus\n`from`, both included); the count is never taken from the client. More than one partition\nin a production environment always needs an approval, whatever the promotion policy says.\n`to` before `from` is 400 `validation`."
+              }
+            ]
+          },
           "backfill_partitions": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int32",
-            "description": "A backfill over this many partitions. More than one partition in a production environment\nalways needs an approval, whatever the promotion policy says.",
+            "description": "Only says \"this is a backfill\". Its number is NOT trusted: without `backfill` the server\ncannot count the partitions and treats the deployment as a backfill over many, so a\nproduction deployment waits for an approval. Send `backfill` instead.",
             "minimum": 0
           }
         }

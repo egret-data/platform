@@ -248,6 +248,7 @@ export * from './datasetUsageDto';
 export * from './dataUsage';
 export * from './dbtAccessPrincipalKind';
 export * from './dbtApprovalDecision';
+export * from './dbtBackfillRange';
 export * from './dbtBreaking';
 export * from './dbtChangeClass';
 export * from './dbtChangelogEntry';

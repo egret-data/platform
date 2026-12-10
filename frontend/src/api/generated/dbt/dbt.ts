@@ -6964,7 +6964,7 @@ export const getDbtGetEnvAccessUrl = (workspace: string,
 }
 
 /**
- * The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name.
+ * The access list narrows `dbt:deploy` for one environment. An empty list (`restricted: false`) keeps the old behaviour: everyone with `dbt:deploy` may request, approve and roll back. A non-empty list restricts each action to the principals whose row has the matching flag; a user matches by id, a group or role by name. Reading needs `dbt:read` and `dbt:release:read` (ws_admin by default), not `dbt:environment:read`.
  * @summary Who may deploy to an environment
  */
 export const dbtGetEnvAccess = async (workspace: string,
@@ -9960,6 +9960,11 @@ export type dbtGetDeployGateResponse200 = {
   status: 200
 }
 
+export type dbtGetDeployGateResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtGetDeployGateResponse401 = {
   data: ErrorBody
   status: 401
@@ -9983,7 +9988,7 @@ export type dbtGetDeployGateResponse500 = {
 export type dbtGetDeployGateResponseSuccess = (dbtGetDeployGateResponse200) & {
   headers: Headers;
 };
-export type dbtGetDeployGateResponseError = (dbtGetDeployGateResponse401 | dbtGetDeployGateResponse403 | dbtGetDeployGateResponse404 | dbtGetDeployGateResponse500) & {
+export type dbtGetDeployGateResponseError = (dbtGetDeployGateResponse400 | dbtGetDeployGateResponse401 | dbtGetDeployGateResponse403 | dbtGetDeployGateResponse404 | dbtGetDeployGateResponse500) & {
   headers: Headers;
 };
 
@@ -10008,7 +10013,7 @@ export const getDbtGetDeployGateUrl = (workspace: string,
 }
 
 /**
- * The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition (`partitions`) always needs an approval.
+ * The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.
  * @summary Why a release cannot go to an environment yet
  */
 export const dbtGetDeployGate = async (workspace: string,
