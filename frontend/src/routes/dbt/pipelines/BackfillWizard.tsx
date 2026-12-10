@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { dbtCreateBackfill, dbtPlanBackfill } from "@/api/generated/dbt/dbt";
-import type { DbtBackfillMode, DbtBackfillPlan, DbtBackfillPlanRequest } from "@/api/generated/model";
+import type { DbtBackfillDto, DbtBackfillMode, DbtBackfillPlan, DbtBackfillPlanRequest } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { PartitionGrid, type GridCell } from "./PartitionGrid";
 import { addDays, daysBetween, errCode, estimateText, pipelineErrorText, rangeProblem } from "./pipelineModel";
@@ -55,7 +55,7 @@ export function BackfillWizard(p: Props) {
     mutationFn: async () => {
       const r = await dbtPlanBackfill(p.ws, p.projectId, p.name, req);
       if (r.status !== 200) throw new ApiError(r.status, "Could not preview.");
-      return r.data;
+      return r.data as DbtBackfillDto;
     },
     onSuccess: (d) => { setPlan(d); setStep("plan"); },
   });
@@ -64,7 +64,7 @@ export function BackfillWizard(p: Props) {
       const r = await dbtCreateBackfill(p.ws, p.projectId, p.name, { ...req, plan_token: plan!.plan_token, ...(plan!.confirm_required ? { confirm: typed } : {}) });
       const created = (r.status as number) === 201 || (r.status as number) === 202; // 201 from the real server, 202 in the contract before #1096
       if (!created) throw new ApiError(r.status, "Could not start the backfill.");
-      return r.data;
+      return r.data as DbtBackfillDto;
     },
     onSuccess: (b) => {
       void qc.invalidateQueries({ queryKey: ["dbt", p.ws, "backfills"] });
