@@ -213,8 +213,8 @@ export default function ChangeRequestPage() {
       <GateBar ws={ws} projectId={projectId} cr={cr} hostUrl={hostUrl} onTab={(t) => setTab(t)} />
 
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
-        <div className="flex flex-wrap items-center justify-between gap-x-4 border-b">
-        <TabsList variant="underline" aria-label="Change request sections">
+        <div className="flex items-center gap-x-4 border-b">
+        <TabsList variant="underline" aria-label="Change request sections" className="min-w-0 flex-1 border-b-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="impact">Impact</TabsTrigger>
@@ -223,7 +223,7 @@ export default function ChangeRequestPage() {
           <TabsTrigger value="plan">Plan</TabsTrigger>
           {showPreview ? <TabsTrigger value="preview">Preview</TabsTrigger> : null}
         </TabsList>
-        <button type="button" className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="ci-pill" aria-label={`${CI_STATE_LABEL[cr.ci.state]}. Open checks`} onClick={() => setTab("checks")}>
+        <button type="button" className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="ci-pill" aria-label={`${CI_STATE_LABEL[cr.ci.state]}. Open checks`} onClick={() => setTab("checks")}>
           <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
         </button>
         </div>
