@@ -69,6 +69,8 @@ test.describe("dbt Runs list on the mock API", () => {
         await page.getByRole("switch", { name: /Include CI/ }).click();
         await expect(page.getByTestId("run-row-ci1")).toBeVisible();
         expect(await noHScroll(page)).toBe(true);
+        // Tall enough that the CI row at the bottom is not cut by the footer.
+        await page.setViewportSize({ width, height: 1300 });
         await page.screenshot({ path: `${SHOTS}/runs-open-${theme}-${width}.png`, fullPage: true });
       });
     }

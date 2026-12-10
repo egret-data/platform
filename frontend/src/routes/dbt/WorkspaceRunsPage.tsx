@@ -213,11 +213,11 @@ export default function WorkspaceRunsPage() {
         >
           <div className="space-y-1">
             <Label htmlFor="runs-model" className="text-xs text-muted-foreground">Model</Label>
-            <Input id="runs-model" className="w-52 font-mono" placeholder="fct_revenue" value={modelDraft} onChange={(e) => setModelDraft(e.target.value)} onBlur={() => set("model", modelDraft.trim() || null)} />
+            <Input id="runs-model" className="w-52 font-mono" placeholder="e.g. fct_revenue" value={modelDraft} onChange={(e) => setModelDraft(e.target.value)} onBlur={() => set("model", modelDraft.trim() || null)} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="runs-pipeline" className="text-xs text-muted-foreground">Pipeline</Label>
-            <Input id="runs-pipeline" className="w-44" placeholder="daily_sales" value={pipelineDraft} onChange={(e) => setPipelineDraft(e.target.value)} onBlur={() => set("pipeline", pipelineDraft.trim() || null)} />
+            <Input id="runs-pipeline" className="w-44" placeholder="e.g. daily_sales" value={pipelineDraft} onChange={(e) => setPipelineDraft(e.target.value)} onBlur={() => set("pipeline", pipelineDraft.trim() || null)} />
           </div>
           {projects.length > 1 ? pick("Project", "runs-project", f.project, (v) => set("project", v || null), "All projects", projects.map((p) => ({ value: p.id, label: p.name }))) : null}
           {pick("Status", "runs-status", f.status, (v) => set("status", v || null), "All statuses", STATUS_FILTERS)}
