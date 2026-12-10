@@ -68,6 +68,12 @@ pub struct ViewerFacts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnerLabel {
+    pub user: DbtUserRef,
+    pub login: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GateInput {
     pub head_sha: String,
     pub evaluated_at: DateTime<Utc>,
@@ -81,6 +87,9 @@ pub struct GateInput {
     /// The users behind each `policy.effective.owners` rule, same order.
     pub owners: Vec<Vec<Uuid>>,
     pub project_owner_users: Vec<Uuid>,
+    /// Display name and host login of each `user:<uuid>` owner spec, by spec.
+    #[serde(default)]
+    pub owner_labels: std::collections::BTreeMap<String, OwnerLabel>,
     pub design: Vec<DesignFact>,
     pub viewer: ViewerFacts,
 }
@@ -369,7 +378,11 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         r.evidence.have = Some(got);
         r.evidence.need = Some(rule.approvals);
         if got < rule.approvals {
-            r.waiting_on = rule.owners.iter().map(|o| owner_ref(o)).collect();
+            r.waiting_on = rule
+                .owners
+                .iter()
+                .map(|o| owner_ref(o, &i.owner_labels))
+                .collect();
             r.fix = fix(
                 "An owner of these paths needs to approve.",
                 action(DbtGateActionKind::RequestReview, "Request review", None),
@@ -410,7 +423,11 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         r.evidence.have = Some(got);
         r.evidence.need = Some(1);
         if got < 1 {
-            r.waiting_on = p.project_owners.iter().map(|o| owner_ref(o)).collect();
+            r.waiting_on = p
+                .project_owners
+                .iter()
+                .map(|o| owner_ref(o, &i.owner_labels))
+                .collect();
         }
         rs.push(r);
     } else if i.files.is_none() && !p.protected_paths.is_empty() {
@@ -544,10 +561,15 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     }
 }
 
-fn owner_ref(spec: &str) -> DbtGateWaitingOn {
+fn owner_ref(
+    spec: &str,
+    labels: &std::collections::BTreeMap<String, OwnerLabel>,
+) -> DbtGateWaitingOn {
     let (kind, v) = spec.split_once(':').unwrap_or(("", spec));
+    let l = (kind == "user").then(|| labels.get(spec)).flatten();
     DbtGateWaitingOn {
-        user: None,
+        user: l.map(|l| l.user.clone()),
+        login: l.and_then(|l| l.login.clone()),
         role: (kind == "role").then(|| v.to_string()),
         group: (kind == "group").then(|| v.to_string()),
     }
@@ -609,6 +631,7 @@ mod tests {
             },
             owners: vec![],
             project_owner_users: vec![],
+            owner_labels: Default::default(),
             design: vec![],
             viewer: ViewerFacts {
                 can_review: true,

@@ -300,6 +300,39 @@ pub(crate) async fn gate_input(
     for o in &pol.effective.project_owners {
         project_owner_users.extend(st.changes.resolve_owner(ws, o).await?);
     }
+    let mut owner_labels = std::collections::BTreeMap::new();
+    let specs: Vec<&String> = pol
+        .effective
+        .owners
+        .iter()
+        .flat_map(|r| r.owners.iter())
+        .chain(pol.effective.project_owners.iter())
+        .filter(|s| s.starts_with("user:"))
+        .collect();
+    let ids: Vec<Uuid> = specs
+        .iter()
+        .filter_map(|s| Uuid::parse_str(&s["user:".len()..]).ok())
+        .collect();
+    if !ids.is_empty() {
+        let rows = st.changes.user_labels(ws, &ids).await?;
+        for s in specs {
+            let Ok(id) = Uuid::parse_str(&s["user:".len()..]) else {
+                continue;
+            };
+            if let Some((_, name, login)) = rows.iter().find(|r| r.0 == id) {
+                owner_labels.insert(
+                    s.clone(),
+                    crate::gate::OwnerLabel {
+                        user: DbtUserRef {
+                            id,
+                            display_name: name.clone(),
+                        },
+                        login: login.clone(),
+                    },
+                );
+            }
+        }
+    }
     let class_row = st.changes.class_row(cr.id).await?;
     let host_block = match (&class_row.host_block_reason, &class_row.host_block_head) {
         (Some(r), Some(h)) if *h == cr.head_sha => Some(r.clone()),
@@ -338,6 +371,7 @@ pub(crate) async fn gate_input(
         },
         owners,
         project_owner_users,
+        owner_labels,
         design: design
             .into_iter()
             .map(|d| DesignFact {

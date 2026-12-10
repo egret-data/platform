@@ -435,6 +435,26 @@ impl ChangeRepo {
         .map_err(internal)
     }
 
+    /// Display name (the name, else the email) and the confirmed host login of users.
+    pub async fn user_labels(
+        &self,
+        ws: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, String, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email::text), \
+                    (SELECT h.login FROM dbt.host_identities h \
+                      WHERE h.workspace_id = $1 AND h.user_id = u.id AND h.host_kind = 'github' \
+                      ORDER BY h.confirmed_at LIMIT 1) \
+               FROM users u WHERE u.id = ANY($2)",
+        )
+        .bind(ws)
+        .bind(ids)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// Whether the user belongs to the workspace, directly or through a group.
     pub async fn is_workspace_user(&self, ws: Uuid, user: Uuid) -> Result<bool> {
         sqlx::query_scalar(

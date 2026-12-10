@@ -657,7 +657,7 @@ async fn raise_classification(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
     summary = "Merge gate of a change request",
-    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.",
+    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -681,13 +681,23 @@ async fn get_gate(
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
     let pol = crate::gate_ops::policy_state(&st, ws, id).await?;
-    // Database only: the file list is used when a snapshot of this head exists.
+    // The files come from the snapshot of this head. Without one the gate loads them from the
+    // host once (and stores the snapshot), so it never depends on someone opening the Files
+    // tab first. A host that cannot answer leaves them unloaded and the owner rules pending.
     let files = match st.changes.snapshot(cr.id, &cr.head_sha).await? {
         Some(s) => Some((
             serde_json::from_value(s.files).unwrap_or_default(),
             serde_json::from_value(s.design_records).unwrap_or_default(),
         )),
-        None => None,
+        None => match crate::cr_api::open_host(&st, ws, id).await {
+            Ok((host, repo, _p)) => {
+                crate::gate_ops::files_of(&st, &*host, &repo, &cr, &pol.effective)
+                    .await
+                    .ok()
+                    .map(|(f, _, d)| (f, d))
+            }
+            Err(_) => None,
+        },
     };
     let input = crate::gate_ops::gate_input(&st, &ctx, &cr, &pol, files, &cr.head_sha).await?;
     Ok(Json(crate::gate::evaluate_merge_gate(&input)))

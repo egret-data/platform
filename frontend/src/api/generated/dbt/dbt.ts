@@ -3880,7 +3880,7 @@ export const getDbtGetGateUrl = (workspace: string,
 }
 
 /**
- * One answer to why the change request cannot be merged yet and what to do. Evaluated from the database only: it writes nothing and does not call the git host.
+ * One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.
  * @summary Merge gate of a change request
  */
 export const dbtGetGate = async (workspace: string,

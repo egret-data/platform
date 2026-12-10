@@ -642,3 +642,102 @@ async fn classification_can_only_go_up_and_manifest_diff_waits_for_the_plan() {
     let g = c.gate(n).await;
     assert_eq!(g["classification"]["overridden_to"], "model_extending");
 }
+
+/// Owner rules need the changed files. The gate loads them itself the first time, so the owners
+/// requirement is decided without anyone opening the Files tab first.
+#[tokio::test]
+async fn the_gate_loads_the_changed_files_itself_for_owner_rules() {
+    let c = setup().await;
+    let pa = c.fx.platform_admin().await;
+    let owner = c.fx.member("ws_editor").await;
+    sqlx::query("UPDATE users SET name = 'Ada Lovelace' WHERE id = $1")
+        .bind(owner.id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.host_identities (workspace_id, host_kind, login, user_id) \
+         VALUES ($1, 'github', 'ada-gh', $2)",
+    )
+    .bind(c.fx.ws.0)
+    .bind(owner.id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        &format!(
+            "owners:\n  - paths: [\"models/**\"]\n    owners: [\"user:{}\", \"group:finance-data\", \"role:ws_admin\"]\n    approvals: 1\n",
+            owner.id
+        ),
+    );
+    let (s, p) =
+        c.fx.send(
+            "POST",
+            &format!("/projects/{}/policy/reload", c.pid),
+            Some(&pa),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+
+    let au = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-owners").await;
+    common::forge_files(&c.repo, n as i32, &[("models/a.sql", "modified", 1, 1)]);
+    // The very first call is the gate: nobody asked for /files before.
+    let g = c.gate(n).await;
+    assert_eq!(Ctx::req(&g, "owners:models/**"), "unmet", "{g}");
+    let r = g["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "owners:models/**")
+        .unwrap();
+    let w = r["waiting_on"].as_array().unwrap();
+    assert_eq!(w.len(), 3, "{r}");
+    assert_eq!(w[0]["user"]["id"], owner.id.to_string());
+    assert_eq!(w[0]["user"]["display_name"], "Ada Lovelace");
+    assert_eq!(w[0]["login"], "ada-gh");
+    assert_eq!(w[1]["group"], "finance-data");
+    assert_eq!(w[2]["role"], "ws_admin");
+}
+
+/// A user without a confirmed host login still shows a name, and a missing user a stable label.
+#[tokio::test]
+async fn an_owner_without_a_host_login_has_a_name_and_no_login() {
+    let c = setup().await;
+    let pa = c.fx.platform_admin().await;
+    let owner = c.fx.member("ws_editor").await;
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        &format!(
+            "owners:\n  - paths: [\"models/**\"]\n    owners: [\"user:{}\"]\n    approvals: 1\n",
+            owner.id
+        ),
+    );
+    let (s, _) =
+        c.fx.send(
+            "POST",
+            &format!("/projects/{}/policy/reload", c.pid),
+            Some(&pa),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let au = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-o2").await;
+    common::forge_files(&c.repo, n as i32, &[("models/a.sql", "modified", 1, 1)]);
+    let g = c.gate(n).await;
+    let r = g["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "owners:models/**")
+        .unwrap();
+    let w = &r["waiting_on"][0];
+    assert_eq!(w["user"]["id"], owner.id.to_string());
+    assert!(!w["user"]["display_name"].as_str().unwrap().is_empty());
+    assert!(w["login"].is_null(), "{w}");
+}
