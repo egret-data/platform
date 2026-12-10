@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,9 +15,22 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { EnvPicker, useEnvScope } from "@/routes/dbt/observability/useEnvScope";
 import { NODE_HEALTH_VIEW, catalogPath } from "@/routes/dbt/observability/obsModel";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { CostTab, FreshnessTab, OverviewTab, RunsTab, TestsTab } from "./NodeTabs";
 
 const LineageTab = lazy(() => import("./LineageTab"));
+
+/** Tabs that read run history: they need `dbt:run:read`, the rest need only `dbt:read`. */
+const RUN_READ_TABS: ReadonlySet<string> = new Set(["runs", "tests", "cost"]);
+
+function RunLocked({ ok, children }: { ok: boolean; children: ReactNode }) {
+  if (ok) return <>{children}</>;
+  return (
+    <Alert data-testid="run-read-locked">
+      <AlertDescription>You need the dbt:run:read permission to see run history, tests and cost.</AlertDescription>
+    </Alert>
+  );
+}
 
 export const NODE_TABS = ["overview", "runs", "tests", "freshness", "lineage", "cost"] as const;
 type NodeTab = (typeof NODE_TABS)[number];
@@ -27,6 +40,7 @@ const TAB_LABEL: Record<NodeTab, string> = { overview: "Overview", runs: "Runs",
 export default function CatalogNodePage() {
   const { workspace: ws = "", projectId = "", node: nodeParam = "" } = useParams();
   const node = decodeURIComponent(nodeParam);
+  const can = useWorkspacePermission();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const { env, environments, setEnv, envLoading } = useEnvScope(ws);
@@ -122,20 +136,23 @@ export default function CatalogNodePage() {
       ) : null}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList variant="underline" aria-label="Node sections" className="mb-4 min-w-0 flex-wrap">
-          {NODE_TABS.map((t) => (
-            <TabsTrigger key={t} value={t}>
-              {TAB_LABEL[t]}
-            </TabsTrigger>
-          ))}
+          {NODE_TABS.map((t) => {
+            const locked = RUN_READ_TABS.has(t) && !can("dbt:run:read");
+            return (
+              <TabsTrigger key={t} value={t} title={locked ? "Needs the dbt:run:read permission" : undefined}>
+                {TAB_LABEL[t]}
+              </TabsTrigger>
+            );
+          })}
         </TabsList>
         <TabsContent value="overview">
           <OverviewTab ws={ws} projectId={projectId} envId={envId} node={n} />
         </TabsContent>
         <TabsContent value="runs">
-          <RunsTab ws={ws} projectId={projectId} envId={envId} node={n} />
+          <RunLocked ok={can("dbt:run:read")}><RunsTab ws={ws} projectId={projectId} envId={envId} node={n} /></RunLocked>
         </TabsContent>
         <TabsContent value="tests">
-          <TestsTab ws={ws} projectId={projectId} envId={envId} node={n} />
+          <RunLocked ok={can("dbt:run:read")}><TestsTab ws={ws} projectId={projectId} envId={envId} node={n} /></RunLocked>
         </TabsContent>
         <TabsContent value="freshness">
           <FreshnessTab ws={ws} projectId={projectId} envId={envId} node={n} />
@@ -146,7 +163,7 @@ export default function CatalogNodePage() {
           </Suspense>
         </TabsContent>
         <TabsContent value="cost">
-          <CostTab node={n} />
+          <RunLocked ok={can("dbt:run:read")}><CostTab node={n} /></RunLocked>
         </TabsContent>
       </Tabs>
     </PageContainer>
