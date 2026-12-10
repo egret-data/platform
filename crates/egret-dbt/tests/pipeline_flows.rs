@@ -60,7 +60,9 @@ impl JobExecutor for Exec {
 
 const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \"0 2 * * *\"\n    timezone: UTC\n  - kind: schedule\n    cron: \"0 14 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
-const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+/// The step is `slow`, so the first run is still active when the test asks for the same partition
+/// again (a fast run could finish in between and make the second start legal).
+const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: slow\n";
 
 const RAW: &str = "name: raw\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    publish_assets: [raw.orders]\n";
 const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ops@example.test\n      message: all good\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: oncall@example.test\n";
