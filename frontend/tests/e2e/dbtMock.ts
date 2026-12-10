@@ -15,7 +15,7 @@ export async function mockApi(page: Page, server: FakeDbtServer) {
       return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
     }
     if (path === `/api/ws/${WS}/databases`) return json([{ id: "db1", name: "StarRocks dev", kind: "starrocks" }]);
-    if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+    if (path.startsWith(`/api/ws/${WS}/dbt/`) || path === `/api/ws/${WS}/alerts`) {
       const raw = req.postData();
       const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
       return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);

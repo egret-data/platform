@@ -88,6 +88,7 @@ export default function ChangeRequestPage() {
   // `dbt.preview_enabled` is not visible to the client; the first 404 from the preview route switches the tab off for this session.
   const previewOffKey = `egret.dbt.previewOff.${ws}`;
   const [previewOff, setPreviewOff] = useState(() => { try { return sessionStorage.getItem(previewOffKey) === "1"; } catch { return false; } });
+  const [previewModel, setPreviewModel] = useState<string | undefined>(undefined);
   const switchPreviewOff = () => { try { sessionStorage.setItem(previewOffKey, "1"); } catch { /* storage may be blocked */ } setPreviewOff(true); };
   const close = useDbtCloseChangeRequest();
   const reopen = useDbtReopenChangeRequest();
@@ -272,14 +273,14 @@ export default function ChangeRequestPage() {
           <ReviewsPanel ws={ws} projectId={projectId} cr={cr} gate={gate} />
         </TabsContent>
         <TabsContent value="checks" className="pt-4">
-          <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} />
+          <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} onPreviewRows={showPreview ? (name) => { setPreviewModel(name); setTab("preview"); } : undefined} />
         </TabsContent>
         <TabsContent value="plan" className="pt-4">
           <PlanPanel ws={ws} projectId={projectId} n={n} ciState={cr.ci.state} onOpenChecks={() => setTab("checks")} />
         </TabsContent>
         {showPreview ? (
           <TabsContent value="preview" className="pt-4">
-            <PreviewPanel ws={ws} projectId={projectId} n={n} plan={plan} onSwitchedOff={switchPreviewOff} />
+            <PreviewPanel ws={ws} projectId={projectId} n={n} plan={plan} onSwitchedOff={switchPreviewOff} initialModel={previewModel} />
           </TabsContent>
         ) : null}
       </Tabs>

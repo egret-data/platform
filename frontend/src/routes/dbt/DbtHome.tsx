@@ -135,7 +135,7 @@ export default function DbtHome() {
                   <TableCell>
                     <Badge variant="outline">{INBOX_KIND_LABEL[i.kind]}</Badge>
                   </TableCell>
-                  <TableCell className="text-sm">{statusLabel(i.status)}</TableCell>
+                  <TableCell className="text-sm">{statusLabel(i.status, i.kind)}</TableCell>
                   <TableCell className="text-sm">{i.waiting_on ?? "—"}</TableCell>
                   <TableCell className="text-sm">
                     <RelativeTime iso={i.updated_at} />

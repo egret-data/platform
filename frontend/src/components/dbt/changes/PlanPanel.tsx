@@ -1,9 +1,11 @@
+import { useParams } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollX } from "@/components/ui/scroll-cue";
-import { useDbtChangeRequestPlan } from "@/api/generated/dbt/dbt";
+import { useDbtChangeRequestPlan, useDbtGetDataDiff } from "@/api/generated/dbt/dbt";
+import { dataDiffPlanLine } from "@/routes/dbt/changes/dataDiff";
 import type { DbtPlanDto } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import type { DbtCiState } from "@/api/generated/model";
@@ -19,6 +21,22 @@ const Stat = ({ label, value, testId }: { label: string; value: number; testId: 
 );
 
 /** What the change does to the warehouse: models added, changed or removed, what breaks, and who is downstream. */
+/** One line from the data diff, only when data diff ran (the plan carries a summary). */
+function PlanDataDiff({ plan }: { plan: DbtPlanDto }) {
+  const sum = plan.data_diff_summary;
+  const { workspace: ws = "", projectId = "", n = "" } = useParams();
+  // The summary has no per-model warnings, so the "removed rows" part comes from the diff itself.
+  const q = useDbtGetDataDiff(ws, projectId, Number(n), { run: sum?.ci_run_id }, { query: { enabled: !!sum && sum.changed > 0, retry: false } });
+  if (!sum) return null;
+  const d = q.data?.status === 200 ? q.data.data : null;
+  const text = d ? dataDiffPlanLine(d) : `Data diff: ${sum.changed} ${sum.changed === 1 ? "model" : "models"} changed`;
+  return (
+    <p className="text-sm" data-testid="plan-data-diff">
+      {text}
+    </p>
+  );
+}
+
 export function PlanView({ plan }: { plan: DbtPlanDto }) {
   const s = plan.summary;
   // The cost estimate is not produced yet (always null); the section appears only once it has content.
@@ -41,6 +59,8 @@ export function PlanView({ plan }: { plan: DbtPlanDto }) {
       ) : (
         <p className="text-sm text-muted-foreground">There is no release to compare with, so every model counts as new.</p>
       )}
+
+      <PlanDataDiff plan={plan} />
 
       <section aria-labelledby="plan-models" className="space-y-2">
         <h3 id="plan-models" className="text-sm font-semibold">
