@@ -80,6 +80,9 @@ createEngineNamespace: false
 # through egret and are kept out.
 engineNetworkPolicy:
   enabled: true
+  # egret's own pods reach the engines on 8030, 9030, 8080 and 8443 only (KI-360: not the brpc 8060 or
+  # FE thrift 9020 ports). Extra TCP ports egret needs, for example a custom Trino port.
+  egretExtraPorts: []
   # The StarRocks operator runs SQL (9030) and HTTP (8030) against the FE.
   operatorNamespaces: [starrocks]
   # NetworkPolicy peers an engine Ingress forwards from, allowed on 8030 (StarRocks FE) and 8080/8443
