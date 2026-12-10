@@ -10836,7 +10836,7 @@ export const getDbtRunPipelineUrl = (workspace: string,
 }
 
 /**
- * Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `partition` and `vars` are recorded on the run; the dbt runner does not pass them to dbt yet.
+ * Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `vars` (only keys declared in `inputs`, typed as declared) and the `partition` key (as `egret_partition`) are given to every dbt step as one `--vars` JSON argument.
  * @summary Run a pipeline now
  */
 export const dbtRunPipeline = async (workspace: string,

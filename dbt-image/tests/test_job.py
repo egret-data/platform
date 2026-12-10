@@ -131,6 +131,36 @@ class State(Base):
         self.assertEqual(bad.returncode, 2)
 
 
+class Vars(Base):
+    """`--vars` of a pipeline run: one JSON argument, flat scalars, nothing a shell could see."""
+
+    def argv_of(self, r):
+        for m in self.lines(r):
+            if m["message"].startswith("ARGV "):
+                return json.loads(m["message"][5:])
+        self.fail(r.stdout)
+
+    def test_a_flat_object_reaches_dbt_as_one_argument(self):
+        arg = '{"region":"a\\u0020b\\u0027;rm\\u0020-rf","days":7,"dry":false,"egret_partition":"2026-03-01"}'
+        r = self.step(f"build --select tag:x --vars {arg}")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        argv = self.argv_of(r)
+        i = argv.index("--vars")
+        self.assertEqual(argv[i + 1], arg)
+        self.assertEqual(argv.count("--vars"), 1)
+        # dbt reads it as YAML: the escapes decode to the original text.
+        self.assertEqual(json.loads(arg)["region"], "a b';rm -rf")
+
+    def test_everything_else_is_refused_with_exit_2(self):
+        for arg in ('{"a":1.5}', '{"a":null}', '{"a":[1]}', '{"a":{"b":1}}', '{"a b":1}', '{"a-b":1}',
+                    '{"a":NaN}', '[1]', '"x"', '{"a":"x y"}', "a=b", "--profiles-dir", "{",
+                    '{"a":"' + "x" * 20000 + '"}'):
+            r = self.step(f"build --vars {arg}")
+            self.assertEqual(r.returncode, 2, (arg[:40], r.stdout))
+        self.assertEqual(self.step("build --vars").returncode, 2)
+        self.assertEqual(self.step("source freshness --vars {}").returncode, 2)
+
+
 class Steps(Base):
     def test_dbt_gets_no_token_in_env_files_or_output(self):
         r = self.step("build --select orders")

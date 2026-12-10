@@ -8,7 +8,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::http::ApiError;
 use egret_core::Error;
 use egret_dbt_api::{
-    DbtDeploymentType, DbtPipelineOverlap, DbtPipelineSpec, DbtRunPipelineRequest, DbtStepType,
+    DbtDeploymentType, DbtInputType, DbtPipelineOverlap, DbtPipelineSpec, DbtRunPipelineRequest,
+    DbtStepType,
 };
 use egret_metastore::Db;
 use serde_json::Value;
@@ -26,6 +27,24 @@ fn refuse<T>(e: DbtHttpError) -> DbtResult<T> {
 
 fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
     ApiError::from(Error::Internal(e.into()))
+}
+
+/// The variable that carries the partition key to dbt (`var('egret_partition')`).
+pub const PARTITION_VAR: &str = "egret_partition";
+
+fn type_ok(t: DbtInputType, v: &Value) -> bool {
+    match t {
+        DbtInputType::String => v.is_string(),
+        DbtInputType::Int => v.as_i64().is_some(),
+        DbtInputType::Bool => v.is_boolean(),
+    }
+}
+
+fn typed(spec: &DbtPipelineSpec, key: &str, v: &Value) -> bool {
+    spec.inputs
+        .iter()
+        .find(|i| i.name == key)
+        .is_some_and(|i| type_ok(i.input_type, v))
 }
 
 /// One step of the run, in run order.
@@ -110,7 +129,9 @@ pub fn plan(
         Some(Value::Object(m)) => {
             let declared = |k: &String| spec.inputs.iter().any(|i| &i.name == k);
             if !m.keys().all(declared)
+                || m.contains_key(PARTITION_VAR)
                 || serde_json::to_vec(m).map_or(true, |b| b.len() > MAX_VARS_BYTES)
+                || !m.iter().all(|(k, v)| typed(spec, k, v))
             {
                 return refuse(DbtHttpError::InvalidVars);
             }
@@ -118,6 +139,22 @@ pub fn plan(
         }
         Some(_) => return refuse(DbtHttpError::InvalidVars),
     };
+    // What dbt is given: the declared defaults, the request over them, then the partition key.
+    let mut dbt_vars = serde_json::Map::new();
+    for i in &spec.inputs {
+        if let Some(d) = i.default.as_ref().filter(|d| type_ok(i.input_type, d)) {
+            dbt_vars.insert(i.name.clone(), d.clone());
+        }
+    }
+    if let Some(Value::Object(m)) = &vars {
+        dbt_vars.extend(m.clone());
+    }
+    if let Some(p) = &partition {
+        dbt_vars.insert(PARTITION_VAR.into(), Value::String(p.clone()));
+    }
+    if !dbt_vars.is_empty() && deploy_validate::vars_arg(&dbt_vars).is_err() {
+        return refuse(DbtHttpError::InvalidVars);
+    }
     let order: Vec<String> = pipeline_spec::check(spec, None)
         .graph
         .nodes
@@ -150,7 +187,7 @@ pub fn plan(
         {
             raw.push_str(" --full-refresh");
         }
-        let command = match deploy_validate::step(&raw) {
+        let command = match deploy_validate::step_with_vars(&raw, &dbt_vars) {
             Ok(c) => c,
             Err(_) => return refuse(DbtHttpError::PipelineInvalid),
         };
@@ -392,6 +429,69 @@ mod tests {
         );
         let big = serde_json::json!({"region": "x".repeat(MAX_VARS_BYTES)});
         assert_eq!(code(plan(&s, &v(big), st, now())), "InvalidVars");
+    }
+
+    const TYPED: &str = "name: v\ninputs:\n  - name: region\n    type: string\n    default: eu\n  - name: days\n    type: int\n  - name: dry\n    type: bool\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n  - id: f\n    type: dbt.source_freshness\n";
+
+    fn run_with(vars: Value, partition: Option<&str>) -> DbtResult<Plan> {
+        plan(
+            &spec(TYPED),
+            &req(|r| {
+                r.vars = Some(vars);
+                r.partition = Some(partition.unwrap_or("2026-03-01").into());
+            }),
+            DbtDeploymentType::Staging,
+            now(),
+        )
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused() {
+        for bad in [
+            serde_json::json!({"days": "7"}),
+            serde_json::json!({"days": 1.5}),
+            serde_json::json!({"dry": "true"}),
+            serde_json::json!({"region": 1}),
+            serde_json::json!({"region": null}),
+            serde_json::json!({"region": ["eu"]}),
+            serde_json::json!({"egret_partition": "2026-01-01"}),
+        ] {
+            assert_eq!(code(run_with(bad.clone(), None)), "InvalidVars", "{bad}");
+        }
+    }
+
+    #[test]
+    fn vars_reach_dbt_as_one_argument_with_defaults_and_the_partition() {
+        let nasty = "x y';\"$(id)`\n\t\u{a0}";
+        let p = run_with(
+            serde_json::json!({"days": 7, "dry": false, "region": nasty}),
+            None,
+        )
+        .ok()
+        .unwrap();
+        let cmd = &p.steps[0].command;
+        let parts: Vec<&str> = cmd.split_whitespace().collect();
+        assert_eq!(parts[..2], ["build", "--vars"], "{cmd}");
+        assert_eq!(parts.len(), 3, "the JSON is one token: {cmd}");
+        let got: Value = serde_json::from_str(parts[2]).unwrap();
+        assert_eq!(
+            got,
+            serde_json::json!({"days": 7, "dry": false, "region": nasty, "egret_partition": "2026-03-01"})
+        );
+        // The default applies when the request does not say.
+        let p = run_with(serde_json::json!({}), Some("2026-03-02"))
+            .ok()
+            .unwrap();
+        let got: Value =
+            serde_json::from_str(p.steps[0].command.split_whitespace().nth(2).unwrap()).unwrap();
+        assert_eq!(
+            got,
+            serde_json::json!({"region": "eu", "egret_partition": "2026-03-02"})
+        );
+        // source freshness takes no --vars.
+        assert_eq!(p.steps[1].command, "source freshness");
+        // What the run records is what the caller sent, not the defaults.
+        assert_eq!(p.vars, Some(serde_json::json!({})));
     }
 
     #[test]

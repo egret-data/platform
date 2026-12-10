@@ -56,6 +56,7 @@ const DAILY: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    pa
 const SLOW_SKIP: &str = "name: slow\non_overlap: skip\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: string\n  - name: days\n    type: int\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
 const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
 
 struct W {
@@ -96,6 +97,7 @@ async fn world() -> W {
             ("slowq.yml", SLOW_QUEUE),
             ("part.yml", PART),
             ("ping.yml", NOTIFY),
+            ("withvars.yml", WITH_VARS),
         ],
     );
     let (s, r) = fx
@@ -372,4 +374,55 @@ async fn another_workspaces_project_is_not_found() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}
+
+#[tokio::test]
+async fn vars_and_the_partition_reach_dbt_as_one_json_argument() {
+    let w = world().await;
+    let region = "eu west';\"$(id)`";
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "withvars",
+            json!({"partition": "2026-02-01", "vars": {"region": region, "days": 3}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["inputs"]["vars"]["region"], region);
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    let words: Vec<&str> = commands[0].split_whitespace().collect();
+    assert_eq!(words[..2], ["build", "--vars"], "{commands:?}");
+    assert_eq!(words.len(), 3);
+    let got: Value = serde_json::from_str(words[2]).unwrap();
+    assert_eq!(
+        got,
+        json!({"region": region, "days": 3, "egret_partition": "2026-02-01"})
+    );
+    // Wrong type, unknown name and the reserved name are refused and leave no run.
+    for bad in [
+        json!({"days": "3"}),
+        json!({"nope": 1}),
+        json!({"egret_partition": "2026-01-01"}),
+    ] {
+        let (s, b) = w
+            .run(
+                &w.admin,
+                w.staging,
+                "withvars",
+                json!({"partition": "2026-02-02", "vars": bad}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(b["code"], "invalid_vars");
+    }
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM dbt.job_runs WHERE project_id = $1 AND pipeline_name = 'withvars'",
+    )
+    .bind(w.project)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
 }
