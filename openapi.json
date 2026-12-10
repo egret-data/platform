@@ -37290,7 +37290,7 @@
           "dbt"
         ],
         "summary": "Cancel a backfill",
-        "description": "Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
+        "description": "Needs the same permission and the same place in the environment's access list as starting a backfill. Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.",
         "operationId": "cancel_backfill",
         "parameters": [
           {
@@ -37363,7 +37363,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read and pipeline:backfill, the environment's access list leaves the caller out, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {

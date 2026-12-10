@@ -184,6 +184,8 @@ fn status_of(stored: &str, parts: &[DbtBackfillPartition]) -> DbtBackfillStatus 
         };
     }
     match (has(S::Success), has(S::Error)) {
+        // Every day was cancelled before it ran: nothing succeeded.
+        (false, false) if has(S::Cancelled) => DbtBackfillStatus::Cancelled,
         (_, false) => DbtBackfillStatus::Succeeded,
         (true, true) => DbtBackfillStatus::PartiallyFailed,
         (false, true) => DbtBackfillStatus::Failed,
@@ -650,7 +652,10 @@ struct Live {
 }
 
 async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
-    // One advancer at a time per backfill, whichever replica it is.
+    // One advancer at a time per backfill, whichever replica it is. The key-share lock on the row
+    // below makes a cancel (which takes the row `FOR UPDATE`) wait until the runs made here are
+    // recorded, so it finds them and none slips through; it does not block this function's own
+    // updates, which touch no key column.
     let mut guard = db.pool.begin().await.map_err(internal)?;
     let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1))")
         .bind(format!("dbt-backfill:{id}"))
@@ -665,7 +670,7 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
          b.full_refresh, b.max_parallel, b.created_by, e.release_id AS env_release, \
          e.deployment_type::text AS env_kind \
          FROM dbt.backfills b JOIN dbt.environments e ON e.id = b.environment_id \
-         WHERE b.id = $1 AND b.status = 'active'",
+         WHERE b.id = $1 AND b.status = 'active' FOR KEY SHARE OF b",
     )
     .bind(id)
     .fetch_optional(&mut *guard)

@@ -3184,7 +3184,7 @@ export const getDbtCancelBackfillUrl = (workspace: string,
 }
 
 /**
- * Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.
+ * Needs the same permission and the same place in the environment's access list as starting a backfill. Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.
  * @summary Cancel a backfill
  */
 export const dbtCancelBackfill = async (workspace: string,
