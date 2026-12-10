@@ -121,6 +121,19 @@ describe("deploy gate in the deploy dialog", () => {
     await waitFor(() => expect(server.calls.some((c) => c.path.includes("/deploy-gate") && c.query.get("backfill_from") === "2026-12-01" && c.query.get("backfill_to") === "2026-12-12")).toBe(true), LONG);
   });
 
+  it("says from the gate that a production backfill needs an approval, and says nothing without a range", async () => {
+    open("deploy", DEPLOYER, (s) => seed(s));
+    const dialog = await openDeploy();
+    await pick(dialog, "prod");
+    await within(dialog).findByTestId("deploy-gate", undefined, LONG);
+    expect(within(dialog).queryByTestId("backfill-note")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Backfill from"), { target: { value: "2026-12-01" } });
+    fireEvent.change(within(dialog).getByLabelText("Backfill to"), { target: { value: "2026-12-12" } });
+    const note = await within(dialog).findByTestId("backfill-note", undefined, LONG);
+    expect(note.textContent).toContain("needs an approval");
+    expect(note.textContent).toContain("12 partitions");
+  });
+
   it("refuses a backfill whose first day is after its last day", async () => {
     open("deploy", DEPLOYER, (s) => seed(s));
     const dialog = await openDeploy();

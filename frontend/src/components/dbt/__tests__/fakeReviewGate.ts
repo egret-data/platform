@@ -24,6 +24,8 @@ export interface ReviewGateState {
   allowOverride: boolean;
   /** The gate classifies the change as `unknown` (no manifest to compare). */
   classUnknown?: boolean;
+  /** A maintainer overrode the class the gate computed. */
+  overriddenTo?: string;
   rawOwner: boolean;
   /** Merge methods the policy allows. */
   methods: string[];
@@ -103,7 +105,7 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
     head_sha: c.head_sha,
     evaluated_at: "2026-12-09T08:00:00Z",
     can_merge: canMerge,
-    classification: { class: st.classUnknown ? "unknown" : n === 13 ? "model_extending" : "minor", reasons: st.classUnknown ? ["no_manifest_on_head"] : n === 13 ? ["public_model_added:revenue_by_region"] : [], computed_for_head: c.head_sha },
+    classification: { class: st.classUnknown ? "unknown" : n === 13 ? "model_extending" : "minor", reasons: st.classUnknown ? ["no_manifest_on_head"] : n === 13 ? ["public_model_added:revenue_by_region"] : [], computed_for_head: c.head_sha, ...(st.overriddenTo ? { overridden_to: st.overriddenTo } : {}) },
     policy: { source: st.policy?.source ?? "egret_yml", source_sha: st.policy?.source_sha ?? "5c1d9e0a7b3f4e2d8a6c0b1f9e7d3a5c2b4f6e80", floor_applied: false, errors: (st.policy?.errors ?? []).map((e: Rec) => e.message) },
     next_step: firstOpen ? { requirement_id: firstOpen.id, text: firstOpen.fix?.text ?? firstOpen.summary } : null,
     requirements: reqs,

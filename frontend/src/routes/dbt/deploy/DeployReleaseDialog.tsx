@@ -70,6 +70,9 @@ export function DeployReleaseDialog({
   // `viewer_can` is the environment's access list for this caller; absent (older server) means no restriction is known.
   const allowed = (e: DbtEnvironmentDto | undefined) => (rollback ? e?.viewer_can?.rollback : e?.viewer_can?.request) !== false;
   const noAccess = env !== undefined && !allowed(env);
+  // What the deploy gate says about this backfill (the server counts the partitions and owns the rule).
+  const backfillReq = backfill && gate ? gate.requirements.find((r) => r.id === "backfill_approval" && r.status !== "skipped") : undefined;
+  const backfillNote = backfillReq?.summary ?? null;
   const gateBlocks = gate !== undefined && !gate.viewer.can_request;
   const ready = envId !== "" && releaseId !== "" && !noAccess && !gateBlocks && !rangeBad;
   const waiting = rollback ? waitingDeployments(deployments, envId) : [];
@@ -204,6 +207,7 @@ export function DeployReleaseDialog({
                 <Input id="deploy-backfill-to" type="date" className="w-40 focus-visible:ring-2 focus-visible:ring-ring" value={toDay} min={fromDay || undefined} onChange={(e) => setToDay(e.target.value)} />
               </div>
               <p className="text-sm text-muted-foreground">Both days are included. Leave both empty for a normal deployment.</p>
+              {backfillNote ? <p className="text-sm text-muted-foreground" data-testid="backfill-note">{backfillNote}</p> : null}
               {rangeBackwards || rangeHalf ? (
                 <p className="text-sm text-destructive" role="alert" data-testid="backfill-range-error">
                   {rangeBackwards ? "The first day must not be after the last day." : "Fill in both days, or clear both."}

@@ -418,6 +418,10 @@ export class FakeDbtServer {
       const denied = need("dbt:release:read");
       if (denied) return denied;
       const ok = { release_id: gm[1], environment_id: "env1", kind: "promote", evaluated_at: "2026-12-06T09:00:00Z", can_deploy: true, next_step: null, requirements: [{ id: "freeze_window", title: "Freeze window", status: "met", summary: "Not in a freeze window.", waiting_on: [], evidence: {} }], viewer: { can_request: true, why_not: null } };
+      if (!this.deployGate && query.get("backfill_from") && query.get("backfill_to")) {
+        // The server counts the days and says whether the backfill needs an approval.
+        ok.requirements.push({ id: "backfill_approval", title: "Backfill approval", status: "met", summary: "A backfill over 12 partitions in production needs an approval; the deployment will wait for one.", waiting_on: [], evidence: {} });
+      }
       return { status: 200, body: this.deployGate ?? ok };
     }
     const wm = /^\/environments\/([^/]+)\/wap$/.exec(rel);
