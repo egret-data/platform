@@ -1,0 +1,375 @@
+//! P4.4 Run now: a pipeline of the release an environment pins becomes a queued run the job
+//! runner executes, or is refused with the contract's code.
+
+mod common;
+use axum::http::StatusCode;
+use common::{engine, set_pipelines, Fixture, User};
+use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+/// A pod that is a counter: a command containing `slow` waits for its deadline.
+#[derive(Default)]
+struct Exec {
+    commands: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl JobExecutor for Exec {
+    async fn start(&self, run: &RunPlanRow, _git_ref: &str) -> Result<Started, String> {
+        Ok(Started {
+            pod_ref: format!("pod-{}", run.id),
+            git_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+        })
+    }
+    async fn run_step(
+        &self,
+        _pod: &str,
+        _i: usize,
+        command: &str,
+        _engine: &Value,
+        timeout: Duration,
+        _logs: mpsc::UnboundedSender<LogLine>,
+    ) -> StepEnd {
+        self.commands.lock().unwrap().push(command.to_string());
+        if command.contains("slow") {
+            tokio::time::sleep(timeout.min(Duration::from_secs(30))).await;
+            return StepEnd::TimedOut;
+        }
+        StepEnd::Success
+    }
+    async fn artifact(&self, _pod: &str, _name: &str) -> Option<Vec<u8>> {
+        None
+    }
+    async fn abandon(&self, _run: &RunPlanRow) {}
+    async fn cancel(&self, _pod: &str) {}
+    async fn stop(&self, _pod: &str) {}
+    async fn pods(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+const DAILY: &str = "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:daily\n  - id: b\n    type: dbt.test\n    after: [a]\n";
+const SLOW_SKIP: &str = "name: slow\non_overlap: skip\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
+const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
+
+struct W {
+    fx: Fixture,
+    admin: User,
+    exec: Arc<Exec>,
+    project: Uuid,
+    release: Uuid,
+    staging: Uuid,
+    production: Uuid,
+}
+
+async fn world() -> W {
+    let exec = Arc::new(Exec::default());
+    let fx = Fixture::with_executor(exec.clone()).await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, p) = fx
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&admin),
+            true,
+            &json!({"name": "Shop", "repo_url": "https://git.example.test:1/acme/shop.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let sha = "c".repeat(40);
+    set_pipelines(
+        &sha,
+        &[
+            ("daily.yml", DAILY),
+            ("slow.yml", SLOW_SKIP),
+            ("slowq.yml", SLOW_QUEUE),
+            ("part.yml", PART),
+            ("ping.yml", NOTIFY),
+        ],
+    );
+    let (s, r) = fx
+        .send_json(
+            "POST",
+            &format!("/projects/{project}/releases"),
+            Some(&admin),
+            true,
+            &json!({ "sha": sha }).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    let mut w = W {
+        fx,
+        admin,
+        exec,
+        project,
+        release,
+        staging: Uuid::nil(),
+        production: Uuid::nil(),
+    };
+    w.staging = w.env("staging", "staging", true).await;
+    w.production = w.env("prod", "production", true).await;
+    w
+}
+
+impl W {
+    async fn env(&self, name: &str, kind: &str, pin: bool) -> Uuid {
+        let (s, e) = self
+            .fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/environments", self.project),
+                Some(&self.admin),
+                true,
+                &json!({"name": name, "deployment_type": kind,
+                        "target_catalog": "analytics", "target_schema": name})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{e}");
+        let id: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+        if pin {
+            sqlx::query("UPDATE dbt.environments SET release_id = $1 WHERE id = $2")
+                .bind(self.release)
+                .bind(id)
+                .execute(&self.fx.db.pool)
+                .await
+                .unwrap();
+        }
+        id
+    }
+
+    async fn run(&self, who: &User, env: Uuid, name: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!(
+                    "/projects/{}/environments/{env}/pipelines/{name}/runs",
+                    self.project
+                ),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+
+    async fn status_of(&self, run: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+            .bind(run.parse::<Uuid>().unwrap())
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+}
+
+async fn until(w: &W, run: &str, want: &str) {
+    for _ in 0..100 {
+        if w.status_of(run).await == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("run {run} never reached {want}: {}", w.status_of(run).await);
+}
+
+#[tokio::test]
+async fn run_now_queues_a_pipeline_run_the_runner_executes_step_by_step() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["kind"], "pipeline");
+    assert_eq!(b["pipeline"], "daily");
+    assert!(b["job_id"].is_null());
+    assert_eq!(b["release_id"], w.release.to_string());
+    assert_eq!(b["env"]["id"], w.staging.to_string());
+    let id = b["id"].as_str().unwrap();
+    until(&w, id, "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(commands, ["build --select tag:daily", "test"]);
+    let (steps,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM dbt.job_run_steps WHERE run_id = $1 AND step_id IS NOT NULL \
+         AND step_type LIKE 'dbt.%'",
+    )
+    .bind(id.parse::<Uuid>().unwrap())
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(steps, 2);
+}
+
+#[tokio::test]
+async fn run_now_says_why_it_will_not_run() {
+    let w = world().await;
+    let code = |b: &Value| b["code"].as_str().unwrap_or_default().to_string();
+    let (s, b) = w.run(&w.admin, w.staging, "nope", json!({})).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::NOT_FOUND, "pipeline_not_found"),
+        "{b}"
+    );
+
+    let unpinned = w.env("empty", "staging", false).await;
+    let (s, b) = w.run(&w.admin, unpinned, "daily", json!({})).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::CONFLICT, "pipeline_not_deployed"),
+        "{b}"
+    );
+
+    let (s, b) = w.run(&w.admin, Uuid::new_v4(), "daily", json!({})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+
+    for (name, body, want) in [
+        ("part", json!({}), "partition_required"),
+        (
+            "daily",
+            json!({"partition": "2026-02-01"}),
+            "partition_not_supported",
+        ),
+        (
+            "part",
+            json!({"partition": "2025-12-31"}),
+            "partition_invalid",
+        ),
+        (
+            "part",
+            json!({"partition": "2999-01-01"}),
+            "partition_invalid",
+        ),
+        ("daily", json!({"vars": {"x": 1}}), "invalid_vars"),
+    ] {
+        let (s, b) = w.run(&w.admin, w.staging, name, body).await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, want),
+            "{b}"
+        );
+    }
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.production,
+            "daily",
+            json!({"full_refresh": true}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "confirmation_required"),
+        "{b}"
+    );
+    let (s, b) = w.run(&w.admin, w.staging, "ping", json!({})).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::BAD_REQUEST, "kind_not_supported"),
+        "{b}"
+    );
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM dbt.job_runs WHERE project_id = $1")
+        .bind(w.project)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "a refused request leaves no run behind");
+}
+
+#[tokio::test]
+async fn a_confirmed_production_full_refresh_runs_with_the_flag() {
+    let w = world().await;
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.production,
+            "daily",
+            json!({"full_refresh": true, "confirm": "daily"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["inputs"]["full_refresh"], true);
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands,
+        ["build --select tag:daily --full-refresh", "test"]
+    );
+}
+
+#[tokio::test]
+async fn overlap_skip_and_a_running_partition_are_told_apart() {
+    let w = world().await;
+    let (s, first) = w.run(&w.admin, w.staging, "slow", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{first}");
+    let (s, b) = w.run(&w.admin, w.staging, "slow", json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "pipeline_overlap_skipped");
+    // The same pipeline in another environment is not an overlap.
+    let (s, b) = w.run(&w.admin, w.production, "slow", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+
+    let key = json!({"partition": "2026-02-01"});
+    let (s, b) = w.run(&w.admin, w.staging, "part", key.clone()).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["partition"], "2026-02-01");
+    let (s, b) = w.run(&w.admin, w.staging, "part", key).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "partition_running");
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "part",
+            json!({"partition": "2026-02-02"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "another key may run at once: {b}");
+    // on_overlap: queue lets a second run wait.
+    let (s, _) = w.run(&w.admin, w.staging, "slowq", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, _) = w.run(&w.admin, w.staging, "slowq", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn only_those_who_may_manage_and_run_pipelines_can_run_now() {
+    let w = world().await;
+    let editor = w.fx.member("ws_editor").await;
+    let (s, b) = w.run(&editor, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM dbt.job_runs WHERE project_id = $1")
+        .bind(w.project)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn another_workspaces_project_is_not_found() {
+    let w = world().await;
+    let other = w.fx.member("ws_admin").await;
+    let (s, b) =
+        w.fx.send_json(
+            "POST",
+            &format!(
+                "/projects/{}/environments/{}/pipelines/daily/runs",
+                Uuid::new_v4(),
+                w.staging
+            ),
+            Some(&other),
+            true,
+            "{}",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}

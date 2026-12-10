@@ -619,6 +619,8 @@ impl JobRunner {
         let Ok(Some((job_name, n))) = self.repo.job_notifications(plan.id).await else {
             return;
         };
+        // A pipeline run has no job to tell anybody; its `notify` steps are a later PR.
+        let Some(job_id) = plan.job_id else { return };
         let targets = match status {
             DbtRunStatus::Success => n.on_success,
             DbtRunStatus::Error | DbtRunStatus::TimedOut => n.on_failure,
@@ -626,7 +628,7 @@ impl JobRunner {
         };
         let notice = RunNotice {
             run_id: plan.id,
-            job_id: plan.job_id,
+            job_id,
             job_name,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
@@ -688,8 +690,10 @@ impl JobRunner {
         self.end(&plan, status, error.as_deref()).await;
         self.cleanup(run).await;
         self.driven.lock().expect("driven").remove(&run);
-        if let Err(e) = self.repo.retain(plan.job_id, self.keep).await {
-            tracing::warn!(error = %e, "dbt run retention failed");
+        if let Some(job) = plan.job_id {
+            if let Err(e) = self.repo.retain(job, self.keep).await {
+                tracing::warn!(error = %e, "dbt run retention failed");
+            }
         }
         // Whatever was waiting behind this run may start now.
         let _ = self.tick().await;

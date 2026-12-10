@@ -43280,7 +43280,7 @@
           "dbt"
         ],
         "summary": "Run a pipeline now",
-        "description": "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. P4.4 contract: 501 until its PR lands.",
+        "description": "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `partition` and `vars` are recorded on the run; the dbt runner does not pass them to dbt yet.",
         "operationId": "run_pipeline",
         "parameters": [
           {
@@ -43412,7 +43412,7 @@
             }
           },
           "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+            "description": "The job runner is not part of this process (`not_implemented`), or the file has a step the runner cannot run yet (`kind_not_supported` is 400)",
             "content": {
               "application/json": {
                 "schema": {
