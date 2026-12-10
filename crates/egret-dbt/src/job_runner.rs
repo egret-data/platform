@@ -287,8 +287,14 @@ pub struct WapWiring {
 #[derive(Debug, Clone)]
 pub struct RunNotice {
     pub run_id: Uuid,
-    pub job_id: Uuid,
+    /// `None` for a pipeline run.
+    pub job_id: Option<Uuid>,
+    /// The job's name, or the pipeline's.
     pub job_name: String,
+    /// The run is a pipeline run, and `job_name` is the pipeline's name.
+    pub pipeline: bool,
+    /// What a `notify` step was asked to say.
+    pub message: Option<String>,
     /// `success`, `error` or `timed_out`.
     pub status: String,
     /// The run's one-line error, already scrubbed of secrets.
@@ -619,11 +625,14 @@ impl JobRunner {
         let Some(notifier) = &self.notifier else {
             return;
         };
+        // A pipeline run has no job notifications; its `notify` steps tell whoever they name.
+        let Some(job_id) = plan.job_id else {
+            self.notify_steps(notifier, plan, status, error).await;
+            return;
+        };
         let Ok(Some((job_name, n))) = self.repo.job_notifications(plan.id).await else {
             return;
         };
-        // A pipeline run has no job to tell anybody; its `notify` steps are a later PR.
-        let Some(job_id) = plan.job_id else { return };
         let targets = match status {
             DbtRunStatus::Success => n.on_success,
             DbtRunStatus::Error | DbtRunStatus::TimedOut => n.on_failure,
@@ -631,8 +640,10 @@ impl JobRunner {
         };
         let notice = RunNotice {
             run_id: plan.id,
-            job_id,
+            job_id: Some(job_id),
             job_name,
+            pipeline: false,
+            message: None,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
         };
@@ -654,6 +665,93 @@ impl JobRunner {
                     plan.id,
                     json!({"job_id": plan.job_id, "kind": format!("{:?}", t.kind).to_lowercase(), "error": why}),
                 );
+            }
+        }
+    }
+
+    /// Settle the `notify` steps of a pipeline run that just ended (see `pipeline_notify`). A step
+    /// that sends is `success`, one that cannot is `error` (and audited, kind only: the address is
+    /// personal data); a step that does not apply stays `cancelled`. Never changes the run.
+    async fn notify_steps(
+        &self,
+        notifier: &Arc<dyn RunNotifier>,
+        plan: &RunPlanRow,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) {
+        let Ok(meta) = self.repo.step_meta(plan.id).await else {
+            return;
+        };
+        let Ok(Some(name)) = self.repo.pipeline_name(plan.id).await else {
+            return;
+        };
+        for (idx, (t, params)) in meta.iter().enumerate() {
+            let (Some(t), Some(params)) = (t, params) else {
+                continue;
+            };
+            if t != "notify" {
+                continue;
+            }
+            let when = params
+                .get("when")
+                .and_then(|v| v.as_str())
+                .unwrap_or("failure");
+            if !crate::pipeline_notify::should_send(when, status) {
+                continue;
+            }
+            let to = params
+                .get("to")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let sent = match self.repo.recipient_email(plan.workspace_id, to).await {
+                Ok(Some(address)) => {
+                    let target = egret_dbt_api::DbtNotifyTarget {
+                        kind: egret_dbt_api::DbtNotifyKind::Email,
+                        target: address,
+                    };
+                    let notice = RunNotice {
+                        run_id: plan.id,
+                        job_id: None,
+                        job_name: name.clone(),
+                        pipeline: true,
+                        message: params
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        status: crate::run_store::status_str(status).to_string(),
+                        error: error.map(str::to_string),
+                    };
+                    match tokio::time::timeout(
+                        NOTIFY_TIMEOUT,
+                        notifier.send(plan.workspace_id, &target, &notice),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => Err("timed out".to_string()),
+                    }
+                }
+                Ok(None) => Err("the recipient is not a member of the workspace".to_string()),
+                Err(_) => Err("the recipient could not be looked up".to_string()),
+            };
+            let ok = sent.is_ok();
+            let _ = self.repo.step_notified(plan.id, idx as i32, ok).await;
+            match sent {
+                Ok(()) => self.system_audit(
+                    Some(plan.workspace_id),
+                    "dbt.run.notify",
+                    plan.id,
+                    json!({"pipeline": name, "kind": "email", "status": crate::run_store::status_str(status)}),
+                ),
+                Err(why) => {
+                    tracing::warn!(run = %plan.id, %why, "dbt pipeline notification failed");
+                    self.system_audit(
+                        Some(plan.workspace_id),
+                        "dbt.run.notify_failed",
+                        plan.id,
+                        json!({"pipeline": name, "kind": "email", "error": why}),
+                    );
+                }
             }
         }
     }
@@ -843,6 +941,12 @@ impl JobRunner {
         }
         let meta = self.repo.step_meta(plan.id).await.unwrap_or_default();
         for (i, command) in commands.iter().enumerate() {
+            if let Some((Some(t), _)) = meta.get(i) {
+                // Settled when the run ends, see `notify_steps`.
+                if t == "notify" {
+                    continue;
+                }
+            }
             if let Some((Some(t), Some(params))) = meta.get(i) {
                 if t == "wait_asset" {
                     let idx = i as i32;

@@ -381,6 +381,21 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     code::LIMIT_EXCEEDED,
                     "a notify step needs a channel".into(),
                 ));
+            } else if s.params.get("channel").and_then(Value::as_str) == Some("email")
+                && !s
+                    .params
+                    .get("to")
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::pipeline_notify::valid_recipient)
+            {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.to",
+                    code::LIMIT_EXCEEDED,
+                    "an email notify step needs `to`: an email address or the id of a workspace member"
+                        .into(),
+                ));
             }
         }
     }
@@ -548,7 +563,10 @@ pub fn step_types() -> DbtStepTypeList {
                     "type": "object",
                     "required": ["channel"],
                     "properties": {
-                        "channel": {"type": "string", "minLength": 1},
+                        "channel": {"type": "string", "minLength": 1,
+                                    "description": "`email` is the only channel the runner delivers on; any other value is refused when a run starts (`kind_not_supported`)"},
+                        "to": {"type": "string",
+                               "description": "with `email`: an address, or the id of a user who is a member of the workspace"},
                         "message": {"type": "string"},
                         "when": {"enum": ["failure", "always"], "default": "failure"}
                     },
