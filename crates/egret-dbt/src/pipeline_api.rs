@@ -795,7 +795,7 @@ async fn list_workspace_runs(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills/plan",
     summary = "Preview a backfill",
-    description = "Nothing runs. Returns `plan_token`, an HMAC over the request and the state it was computed from, valid 15 minutes. P4.4 contract: 501 until its PR lands.",
+    description = "Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -806,30 +806,144 @@ async fn list_workspace_runs(
     responses(
         (status = 200, description = "OK", body = DbtBackfillPlan),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
-        (status = 409, description = "`pipeline_not_deployed`", body = ErrorBody),
+        (status = 409, description = "`pipeline_not_deployed` or `pipeline_invalid`", body = ErrorBody),
         (status = 422, description = "`range_too_large`, `partition_invalid`, `partition_not_supported` or `max_parallel_exceeds_pool`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn plan_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _name)): Path<(String, Uuid, String)>,
+    Path((_ws, id, name)): Path<(String, Uuid, String)>,
     body: Result<Json<DbtBackfillPlanRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtBackfillPlan>> {
     need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "plan backfills").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    need_to(&st, &ctx, DBT_JOB_RUN, "plan backfills").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    let repo = PipelineRepo::new(st.projects.db());
+    let pin = repo
+        .envs(ws, id)
+        .await?
+        .into_iter()
+        .find(|p| p.env.id == req.env)
+        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
+    crate::release_api::require_env_access(
+        &st,
+        &ctx,
+        id,
+        req.env,
+        crate::env_access::Want::Request,
+    )
+    .await?;
+    // A selector replaces what the file selects, so it needs what writing the file would.
+    if req.select_override.is_some() {
+        need_to(
+            &st,
+            &ctx,
+            DBT_PIPELINE_MANAGE,
+            "override the selector of a backfill",
+        )
+        .await?;
+    }
+    let stored = match pin.release_id {
+        Some(r) => repo.get(r, &name).await?,
+        None => None,
+    };
+    let runs = crate::pipeline_run::PipelineRunRepo::new(st.projects.db());
+    let (Some(stored), Some(release)) = (stored, pin.release_id) else {
+        return Err(ApiError::Domain(if runs.known(id, &name).await? {
+            DbtHttpError::PipelineNotDeployed
+        } else {
+            DbtHttpError::PipelineNotFound
+        }));
+    };
+    let spec = match (&stored.spec, stored.invalid()) {
+        (Some(s), false) => s,
+        _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
+    };
+    let Some(partition) = &spec.partition else {
+        return Err(ApiError::Domain(DbtHttpError::PartitionNotSupported));
+    };
+    let max_parallel = req.max_parallel.unwrap_or(1).max(1);
+    if max_parallel > crate::backfill::MAX_PARALLEL {
+        return Err(ApiError::Domain(DbtHttpError::MaxParallelExceedsPool));
+    }
+    let now = chrono::Utc::now();
+    let range = crate::backfill::days(req.from, req.to, partition, now)?;
+    let partitions =
+        crate::backfill::decide(&st.jobs.repo, req.env, spec, release, req.mode, &range).await?;
+    let (build, skip, blocked) = crate::backfill::counts(&partitions);
+    let request = crate::backfill::Request {
+        project: id,
+        pipeline: name.clone(),
+        env: req.env,
+        release,
+        user: ctx.principal.user_id.0,
+        from: req.from,
+        to: req.to,
+        mode: req.mode,
+        select_override: req.select_override.clone(),
+        full_refresh: req.full_refresh.unwrap_or(false),
+        max_parallel,
+    };
+    let (plan_token, expires_at) = crate::backfill::sign(
+        &st.plan_key,
+        &request,
+        &crate::backfill::state_digest(release, &partitions),
+        now,
+    );
+    let production = pin.env.deployment_type == DbtDeploymentType::Production;
+    let mut warnings = Vec::new();
+    if production {
+        warnings.push(DbtPlanWarning {
+            code: "prod_write".into(),
+            message: "This backfill writes to production".into(),
+        });
+    }
+    if request.full_refresh {
+        warnings.push(DbtPlanWarning {
+            code: "full_refresh".into(),
+            message: "Every model is rebuilt from scratch".into(),
+        });
+    }
+    Ok(Json(DbtBackfillPlan {
+        plan_token,
+        expires_at,
+        release_id: release,
+        summary: DbtBackfillPlanSummary {
+            partitions_total: partitions.len() as i32,
+            partitions_build: build,
+            partitions_skip: skip,
+            partitions_blocked: blocked,
+            // Selector counts need a manifest, which is not read yet.
+            models_count: 0,
+            model_runs_total: 0,
+            model_runs_build: 0,
+            model_runs_skipped: 0,
+            model_runs_blocked: 0,
+            estimate_s: None,
+            estimate_runs: 0,
+            max_parallel,
+            estimate_basis: DbtEstimateBasis::None,
+        },
+        models: vec![],
+        partitions,
+        pool: None,
+        needs_approval: production && build > 1,
+        confirm_required: production,
+        warnings,
+    }))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills",
     summary = "Start a backfill",
-    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). Audited. P4.4 contract: 501 until its PR lands.",
+    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. P4.4 contract: 501 until its PR lands.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -840,10 +954,10 @@ async fn plan_backfill(
     responses(
         (status = 202, description = "Accepted", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
         (status = 409, description = "`plan_expired`, `plan_stale` or `backfill_overlap`", body = ErrorBody),
-        (status = 422, description = "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large` or `max_parallel_exceeds_pool`", body = ErrorBody),
+        (status = 422, description = "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large`, `max_parallel_exceeds_pool` or `nothing_to_build` (every partition of the range is skipped or blocked: no empty backfill is created)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),

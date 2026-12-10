@@ -32,6 +32,8 @@ use uuid::Uuid;
 /// State of [`dbt_router`]. Grows (db, launcher, audit) as handlers land.
 #[derive(Clone)]
 pub struct DbtState {
+    /// Signs backfill plan tokens; derived from the server's secret key, never stored.
+    pub plan_key: Arc<Vec<u8>>,
     pub sessions: SessionService,
     pub workspaces: WorkspaceRepo,
     pub authz: Authorizer,

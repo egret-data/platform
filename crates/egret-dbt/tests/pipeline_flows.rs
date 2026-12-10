@@ -786,18 +786,30 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
     }
 }
 
+/// One global subscriber for the binary: a per-thread one loses callsites that another test
+/// registered first (their interest is cached as "never"). Every test's log lands in one buffer,
+/// so assertions look for values unique to their own world.
+fn captured_log() -> LogBuf {
+    static LOG: std::sync::OnceLock<LogBuf> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let buf = LogBuf::default();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(buf.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish(),
+        );
+        buf
+    })
+    .clone()
+}
+
 /// A failed notification is logged and audited by a fixed code: not the address, not what the
 /// mail server answered.
 #[tokio::test]
 async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() {
-    let buf = LogBuf::default();
-    let _g = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .finish(),
-    );
+    let buf = captured_log();
     let (w, _rec) = world().await;
     let run = run_now(&w, w.staging, "pingbad", "").await;
     assert_eq!(finished(&w, run).await, "error");
@@ -917,4 +929,262 @@ async fn a_partition_counts_as_published_only_while_its_run_is_a_success() {
         .await
         .unwrap();
     assert!(!published().await);
+}
+
+// ── Backfill plan ───────────────────────────────────────────────────────────
+
+async fn plan(w: &W, who: &User, env: Uuid, body: Value) -> (StatusCode, Value) {
+    w.fx.send_json(
+        "POST",
+        &format!("/projects/{}/pipelines/waiter/backfills/plan", w.project),
+        Some(who),
+        true,
+        &{
+            let mut b = body;
+            b["env"] = json!(env);
+            b
+        }
+        .to_string(),
+    )
+    .await
+}
+
+fn actions(p: &Value) -> Vec<(String, String, Value)> {
+    p["partitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["key"].as_str().unwrap().to_string(),
+                x["action"].as_str().unwrap().to_string(),
+                x["reason"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// 03-01 was built (its asset is there and so is the partition), 03-02 has its asset and was not
+/// built, 03-03 has neither.
+async fn built_world() -> W {
+    let (w, _rec) = world().await;
+    for d in ["2026-03-01", "2026-03-02"] {
+        let raw = run_now(&w, w.staging, "raw", d).await;
+        assert_eq!(finished(&w, raw).await, "success");
+    }
+    let built = run_now(&w, w.staging, "waiter", "2026-03-01").await;
+    assert_eq!(finished(&w, built).await, "success");
+    w
+}
+
+#[tokio::test]
+async fn missing_skips_what_is_built_and_blocks_what_waits_for_an_asset() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(
+        actions(&p),
+        [
+            ("2026-03-01".into(), "skip".into(), json!("already_built")),
+            ("2026-03-02".into(), "build".into(), Value::Null),
+            (
+                "2026-03-03".into(),
+                "blocked".into(),
+                json!("asset_not_ready")
+            ),
+        ]
+    );
+    assert_eq!(
+        p["partitions"][2]["blocked_by"],
+        json!({"asset": "raw.orders", "partition": "2026-03-03"})
+    );
+    let sum = &p["summary"];
+    assert_eq!(
+        (
+            &sum["partitions_total"],
+            &sum["partitions_build"],
+            &sum["partitions_skip"],
+            &sum["partitions_blocked"]
+        ),
+        (&json!(3), &json!(1), &json!(1), &json!(1))
+    );
+    assert_eq!(p["needs_approval"], false);
+    assert_eq!(p["confirm_required"], false);
+    assert_eq!(p["release_id"], json!(w.release));
+    assert!(p["plan_token"].as_str().is_some_and(|t| t.contains('.')));
+}
+
+#[tokio::test]
+async fn all_builds_every_day_and_is_the_default() {
+    let w = built_world().await;
+    let (s, all) = plan(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "all"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{all}");
+    assert!(actions(&all).iter().all(|a| a.1 == "build"), "{all}");
+    let (s, omitted) = plan(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-03"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{omitted}");
+    assert_eq!(actions(&omitted), actions(&all));
+    // The tokens differ only in their expiry: `mode` was filled in before it was signed.
+    let claims = |p: &Value| -> egret_dbt::backfill::Claims {
+        let t = p["plan_token"].as_str().unwrap();
+        let body = t.split_once('.').unwrap().0;
+        use base64::Engine;
+        serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(body)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(claims(&omitted).request, claims(&all).request);
+    assert_eq!(claims(&omitted).state, claims(&all).state);
+}
+
+#[tokio::test]
+async fn a_partition_built_between_plan_and_create_makes_the_token_stale() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
+    let (_, before) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    // 03-03's asset is published after the plan was made.
+    let raw = run_now(&w, w.staging, "raw", "2026-03-03").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let (_, after) = plan(&w, &w.admin, w.staging, body).await;
+    assert_eq!(after["partitions"][2]["action"], "build");
+    let read = |p: &Value| -> egret_dbt::backfill::Claims {
+        use base64::Engine;
+        let t = p["plan_token"].as_str().unwrap();
+        serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(t.split_once('.').unwrap().0)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let (old, new) = (read(&before), read(&after));
+    let token = before["plan_token"].as_str().unwrap();
+    assert_eq!(
+        egret_dbt::backfill::verify(
+            b"test-plan-key",
+            token,
+            &old.request,
+            &new.state,
+            chrono::Utc::now()
+        ),
+        Err(egret_dbt::backfill::TokenError::Stale)
+    );
+    assert_eq!(
+        egret_dbt::backfill::verify(
+            b"test-plan-key",
+            token,
+            &old.request,
+            &old.state,
+            chrono::Utc::now()
+        ),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_plan_refuses_a_bad_range_a_big_one_and_a_pipeline_without_partitions() {
+    let w = built_world().await;
+    for (body, code) in [
+        (
+            json!({"from": "2026-03-03", "to": "2026-03-01"}),
+            "partition_invalid",
+        ),
+        (
+            json!({"from": "2025-01-01", "to": "2026-03-01"}),
+            "partition_invalid",
+        ),
+        (
+            json!({"from": "2026-03-01", "to": "2026-03-02", "max_parallel": 9}),
+            "max_parallel_exceeds_pool",
+        ),
+    ] {
+        let (s, e) = plan(&w, &w.admin, w.staging, body.clone()).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body} {e}");
+        assert_eq!(e["code"], code, "{body} {e}");
+    }
+    let (s, e) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/pipelines/manual/backfills/plan", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"env": w.staging, "from": "2026-03-01", "to": "2026-03-02"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["code"], "partition_not_supported");
+}
+
+#[tokio::test]
+async fn production_asks_to_confirm_and_more_than_one_build_waits_for_approval() {
+    let w = built_world().await;
+    let (s, p) = plan(
+        &w,
+        &w.admin,
+        w.production,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "full_refresh": true}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["confirm_required"], true);
+    assert_eq!(p["needs_approval"], true);
+    let codes: Vec<&str> = p["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["prod_write", "full_refresh"]);
+}
+
+#[tokio::test]
+async fn who_may_plan_and_who_may_override_the_selector() {
+    let w = built_world().await;
+    let body = json!({"from": "2026-03-01", "to": "2026-03-02"});
+    let editor = w.fx.member("ws_editor").await;
+    let (s, _) = plan(&w, &editor, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // A role with the backfill permission and Run but not Manage plans, and cannot swap the
+    // selector.
+    let runner = w.fx.member("dbt_backfiller").await;
+    let (s, p) = plan(&w, &runner, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let mut with = body.clone();
+    with["select_override"] = json!("tag:finance");
+    let (s, _) = plan(&w, &runner, w.staging, with.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, p) = plan(&w, &w.admin, w.staging, with).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    // The environment's access list leaves the admin out: no plan for it.
+    let (s, r) =
+        w.fx.send_json(
+            "PUT",
+            &format!("/projects/{}/environments/{}/access", w.project, w.staging),
+            Some(&w.admin),
+            true,
+            &json!({"items": [{"principal_kind": "user", "principal_id": runner.id.to_string(),
+                               "can_request": true, "can_approve": false, "can_rollback": false}]})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, e) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let (s, _) = plan(&w, &runner, w.staging, body).await;
+    assert_eq!(s, StatusCode::OK);
 }

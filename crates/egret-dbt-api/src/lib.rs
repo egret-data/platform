@@ -185,6 +185,8 @@ pub mod codes {
     pub const RUN_NOT_RERUNNABLE: &str = "run_not_rerunnable";
     /// 422: more than 366 partitions in a backfill, or more than 400 keys in a listing.
     pub const RANGE_TOO_LARGE: &str = "range_too_large";
+    /// 422: every partition of the range is skipped or blocked; no empty backfill is created.
+    pub const NOTHING_TO_BUILD: &str = "nothing_to_build";
     /// 422: the plan token is not valid for this caller or pipeline.
     pub const PLAN_TOKEN_INVALID: &str = "plan_token_invalid";
     /// 422: the request differs from the plan the token was issued for.
