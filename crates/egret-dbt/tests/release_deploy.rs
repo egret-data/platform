@@ -167,14 +167,14 @@ async fn actions(fx: &Fixture) -> Vec<String> {
 async fn release_create_get_list_and_errors() {
     let c = setup().await;
     let author = "Author@Example.Test";
-    set_author(&sha('a'), author);
+    set_author(&sha('1'), author);
     let (s, r) = c
-        .call("POST", "/releases", &c.admin, json!({"sha": sha('a')}))
+        .call("POST", "/releases", &c.admin, json!({"sha": sha('1')}))
         .await;
     assert_eq!(s, StatusCode::CREATED, "{r}");
     assert_eq!(r["number"], 1);
     assert_eq!(r["label"], "r1");
-    assert_eq!(r["sha"], sha('a'));
+    assert_eq!(r["sha"], sha('1'));
     assert_eq!(r["source"], "manual");
     assert_eq!(r["change_requests"], json!([7]));
     assert_eq!(r["running_in"], json!([]));
@@ -196,7 +196,7 @@ async fn release_create_get_list_and_errors() {
 
     // The same commit again; an upper-case spelling is the same commit.
     let (s, b) = c
-        .call("POST", "/releases", &c.admin, json!({"sha": sha('a')}))
+        .call("POST", "/releases", &c.admin, json!({"sha": sha('1')}))
         .await;
     assert_eq!(
         (s, b["code"].as_str()),
@@ -207,7 +207,7 @@ async fn release_create_get_list_and_errors() {
             "POST",
             "/releases",
             &c.admin,
-            json!({"sha": sha('a').to_uppercase()}),
+            json!({"sha": sha('1').to_uppercase()}),
         )
         .await;
     assert_eq!(
@@ -723,8 +723,8 @@ async fn the_author_of_the_commit_cannot_approve_it_either() {
     let prod = id(&c.env("prod", "production").await);
     let author = c.fx.member("ws_admin").await;
     let other = c.fx.member("ws_admin").await;
-    set_author(&sha('a'), &author.email.to_uppercase());
-    let r1 = c.release('a').await;
+    set_author(&sha('2'), &author.email.to_uppercase());
+    let r1 = c.release('2').await;
     let (_, d) = c.deploy(&prod, &r1, "promote", &c.admin).await;
     let (s, b) = c.act(&id(&d), "approve", &author).await;
     assert_eq!(
@@ -836,8 +836,8 @@ async fn only_someone_who_could_approve_may_reject() {
     let author = c.fx.member("dbt_deployer").await;
     let other = c.fx.member("dbt_deployer").await;
     let no_deploy = c.fx.member("dbt_policy_manager").await;
-    set_author(&sha('a'), &author.email);
-    let r1 = c.release('a').await;
+    set_author(&sha('3'), &author.email);
+    let r1 = c.release('3').await;
     let requester = c.fx.member("dbt_deployer").await;
     let (s, d) = c.deploy(&prod, &r1, "promote", &requester).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
@@ -1809,8 +1809,8 @@ async fn approving_your_own_commit_says_so() {
     let c = setup().await;
     let prod = id(&c.env("prod", "production").await);
     let author = c.fx.member("ws_admin").await;
-    set_author(&sha('a'), &author.email);
-    let r1 = c.release('a').await;
+    set_author(&sha('4'), &author.email);
+    let r1 = c.release('4').await;
     let (_, d) = c.deploy(&prod, &r1, "promote", &c.admin).await;
     let (s, b) = c.act(&id(&d), "approve", &author).await;
     assert_eq!(
