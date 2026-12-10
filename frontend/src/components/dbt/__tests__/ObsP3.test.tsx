@@ -138,6 +138,17 @@ describe("Alert me (dbt_alert)", () => {
     expect(server.schedules).toHaveLength(1);
   });
 
+  it("says dbt alerts are not supported yet when the server answers 501", async () => {
+    const user = userEvent.setup();
+    open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => { s.alertCreateNotImplemented = true; });
+    await user.click(await screen.findByRole("button", { name: /Alert me about orders/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+    expect((await within(dialog).findByRole("alert", undefined, LONG)).textContent).toContain("not supported on this server yet");
+    expect(server.schedules).toHaveLength(0);
+  });
+
   it("says why when the server refuses", async () => {
     const user = userEvent.setup();
     open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => { s.alertCreateError = "name already used"; });
