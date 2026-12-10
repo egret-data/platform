@@ -140,8 +140,13 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
             } else {
                 DbtDeploymentType::Staging
             };
-            let Ok(p) = plan(&spec, &req, deployment, Utc::now()) else {
-                continue;
+            let p = match plan(&spec, &req, deployment, Utc::now()) {
+                Ok(p) => p,
+                Err(why) => {
+                    ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
+                    tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: plan failed, run not created");
+                    continue;
+                }
             };
             match PipelineRunRepo::new(db.clone())
                 .create(
@@ -160,6 +165,7 @@ pub(crate) async fn published(runner: &JobRunner, run: Uuid) -> Result<()> {
                     tracing::info!(%env, pipeline = %name, ?why, "dbt asset trigger: run not started")
                 }
                 Err(_) => {
+                    ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
                     tracing::warn!(%env, pipeline = %name, "dbt asset trigger: run not created")
                 }
             }

@@ -31,6 +31,14 @@ pub fn name_ok(s: &str) -> bool {
     ident_ok(s, 63)
 }
 
+pub const MAX_ASSET_NAME: usize = 128;
+
+/// An asset name: dot-separated parts, each shaped like a pipeline name, 128 characters at most
+/// (`raw.orders`, `mart.daily_sales`).
+pub fn asset_name_ok(s: &str) -> bool {
+    s.chars().count() <= MAX_ASSET_NAME && s.split('.').all(|part| ident_ok(part, MAX_ASSET_NAME))
+}
+
 fn step_id_ok(s: &str) -> bool {
     ident_ok(s, 41)
 }
@@ -327,6 +335,17 @@ pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
                     &format!("after[{j}]"),
                     code::STEP_ID_UNKNOWN_AFTER,
                     format!("`{a}` is not a step of this pipeline"),
+                ));
+            }
+        }
+        for (j, a) in s.publish_assets.iter().enumerate() {
+            if !asset_name_ok(a) {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    &format!("publish_assets[{j}]"),
+                    code::NAME_INVALID,
+                    "an asset name is lowercase letters, digits and underscores in dot-separated parts, each starting with a letter, up to 128 characters".into(),
                 ));
             }
         }
@@ -823,6 +842,25 @@ steps:
         assert_eq!(codes_of(&check(&s, None)), [code::ASSET_UNKNOWN]);
         s.steps[0].params = json!({"asset": "raw.orders", "timeout_s": 3600});
         assert!(check(&s, None).errors.is_empty());
+
+        s.steps[0].step_type = DbtStepType::DbtBuild;
+        s.steps[0].params = json!({});
+        for bad in [
+            "",
+            "Raw.orders",
+            "raw..orders",
+            "1raw",
+            "raw orders",
+            &"a".repeat(129),
+        ] {
+            s.steps[0].publish_assets = vec![bad.into()];
+            let c = check(&s, None);
+            assert_eq!(codes_of(&c), [code::NAME_INVALID], "{bad}");
+            assert_eq!(c.errors[0].path, "steps[0].publish_assets[0]");
+        }
+        s.steps[0].publish_assets = vec!["mart.daily_sales".into(), "a".repeat(128)];
+        assert!(check(&s, None).errors.is_empty());
+        s.steps[0].publish_assets.clear();
 
         s.steps[0].step_type = DbtStepType::Notify;
         s.steps[0].params = json!({"message": "hi"});

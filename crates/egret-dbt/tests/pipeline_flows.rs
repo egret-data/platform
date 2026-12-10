@@ -708,3 +708,37 @@ async fn a_user_id_recipient_must_be_a_member_of_the_workspace() {
         Some("a@b.test".to_string())
     );
 }
+
+#[tokio::test]
+async fn a_partition_counts_as_published_only_while_its_run_is_a_success() {
+    let (w, _rec) = world().await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-05").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let repo = egret_dbt::RunRepo::new(w.fx.db.clone());
+    let published = || async {
+        repo.asset_published(w.staging, "raw.orders", "2026-03-05")
+            .await
+            .unwrap()
+    };
+    assert!(published().await);
+    // The run is no longer a success (cancelled, or superseded by a rerun that failed).
+    sqlx::query("UPDATE dbt.job_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(!published().await);
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success' WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(published().await);
+    // The run is deleted: run_id goes NULL and the partition is no longer published.
+    sqlx::query("DELETE FROM dbt.job_runs WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(!published().await);
+}

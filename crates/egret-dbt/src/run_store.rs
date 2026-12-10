@@ -755,11 +755,13 @@ impl RunRepo {
         Ok(())
     }
 
-    /// Whether this partition of the asset has been published in the environment.
+    /// Whether this partition of the asset is published in the environment by a run that is still
+    /// a success (a deleted run, or one no longer successful, leaves the partition unpublished).
     pub async fn asset_published(&self, env: Uuid, asset: &str, partition: &str) -> Result<bool> {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM dbt.asset_partitions \
-              WHERE environment_id = $1 AND asset = $2 AND partition_key = $3)",
+            "SELECT EXISTS (SELECT 1 FROM dbt.asset_partitions ap \
+              JOIN dbt.job_runs r ON r.id = ap.run_id AND r.status = 'success' \
+              WHERE ap.environment_id = $1 AND ap.asset = $2 AND ap.partition_key = $3)",
         )
         .bind(env)
         .bind(asset)
