@@ -456,10 +456,34 @@ async fn run_detail_shows_var_values_only_to_who_may_run_pipelines() {
         d["inputs"]["vars"],
         json!({"region": "s3cr3t-eu", "days": 7})
     );
+    assert!(d.to_string().contains("s3cr3t-eu"));
+    assert!(
+        d["steps"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("s3cr3t-eu"),
+        "an admin sees the command as run"
+    );
 
     let (s, d) = get(&w, &reader, &one).await;
     assert_eq!(s, StatusCode::OK, "{d}");
     assert_eq!(d["inputs"]["vars"], json!({"region": null, "days": null}));
+    // The step commands carry `--vars` too: the names stay, the values never reach a reader.
+    assert!(
+        !d.to_string().contains("s3cr3t-eu"),
+        "step command leaks: {d}"
+    );
+    let cmd = |d: &Value| {
+        d["steps"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(
+        cmd(&d).contains("--vars") && cmd(&d).contains("region"),
+        "{}",
+        cmd(&d)
+    );
     assert_eq!(
         d["inputs"]["partition"], "2026-02-02",
         "the rest of inputs stays"
