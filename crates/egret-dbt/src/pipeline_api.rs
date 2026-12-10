@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 use crate::change_api::{body_error, need_to};
 use crate::error::{DbtHttpError, DbtResult};
+use crate::pipeline_spec;
+use crate::pipeline_store::{PipelineRepo, Resolved, Stored};
 use crate::routes::DbtState;
 use crate::{
     DBT_DEPLOY, DBT_DEVELOP, DBT_JOB_RUN, DBT_MANAGE, DBT_PIPELINE_BACKFILL, DBT_PIPELINE_MANAGE,
@@ -51,13 +53,19 @@ use crate::{
 async fn list_pipelines(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtPipelinePage>> {
     need_to(&st, &ctx, DBT_READ, "list pipelines").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let q = ListQuery::parse(raw.as_deref().unwrap_or_default())?;
+    let ws = ctx.workspace_id.0;
+    let repo = PipelineRepo::new(st.projects.db());
+    let Some(at) = repo.resolve(ws, id, q.git_ref.as_deref(), q.env).await? else {
+        return Ok(Json(empty_page()));
+    };
+    let stored = repo.list(at.release_id).await?;
+    Ok(Json(page_of(&at, &stored, &q)))
 }
-
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}",
@@ -83,13 +91,43 @@ async fn list_pipelines(
 async fn get_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _name)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, name)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtPipelineDetail>> {
     need_to(&st, &ctx, DBT_READ, "read a pipeline").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let q = ListQuery::parse(raw.as_deref().unwrap_or_default())?;
+    let ws = ctx.workspace_id.0;
+    let repo = PipelineRepo::new(st.projects.db());
+    let not_found = || ApiError::Domain(DbtHttpError::PipelineNotFound);
+    let at = repo
+        .resolve(ws, id, q.git_ref.as_deref(), q.env)
+        .await?
+        .ok_or_else(not_found)?;
+    let stored = repo
+        .get(at.release_id, &name)
+        .await?
+        .ok_or_else(not_found)?;
+    let mut envs = Vec::new();
+    for pin in repo.envs(ws, id).await? {
+        let copy = match pin.release_id {
+            Some(r) => repo.get(r, &name).await?,
+            None => None,
+        };
+        envs.push(DbtPipelineEnvState {
+            release_id: copy.as_ref().and(pin.release_id),
+            status: match &copy {
+                None => DbtPipelineStatus::NotDeployed,
+                Some(c) if c.invalid() => DbtPipelineStatus::Invalid,
+                Some(_) => DbtPipelineStatus::Ok,
+            },
+            env: pin.env,
+            paused: false,
+            paused_by: None,
+            paused_at: None,
+        });
+    }
+    Ok(Json(detail_of(&at, &stored, envs, q.env)))
 }
-
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/validate",
@@ -114,14 +152,15 @@ async fn get_pipeline(
 async fn validate_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtValidatePipelineRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtValidatePipelineResponse>> {
     need_to(&st, &ctx, DBT_DEVELOP, "validate a pipeline").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    one_of(req.spec.is_some(), req.yaml.is_some())?;
+    Ok(Json(validate_request(req.spec, req.yaml.as_deref())))
 }
-
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/convert",
@@ -147,14 +186,15 @@ async fn validate_pipeline(
 async fn convert_pipeline(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtConvertPipelineRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtConvertPipelineResponse>> {
     need_to(&st, &ctx, DBT_DEVELOP, "convert a pipeline").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    one_of(req.spec.is_some(), req.yaml.is_some())?;
+    convert_request(req.spec, req.yaml.as_deref()).map(Json)
 }
-
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/step-types",
@@ -177,12 +217,12 @@ async fn convert_pipeline(
 async fn list_step_types(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtStepTypeList>> {
     need_to(&st, &ctx, DBT_READ, "list step types").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    st.projects.get(ctx.workspace_id.0, id).await?;
+    Ok(Json(pipeline_spec::step_types()))
 }
-
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview",
@@ -1150,3 +1190,398 @@ pub fn pipeline_router() -> Router<DbtState> {
     ))
 )]
 pub(crate) struct PipelineApi;
+
+// ── Read, validate, convert (P4.4-B) ────────────────────────────────────────
+
+fn bad(msg: &str) -> crate::error::DbtApiError {
+    egret_core::Error::InvalidInput(msg.into()).into()
+}
+
+/// Exactly one of `spec` and `yaml` (400 otherwise).
+fn one_of(spec: bool, yaml: bool) -> DbtResult<()> {
+    if spec == yaml {
+        return Err(bad("send exactly one of `spec` and `yaml`"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct ListQuery {
+    env: Option<Uuid>,
+    git_ref: Option<String>,
+    q: Option<String>,
+    statuses: Vec<DbtPipelineStatus>,
+    trigger: Option<String>,
+    limit: usize,
+    cursor: Option<String>,
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+impl ListQuery {
+    fn parse(raw: &str) -> DbtResult<Self> {
+        let mut q = ListQuery {
+            limit: 25,
+            ..Default::default()
+        };
+        for (k, v) in url::form_urlencoded::parse(raw.as_bytes()) {
+            match k.as_ref() {
+                "env" => q.env = Some(v.parse().map_err(|_| bad("invalid env"))?),
+                "ref" => q.git_ref = Some(v.into_owned()),
+                "q" => q.q = Some(v.to_lowercase()).filter(|s| !s.is_empty()),
+                "status" => q.statuses.push(
+                    serde_json::from_value(serde_json::Value::String(v.into_owned()))
+                        .map_err(|_| bad("invalid status"))?,
+                ),
+                "trigger" => match v.as_ref() {
+                    "schedule" | "asset" => q.trigger = Some(v.into_owned()),
+                    _ => return Err(bad("trigger is `schedule` or `asset`")),
+                },
+                "limit" => {
+                    q.limit = v
+                        .parse::<usize>()
+                        .map_err(|_| bad("invalid limit"))?
+                        .clamp(1, 100)
+                }
+                "cursor" => {
+                    q.cursor = Some(unhex(&v).ok_or(ApiError::Domain(DbtHttpError::InvalidCursor))?)
+                }
+                _ => {}
+            }
+        }
+        Ok(q)
+    }
+}
+
+fn empty_page() -> DbtPipelinePage {
+    DbtPipelinePage {
+        items: vec![],
+        next_cursor: None,
+        summary: summary_of(&[]),
+    }
+}
+
+/// What needs attention. Runs, pauses and partitions arrive with the run PR, so only the counts a
+/// file alone can give are here; the rest are zero.
+fn summary_of(_items: &[DbtPipelineListItem]) -> DbtPipelineSummary {
+    DbtPipelineSummary {
+        failing: 0,
+        running: 0,
+        paused: 0,
+        missing_partitions_7d: 0,
+        backfills_running: 0,
+    }
+}
+
+fn trigger_infos(spec: &DbtPipelineSpec, live: bool) -> Vec<DbtPipelineTriggerInfo> {
+    spec.triggers
+        .iter()
+        .map(|t| match t {
+            DbtPipelineTrigger::Schedule { cron, timezone } => DbtPipelineTriggerInfo {
+                kind: "schedule".into(),
+                cron: Some(cron.clone()),
+                timezone: Some(timezone.clone()),
+                asset: None,
+                next_run_at: live
+                    .then(|| crate::deploy_store::next_run_at(Some(cron), Some(timezone)))
+                    .flatten(),
+            },
+            DbtPipelineTrigger::Asset { asset } => DbtPipelineTriggerInfo {
+                kind: "asset".into(),
+                cron: None,
+                timezone: None,
+                asset: Some(asset.clone()),
+                next_run_at: None,
+            },
+        })
+        .collect()
+}
+
+/// Whether the release read is the one the requested environment pins.
+fn deployed_in_env(at: &Resolved) -> bool {
+    at.env
+        .as_ref()
+        .is_some_and(|e| e.release_id == Some(at.release_id))
+}
+
+fn item_of(at: &Resolved, s: &Stored) -> DbtPipelineListItem {
+    let status = if s.invalid() {
+        DbtPipelineStatus::Invalid
+    } else if at.env.is_some() && !deployed_in_env(at) {
+        DbtPipelineStatus::NotDeployed
+    } else {
+        DbtPipelineStatus::Ok
+    };
+    let spec = s.spec.as_ref();
+    DbtPipelineListItem {
+        name: s.name.clone(),
+        path: s.path.clone(),
+        description: spec.and_then(|p| p.description.clone()),
+        source: DbtPipelineSource {
+            git_ref: at.git_ref.clone(),
+            sha: at.sha.clone(),
+        },
+        triggers: spec
+            .map(|p| trigger_infos(p, status == DbtPipelineStatus::Ok && deployed_in_env(at)))
+            .unwrap_or_default(),
+        partition: spec.and_then(|p| p.partition.clone()),
+        pool: spec.and_then(|p| p.pool.clone()),
+        status,
+        release_id: (status != DbtPipelineStatus::NotDeployed).then_some(at.release_id),
+        last_run: None,
+        partition_summary: vec![],
+        error: s.errors.first().map(|e| DbtPipelineError {
+            code: e.code.clone(),
+            message: e.message.clone(),
+        }),
+    }
+}
+
+fn page_of(at: &Resolved, stored: &[Stored], q: &ListQuery) -> DbtPipelinePage {
+    let all: Vec<DbtPipelineListItem> = stored.iter().map(|s| item_of(at, s)).collect();
+    let summary = summary_of(&all);
+    let mut rows: Vec<DbtPipelineListItem> = all
+        .into_iter()
+        .filter(|i| {
+            q.q.as_ref()
+                .is_none_or(|n| i.name.to_lowercase().contains(n))
+        })
+        .filter(|i| q.statuses.is_empty() || q.statuses.contains(&i.status))
+        .filter(|i| {
+            q.trigger
+                .as_ref()
+                .is_none_or(|k| i.triggers.iter().any(|t| &t.kind == k))
+        })
+        .filter(|i| {
+            q.cursor
+                .as_ref()
+                .is_none_or(|c| i.name.as_str() > c.as_str())
+        })
+        .collect();
+    let next_cursor = if rows.len() > q.limit {
+        rows.truncate(q.limit);
+        rows.last().map(|i| hex(&i.name))
+    } else {
+        None
+    };
+    DbtPipelinePage {
+        items: rows,
+        next_cursor,
+        summary,
+    }
+}
+
+fn detail_of(
+    at: &Resolved,
+    s: &Stored,
+    envs: Vec<DbtPipelineEnvState>,
+    env: Option<Uuid>,
+) -> DbtPipelineDetail {
+    // A file that does not parse has no spec: an empty one carries its name, and the findings in
+    // `compiled.errors` say why. The source is still there to fix.
+    let spec = s.spec.clone().unwrap_or_else(|| DbtPipelineSpec {
+        name: s.name.clone(),
+        description: None,
+        partition: None,
+        triggers: vec![],
+        pool: None,
+        on_overlap: DbtPipelineOverlap::Skip,
+        notify: None,
+        inputs: vec![],
+        steps: vec![],
+    });
+    let live = env
+        .map(|e| {
+            envs.iter()
+                .any(|s| s.env.id == e && s.status == DbtPipelineStatus::Ok)
+        })
+        .unwrap_or(false);
+    let triggers_status = spec
+        .triggers
+        .iter()
+        .enumerate()
+        .map(|(i, t)| DbtPipelineTriggerStatus {
+            index: i as i32,
+            next_run_at: match t {
+                DbtPipelineTrigger::Schedule { cron, timezone } if live => {
+                    crate::deploy_store::next_run_at(Some(cron), Some(timezone))
+                }
+                _ => None,
+            },
+            last_fired_at: None,
+        })
+        .collect();
+    DbtPipelineDetail {
+        name: s.name.clone(),
+        path: s.path.clone(),
+        git_ref: at.git_ref.clone(),
+        sha: s.blob_sha.clone(),
+        spec,
+        has_comments: pipeline_spec::has_comments(&s.source_yaml),
+        source_yaml: s.source_yaml.clone(),
+        compiled: Some(DbtPipelineCompiled {
+            release_id: at.release_id,
+            compiled_at: s.created_at,
+            flow_ref: None,
+            errors: s.errors.clone(),
+        }),
+        envs,
+        triggers_status,
+        pool: None,
+    }
+}
+
+fn validate_request(
+    spec: Option<DbtPipelineSpec>,
+    yaml: Option<&str>,
+) -> DbtValidatePipelineResponse {
+    let empty = || DbtPipelineGraph {
+        nodes: vec![],
+        edges: vec![],
+        parallel: false,
+    };
+    let spec = match (spec, yaml) {
+        (Some(s), _) => s,
+        (None, Some(y)) => match pipeline_spec::parse_yaml(y) {
+            Ok(p) => p.spec,
+            Err(issue) => {
+                return DbtValidatePipelineResponse {
+                    valid: false,
+                    errors: vec![issue],
+                    warnings: vec![],
+                    graph: empty(),
+                    selector_matches: None,
+                }
+            }
+        },
+        (None, None) => unreachable!("one_of checked"),
+    };
+    let mut c = pipeline_spec::check(&spec, None);
+    // Selectors are counted against a manifest, which a ref gets from CI `parse`; none is read
+    // here yet, so say so rather than show counts that are not there.
+    if spec.steps.iter().any(|s| s.params.get("select").is_some()) {
+        c.warnings.push(DbtPipelineIssue {
+            path: String::new(),
+            step_id: None,
+            line: None,
+            column: None,
+            suggestion: None,
+            code: egret_dbt_api::issue_codes::MANIFEST_UNAVAILABLE.into(),
+            message: "selectors were not counted: no manifest is available for this ref".into(),
+        });
+    }
+    DbtValidatePipelineResponse {
+        valid: c.errors.is_empty(),
+        errors: c.errors,
+        warnings: c.warnings,
+        graph: c.graph,
+        selector_matches: None,
+    }
+}
+
+fn convert_request(
+    spec: Option<DbtPipelineSpec>,
+    yaml: Option<&str>,
+) -> DbtResult<DbtConvertPipelineResponse> {
+    if let Some(spec) = spec {
+        return Ok(DbtConvertPipelineResponse {
+            yaml: Some(pipeline_spec::to_yaml(&spec)),
+            spec: None,
+            has_comments: false,
+        });
+    }
+    let parsed = pipeline_spec::parse_yaml(yaml.unwrap_or_default()).map_err(|i| {
+        let at = match (i.line, i.column) {
+            (Some(l), Some(c)) => format!(" (line {l}, column {c})"),
+            _ => String::new(),
+        };
+        ApiError::Domain(DbtHttpError::YamlSyntax(format!("{}{at}", i.message)))
+    })?;
+    Ok(DbtConvertPipelineResponse {
+        yaml: None,
+        spec: Some(parsed.spec),
+        has_comments: parsed.has_comments,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const Y: &str =
+        "name: daily\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:x\n";
+
+    #[test]
+    fn one_of_wants_exactly_one() {
+        assert!(one_of(true, false).is_ok());
+        assert!(one_of(false, true).is_ok());
+        assert!(one_of(true, true).is_err());
+        assert!(one_of(false, false).is_err());
+    }
+
+    #[test]
+    fn query_reads_repeats_clamps_and_rejects() {
+        let q = ListQuery::parse("status=ok&status=invalid&trigger=asset&limit=999&q=Sal").unwrap();
+        assert_eq!(q.statuses.len(), 2);
+        assert_eq!(q.limit, 100);
+        assert_eq!(q.q.as_deref(), Some("sal"));
+        assert!(ListQuery::parse("status=nope").is_err());
+        assert!(ListQuery::parse("trigger=cron").is_err());
+        assert!(ListQuery::parse("env=x").is_err());
+        let c = hex("daily_sales");
+        assert_eq!(unhex(&c).as_deref(), Some("daily_sales"));
+        assert!(ListQuery::parse("cursor=zz").is_err());
+        assert_eq!(
+            ListQuery::parse(&format!("cursor={c}"))
+                .unwrap()
+                .cursor
+                .as_deref(),
+            Some("daily_sales")
+        );
+    }
+
+    #[test]
+    fn validate_a_yaml_that_does_not_parse_is_a_finding_not_an_error() {
+        let r = validate_request(None, Some("name: ["));
+        assert!(!r.valid);
+        assert_eq!(r.errors[0].code, "yaml_syntax");
+        assert!(r.graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn validate_warns_that_selectors_were_not_counted() {
+        let r = validate_request(None, Some(Y));
+        assert!(r.valid, "{:?}", r.errors);
+        assert!(r.warnings.iter().any(|w| w.code == "manifest_unavailable"));
+        assert!(r.selector_matches.is_none());
+        assert_eq!(r.graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn convert_round_trips_and_names_the_yaml_error() {
+        let to_spec = convert_request(None, Some(Y)).ok().unwrap();
+        assert!(!to_spec.has_comments);
+        let spec = to_spec.spec.unwrap();
+        let back = convert_request(Some(spec), None).ok().unwrap();
+        assert!(back.yaml.unwrap().starts_with("name: daily\n"));
+        let e = convert_request(None, Some("name: [")).err().unwrap();
+        assert!(matches!(e, ApiError::Domain(DbtHttpError::YamlSyntax(_))));
+        let c = convert_request(None, Some(&format!("# hi\n{Y}")))
+            .ok()
+            .unwrap();
+        assert!(c.has_comments);
+    }
+}

@@ -512,6 +512,8 @@ pub struct NewRelease {
     pub image_digest: Option<String>,
     pub change_requests: Vec<i32>,
     pub changelog: Vec<DbtChangelogEntry>,
+    /// `pipelines/*.yml` at `sha`, read and checked; stamped into the release.
+    pub pipelines: Vec<crate::pipeline_store::Prepared>,
 }
 
 /// (user, display name, decision, reason, when)
@@ -615,6 +617,7 @@ impl ReleaseRepo {
             }
             _ => internal(e),
         })?;
+        crate::pipeline_store::insert(&mut tx, id, project, &n.pipelines).await?;
         let dto = release_in(&mut tx, ws, project, id).await?;
         // A commit no change request merged through the gate (pushed straight to the branch, or
         // merged on the host): allowed, flagged, and the deploy gate warns (contract P4.2 Q14).

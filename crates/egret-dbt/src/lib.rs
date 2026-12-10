@@ -28,6 +28,8 @@ mod gate;
 mod gate_ops;
 mod gate_store;
 mod pipeline_api;
+pub mod pipeline_spec;
+pub mod pipeline_store;
 mod policy;
 mod review_api;
 mod review_store;
@@ -99,7 +101,7 @@ pub use engine::{DbtEngineTokens, EngineDirectory, EngineIdentity, SERVICE_PRINC
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
 pub use git::{
     BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
-    GitCredential, InspectError,
+    GitCredential, InspectError, PipelineFile,
 };
 pub use git_grants::{GitGrants, RepoGrants};
 pub use invocation_store::{Finish, InvocationRepo};
