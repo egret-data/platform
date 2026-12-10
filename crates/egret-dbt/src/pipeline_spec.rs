@@ -75,13 +75,13 @@ pub struct Parsed {
 
 /// Reads the YAML into a spec. A file that is too big, is not YAML or does not have the shape of
 /// a pipeline answers one `yaml_syntax` finding with the line and column when the parser has them.
-pub fn parse_yaml(text: &str) -> Result<Parsed, DbtPipelineIssue> {
+pub fn parse_yaml(text: &str) -> Result<Parsed, Box<DbtPipelineIssue>> {
     if text.len() > MAX_YAML_BYTES {
-        return Err(issue(
+        return Err(Box::new(issue(
             "",
             code::LIMIT_EXCEEDED,
             format!("the file is over {} KB", MAX_YAML_BYTES / 1024),
-        ));
+        )));
     }
     match serde_norway::from_str::<DbtPipelineSpec>(text) {
         Ok(spec) => Ok(Parsed {
@@ -90,11 +90,11 @@ pub fn parse_yaml(text: &str) -> Result<Parsed, DbtPipelineIssue> {
         }),
         Err(e) => {
             let loc = e.location();
-            Err(DbtPipelineIssue {
+            Err(Box::new(DbtPipelineIssue {
                 line: loc.as_ref().map(|l| l.line() as i32),
                 column: loc.as_ref().map(|l| l.column() as i32),
                 ..issue("", code::YAML_SYNTAX, e.to_string())
-            })
+            }))
         }
     }
 }
@@ -120,7 +120,7 @@ pub fn has_comments(text: &str) -> bool {
 }
 
 /// Drops nulls, empty lists and default values so the printed file is the one a person writes.
-fn strip_defaults(v: &mut serde_norway::Value, parent_key: &str) {
+fn strip_defaults(v: &mut serde_norway::Value) {
     use serde_norway::Value as Y;
     match v {
         Y::Mapping(m) => {
@@ -140,15 +140,14 @@ fn strip_defaults(v: &mut serde_norway::Value, parent_key: &str) {
             }
             let keys: Vec<Y> = m.keys().cloned().collect();
             for k in keys {
-                let name = k.as_str().unwrap_or("").to_string();
                 if let Some(child) = m.get_mut(&k) {
-                    strip_defaults(child, &name);
+                    strip_defaults(child);
                 }
             }
         }
         Y::Sequence(s) => {
             for c in s {
-                strip_defaults(c, parent_key);
+                strip_defaults(c);
             }
         }
         _ => {}
@@ -158,7 +157,7 @@ fn strip_defaults(v: &mut serde_norway::Value, parent_key: &str) {
 /// The canonical text of a spec: fixed key order, defaults left out, no comments.
 pub fn to_yaml(spec: &DbtPipelineSpec) -> String {
     let mut v = serde_norway::to_value(spec).unwrap_or(serde_norway::Value::Null);
-    strip_defaults(&mut v, "");
+    strip_defaults(&mut v);
     serde_norway::to_string(&v).unwrap_or_default()
 }
 

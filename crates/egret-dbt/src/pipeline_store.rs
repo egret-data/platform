@@ -68,7 +68,7 @@ pub fn prepare(files: &[PipelineFile]) -> Vec<Prepared> {
                     ),
                 }),
                 Some(text) => match pipeline_spec::parse_yaml(text) {
-                    Err(issue) => p.errors.push(issue),
+                    Err(issue) => p.errors.push(*issue),
                     Ok(parsed) => {
                         p.errors = pipeline_spec::check(&parsed.spec, Some(&name)).errors;
                         p.spec = Some(parsed.spec);

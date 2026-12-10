@@ -1460,7 +1460,7 @@ fn validate_request(
             Err(issue) => {
                 return DbtValidatePipelineResponse {
                     valid: false,
-                    errors: vec![issue],
+                    errors: vec![*issue],
                     warnings: vec![],
                     graph: empty(),
                     selector_matches: None,
