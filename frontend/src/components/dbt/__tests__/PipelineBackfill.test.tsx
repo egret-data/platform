@@ -20,6 +20,7 @@ vi.setConfig({ testTimeout: 20000 });
 const READ = ["dbt:read", "dbt:run:read"];
 const MANAGE = [...READ, "pipeline:manage", "dbt:job:run"];
 const ALL = [...MANAGE, "pipeline:backfill"];
+const DECIDE = [...ALL, "dbt:deploy"];
 let server: FakeDbtServer;
 
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(RUNS_NOW); });
@@ -142,12 +143,79 @@ describe("Backfill wizard", () => {
     expect(screen.getByTestId("backfill-preview")).toBeTruthy();
   });
 
+  it("says in words when the server finds nothing to build", async () => {
+    setup(DETAIL, ALL);
+    await openWizard();
+    await setDay("From", "2026-12-08");
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    await user().click(screen.getByTestId("backfill-next"));
+    server.failNext.set("POST /pipelines/daily_sales/backfills", { status: 422, body: { error: "x", code: "nothing_to_build" } });
+    await user().type(await screen.findByLabelText(/Type daily_sales to confirm/, undefined, LONG), "daily_sales");
+    await user().click(screen.getByTestId("backfill-run"));
+    expect((await screen.findByTestId("create-error", undefined, LONG)).textContent).toContain("already built or blocked");
+  });
+
   it("names the pipeline:backfill permission the server wants", async () => {
     setup(DETAIL);
     await openWizard();
     server.permissions = MANAGE;
     await user().click(screen.getByTestId("backfill-preview"));
     expect((await screen.findByTestId("plan-error", undefined, LONG)).textContent).toContain("pipeline:backfill");
+  });
+});
+
+describe("Backfill approval and cancel", () => {
+  const WAIT = `backfills/${PROJECT}/bf-wait`;
+  it("approves a backfill someone else requested, and it starts", async () => {
+    setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval());
+    expect((await screen.findByTestId("approval-note", undefined, LONG)).textContent).toContain("Waiting for 1 approval");
+    await user().click(screen.getByTestId("bf-approve"));
+    await waitFor(() => expect(posts("/approve")).toHaveLength(1), LONG);
+    await waitFor(() => expect(screen.queryByTestId("approval-note")).toBeNull(), LONG);
+    expect(screen.queryByTestId("bf-approve")).toBeNull();
+  });
+
+  it("blocks self-approval up front and names why", async () => {
+    setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval(true));
+    const approve = (await screen.findByTestId("bf-approve", undefined, LONG)) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(true), LONG);
+    expect(approve.parentElement?.getAttribute("title")).toContain("someone else has to approve");
+  });
+
+  it("says so when the server refuses a self-approval", async () => {
+    setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval());
+    server.failNext.set("POST /backfills/bf-wait/approve", { status: 403, body: { error: "no", code: "self_approval" } });
+    await user().click(await screen.findByTestId("bf-approve", undefined, LONG));
+    expect((await screen.findByTestId("action-error", undefined, LONG)).textContent).toContain("cannot approve a backfill you requested");
+  });
+
+  it("rejects only with a reason", async () => {
+    setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval());
+    await user().click(await screen.findByTestId("bf-reject", undefined, LONG));
+    const go = screen.getByTestId("bf-reject-confirm") as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    await user().type(screen.getByTestId("bf-reject-reason"), "Wrong range");
+    expect(go.disabled).toBe(false);
+    await user().click(go);
+    await waitFor(() => expect(posts("/reject")[0].body).toEqual({ reason: "Wrong range" }), LONG);
+    expect(await screen.findByText("Rejected by You.", undefined, LONG)).toBeTruthy();
+  });
+
+  it("locks Approve and Reject without dbt:deploy", async () => {
+    setup(WAIT, ALL, (s) => s.backfills.seedAwaitingApproval());
+    const approve = (await screen.findByTestId("bf-approve", undefined, LONG)) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(approve.parentElement?.getAttribute("title")).toBe("You need the dbt:deploy permission.");
+    expect((screen.getByTestId("bf-reject") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("offers to stop the running days too, and sends it", async () => {
+    setup(`backfills/${PROJECT}/bf-1`, ALL, (s) => s.backfills.seedRunningBackfill());
+    await user().click(await screen.findByTestId("bf-cancel", undefined, LONG));
+    await user().click(screen.getByTestId("bf-include-running"));
+    await user().click(screen.getByTestId("bf-cancel-confirm"));
+    await waitFor(() => expect(posts("/cancel")[0].body).toEqual({ include_running: true }), LONG);
   });
 });
 

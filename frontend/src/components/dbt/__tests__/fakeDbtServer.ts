@@ -962,6 +962,7 @@ export class FakeDbtServer {
 
     const rgReply = handleReviewGate(this, method, rel, query, b);
     if (rgReply) return rgReply;
+    this.backfills.userId = this.userId;
     this.backfills.addRun = (r) => { this.runs.unshift(r as never); };
     const bf = this.backfills.handle(method, rel, query, b, this.permissions);
     if (bf) return bf;

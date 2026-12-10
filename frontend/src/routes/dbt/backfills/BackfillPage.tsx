@@ -4,6 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useMe } from "@/api/hooks";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -11,7 +15,7 @@ import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import {
-  dbtCancelBackfill, dbtGetBackfill, dbtPauseBackfill, dbtRerunBackfillFailed, dbtRerunBackfillPartition, dbtResumeBackfill,
+  dbtApproveBackfill, dbtCancelBackfill, dbtGetBackfill, dbtPauseBackfill, dbtRerunBackfillFailed, dbtRejectBackfill, dbtRerunBackfillPartition, dbtResumeBackfill,
 } from "@/api/generated/dbt/dbt";
 import { ApiError } from "@/api/client";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -33,7 +37,11 @@ export default function BackfillPage() {
   const can = useWorkspacePermission();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
+  const me = useMe().data?.user_id;
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [includeRunning, setIncludeRunning] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   const key = ["dbt", ws, "backfills", projectId, id];
   const q = useQuery({
     queryKey: key,
@@ -46,15 +54,18 @@ export default function BackfillPage() {
     },
   });
   const act = useMutation({
-    mutationFn: async (a: { kind: "pause" | "resume" | "cancel" | "rerun-failed" | "rerun"; key?: string }) => {
+    mutationFn: async (a: { kind: "pause" | "resume" | "cancel" | "rerun-failed" | "rerun" | "approve" | "reject"; key?: string; includeRunning?: boolean; reason?: string }) => {
       const r =
         a.kind === "pause" ? await dbtPauseBackfill(ws, projectId, id)
         : a.kind === "resume" ? await dbtResumeBackfill(ws, projectId, id)
-        : a.kind === "cancel" ? await dbtCancelBackfill(ws, projectId, id, { include_running: false })
+        : a.kind === "cancel" ? await dbtCancelBackfill(ws, projectId, id, { include_running: !!a.includeRunning })
+        : a.kind === "approve" ? await dbtApproveBackfill(ws, projectId, id)
+        : a.kind === "reject" ? await dbtRejectBackfill(ws, projectId, id, { reason: a.reason ?? "" })
         : a.kind === "rerun-failed" ? await dbtRerunBackfillFailed(ws, projectId, id)
         : await dbtRerunBackfillPartition(ws, projectId, id, a.key!);
       if (r.status !== 200) throw new ApiError(r.status, "That did not work.");
     },
+    onSuccess: (_d, a) => { if (a.kind === "reject") { setRejecting(false); setReason(""); } },
     onSettled: () => void qc.invalidateQueries({ queryKey: key }),
   });
 
@@ -88,6 +99,10 @@ export default function BackfillPage() {
   const busy = act.isPending;
   const pipelineLink = `/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(b.pipeline)}`;
   const failed = b.progress.failed;
+  const canDecide = can("dbt:deploy");
+  const mine = !!me && b.created_by.id === me;
+  const decideWhy = !canDecide ? "You need the dbt:deploy permission." : mine ? "You requested this backfill, so someone else has to approve it." : undefined;
+  const reasonOk = reason.trim().length >= 1 && reason.trim().length <= 1000;
 
   return (
     <PageContainer>
@@ -113,6 +128,12 @@ export default function BackfillPage() {
               <span title={why}><Button size="sm" disabled={!perm || busy} onClick={() => act.mutate({ kind: "resume" })} data-testid="bf-resume">Resume</Button></span>
             ) : canPause(b.status) ? (
               <span title={why}><Button variant="outline" size="sm" disabled={!perm || busy} onClick={() => act.mutate({ kind: "pause" })} data-testid="bf-pause">Pause</Button></span>
+            ) : null}
+            {waitingApproval ? (
+              <>
+                <span title={decideWhy}><Button size="sm" disabled={!!decideWhy || busy} onClick={() => act.mutate({ kind: "approve" })} data-testid="bf-approve">Approve</Button></span>
+                <span title={!canDecide ? decideWhy : undefined}><Button variant="outline" size="sm" disabled={!canDecide || busy} onClick={() => setRejecting(true)} data-testid="bf-reject">Reject</Button></span>
+              </>
             ) : null}
             {canCancel(b.status) ? (
               <span title={why}><Button variant="outline" size="sm" disabled={!perm || busy} onClick={() => setConfirmCancel(true)} data-testid="bf-cancel">Cancel remaining</Button></span>
@@ -174,11 +195,35 @@ export default function BackfillPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Cancel the remaining days?</AlertDialogTitle>
-            <AlertDialogDescription>{b.progress.queued} queued days will not run. Days that are running now finish.</AlertDialogDescription>
+            <AlertDialogDescription>{b.progress.queued} queued days will not run. {includeRunning ? "Days that are running now are stopped too." : "Days that are running now finish."}</AlertDialogDescription>
           </AlertDialogHeader>
+          {b.progress.running > 0 ? (
+            <div className="flex items-center gap-2">
+              <Checkbox id="bf-include-running" checked={includeRunning} onCheckedChange={(v) => setIncludeRunning(v === true)} data-testid="bf-include-running" />
+              <Label htmlFor="bf-include-running">Also stop the {b.progress.running} running {b.progress.running === 1 ? "day" : "days"}</Label>
+            </div>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>Keep running</AlertDialogCancel>
-            <AlertDialogAction onClick={() => act.mutate({ kind: "cancel" })} data-testid="bf-cancel-confirm">Cancel remaining</AlertDialogAction>
+            <AlertDialogAction onClick={() => act.mutate({ kind: "cancel", includeRunning: includeRunning && b.progress.running > 0 })} data-testid="bf-cancel-confirm">Cancel remaining</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={rejecting} onOpenChange={(o) => { if (!busy) setRejecting(o); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reject this backfill?</AlertDialogTitle>
+            <AlertDialogDescription>No day will run. The person who requested it sees your reason.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1">
+            <Label htmlFor="bf-reject-reason">Reason</Label>
+            <Textarea id="bf-reject-reason" value={reason} maxLength={1000} onChange={(e) => setReason(e.target.value)} data-testid="bf-reject-reason" />
+          </div>
+          {act.isError && rejecting ? <p className="text-sm text-destructive" data-testid="reject-error">{pipelineErrorText(act.error, "That did not work.")}</p> : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep waiting</AlertDialogCancel>
+            <AlertDialogAction disabled={!reasonOk || busy} onClick={(e) => { e.preventDefault(); act.mutate({ kind: "reject", reason: reason.trim() }); }} data-testid="bf-reject-confirm">Reject backfill</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

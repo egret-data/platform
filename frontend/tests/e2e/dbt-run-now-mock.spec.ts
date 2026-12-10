@@ -85,7 +85,7 @@ test.describe("dbt run now and backfill on the mock API", () => {
 
         server.backfills.seedRunningBackfill();
         await page.goto(`/explore/${WS}/dbt/backfills/${PROJECT}/bf-1`);
-        await expect(page.getByTestId("progress-text")).toHaveText("12/31 partitions");
+        await expect(page.getByTestId("progress-text")).toHaveText("14/31 partitions");
         await page.getByTestId("cell-2026-11-21").getByRole("button").click();
         await expect(page.getByTestId("bf-cell-detail")).toContainText("Column");
         expect(await noHScroll(page)).toBe(true);

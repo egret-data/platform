@@ -42,6 +42,8 @@ export class FakeBackfills {
   /** Makes `run now` answer 409 `pipeline_overlap_skipped` while on. */
   overlap = false;
   paused: Record<string, boolean> = {};
+  /** The signed-in user; a backfill created by this id cannot be approved by it. Set by the server. */
+  userId = "u1";
   /** Set by the server: stores a run behind `GET .../runs/{run}`. */
   addRun: (run: Record<string, unknown>) => void = () => {};
   private nextRun = 1;
@@ -124,6 +126,8 @@ export class FakeBackfills {
       const x = this.backfills.find((y) => y.id === one[1]);
       return x ? { status: 200, body: x } : err(404, "backfill_not_found", "No such backfill.");
     }
+    const dec = /^\/backfills\/([^/]+)\/(approve|reject)$/.exec(rel);
+    if (dec && method === "POST") return this.decide(dec[1], dec[2], b, perms);
     const ctl = /^\/backfills\/([^/]+)\/(pause|resume|cancel|rerun-failed)$/.exec(rel);
     if (ctl && method === "POST") return this.control(ctl[1], ctl[2], b, perms);
     const rp = /^\/backfills\/([^/]+)\/partitions\/([^/]+)\/rerun$/.exec(rel);
@@ -222,14 +226,48 @@ export class FakeBackfills {
     if (this.backfills.some((x) => ["queued", "running", "paused", "awaiting_approval"].includes(x.status) && x.env.deployment_type === b.env && !(b.to < x.range.from || b.from > x.range.to))) return err(409, "backfill_overlap", "A backfill of this pipeline already covers part of that range.");
     const p = this.plan(name, { ...b, max_parallel: b.max_parallel }, perms);
     const todo = (p.body as any).partitions as { key: string; action: string }[];
+    if (!todo.some((t) => t.action === "build")) return err(422, "nothing_to_build", "Every partition of the range is skipped or blocked.");
     const prod = b.env === "production";
     const parts: BPart[] = todo.map((t) => ({ key: t.key, status: t.action === "build" ? "queued" : t.action === "skip" ? "skipped" : "blocked", run_id: null, started_at: null, finished_at: null, duration_s: null, error_short: null }));
     const needs = (p.body as any).needs_approval;
     const x = this.make({ id: `bf-${100 + this.nextBackfill++}`, env: prod ? "production" : "staging", from: b.from, to: b.to, mode: b.mode, status: needs ? "awaiting_approval" : "queued", partitions: parts, maxParallel: b.max_parallel ?? 1, by: "You", select: b.select_override, full: b.full_refresh });
     x.started_at = null;
+    x.created_by = { id: this.userId, display_name: "You" };
     if (needs) x.approval = { required: true, needed: 1, approved: 0, rejected_by: null };
     this.backfills.unshift(x);
     return { status: 202, body: x };
+  }
+
+  private decide(id: string, action: string, b: Record<string, any>, perms: string[]): PReply {
+    if (!perms.includes("dbt:deploy")) return err(403, "forbidden", "You need the dbt:deploy permission.");
+    const x = this.backfills.find((y) => y.id === id);
+    if (!x) return err(404, "backfill_not_found", "No such backfill.");
+    if (x.status !== "awaiting_approval") return err(409, "backfill_not_awaiting_approval", "This backfill is not waiting for an approval.");
+    if (action === "reject") {
+      const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+      if (!reason) return err(400, "validation", "A reason is required to reject");
+      if (x.created_by.id === this.userId) return err(403, "self_approval", "You requested this backfill, so you cannot reject it.");
+      x.status = "rejected";
+      x.approval = { ...x.approval, rejected_by: { id: this.userId, display_name: "You" }, reason };
+      x.partitions.forEach((p) => { if (p.status === "queued") p.status = "cancelled"; });
+      this.recount(x);
+      return { status: 200, body: x };
+    }
+    if (x.created_by.id === this.userId) return err(403, "self_approval", "You requested this backfill, so you cannot approve it.");
+    x.approval = { ...x.approval, approved: (x.approval?.approved ?? 0) + 1 };
+    if (x.approval.approved >= x.approval.needed) { x.status = "queued"; x.started_at = iso(0); }
+    return { status: 200, body: x };
+  }
+
+  /** A backfill that waits for an approval, requested by `by` (user id `u2` unless it is the signed-in one). */
+  seedAwaitingApproval(byOwn = false) {
+    const keys = range("2026-12-01", "2026-12-10");
+    const parts: BPart[] = keys.map((key) => ({ key, status: "queued", run_id: null, started_at: null, finished_at: null, duration_s: null, error_short: null }));
+    const x = this.make({ id: "bf-wait", env: "production", from: "2026-12-01", to: "2026-12-10", mode: "all", status: "awaiting_approval", partitions: parts, maxParallel: 2, by: byOwn ? "You" : "Lan" });
+    x.created_by.id = byOwn ? this.userId : "u2";
+    x.started_at = null;
+    x.approval = { required: true, needed: 1, approved: 0, rejected_by: null };
+    this.backfills.unshift(x);
   }
 
   private control(id: string, action: string, b: Record<string, any>, perms: string[]): PReply {

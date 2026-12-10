@@ -91,11 +91,15 @@ const CODE_TEXT: Record<string, string> = {
   max_parallel_exceeds_pool: "Max parallel is higher than the pool allows.",
   backfill_not_active: "This backfill has finished.",
   backfill_awaiting_approval: "This backfill is waiting for an approval; only Cancel is possible.",
+  backfill_not_awaiting_approval: "This backfill is not waiting for an approval any more.",
+  nothing_to_build: "Every day in this range is already built or blocked, so no backfill was made.",
+  self_approval: "You cannot approve a backfill you requested, or one with a commit of yours in its release.",
 };
 
 /** What went wrong, in words; 403 names the permission the server named. */
 export function pipelineErrorText(e: unknown, fallback: string): string {
   if (!(e instanceof ApiError)) return fallback;
+  if (e.code === "self_approval") return CODE_TEXT.self_approval;
   if (e.status === 403) return e.message || "You do not have permission for this.";
   if (e.code && CODE_TEXT[e.code]) return CODE_TEXT[e.code];
   if (e.status === 501) return "This is not available on the server yet.";
