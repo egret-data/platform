@@ -46,6 +46,9 @@ CREATE INDEX dbt_run_models_attached
 CREATE INDEX dbt_run_models_day
     ON dbt.run_models (project_id, environment_id, finished_at DESC);
 CREATE INDEX dbt_run_models_finished ON dbt.run_models (finished_at);
+-- Health reads a day or a window across the environments of a workspace (`environment_id = ANY`),
+-- so those queries lead with the environment, not the project.
+CREATE INDEX dbt_run_models_env_day ON dbt.run_models (environment_id, finished_at DESC);
 
 -- Where each node stands now in each environment: the newest result, the last success and, when
 -- it is failing, the run it began failing in. Updated in the same transaction as `run_models`,
