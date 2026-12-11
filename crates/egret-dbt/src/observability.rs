@@ -208,7 +208,14 @@ pub async fn project_health(
         partitions: vec![],
         slowest: vec![],
     };
-    if scope.release_id.is_none() || truncated {
+    if scope.release_id.is_none() {
+        return Ok(out);
+    }
+    // Freshness is the state now, whatever day is asked for.
+    let fresh = freshness_items(st, ws, project, &scope).await?;
+    out.freshness_total = total(fresh.len() as i64);
+    out.freshness = fresh.into_iter().take(20).collect();
+    if truncated {
         return Ok(out);
     }
     let (from, to) = (day_start(day), day_start(day + Duration::days(1)));
@@ -328,8 +335,10 @@ pub async fn health_summary(
         .into_iter()
         .map(|(e, t, f)| (e, (t, f)))
         .collect();
+    let fresh = st.jobs.repo.freshness().counts(&ids).await?;
     let (mut tf, mut tw, mut tt) = (0, 0, 0);
     let (mut pt, mut pf) = (0, 0);
+    let (mut fe, mut fw, mut fc) = (0, 0, 0);
     let mut projects = vec![];
     for (project_id, name, scope) in envs {
         let (f, w, t, b) = status.get(&scope.env.id).copied().unwrap_or_default();
@@ -339,6 +348,10 @@ pub async fn health_summary(
         tt += t;
         pt += jt;
         pf += jf;
+        let (e, w2, c) = fresh.get(&scope.env.id).copied().unwrap_or_default();
+        fe += e;
+        fw += w2;
+        fc += c;
         let health = if b > 0 || jf > 0 {
             DbtHealthState::Failing
         } else if f > 0 || w > 0 {
@@ -384,11 +397,10 @@ pub async fn health_summary(
             warn: total(tw),
             total: total(tt),
         },
-        // Freshness checks land with PR-C.
         freshness: DbtHealthFreshnessCounts {
-            error: 0,
-            warn: 0,
-            configured: 0,
+            error: total(fe),
+            warn: total(fw),
+            configured: total(fc),
         },
         build_time: DbtHealthBuildTime {
             today_s,
@@ -638,6 +650,22 @@ fn item_of(
     })
 }
 
+/// The freshness a catalog row shows: the stored state; else `unknown` for a source with a rule
+/// nobody has checked; else `not_configured`.
+fn catalog_freshness(
+    id: &str,
+    node: Option<&Value>,
+    map: &HashMap<String, DbtFreshnessStatus>,
+) -> DbtFreshnessStatus {
+    match map.get(id) {
+        Some(s) => *s,
+        None if node.and_then(crate::freshness::source_policy).is_some() => {
+            DbtFreshnessStatus::Unknown
+        }
+        None => DbtFreshnessStatus::NotConfigured,
+    }
+}
+
 pub async fn list_catalog(
     st: &DbtState,
     ws: Uuid,
@@ -688,6 +716,7 @@ pub async fn list_catalog(
     let by_id: HashMap<&str, &StateRow> =
         states.iter().map(|s| (s.unique_id.as_str(), s)).collect();
     let tests = tests_by_node(Some(m), &states);
+    let fmap = freshness_statuses(st, ws, project, env).await?;
     let needle = q.one("q").map(str::to_lowercase);
     let owner = q.one("owner");
     let layer = q.one("layer");
@@ -753,6 +782,8 @@ pub async fn list_catalog(
             tests.get(&id).copied().unwrap_or_default(),
             vec![],
         ) {
+            let mut it = it;
+            it.freshness = catalog_freshness(&id, Some(n), &fmap);
             items.push(it);
         }
     }
@@ -798,6 +829,7 @@ pub async fn catalog_node(
     let states = h.states(project, env).await?;
     let state = states.iter().find(|s| s.unique_id == node);
     let tests = tests_by_node(cat.manifest.as_ref(), &states);
+    let fmap = freshness_statuses(st, ws, project, env).await?;
     let t = tests.get(node).copied().unwrap_or_default();
     let in_manifest = cat.manifest.as_ref().and_then(|m| {
         manifest_nodes(m)
@@ -858,7 +890,7 @@ pub async fn catalog_node(
                 failing: t.failing,
                 warn: t.warn,
             },
-            freshness: DbtFreshnessStatus::NotConfigured,
+            freshness: catalog_freshness(node, None, &fmap),
             trend_7d: trend,
         };
         return Ok(DbtCatalogNode {
@@ -875,8 +907,9 @@ pub async fn catalog_node(
             in_release: false,
         });
     };
-    let item =
+    let mut item =
         item_of(node, n, m, state, t, trend).ok_or_else(|| domain(DbtHttpError::NodeNotFound))?;
+    item.freshness = catalog_freshness(node, Some(n), &fmap);
     // Test names per column.
     let mut col_tests: HashMap<String, Vec<String>> = HashMap::new();
     for (id, tn) in manifest_nodes(m) {
@@ -1146,41 +1179,213 @@ pub async fn node_freshness(
     raw: Option<String>,
 ) -> DbtResult<DbtNodeFreshness> {
     let q = Query::parse(raw);
-    q.days(7)?;
+    let days = q.days(7)?;
     let cat = history_scope(st, ws, project, &q).await?;
     if !node_exists(st, &cat, project, node).await? {
         return Err(domain(DbtHttpError::NodeNotFound));
     }
-    let name = cat
+    let fr = st.jobs.repo.freshness();
+    let env = cat.scope.env.id;
+    let row = fr
+        .states(ws, project, env)
+        .await?
+        .into_iter()
+        .find(|s| s.unique_id == node);
+    let src = cat
         .manifest
         .as_ref()
-        .and_then(|m| {
-            manifest_nodes(m)
-                .into_iter()
-                .find(|(id, _)| *id == node)
-                .and_then(|(_, n)| str_of(n, "/name").map(str::to_string))
+        .and_then(|m| m.get("sources"))
+        .and_then(|s| s.get(node));
+    let policy = src.and_then(crate::freshness::source_policy);
+    let current = match row {
+        Some(r) => r.into_dto(policy),
+        None => {
+            let name = match src {
+                Some(n) => crate::freshness::source_name(node, Some(n)),
+                None => cat
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| {
+                        manifest_nodes(m)
+                            .into_iter()
+                            .find(|(id, _)| *id == node)
+                            .and_then(|(_, n)| str_of(n, "/name").map(str::to_string))
+                    })
+                    .unwrap_or_else(|| node.rsplit('.').next().unwrap_or(node).to_string()),
+            };
+            DbtFreshnessDto {
+                unique_id: node.to_string(),
+                name,
+                resource_type: if node.starts_with("source.") {
+                    DbtFreshnessResourceType::Source
+                } else {
+                    DbtFreshnessResourceType::Model
+                },
+                // A rule with no check yet is `unknown`; no rule at all is `not_configured`.
+                status: if policy.is_some() {
+                    DbtFreshnessStatus::Unknown
+                } else {
+                    DbtFreshnessStatus::NotConfigured
+                },
+                policy,
+                last_loaded_at: None,
+                lag_s: None,
+                checked_at: None,
+                check_run_id: None,
+                error: None,
+            }
+        }
+    };
+    let points = fr.points(ws, project, env, node, days).await?;
+    Ok(DbtNodeFreshness { current, points })
+}
+
+/// Every source with a rule in the environment's release (or with a stored state), worst first:
+/// error, warn, unknown, fresh; then by name. A rule nobody has checked yet is `unknown`.
+async fn freshness_items(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    scope: &EnvScope,
+) -> DbtResult<Vec<DbtFreshnessDto>> {
+    let h = st.jobs.repo.history();
+    let manifest = match scope.release_id {
+        None => None,
+        Some(r) => h
+            .manifest(ws, project, r)
+            .await?
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
+    };
+    let mut rows = st
+        .jobs
+        .repo
+        .freshness()
+        .states(ws, project, scope.env.id)
+        .await?;
+    let mut out = vec![];
+    if let Some(m) = &manifest {
+        for (id, n, policy) in crate::freshness::manifest_sources(m) {
+            match rows.iter().position(|r| r.unique_id == id) {
+                Some(i) => out.push(rows.swap_remove(i).into_dto(Some(policy))),
+                None => out.push(DbtFreshnessDto {
+                    unique_id: id.to_string(),
+                    name: crate::freshness::source_name(id, Some(n)),
+                    resource_type: DbtFreshnessResourceType::Source,
+                    status: DbtFreshnessStatus::Unknown,
+                    policy: Some(policy),
+                    last_loaded_at: None,
+                    lag_s: None,
+                    checked_at: None,
+                    check_run_id: None,
+                    error: None,
+                }),
+            }
+        }
+    }
+    // A state the release no longer sets a rule for is still shown, without the rule.
+    out.extend(rows.into_iter().map(|r| r.into_dto(None)));
+    out.sort_by(|a, b| {
+        (freshness_rank(a.status), &a.name, &a.unique_id).cmp(&(
+            freshness_rank(b.status),
+            &b.name,
+            &b.unique_id,
+        ))
+    });
+    Ok(out)
+}
+
+fn freshness_rank(s: DbtFreshnessStatus) -> i32 {
+    match s {
+        DbtFreshnessStatus::Error => 0,
+        DbtFreshnessStatus::Warn => 1,
+        DbtFreshnessStatus::Unknown => 2,
+        DbtFreshnessStatus::Fresh => 3,
+        DbtFreshnessStatus::NotConfigured => 4,
+    }
+}
+
+pub async fn list_freshness(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    raw: Option<String>,
+) -> DbtResult<DbtFreshnessPage> {
+    let q = Query::parse(raw);
+    let want: Vec<DbtFreshnessStatus> = q
+        .all("status")
+        .into_iter()
+        .map(|v| serde_json::from_value(Value::String(v.into())).map_err(|_| bad("invalid status")))
+        .collect::<DbtResult<_>>()?;
+    let after = match q.one("cursor") {
+        None => None,
+        Some(c) => {
+            let s = cursor_of(c)?;
+            let mut it = s.splitn(3, '\u{1f}');
+            match (it.next(), it.next(), it.next()) {
+                (Some(r), Some(n), Some(i)) => Some((
+                    r.parse::<i32>()
+                        .map_err(|_| domain(DbtHttpError::InvalidCursor))?,
+                    n.to_string(),
+                    i.to_string(),
+                )),
+                _ => return Err(domain(DbtHttpError::InvalidCursor)),
+            }
+        }
+    };
+    let scope = st
+        .jobs
+        .repo
+        .history()
+        .env_scope(ws, project, Some(q.required_uuid("env")?))
+        .await?;
+    let mut items: Vec<DbtFreshnessDto> = freshness_items(st, ws, project, &scope)
+        .await?
+        .into_iter()
+        .filter(|d| want.is_empty() || want.contains(&d.status))
+        .filter(|d| {
+            after.as_ref().is_none_or(|(r, n, i)| {
+                (
+                    freshness_rank(d.status),
+                    d.name.as_str(),
+                    d.unique_id.as_str(),
+                ) > (*r, n.as_str(), i.as_str())
+            })
         })
-        .unwrap_or_else(|| node.rsplit('.').next().unwrap_or(node).to_string());
-    // Freshness checks land with PR-C: no node has a policy yet.
-    Ok(DbtNodeFreshness {
-        current: DbtFreshnessDto {
-            unique_id: node.to_string(),
-            name,
-            resource_type: if node.starts_with("source.") {
-                DbtFreshnessResourceType::Source
-            } else {
-                DbtFreshnessResourceType::Model
-            },
-            status: DbtFreshnessStatus::NotConfigured,
-            policy: None,
-            last_loaded_at: None,
-            lag_s: None,
-            checked_at: None,
-            check_run_id: None,
-            error: None,
-        },
-        points: vec![],
+        .collect();
+    let more = items.len() > CATALOG_PAGE;
+    items.truncate(CATALOG_PAGE);
+    let next_cursor = more.then(|| {
+        items.last().map(|d| {
+            hex(&format!(
+                "{}\u{1f}{}\u{1f}{}",
+                freshness_rank(d.status),
+                d.name,
+                d.unique_id
+            ))
+        })
+    });
+    Ok(DbtFreshnessPage {
+        items,
+        next_cursor: next_cursor.flatten(),
     })
+}
+
+/// Status of each node with a stored state, by `unique_id`.
+async fn freshness_statuses(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    env: Uuid,
+) -> DbtResult<HashMap<String, DbtFreshnessStatus>> {
+    Ok(st
+        .jobs
+        .repo
+        .freshness()
+        .states(ws, project, env)
+        .await?
+        .into_iter()
+        .map(|r| (r.unique_id, crate::freshness::status_of(&r.status)))
+        .collect())
 }
 
 pub async fn lineage(
