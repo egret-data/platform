@@ -313,6 +313,55 @@ describe("Change request page", () => {
   });
 });
 
+describe("Data diff on the Checks tab", () => {
+  const checks = (path = "changes/p1/12?tab=checks") => path;
+
+  it("offers one hint to turn it on when data diff is off, and nothing else", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("off"));
+    const hint = await screen.findByTestId("data-diff-off", undefined, LONG);
+    expect(hint.textContent).toContain("checks.data_diff.enabled: true");
+    expect(hint.textContent).toContain("By default it does not block a merge, unless an admin lists data-diff in required_checks");
+    expect(screen.queryByTestId("data-diff-summary")).toBeNull();
+  });
+
+  it("shows the same hint when the run has no data diff check at all", async () => {
+    setup(checks());
+    expect(await screen.findByTestId("data-diff-off", undefined, LONG)).toBeTruthy();
+  });
+
+  it("shows rows added or removed, key counts, and 'masked' instead of a masked column", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("ok"));
+    const m = await screen.findByTestId("data-diff-model-orders_daily", undefined, LONG);
+    expect(screen.getByTestId("data-diff-summary").textContent).toContain("3 compared, 2 changed, 1 skipped against r1");
+    expect(within(m).getByTestId("data-diff-rows").textContent).toContain("1,000 → 1,042 rows (+42 rows)");
+    expect(within(m).getByTestId("data-diff-keys").textContent).toContain("45 added, 3 removed, 12 changed, 940 unchanged");
+    const cols = within(within(m).getByRole("table", { name: "orders_daily columns" }));
+    expect(cols.getByText("revenue")).toBeTruthy();
+    expect(cols.getByText("1.2%")).toBeTruthy();
+    const email = cols.getByText("email").closest("tr")!;
+    expect(within(email).getByText("masked")).toBeTruthy();
+    expect(email.textContent).not.toMatch(/\d/);
+  });
+
+  it("shows only row counts, with the reason, for a model with a row filter", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("ok"));
+    const m = await screen.findByTestId("data-diff-model-customers", undefined, LONG);
+    expect(within(m).getByTestId("data-diff-rows").textContent).toContain("500 → 520 rows (+20 rows)");
+    expect(within(m).getByTestId("data-diff-row-filter").textContent).toContain("row filter applies");
+    expect(within(m).queryByTestId("data-diff-keys")).toBeNull();
+    expect(within(m).queryByRole("table")).toBeNull();
+  });
+
+  it("says why a model was skipped, and why a run that could not diff has no counts", async () => {
+    setup(checks(), ALL, (s) => s.seedDataDiff("ok"));
+    const m = await screen.findByTestId("data-diff-model-stg_orders", undefined, LONG);
+    expect(within(m).getByText(/This model is a view/)).toBeTruthy();
+    cleanup();
+    setup(checks(), ALL, (s) => s.seedDataDiff("errored"));
+    expect((await screen.findByTestId("data-diff-empty", undefined, LONG)).textContent).toContain("the engine cannot be read from CI");
+  });
+});
+
 describe("Git connection tab", () => {
   it("is not offered without dbt:manage", async () => {
     setup("p1", ["dbt:read", "dbt:cr:read"]);
