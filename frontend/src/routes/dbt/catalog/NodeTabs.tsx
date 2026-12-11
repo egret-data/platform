@@ -316,6 +316,8 @@ export function FreshnessTab({ ws, projectId, envId, node }: TabProps) {
   if (q.isError || !q.data) return <Failed error={q.error} retry={() => void q.refetch()} />;
   const c = q.data.current;
   const v = FRESHNESS_VIEW[c.status];
+  // The server writes a freshness rule for a source only, so a model gets no button, just the reason.
+  const isSource = node.resource_type === "source";
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3" data-testid="freshness-current">
@@ -327,11 +329,13 @@ export function FreshnessTab({ ws, projectId, envId, node }: TabProps) {
           </span>
         ) : null}
         {c.policy ? <span className="font-mono text-xs text-muted-foreground">{c.policy.file}{c.policy.line ? `:${c.policy.line}` : ""}</span> : null}
-        <span className="ml-auto" title={canDevelop ? undefined : "Needs the dbt:develop permission"}>
-          <Button size="sm" variant="outline" disabled={!canDevelop} onClick={() => setOpen(true)}>
-            {c.policy ? "Change freshness policy" : "Add freshness policy"}
-          </Button>
-        </span>
+        {isSource ? (
+          <span className="ml-auto" title={canDevelop ? undefined : "Needs the dbt:develop permission"}>
+            <Button size="sm" variant="outline" disabled={!canDevelop} onClick={() => setOpen(true)}>
+              {c.policy ? "Change freshness policy" : "Add freshness policy"}
+            </Button>
+          </span>
+        ) : null}
       </div>
       {c.error ? <p className="text-sm text-destructive">{c.error}</p> : null}
       {q.data.points.length >= 2 ? (
@@ -341,7 +345,7 @@ export function FreshnessTab({ ws, projectId, envId, node }: TabProps) {
         </div>
       ) : (
         <p className="text-sm text-muted-foreground" data-testid="freshness-empty">
-          {c.policy ? "No check has run yet." : "No freshness policy is set. The policy is written in the project's YAML; this page only reads it."}
+          {c.policy ? "No check has run yet." : isSource ? "No freshness policy is set. The policy is written in the project's YAML; this page only reads it." : `A freshness rule is written for a source, not for a model like ${node.name}. Set it on the source this model reads from.`}
         </p>
       )}
       <FreshnessPolicyDialog ws={ws} projectId={projectId} node={node} open={open} onOpenChange={setOpen} />
