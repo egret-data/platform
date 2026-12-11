@@ -3,6 +3,7 @@
 //! Contract only (P1a step 1): these types are what `openapi.json` and the generated
 //! frontend client are built from. The handlers live in `egret-dbt`.
 
+pub mod alert_port;
 pub mod changes;
 pub mod deploy;
 pub mod deploy_gate;
@@ -13,6 +14,7 @@ pub mod release;
 pub mod review;
 pub mod types;
 
+pub use alert_port::*;
 pub use changes::*;
 pub use deploy::*;
 pub use deploy_gate::*;
