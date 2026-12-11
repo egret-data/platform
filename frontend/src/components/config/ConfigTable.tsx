@@ -65,8 +65,8 @@ export function ConfigTable({
     <Table
       className={
         "w-full table-fixed max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block " +
-        "max-sm:[&_tr]:block max-sm:[&_td]:block max-sm:[&_td]:w-full max-sm:[&_td]:max-w-none " +
-        "max-sm:[&_td]:px-1 max-sm:[&_td:first-child]:pb-1 max-sm:[&_td:last-child]:pt-1"
+        "max-sm:[&_tr]:block max-sm:[&_td:not(.hidden)]:block max-sm:[&_td:not(.hidden)]:w-full max-sm:[&_td:not(.hidden)]:max-w-none " +
+        "max-sm:[&_td:not(.hidden)]:px-1 max-sm:[&_td:first-child]:pb-1 max-sm:[&_td:nth-child(2)]:pt-1"
       }
     >
       <TableHeader>
