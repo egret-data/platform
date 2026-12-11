@@ -35,9 +35,11 @@ import {
   isDbtStep,
   keptParams,
   issueStepIndex,
+  issueText,
   issueWhere,
   newStep,
   problemsText,
+  syntaxPlace,
   removeStep,
   setParam,
   setStep,
@@ -168,7 +170,7 @@ export default function PipelineEditorPage() {
         setView({ tab: "design", step: null });
       } catch (e) {
         const syntax = e instanceof ApiError && (e.status === 400 || e.status === 422);
-        setNotice(syntax ? `The code has a syntax error${e.message && e.message !== "syntax" ? `: ${e.message}` : ""}. Fix it to go back to Design.` : `${callProblem(e, "read the code")} You are still in Code.`);
+        setNotice(syntax ? `The code has a syntax error${syntaxPlace(e.message)}. Fix it to go back to Design.` : `${callProblem(e, "read the code")} You are still in Code.`);
       } finally {
         setBusy(false);
       }
@@ -414,7 +416,7 @@ export default function PipelineEditorPage() {
               <li key={`${e.code}-${e.path}-${i}`}>
                 <button type="button" onClick={() => jump(e)} className="flex w-full items-baseline gap-3 px-4 py-2 text-left hover:bg-accent">
                   <span className={`shrink-0 text-xs font-medium ${warn ? "text-muted-foreground" : "text-destructive"}`}>{warn ? "Note" : "Problem"}</span>
-                  <span className="flex-1">{e.message}</span>
+                  <span className="flex-1">{issueText(e)}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{issueWhere(e, spec)}</span>
                 </button>
               </li>
@@ -449,7 +451,7 @@ function StepForm({
       <Input id={`f-${key}`} value={String(p[key] ?? "")} disabled={locked} placeholder={placeholder} className="font-mono text-xs"
         aria-invalid={!!field(key)} aria-describedby={field(key) || hint ? `f-${key}-msg` : undefined}
         onChange={(e) => onChange(setParam(spec, index, key, e.target.value))} />
-      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{field(key)!.message}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
+      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{issueText(field(key)!)}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
   function pickType(t: DbtStepType) {
@@ -474,7 +476,7 @@ function StepForm({
         <Label htmlFor="f-id">Name</Label>
         <Input id="f-id" value={s.id} disabled={locked} className="font-mono text-xs" aria-invalid={!!idIssue} aria-describedby={idIssue ? "f-id-msg" : undefined}
           onChange={(e) => onChange(setStep(spec, index, { id: e.target.value }))} />
-        {idIssue ? <p id="f-id-msg" className="text-xs text-destructive">{idIssue.message}</p> : null}
+        {idIssue ? <p id="f-id-msg" className="text-xs text-destructive">{issueText(idIssue)}</p> : null}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="f-type">Command</Label>
@@ -513,7 +515,7 @@ function StepForm({
       {s.type === "wait_asset" ? (
         <>
           {text("asset", "Asset", "The step starts when this asset is ready.", "e.g. raw_orders")}
-          <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s")?.message} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
+          <WaitMinutes seconds={Number(p.timeout_s ?? 3600)} locked={locked} issue={field("timeout_s") ? issueText(field("timeout_s")!) : undefined} onSeconds={(sec) => onChange(setParam(spec, index, "timeout_s", sec))} />
         </>
       ) : null}
       {s.type === "notify" ? (
@@ -540,7 +542,7 @@ function StepForm({
               <span className="font-mono text-xs">{o.id}</span>
             </label>
           ))}
-          {afterIssue ? <p id="f-after-msg" className="text-xs text-destructive">{afterIssue.message}</p> : <p id="f-after-msg" className="text-xs text-muted-foreground">None ticked: it starts with the first steps.</p>}
+          {afterIssue ? <p id="f-after-msg" className="text-xs text-destructive">{issueText(afterIssue)}</p> : <p id="f-after-msg" className="text-xs text-muted-foreground">None ticked: it starts with the first steps.</p>}
         </fieldset>
       ) : null}
 

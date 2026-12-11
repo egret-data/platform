@@ -91,7 +91,12 @@ function fromYaml(text: string): { spec: Spec } | { error: any } {
     if (!v || typeof v !== "object" || !Array.isArray((v as any).steps)) return { error: issue("", "yaml_syntax", "The file needs a name and a list of steps.", { line: 1 }) };
     return { spec: v as Spec };
   } catch (e: any) {
-    return { error: issue("", "yaml_syntax", String(e?.message ?? "The file is not valid YAML.").split("\n")[0], { line: e?.linePos?.[0]?.line ?? 1 }) };
+    // The real server sends the parser's own text (backticks, "at line N column M") in `message` and the
+    // place in `line` and `column`.
+    const line = e?.linePos?.[0]?.line ?? 1;
+    const column = e?.linePos?.[0]?.col ?? 1;
+    const raw = `steps[0]: unknown field \`foo\`, expected one of \`id\`, \`type\` at line ${line} column ${column}`;
+    return { error: issue("", "yaml_syntax", raw, { line, column }) };
   }
 }
 const toYaml = (spec: Spec) => stringify(spec, { lineWidth: 0 });
@@ -137,7 +142,7 @@ export class FakePipelines {
       if (d) return d;
       if (b.spec) return { status: 200, body: { yaml: toYaml(b.spec), has_comments: false } };
       const r = fromYaml(String(b.yaml ?? ""));
-      if ("error" in r) return err(422, "yaml_syntax", r.error.message);
+      if ("error" in r) return err(422, "yaml_syntax", `${r.error.message} (line ${r.error.line}, column ${r.error.column})`);
       return { status: 200, body: { spec: r.spec, has_comments: /^\s*#/m.test(String(b.yaml)) } };
     }
     const m = /^\/pipelines\/([^/]+)$/.exec(rel);
