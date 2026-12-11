@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { errorText } from "@/lib/errorText";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -167,7 +168,7 @@ export default function ScheduleDetail() {
       {isError ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {(error as Error)?.message ?? "Could not load this schedule."}
+            {errorText(error, "Could not load this schedule.")}
           </AlertDescription>
         </Alert>
       ) : !isNew && isLoading ? (

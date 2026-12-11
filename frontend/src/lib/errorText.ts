@@ -6,8 +6,9 @@ import { errorStatus } from "@/lib/httpStatus";
 export function errorText(e: unknown, fallback = "Something went wrong. Try again."): string {
   const status = errorStatus(e);
   if (status === 403) return "You don’t have permission to do that. Ask a workspace admin for access.";
-  if (status !== undefined && status >= 500) return "The server had a problem. Try again in a moment.";
-  if (e instanceof Error && e.message.trim()) return e.message;
+  const msg = e && typeof e === "object" && "message" in e ? (e as { message?: unknown }).message : undefined;
+  if (typeof msg === "string" && msg.trim()) return msg;
   if (typeof e === "string" && e.trim()) return e;
+  if (status !== undefined && status >= 500) return "The server had a problem. Try again in a moment.";
   return fallback;
 }

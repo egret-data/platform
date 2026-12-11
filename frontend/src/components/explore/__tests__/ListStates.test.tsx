@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { ApiError } from "@/api/client";
 import { ListStates } from "@/components/explore/ListStates";
 
 const empty = <p>No endpoints yet</p>;
@@ -68,5 +69,15 @@ describe("ListStates", () => {
       </ListStates>,
     );
     expect(screen.getByText("rows")).toBeInTheDocument();
+  });
+});
+
+describe("ListStates plain-word errors", () => {
+  it("says a 403 and a 500 in words, not as the server's bare word", () => {
+    const props = { isLoading: false, isError: true, errorText: "Failed to load datasets.", hasData: false, skeletonCols: 3, empty: null };
+    const { rerender } = render(<ListStates {...props} error={new ApiError(403, "forbidden")}>x</ListStates>);
+    expect(screen.getByText(/don’t have permission/)).toBeInTheDocument();
+    rerender(<ListStates {...props} error={new ApiError(500, "")}>x</ListStates>);
+    expect(screen.getByText(/server had a problem/)).toBeInTheDocument();
   });
 });

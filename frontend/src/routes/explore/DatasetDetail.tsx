@@ -93,7 +93,7 @@ export default function DatasetDetail() {
     return (
       <PageContainer>
         <Alert variant="destructive">
-          <AlertDescription>{(error as Error)?.message ?? "Failed to load dataset."}</AlertDescription>
+          <AlertDescription>{errorText(error, "Failed to load dataset.")}</AlertDescription>
         </Alert>
         <div className="mt-3">
           <BackLink to={listHref}>Datasets</BackLink>

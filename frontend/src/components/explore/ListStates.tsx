@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
+import { errorText as plainErrorText } from "@/lib/errorText";
 
 /**
  * The four-way branch every Explore list page opens with: loading, error, empty,
@@ -40,7 +41,9 @@ export function ListStates({
     // `|| errorText`, not `??`: a message-less `UnauthorizedError` and an
     // `ApiError` built from an empty `statusText` both produce "", which `??`
     // would happily render as a blank alert.
-    const message = (error as Error | undefined)?.message || errorText;
+    // A 403 or 5xx says so in plain words (`plainErrorText`), not the bare
+    // "forbidden" the server sends.
+    const message = plainErrorText(error, errorText);
     return (
       <Alert variant="destructive">
         <AlertDescription>{message}</AlertDescription>
