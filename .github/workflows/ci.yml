@@ -262,10 +262,13 @@ jobs:
       - uses: taiki-e/install-action@51dd6d26e8f51767a1ba7d243eef3818e5bba5f1 # nextest
       # Every nextest process migrates its own databases at once; at 16 threads Postgres's
       # default lock table (64 x 100 slots) runs out ("out of shared memory"). Raise it.
+      # sqlx::test serialises CREATE/DROP DATABASE on one advisory lock and each DROP forces a
+      # checkpoint, so fsync made the whole suite wait on the disk. A throwaway test server needs no
+      # durability: fsync off.
       - name: Give Postgres room for parallel tests
         run: |
           pg=${{ job.services.postgres.id }}
-          docker exec "$pg" psql -U egret -d egret_test -c "ALTER SYSTEM SET max_locks_per_transaction = 512" -c "ALTER SYSTEM SET max_connections = 300"
+          docker exec "$pg" psql -U egret -d egret_test -c "ALTER SYSTEM SET max_locks_per_transaction = 512" -c "ALTER SYSTEM SET max_connections = 300" -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off"
           docker restart "$pg"
           for _ in $(seq 60); do docker exec "$pg" pg_isready -U egret && break; sleep 1; done
           docker exec "$pg" psql -U egret -d egret_test -Atc "SHOW max_locks_per_transaction"
