@@ -216,6 +216,20 @@ pub enum Refused {
     PartitionRunning,
 }
 
+/// What a rerun needs to know about the run it repeats.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RerunSource {
+    pub environment: Uuid,
+    /// `None` for a job run or a CI run: not a pipeline run.
+    pub pipeline: Option<String>,
+    pub partition: Option<String>,
+    pub vars: Option<Value>,
+    pub status: String,
+    pub release_id: Option<Uuid>,
+    /// Set on a run a backfill started; its own endpoints rerun it.
+    pub backfill_id: Option<Uuid>,
+}
+
 #[derive(Clone)]
 pub struct PipelineRunRepo {
     db: Db,
@@ -237,6 +251,43 @@ impl PipelineRunRepo {
         .fetch_one(&self.db.pool)
         .await
         .map_err(internal)
+    }
+
+    /// The run a rerun repeats, if the project has it.
+    pub async fn source(&self, project: Uuid, run: Uuid) -> DbtResult<Option<RerunSource>> {
+        sqlx::query_as(
+            "SELECT environment_id AS environment, pipeline_name AS pipeline, \
+             partition_key AS partition, vars, status, release_id, backfill_id \
+             FROM dbt.job_runs WHERE id = $1 AND project_id = $2",
+        )
+        .bind(run)
+        .bind(project)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The ids of the steps of a run that finished well.
+    pub async fn succeeded_steps(&self, run: Uuid) -> DbtResult<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT step_id FROM dbt.job_run_steps \
+             WHERE run_id = $1 AND status = 'success' AND step_id IS NOT NULL",
+        )
+        .bind(run)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Records that `run` repeats `of`.
+    pub async fn set_retry_of(&self, run: Uuid, of: Uuid) -> DbtResult<()> {
+        sqlx::query("UPDATE dbt.job_runs SET retry_of = $2 WHERE id = $1")
+            .bind(run)
+            .bind(of)
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+        Ok(())
     }
 
     /// Creates the queued run and its steps. One transaction under a lock per environment and
