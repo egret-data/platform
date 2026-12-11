@@ -197,7 +197,8 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       ...(current ? [{ id: "overwrite", label: `Save “${current.name}”`, run: () => setOverwriteOpen(true) }] : []),
       { id: "save", label: current ? "Save as new query…" : "Save query…", run: () => setSaveOpen(true) },
       { id: "dataset", label: "Save as dataset…", run: () => setDatasetOpen(true) },
-      { id: "panel", label: panelCollapsed ? "Show explorer" : "Hide explorer", run: () => setPanelCollapsed((v) => !v) },
+      // Narrow: the explorer is a sheet behind the Data button, there is nothing to hide.
+      ...(narrow ? [] : [{ id: "panel", label: panelCollapsed ? "Show explorer" : "Hide explorer", run: () => setPanelCollapsed((v) => !v) }]),
       { id: "results", label: "Go to Results", run: () => setTabValue("results") },
       { id: "history", label: "Go to History", run: () => setTabValue("history") },
       { id: "saved", label: "Go to Saved", run: () => setTabValue("saved") },
@@ -205,7 +206,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     ];
     if (csvHref) list.push({ id: "csv", label: "Download results as CSV", run: () => { window.location.href = csvHref; } });
     return list;
-  }, [hasSelection, selectedSql, panelCollapsed, csvHref, tab.sql, tab.dbId, tab.limit, engine, current]);
+  }, [hasSelection, selectedSql, panelCollapsed, narrow, csvHref, tab.sql, tab.dbId, tab.limit, engine, current]);
 
   const statusChip = running ? (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -310,9 +311,11 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
                       <a href={csvHref} download><Download className="mr-2 h-4 w-4" /> Download CSV</a>
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuItem onClick={() => setPanelCollapsed((v) => !v)}>
-                    <PanelLeftOpen className="mr-2 h-4 w-4" /> {panelCollapsed ? "Show explorer" : "Hide explorer"}
-                  </DropdownMenuItem>
+                  {!narrow && (
+                    <DropdownMenuItem onClick={() => setPanelCollapsed((v) => !v)}>
+                      <PanelLeftOpen className="mr-2 h-4 w-4" /> {panelCollapsed ? "Show explorer" : "Hide explorer"}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setPaletteOpen(true)}>
                     <Command className="mr-2 h-4 w-4" /> Command palette…

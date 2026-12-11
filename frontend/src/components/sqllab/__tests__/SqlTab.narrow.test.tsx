@@ -88,4 +88,21 @@ describe("SqlTab on a narrow viewport (< 768px)", () => {
     expect(screen.getByText("insert nation")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^data$/i })).toBeNull();
   });
+
+  test("'Hide explorer' is not offered in More actions (the explorer is a sheet there)", async () => {
+    stubWidth(390);
+    mount();
+    screen.getByRole("button", { name: /more actions/i }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("Keyboard shortcuts")).toBeInTheDocument();
+    expect(screen.queryByText(/hide explorer|show explorer/i)).toBeNull();
+  });
+
+  test("from md up More actions still offers 'Hide explorer'", async () => {
+    stubWidth(1280);
+    mount();
+    screen.getByRole("button", { name: /more actions/i }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText("Hide explorer")).toBeInTheDocument();
+  });
 });
