@@ -27,6 +27,10 @@ env:
   # optional in CI.
   EGRET_TEST_SHARED_STORE_URL: redis://localhost:6379
 
+# Where the jobs run. Unset (the default) means GitHub-hosted ubuntu-latest. Setting the repository
+# variable CI_RUNNER=local sends them to the maintainers' self-hosted pool (runner label egret-local),
+# except pull requests from forks: those always stay on GitHub-hosted runners, so code from outside the
+# org never runs on our machines. Unsetting the variable is the rollback.
 jobs:
   # Which jobs a pull request needs. A change that touches only docs, top-level Markdown or a workflow
   # other than this one cannot change what rust, ranger-differential or frontend test: no Rust test
@@ -35,7 +39,7 @@ jobs:
   # pull request whose `changes` job did not succeed (fail closed: never a vacuous green).
   changes:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read
@@ -98,7 +102,7 @@ jobs:
   dbt-image:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.dbt_image == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -111,7 +115,7 @@ jobs:
   rust:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:16
@@ -266,7 +270,7 @@ jobs:
   ranger-differential:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -295,7 +299,7 @@ jobs:
   opa-differential:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:16
@@ -346,7 +350,7 @@ jobs:
   opa-e2e:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.opa == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -395,7 +399,7 @@ jobs:
   frontend:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.frontend_docs == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: frontend
