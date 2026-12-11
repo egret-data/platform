@@ -147,6 +147,74 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
     }
 }
 
+/// P4.5: a user with no session is refused (401). The admin passes authorisation: Health and
+/// Catalog are real and answer 404 for a project that does not exist; freshness (list, check,
+/// snippet) and data diff are still stubs and answer 501 (a POST with the empty probe body may
+/// meet a 400 first).
+#[tokio::test]
+async fn p45_routes_authorise_then_answer() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let (id, env) = (Uuid::new_v4(), Uuid::new_v4());
+    let node = "model.shop.orders";
+    for (m, rest) in [
+        ("GET", "/health/summary".to_string()),
+        ("GET", format!("/projects/{id}/health?env={env}")),
+        ("GET", format!("/projects/{id}/health/failures?env={env}")),
+        ("GET", format!("/projects/{id}/catalog?env={env}")),
+        (
+            "GET",
+            format!("/projects/{id}/catalog/nodes/{node}?env={env}"),
+        ),
+        (
+            "GET",
+            format!("/projects/{id}/catalog/nodes/{node}/history?env={env}"),
+        ),
+        (
+            "GET",
+            format!("/projects/{id}/catalog/nodes/{node}/tests?env={env}"),
+        ),
+        (
+            "GET",
+            format!("/projects/{id}/catalog/nodes/{node}/freshness?env={env}"),
+        ),
+        (
+            "GET",
+            format!("/projects/{id}/catalog/lineage?env={env}&node={node}"),
+        ),
+        ("GET", format!("/projects/{id}/freshness?env={env}")),
+        (
+            "POST",
+            format!("/projects/{id}/environments/{env}/freshness/check"),
+        ),
+        ("POST", format!("/projects/{id}/freshness/snippet")),
+        ("GET", format!("/projects/{id}/change-requests/1/data-diff")),
+    ] {
+        let (s, b) = fx.send(m, &rest, None, true).await;
+        // A POST without a session may meet the CSRF guard (403) before the session check.
+        assert!(
+            s == StatusCode::UNAUTHORIZED || (m == "POST" && s == StatusCode::FORBIDDEN),
+            "anonymous {m} {rest}: {s} {b}"
+        );
+        let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
+        if is_p45_stub(&format!("/api/ws/{{workspace}}/dbt{rest}")) {
+            assert!(
+                s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
+                "admin {m} {rest}: {s} {b}"
+            );
+            if s == StatusCode::NOT_IMPLEMENTED {
+                assert_eq!(b["code"], "not_implemented", "{m} {rest}: {b}");
+            }
+        } else if rest == "/health/summary" {
+            // Workspace-level: no project to miss, so an admin gets an (empty) summary.
+            assert_eq!(s, StatusCode::OK, "admin {m} {rest}: {s} {b}");
+        } else {
+            assert_eq!(s, StatusCode::NOT_FOUND, "admin {m} {rest}: {s} {b}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn mutating_routes_require_the_csrf_header() {
     let fx = Fixture::new().await;
@@ -156,14 +224,22 @@ async fn mutating_routes_require_the_csrf_header() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// P4.4 pipelines API: every route is mounted and authorised, and answers 501 until PR-B/C.
+/// P4.4 pipelines and P4.5 observability API: every route is mounted and authorised, and answers
+/// 501 until their PRs land.
 fn is_p44_stub(path: &str) -> bool {
-    path.contains("/pipelines")
+    is_p45_stub(path)
+        || path.contains("/pipelines")
         || path.contains("/backfills")
         || path.ends_with("/dbt/pools")
         || path.contains("/dbt/pools/")
         || path.ends_with("/dbt/runs")
         || path.ends_with("/rerun")
+}
+
+/// P4.5 routes that are still stubs: the freshness list, check and snippet, and data diff.
+/// Health and Catalog (with a node's freshness) are real.
+fn is_p45_stub(path: &str) -> bool {
+    (path.contains("/freshness") && !path.contains("/catalog/")) || path.ends_with("/data-diff")
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
@@ -199,6 +275,7 @@ async fn every_documented_operation_is_mounted() {
             .replace("{step}", "0")
             .replace("{backfill}", &Uuid::new_v4().to_string())
             .replace("{key}", "2026-01-01")
+            .replace("{node}", "model.shop.orders")
             .replace("{name}", "manifest.json");
         for method in item.as_object().unwrap().keys() {
             let (status, body) = fx
@@ -230,7 +307,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 137,
-        "the contract declares 137 operations (110 + 27 P4.4 stubs)"
+        checked, 150,
+        "the contract declares 150 operations (110 + 27 P4.4 stubs + 13 P4.5)"
     );
 }

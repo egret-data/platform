@@ -7,6 +7,7 @@
  */
 import type { DbtCiBaseline } from './dbtCiBaseline';
 import type { DbtCrClassification } from './dbtCrClassification';
+import type { DbtDataDiffSummary } from './dbtDataDiffSummary';
 import type { DbtPlanDownstream } from './dbtPlanDownstream';
 import type { DbtPlanExposure } from './dbtPlanExposure';
 import type { DbtPlanModel } from './dbtPlanModel';
@@ -26,4 +27,5 @@ export interface DbtPlanDto {
   /** Always `null` in P4.2 (no reliable estimate); see `prod_last_duration_s`. */
   cost_estimate?: unknown;
   classification?: null | DbtCrClassification;
+  data_diff_summary?: null | DbtDataDiffSummary;
 }

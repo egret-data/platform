@@ -4276,6 +4276,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             audit_sink.clone(),
         )
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
+        .with_history_retention(i64::from(config.dbt.history_retention_days))
         .with_wap_opt(wap)
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
