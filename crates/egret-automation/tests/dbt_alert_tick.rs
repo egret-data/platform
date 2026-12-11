@@ -494,17 +494,18 @@ async fn incidents_that_come_back_do_not_wait_for_a_failed_resolved_try(pool: sq
     *fx.dbt.open.lock().unwrap() = 0;
     let up = fx.runner.resolver.clone();
     fx.runner.resolver = Arc::new(DownDns);
-    tick(&fx).await; // the all-clear fails
-                     // Incidents again, then gone again, with the webhook up: this all-clear is a new one.
+    tick(&fx).await; // the all-clear fails, within the quiet period of everything below
+                     // The incidents come back (the quiet period keeps the alert itself quiet, but the run sees
+                     // them) and go again with the webhook up: this all-clear is a new one and goes out now,
+                     // although the failed try is younger than the quiet period.
     fx.runner.resolver = up;
-    age_runs(&fx).await;
     *fx.dbt.open.lock().unwrap() = 1;
-    tick(&fx).await; // fires again (the first firing is older than the quiet period)
+    tick(&fx).await;
     *fx.dbt.open.lock().unwrap() = 0;
     tick(&fx).await;
     let hooks = fx.hooks.lock().unwrap();
-    assert_eq!(hooks.len(), 3, "alert, alert, all-clear: {hooks:?}");
-    assert!(hooks[2].contains("\"state\":\"resolved\""), "{}", hooks[2]);
+    assert_eq!(hooks.len(), 2, "alert, all-clear: {hooks:?}");
+    assert!(hooks[1].contains("\"state\":\"resolved\""), "{}", hooks[1]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
