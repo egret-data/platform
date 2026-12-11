@@ -10432,7 +10432,7 @@ export const getDbtCheckFreshnessUrl = (workspace: string,
 }
 
 /**
- * Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.
+ * Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. A source named without a rule is 409 `freshness_not_configured`; one check at a time per environment.
  * @summary Check freshness now
  */
 export const dbtCheckFreshness = async (workspace: string,
@@ -11478,7 +11478,7 @@ export const getDbtFreshnessSnippetUrl = (workspace: string,
 }
 
 /**
- * Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.
+ * Returns where and what to write so Studio can insert it. Writes no file. Sources only (`loaded_at_field`); `action` is `replace` when the source already has a rule. `path` is the file of the source and `line` is not known.
  * @summary YAML snippet for a freshness rule
  */
 export const dbtFreshnessSnippet = async (workspace: string,

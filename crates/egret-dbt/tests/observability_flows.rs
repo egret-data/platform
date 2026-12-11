@@ -1230,3 +1230,460 @@ async fn a_source_without_a_rule_or_a_check_is_not_an_error() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+// ── P4.5 PR-C2: the freshness snippet and "Check now" ───────────────────────────────────────
+
+impl Env {
+    async fn post(&self, who: &User, rest: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}{rest}", self.project),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+    async fn wait_run(&self, run: &str) {
+        for _ in 0..200 {
+            let r = self.ok(&format!("/runs/{run}")).await;
+            if matches!(
+                r["status"].as_str(),
+                Some("success" | "error" | "timed_out")
+            ) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("run {run} never ended");
+    }
+}
+
+#[tokio::test]
+async fn the_snippet_inserts_or_replaces_a_rule_and_writes_nothing() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    // A source with no rule: insert, in the units dbt wants.
+    let (s, b) = e
+        .post(
+            &e.admin,
+            "/freshness/snippet",
+            json!({"node": SRC, "warn_after_s": 43200, "error_after_s": 90000,
+                   "measure": "loaded_at_field", "column": "updated_at"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["action"], "insert", "{b}");
+    assert_eq!(b["path"], "models/sources.yml");
+    assert_eq!(
+        b["yaml"],
+        "freshness:\n  warn_after: {count: 12, period: hour}\n  error_after: {count: 25, period: hour}\nloaded_at_field: updated_at\n"
+    );
+    // A source that has one: replace; the column it already has is kept when none is given.
+    let (s, b) = e
+        .post(
+            &e.admin,
+            "/freshness/snippet",
+            json!({"node": LATE, "error_after_s": 172800, "measure": "loaded_at_field"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["action"], "replace", "{b}");
+    assert_eq!(
+        b["yaml"],
+        "freshness:\n  error_after: {count: 2, period: day}\nloaded_at_field: _loaded_at\n"
+    );
+    // Refused: unknown node, a model, no column, bad numbers, a column that is not a name.
+    let cases = [
+        (
+            json!({"node": "source.shop.raw.nope", "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({"node": ORDERS, "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 0, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 600, "error_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field", "column": "a: b\nc"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "last_success"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (body, want) in cases {
+        let (s, b) = e.post(&e.admin, "/freshness/snippet", body.clone()).await;
+        assert_eq!(s, want, "{body}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn check_now_queues_a_source_freshness_run_and_one_at_a_time() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // A named source: the run is `source freshness --select source:…`.
+    let (s, b) = e.post(&e.admin, &url, json!({"select": [LATE]})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["run_id"].as_str().unwrap().to_string();
+    e.wait_run(&run).await;
+    let r = e.ok(&format!("/runs/{run}")).await;
+    assert_eq!(r["status"], "success", "{r}");
+    let steps: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(steps_override) FROM dbt.job_runs WHERE id = $1")
+            .bind(run.parse::<Uuid>().unwrap())
+            .fetch_all(&e.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        steps,
+        ["source freshness --select source:shop.raw.payments"]
+    );
+    // The run is of its own kind and belongs to no job.
+    assert_eq!(r["kind"], "freshness", "{r}");
+    assert!(r["job_id"].is_null(), "{r}");
+    let jobs = e.ok("/jobs").await;
+    assert!(jobs.to_string().find("__freshness").is_none(), "{jobs}");
+    // Everything with a rule.
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    e.wait_run(b["run_id"].as_str().unwrap()).await;
+    // While one runs, a second is refused.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'running' WHERE id = $1")
+        .bind(run.parse::<Uuid>().unwrap())
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "freshness_check_running", "{b}");
+    // Refused before anything runs: a source without a rule, a bad id, an empty list.
+    for (body, code) in [
+        (json!({"select": [SRC]}), StatusCode::CONFLICT),
+        (
+            json!({"select": ["source.shop.raw.payments; rm -rf /"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"select": [ORDERS]}), StatusCode::BAD_REQUEST),
+        (json!({"select": []}), StatusCode::BAD_REQUEST),
+    ] {
+        let (s, b) = e.post(&e.admin, &url, body.clone()).await;
+        assert_eq!(s, code, "{body}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn a_freshness_check_is_no_job_and_leaves_environment_health_and_state_alone() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let env_url = format!("/environments/{}", e.env);
+    let jobs_before = e.ok("/jobs").await;
+    let env_before = e.ok(&env_url).await;
+    let health_before = e.ok(&format!("/health?env={}", e.env)).await;
+    let url = format!("{env_url}/freshness/check");
+    e.fx.drain_audit().await;
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["run_id"].as_str().unwrap().to_string();
+    e.wait_run(&run).await;
+    let run_id: Uuid = run.parse().unwrap();
+    // A successful check that kept a manifest must not become the state of the environment.
+    sqlx::query(
+        "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) \
+         VALUES ($1, 'manifest.json', 2, '{}') ON CONFLICT DO NOTHING",
+    )
+    .bind(run_id)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    let (kind, job, purpose): (String, Option<Uuid>, String) =
+        sqlx::query_as("SELECT triggered_kind, job_id, purpose FROM dbt.job_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&e.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (kind.as_str(), job, purpose.as_str()),
+        ("user", None, "freshness")
+    );
+    // The run is listed in Runs with its kind, and counts as no job.
+    let runs = e.ok("/runs").await;
+    let listed = runs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run.as_str())
+        .unwrap_or_else(|| panic!("{runs}"));
+    assert_eq!(listed["kind"], "freshness");
+    assert!(listed["job_id"].is_null());
+    assert_eq!(e.ok("/jobs").await, jobs_before);
+    let env_after = e.ok(&env_url).await;
+    assert_eq!(
+        env_after["job_count"], env_before["job_count"],
+        "{env_after}"
+    );
+    assert_eq!(env_after["state"], env_before["state"], "{env_after}");
+    let health_after = e.ok(&format!("/health?env={}", e.env)).await;
+    assert_eq!(
+        health_after["totals"], health_before["totals"],
+        "{health_after}"
+    );
+    // The check is audited.
+    let events = e.fx.drain_audit().await;
+    assert!(
+        events.iter().any(|ev| matches!(ev, egret_audit::AuditEvent::Mutation {
+            action, resource_id, ..
+        } if action == "dbt_freshness:check" && resource_id.as_deref() == Some(&e.env.to_string()))),
+        "no dbt_freshness:check audit event"
+    );
+    // Nothing holds the environment back: deleting it succeeds and takes the check with it.
+    let (s, b) =
+        e.fx.send_json(
+            "DELETE",
+            &format!("/projects/{}{env_url}", e.project),
+            Some(&e.admin),
+            true,
+            "",
+        )
+        .await;
+    assert!(s.is_success(), "{s}: {b}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn eight_checks_at_once_are_refused_while_one_is_active() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // One check is running: all eight at once are refused and none queues a run.
+    sqlx::query(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, started_at) VALUES ($1, NULL, $2, 'running', 'user', 'freshness', now())",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    let all = (0..8).map(|_| e.post(&e.admin, &url, json!({})));
+    for (s, b) in futures_util::future::join_all(all).await {
+        assert_eq!(s, StatusCode::CONFLICT, "{b}");
+        assert_eq!(b["code"], "freshness_check_running", "{b}");
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1 AND purpose = 'freshness'",
+    )
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    // The database itself refuses a second active check of the environment.
+    let second = sqlx::query(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose) VALUES ($1, NULL, $2, 'queued', 'user', 'freshness')",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .execute(&e.fx.db.pool)
+    .await;
+    assert!(second.is_err());
+}
+
+/// One finished run of `env`; `purpose` `job` needs a `job`, `freshness` has none.
+async fn finished_run(e: &Env, job: Option<Uuid>, ago_min: i64, with_manifest: bool) -> Uuid {
+    let purpose = if job.is_some() { "job" } else { "freshness" };
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, queued_at, finished_at) \
+         VALUES ($1, $2, $3, 'success', 'user', $4, now() - make_interval(mins => $5::int), \
+                 now() - make_interval(mins => $5::int)) RETURNING id",
+    )
+    .bind(e.project)
+    .bind(job)
+    .bind(e.env)
+    .bind(purpose)
+    .bind(ago_min as i32)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    if with_manifest {
+        sqlx::query(
+            "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) \
+             VALUES ($1, 'manifest.json', 2, '{}')",
+        )
+        .bind(id)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+async fn exists(e: &Env, run: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dbt.job_runs WHERE id = $1)")
+        .bind(run)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn retain_freshness_keeps_the_newest_checks_of_each_environment_and_the_active_ones() {
+    let e = Env::new().await;
+    let repo = &e.fx.state.jobs.repo;
+    let mut ids = Vec::new();
+    for i in 0..35 {
+        // Oldest first: 35 minutes ago, down to 1 minute ago.
+        ids.push(finished_run(&e, None, 35 - i, false).await);
+    }
+    let active: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, queued_at) VALUES ($1, NULL, $2, 'running', 'user', 'freshness', \
+         now() - interval '2 days') RETURNING id",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(repo.retain_freshness(e.env, 30).await.unwrap(), 5);
+    for old in &ids[..5] {
+        assert!(!exists(&e, *old).await, "the 5 oldest are gone");
+    }
+    for kept in &ids[5..] {
+        assert!(exists(&e, *kept).await, "the newest 30 stay");
+    }
+    assert!(exists(&e, active).await, "a running check is never deleted");
+    // Another environment's checks are not counted.
+    assert_eq!(repo.retain_freshness(Uuid::new_v4(), 30).await.unwrap(), 0);
+    assert_eq!(repo.retain_freshness(e.env, 30).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_freshness_check_never_holds_a_job_run_back_from_retention() {
+    let e = Env::new().await;
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.jobs (project_id, environment_id, name, steps) \
+         VALUES ($1, $2, 'nightly', ARRAY['build']) RETURNING id",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    // The job's oldest run kept the environment's newest manifest; a newer check also kept one
+    // (dbt writes a manifest when it checks sources), and the job's newest success has none.
+    let state_run = finished_run(&e, Some(job), 30, true).await;
+    let newest_success = finished_run(&e, Some(job), 10, false).await;
+    let check = finished_run(&e, None, 5, true).await;
+    let (n,) = (e.fx.state.jobs.repo.retain(job, 0).await.unwrap(),);
+    assert_eq!(n, 0, "the newest success and the state run both stay");
+    assert!(exists(&e, newest_success).await);
+    assert!(
+        exists(&e, state_run).await,
+        "the check's manifest must not be what is kept"
+    );
+    assert!(exists(&e, check).await, "a check is not a run of the job");
+}
+
+#[tokio::test]
+async fn check_now_says_when_nothing_is_configured_or_the_environment_is_not_pinned() {
+    let e = Env::new().await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // The default manifest has no rule at all.
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "freshness_not_configured", "{b}");
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(e.env)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "not_pinned", "{b}");
+}
+
+#[tokio::test]
+async fn freshness_snippet_and_check_need_their_permissions_and_stay_in_the_workspace() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let snippet =
+        json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"});
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // dbt:job:run alone cannot write a rule; dbt:job:read cannot check.
+    let runner = e.fx.member(&only_role("dbt:job:run")).await;
+    let reader = e.fx.member(&only_role("dbt:job:read")).await;
+    let (s, b) = e.post(&runner, "/freshness/snippet", snippet.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = e.post(&reader, &url, json!({})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = e.post(&runner, &url, json!({"select": [LATE]})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    e.wait_run(b["run_id"].as_str().unwrap()).await;
+    // Another workspace: 404 for the project, and for our environment under its own project.
+    let other = Fixture::new().await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    for rest in [
+        format!("/projects/{}/freshness/snippet", e.project),
+        format!("/projects/{}{url}", e.project),
+    ] {
+        let body = if rest.ends_with("snippet") {
+            snippet.to_string()
+        } else {
+            "{}".into()
+        };
+        let (s, b) = other
+            .send_json("POST", &rest, Some(&stranger), true, &body)
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{rest}: {b}");
+    }
+    let eng = engine(&other, other.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, mine) = other
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&stranger),
+            true,
+            &json!({"name": "Mine", "repo_url": "https://git.example.test:1/acme/mine.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{mine}");
+    let (s, b) = other
+        .send_json(
+            "POST",
+            &format!("/projects/{}{url}", mine["id"].as_str().unwrap()),
+            Some(&stranger),
+            true,
+            "{}",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}

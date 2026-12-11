@@ -651,7 +651,7 @@ impl JobRunner {
         };
         let notice = RunNotice {
             run_id: plan.id,
-            job_id: plan.job_id,
+            job_id: plan.job_id.unwrap_or_default(),
             job_name,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
@@ -713,7 +713,15 @@ impl JobRunner {
         self.end(&plan, status, error.as_deref()).await;
         self.cleanup(run).await;
         self.driven.lock().expect("driven").remove(&run);
-        if let Err(e) = self.repo.retain(plan.job_id, self.keep).await {
+        let kept = match plan.job_id {
+            Some(job) => self.repo.retain(job, self.keep).await,
+            None => {
+                self.repo
+                    .retain_freshness(plan.environment_id, self.keep)
+                    .await
+            }
+        };
+        if let Err(e) = kept {
             tracing::warn!(error = %e, "dbt run retention failed");
         }
         // Whatever was waiting behind this run may start now.

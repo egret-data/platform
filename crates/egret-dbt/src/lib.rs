@@ -26,6 +26,7 @@ mod engine;
 mod engine_sql;
 mod env_access;
 pub mod freshness;
+mod freshness_ops;
 mod gate;
 mod gate_ops;
 mod gate_store;

@@ -12,4 +12,5 @@ export type DbtRunKind = typeof DbtRunKind[keyof typeof DbtRunKind];
 export const DbtRunKind = {
   job: 'job',
   pipeline: 'pipeline',
+  freshness: 'freshness',
 } as const;
