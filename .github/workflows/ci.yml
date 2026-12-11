@@ -111,7 +111,10 @@ jobs:
   rust:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
-    runs-on: ubuntu-latest
+    # CI_RUNNER=local (repository variable) runs this job on the self-hosted pool (label egret-local,
+    # one runner on the maintainer's machine, 20 CPUs / 20 GB); pull requests from forks always stay on
+    # GitHub-hosted runners. Unsetting the variable is the rollback. Only `rust` moves: it is the long job.
+    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:16
@@ -150,6 +153,7 @@ jobs:
       # None of these are used by this repo. Removed inline rather than via a third-party action so
       # the reclaim is auditable and adds no supply-chain surface to a job holding a DB password.
       - name: Reclaim runner disk
+        if: runner.environment == 'github-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
@@ -160,7 +164,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # The self-hosted runner serves one job at a time and keeps its disk, so a target directory that
+      # outlives the checkout is a warm build. Start over past 60 GB.
+      - name: Keep the build directory between jobs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../_target"
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+          # nproc sees every host CPU, not the container's 20: cap builds and test processes for 20 GB.
+          echo "CARGO_BUILD_JOBS=16" >> "$GITHUB_ENV"
+          echo "NEXTEST_TEST_THREADS=16" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
       # For `egret-server`'s chart render tests (`tests/helm_opa_listener.rs`), which
       # FAIL without helm unless `EGRET_ALLOW_HELM_SKIP` is typed. Same pin and version
       # as the chart job in images.yml.
