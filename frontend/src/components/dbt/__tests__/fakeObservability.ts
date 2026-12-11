@@ -4,6 +4,7 @@
  * screens have been run against. It proves layout and flows, not the backend.
  */
 import type { FakeDbtServer, Reply } from "./fakeDbtServer";
+import { handleCatalog, newCatalogState, seedCatalog, type CatalogState } from "./fakeCatalog";
 
 const err = (status: number, code: string, error: string): Reply => ({ status, body: { error, code } });
 type Rec = Record<string, any>;
@@ -30,6 +31,7 @@ export interface ObsState {
   checked: string[];
   /** Set to refuse the checks (permission). */
   seeded: boolean;
+  catalog: CatalogState;
 }
 
 const fresh = (unique_id: string, name: string, resource_type: "source" | "model", status: string, over: Rec = {}): Rec => ({
@@ -47,12 +49,13 @@ const fresh = (unique_id: string, name: string, resource_type: "source" | "model
 });
 
 export function newObsState(): ObsState {
-  return { summaryReply: null, healthReply: null, failuresReply: null, freshnessReply: null, delayMs: 0, noRuns: false, freshness: [], failures: [], checked: [], seeded: false };
+  return { summaryReply: null, healthReply: null, failuresReply: null, freshnessReply: null, delayMs: 0, noRuns: false, freshness: [], failures: [], checked: [], seeded: false, catalog: newCatalogState() };
 }
 
 export function seedObservability(s: FakeDbtServer) {
   const o = s.obs;
   o.seeded = true;
+  seedCatalog(o.catalog);
   const env = (e: Rec, release: string | null) => ({ project_id: "p1", kind: "deployment", git_ref: null, target_catalog: "lake", target_schema: e.name, dbt_version: "1.9", env_vars: {}, run_as: { kind: "service" }, job_count: 1, release_id: release, promotion_policy: { mode: "manual", source_env: null, required_approvals: 0, allow_self_approval: false, wait_minutes: 0, freeze_windows: [] }, wap: { enabled: false, adopted: false }, ...e });
   s.environments.push(env({ ...ENV_PROD }, REL), env({ ...ENV_STG }, null));
   o.freshness = [
@@ -156,5 +159,5 @@ export function handleObservability(s: FakeDbtServer, method: string, rel: strin
     o.checked.push(...targets.map((f) => f.unique_id));
     return { status: 202, body: { run_id: RUN(9) } };
   }
-  return null;
+  return handleCatalog(o.catalog, s.permissions, method, rel, query, body);
 }
