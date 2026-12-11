@@ -21,6 +21,8 @@ vi.mock("@/api/sqllab", async (importOriginal) => ({
   useQueryStatus: () => ({ data: undefined }),
   useResults: () => ({ data: undefined }),
   useSaveQuery: () => ({ mutateAsync: vi.fn() }),
+  useSavedQueries: () => ({ data: [] }),
+  useUpdateSavedQuery: () => ({ mutateAsync: vi.fn(), isPending: false }),
   csvUrl: () => "",
 }));
 vi.mock("@/api/datasets", () => ({ useCreateDataset: () => ({ mutateAsync: vi.fn(), isPending: false }) }));

@@ -84,6 +84,10 @@ test("opening a saved query names the tab after the query", async () => {
   fireEvent.click(await screen.findByText("u4 revenue"));
   expect(await screen.findByRole("button", { name: "u4 revenue" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Saved" })).not.toBeInTheDocument();
+  // KI-080: the new tab remembers its saved query, so Save overwrites it.
+  const tabs = JSON.parse(localStorage.getItem("sqllab:tabs:eng") ?? "[]") as { title: string; savedId?: string }[];
+  expect(tabs.find((t) => t.title === "u4 revenue")?.savedId).toBe("s1");
+  expect(await screen.findByRole("button", { name: "Save as new" })).toBeInTheDocument();
 });
 
 /** KI-094: the rename box selects the old title, so typing replaces it. */

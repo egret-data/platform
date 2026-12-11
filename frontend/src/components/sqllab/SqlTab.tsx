@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { format as formatSql } from "sql-formatter";
 // `Separator` is aliased: `@/components/ui/separator` already exports that name for the
 // visual divider used in the toolbars below, and v4 renamed `PanelResizeHandle` into a
@@ -20,7 +21,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   csvUrl, useCancelQuery, useDatabases, useQueryStatus, useResults,
-  useSaveQuery, useSubmitQuery,
+  useSaveQuery, useSavedQueries, useUpdateSavedQuery, useSubmitQuery,
 } from "@/api/sqllab";
 import { SqlEditor } from "@/components/sqllab/SqlEditor";
 import { ResultsGrid } from "@/components/sqllab/ResultsGrid";
@@ -58,7 +59,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   /** The tab in front. Every tab stays mounted (KI-082); only this one answers ⌘K. */
   active?: boolean;
   patch: (p: Partial<SqlTabState>) => void;
-  onOpenSaved: (sql: string, dbId: string | null, name: string) => void;
+  onOpenSaved: (sql: string, dbId: string | null, name: string, savedId: string) => void;
   onOpenPreview?: (init: { title: string; sql: string; dbId: string | null }) => void;
 }) {
   const { data: databases } = useDatabases(ws);
@@ -68,6 +69,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   const [words, setWords] = useState<string[]>([]);
   const [schema, setSchema] = useState<SchemaIndex>(emptySchemaIndex);
   const [saveOpen, setSaveOpen] = useState(false);
+  const [overwriteOpen, setOverwriteOpen] = useState(false);
   const [datasetOpen, setDatasetOpen] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [selectedSql, setSelectedSql] = useState("");
@@ -87,6 +89,20 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   const cancel = useCancelQuery(ws);
   const status = useQueryStatus(ws, queryId);
   const save = useSaveQuery(ws);
+  const update = useUpdateSavedQuery(ws);
+  // The saved query this tab was opened from. Save overwrites it; when it has
+  // since been deleted the tab falls back to Save as new (KI-080).
+  const savedList = useSavedQueries(ws);
+  const current = tab.savedId ? savedList.data?.find((q) => q.id === tab.savedId) : undefined;
+  async function overwrite() {
+    if (!current) return;
+    try {
+      await update.mutateAsync({ id: current.id, database_id: tab.dbId, name: current.name, sql: tab.sql, description: current.description ?? "" });
+      toast.success(`Saved “${current.name}”`);
+    } catch (e) {
+      toast.error(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   const finished = status.data?.status === "finished";
   const failed = status.data?.status === "failed";
   const cancelled = status.data?.status === "cancelled";
@@ -172,7 +188,8 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       { id: "run", label: hasSelection ? "Run selection" : "Run query", hint: "⌘↵", run: () => run(hasSelection ? selectedSql : undefined) },
       { id: "explain", label: "Explain query", run: explain },
       { id: "format", label: "Format SQL", run: doFormat },
-      { id: "save", label: "Save query…", run: () => setSaveOpen(true) },
+      ...(current ? [{ id: "overwrite", label: `Save “${current.name}”`, run: () => setOverwriteOpen(true) }] : []),
+      { id: "save", label: current ? "Save as new query…" : "Save query…", run: () => setSaveOpen(true) },
       { id: "dataset", label: "Save as dataset…", run: () => setDatasetOpen(true) },
       { id: "panel", label: panelCollapsed ? "Show explorer" : "Hide explorer", run: () => setPanelCollapsed((v) => !v) },
       { id: "results", label: "Go to Results", run: () => setTabValue("results") },
@@ -182,7 +199,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     ];
     if (csvHref) list.push({ id: "csv", label: "Download results as CSV", run: () => { window.location.href = csvHref; } });
     return list;
-  }, [hasSelection, selectedSql, panelCollapsed, csvHref, tab.sql, tab.dbId, tab.limit, engine]);
+  }, [hasSelection, selectedSql, panelCollapsed, csvHref, tab.sql, tab.dbId, tab.limit, engine, current]);
 
   const statusChip = running ? (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -251,8 +268,14 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
             {statusChip}
 
             <div className="ml-auto flex items-center gap-1.5">
+              {current && (
+                <Button size="sm" variant="outline" className="h-8 gap-1.5" disabled={update.isPending}
+                  title={`Overwrite “${current.name}” with this SQL`} onClick={() => setOverwriteOpen(true)}>
+                  <SaveIcon className="h-3.5 w-3.5" /> Save
+                </Button>
+              )}
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setSaveOpen(true)}>
-                <SaveIcon className="h-3.5 w-3.5" /> Save
+                <SaveIcon className="h-3.5 w-3.5" /> {current ? "Save as new" : "Save"}
               </Button>
               <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setDatasetOpen(true)}>
                 <Sparkles className="h-3.5 w-3.5" /> Save as dataset
@@ -369,8 +392,25 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
 
   const dialogs = (
     <>
+      <AlertDialog open={overwriteOpen} onOpenChange={setOverwriteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Overwrite “{current?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>The saved query is replaced with the SQL in this editor. The previous SQL is not kept. To keep both, choose Save as new instead.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { void overwrite(); }}>Overwrite</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <SaveQueryDialog open={saveOpen} onOpenChange={setSaveOpen}
-        onSave={async (name, description) => { await save.mutateAsync({ database_id: tab.dbId, name, sql: tab.sql, description }); toast.success("Saved"); }} />
+        onSave={async (name, description) => {
+          const created = await save.mutateAsync({ database_id: tab.dbId, name, sql: tab.sql, description });
+          // The tab now edits the query it just created.
+          if (created?.id) patch({ savedId: created.id, title: name });
+          toast.success("Saved");
+        }} />
       <CreateDatasetDialog ws={ws} open={datasetOpen} onOpenChange={setDatasetOpen}
         initialSql={tab.sql} initialDbId={tab.dbId} />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} actions={actions} />

@@ -71,7 +71,7 @@ export function SavedTab({ ws, databases, onOpen }: {
   ws: string;
   databases: DatabaseListItem[] | undefined;
   /** Open the query in a new SQL Lab tab, titled with its name (KI-083). */
-  onOpen: (sql: string, dbId: string | null, name: string) => void;
+  onOpen: (sql: string, dbId: string | null, name: string, savedId: string) => void;
 }) {
   const { data } = useSavedQueries(ws);
   const update = useUpdateSavedQuery(ws);
@@ -104,7 +104,7 @@ export function SavedTab({ ws, databases, onOpen }: {
       draggable
       onDragStart={(e) => e.dataTransfer.setData("text/plain", q.id)}
     >
-      <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(q.sql, q.database_id, q.name)}>
+      <button className="min-w-0 flex-1 text-left" onClick={() => onOpen(q.sql, q.database_id, q.name, q.id)}>
         <div className="flex items-center gap-2 text-sm">
           <span className="font-semibold">{q.name}</span>
           <span className="text-xs text-muted-foreground">{dbName(databases, q.database_id)}</span>
