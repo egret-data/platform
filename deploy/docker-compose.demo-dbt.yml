@@ -1,0 +1,43 @@
+# DEMO / TEST ONLY. Adds dbt Studio and a GitHub-compatible git host stub to the demo stack.
+# Use: just demo-dbt-up   (see deploy/demo/dbt/README.md)
+services:
+  egret:
+    build:
+      target: demo-dbt
+    depends_on:
+      githost-stub: { condition: service_started }
+    volumes:
+      - demo-dbt-data:/var/lib/egret-dbt
+      - demo-dbt-jobs:/var/lib/egret-dbt-jobs
+    environment:
+      EGRET_DBT__LAUNCHER: subprocess
+      EGRET_DBT__ALLOW_DEV_LAUNCHER: "true"
+      # No Ranger grant for the personal schema in the demo: the engine allows it already.
+      EGRET_DBT__ALLOW_DEV_PROVISIONER: "true"
+      EGRET_DBT__JOB_EXECUTOR: process
+      EGRET_DBT__JOB_EXECUTOR_DIR: /var/lib/egret-dbt-jobs
+      EGRET_DBT__JOB_EXECUTOR_COMMAND: dbt
+      EGRET_DBT__WEBHOOKS_ENABLED: "true"
+      EGRET_DBT__IDLE_MINUTES: "10"
+      EGRET_DBT__DATA_DIR: /var/lib/egret-dbt
+      # The session server is started with a cleared environment: pass what it needs through env(1).
+      EGRET_DBT__COMMAND: '["env","PYTHONPATH=/opt/egret-dbt","EGRET_DBT_OVERRIDES=/opt/egret-dbt/packages/egret_overrides","EGRET_DBT_GIT_PROTOCOLS=https:http","python","-m","egret_dbt_server"]'
+      # The stub sits on the internal network; egress to it is allowed by name.
+      EGRET_AUTOMATION__WEBHOOK_ALLOW_HOSTS: githost-stub
+
+  githost-stub:
+    image: ${COMPOSE_PROJECT_NAME:-egret-demo}-githost-stub:dev
+    build:
+      context: ..
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: githost-stub
+    environment:
+      STUB_SEED_DIR: /seed
+    volumes:
+      - ./demo/githost-stub/seed:/seed:ro
+      - demo-githost-data:/data
+
+volumes:
+  demo-dbt-data:
+  demo-dbt-jobs:
+  demo-githost-data:
