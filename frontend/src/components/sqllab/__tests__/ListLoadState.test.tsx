@@ -17,7 +17,7 @@ import { SnippetsTab } from "@/components/sqllab/SnippetsTab";
 test("history says loading, not 'No queries run yet', while it loads", () => {
   state.q = { data: undefined, isLoading: true, isError: false };
   render(<HistoryTab ws="eng" databases={[]} onLoad={vi.fn()} onRun={vi.fn()} />);
-  expect(screen.getByRole("status")).toHaveTextContent("Loading query history");
+  expect(screen.getByRole("status", { name: "Loading query history" })).toBeInTheDocument();
   expect(screen.queryByText("No queries run yet.")).toBeNull();
 });
 
