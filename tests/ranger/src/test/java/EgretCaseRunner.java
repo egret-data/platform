@@ -72,6 +72,24 @@ import java.util.Set;
  * than skipping it.
  */
 public class EgretCaseRunner {
+    /**
+     * Writes the test classpath to {@code -Degret.classpath} (when given), so the Rust side can
+     * run {@code org.junit.runner.JUnitCore EgretCaseRunner} straight on the JVM for every later
+     * batch of cases instead of starting Maven again (`ranger_jvm.rs`). A plain `mvn test` leaves
+     * the property unset and this does nothing.
+     */
+    @Test
+    public void writeClasspath() throws Exception {
+        String path = property("egret.classpath");
+        Assume.assumeTrue("egret.classpath not set — nothing to write", path != null);
+        String cp = System.getProperty("surefire.test.class.path");
+        if (cp == null || cp.isEmpty()) {
+            cp = System.getProperty("java.class.path");
+        }
+        Files.write(Paths.get(path), cp.getBytes(StandardCharsets.UTF_8));
+        System.out.println("egret: wrote the classpath to " + path);
+    }
+
     @Test
     public void runGeneratedCases() throws Exception {
         String casesPath = property("egret.cases");
