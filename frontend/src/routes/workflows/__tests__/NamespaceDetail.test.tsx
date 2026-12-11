@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -10,10 +10,19 @@ import { NS_WS, nsExecution, nsFlow, nsRow, serveNamespaces, type NamespaceWorld
 
 /**
  * The namespace detail through the area's real routes (W7d spec §4.2): the
- * frame is a lazy chunk, which vitest transforms cold on first import (see
- * `WorkflowsRoutes.test.tsx`), hence the longer first waits.
+ * frame is a lazy chunk, which vitest transforms on first import. `beforeAll` imports it and its
+ * tabs once, so a render finds them in the module cache (see `WorkflowsRoutes.test.tsx`); the wait
+ * is a safety net.
  */
-const LAZY = { timeout: 4000 };
+const LAZY = { timeout: 10_000 };
+beforeAll(async () => {
+  await Promise.all([
+    import("@/routes/workflows/NamespaceDetail"),
+    import("@/components/workflows/namespaces/NamespaceDependenciesTab"),
+    import("@/components/workflows/namespaces/NamespaceFilesTab"),
+    import("@/components/workflows/namespaces/NamespaceKvTab"),
+  ]);
+}, 120_000);
 
 const ROWS = [
   nsRow("company.team.etl", { flows: 1 }),
