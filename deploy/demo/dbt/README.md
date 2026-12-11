@@ -9,7 +9,9 @@ just demo-dbt-up-ghcr   # no Rust build: egret, frontend and renderer come from 
 just demo-dbt-reset     # stop and delete the volumes
 ```
 
-Stop it with `demo-dbt-reset`, not `demo-down`: `demo-down` does not know the dbt override, so it leaves the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
+Stop it with `demo-dbt-reset`, which also DELETES the data volumes (`down -v`), not with `demo-down`: `demo-down` does not know the dbt override, so it leaves the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
+
+If you edit the `dbt-demo-trino` connection in the UI or with `PUT`, `verify` is lost (the update goes through `ConnOptions`, which has no such field). Run `deploy/demo/seed-dbt.sh` again to set it back.
 
 | Piece | What it is |
 | --- | --- |

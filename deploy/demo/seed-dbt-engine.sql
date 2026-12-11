@@ -19,6 +19,6 @@ WHERE e.name = 'dbt-demo-trino' AND d.name = 'dbt-demo-trino'
 -- The connection API drops `options.verify` (ConnOptions has no such field), so it is set straight in the table.
 -- dbt reads it from query.databases.options (default true); the trino-tls certificate is self-signed and its
 -- names are `githost-stub` and `localhost`, not `trino-tls`, so with verify on the dbt connection would fail.
-UPDATE query.databases d SET options = COALESCE(d.options, '{}'::jsonb) || '{"verify":false}'::jsonb
+UPDATE query.databases d SET options = d.options || '{"verify":false}'::jsonb
 FROM workspaces ws
 WHERE d.name = 'dbt-demo-trino' AND ws.slug = :'ws' AND d.workspace_id = ws.id;

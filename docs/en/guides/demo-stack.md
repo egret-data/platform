@@ -156,8 +156,7 @@ just demo-dbt-up-ghcr 1.2.0   # the same on a release tag
 just demo-dbt-reset        # stop and DELETE the data volumes
 ```
 
-- **Stop it with `demo-dbt-reset`, not `demo-down`.** `demo-down` does not know the dbt override, so it leaves the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
-- **Reset before you seed again.** `just demo-dbt-reset` deletes the volumes (the dbt one included); run it before a second `demo-dbt-up` when you want the seed to start from zero. `just demo-down` and `just demo-reset` do not know the dbt override.
+- **Stop it with `demo-dbt-reset`, not `demo-down` or `demo-reset`.** `demo-dbt-reset` runs `down -v`, so it **deletes the data volumes** (the dbt one included); run it before a second `demo-dbt-up` when you want the seed to start from zero. `demo-down` and `demo-reset` do not know the dbt override, so they leave the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
 - **What the seed adds** (workspace `default`): the `dbt` feature on, project `jaffle-shop`, a Trino engine row for the demo Trino, group `data-team` mapped to `ws_editor`, and the git host row.
 - **Logins**: `member-sso@egret.local` / `Member12345!` stays `ws_editor` (develop, open a change request, review, merge, CI) and gets nothing extra; `reviewer@egret.local` / `Reviewer12345!` is a second `ws_editor` for reviews; `admin@egret.local` / `Admin12345!` does release, deploy and backfill.
 - **Git host stub** (`githost-stub`): a stand-in for the GitHub API and for git over https. It accepts any credential and has no user database. Reviews as another login go to `POST /__stub/review`, signed webhooks to `POST /__stub/webhook`, and `GET /__stub/state` shows its state. Details: `deploy/demo/dbt/README.md`.
