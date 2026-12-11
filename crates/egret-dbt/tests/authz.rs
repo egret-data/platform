@@ -63,7 +63,7 @@ async fn permissions_split_read_develop_manage() {
     let admin = fx.member("ws_admin").await;
     let id = Uuid::new_v4();
 
-    // Editor: dbt:read lists projects; dbt:develop passes authorisation (the session stub's 501) ...
+    // Editor: dbt:read lists projects; dbt:develop passes authorisation (the unconfigured launcher's 503) ...
     let (s, b) = fx.send("GET", "/projects", Some(&editor), false).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let (s, b) = fx
@@ -74,7 +74,8 @@ async fn permissions_split_read_develop_manage() {
             true,
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{b}");
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
     // ... but dbt:manage (project writes, test-connection) is admin only.
     for (m, rest) in [
         ("POST", "/projects".to_string()),
@@ -205,11 +206,11 @@ async fn every_documented_operation_is_mounted() {
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
             if path.contains("/session") {
-                // launcher = none: 501; a route with a typed body is refused 400 for the empty
+                // launcher = none: 503 dbt_not_configured; a route with a typed body is refused 400 for the empty
                 // body the probe sends (parsed after authz); the database-backed invocation
                 // reads answer 404 for the random project id. Never 405/403 for an admin.
                 assert!(
-                    status == StatusCode::NOT_IMPLEMENTED
+                    status == StatusCode::SERVICE_UNAVAILABLE
                         || (matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
                             && body.get("error").is_some()),
                     "{method} {path}: {status} {body}"

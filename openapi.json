@@ -45119,6 +45119,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -49573,8 +49583,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51672,8 +51682,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {

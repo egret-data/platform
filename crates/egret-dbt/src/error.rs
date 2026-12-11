@@ -46,6 +46,8 @@ pub enum DbtHttpError {
     NoBaselineRelease,
     /// 501: the route is declared but its handler has not landed.
     NotImplemented,
+    /// 503: dbt Studio is not enabled on this server (no session launcher / job executor).
+    NotConfigured,
     /// 404: no such pipeline at this ref, or not in this workspace.
     PipelineNotFound,
     /// 409: the environment has no release that contains this pipeline.
@@ -233,6 +235,7 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
             Self::PipelineNotFound | Self::PoolNotFound => StatusCode::NOT_FOUND,
             Self::PipelineNotDeployed
             | Self::PipelineInvalid
@@ -328,6 +331,7 @@ impl DbtHttpError {
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
+            Self::NotConfigured => codes::DBT_NOT_CONFIGURED,
             Self::PipelineNotFound => codes::PIPELINE_NOT_FOUND,
             Self::PipelineNotDeployed => codes::PIPELINE_NOT_DEPLOYED,
             Self::PipelineInvalid => codes::PIPELINE_INVALID,
@@ -462,6 +466,9 @@ impl DbtHttpError {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
+            Self::NotConfigured => {
+                "dbt Studio is not enabled on this server; an administrator must configure the dbt session runner"
+            }
             Self::YamlSyntax(_) => "the yaml does not parse",
             Self::PipelineNotFound => "there is no such pipeline",
             Self::PipelineNotDeployed => "the environment has no release that contains this pipeline",
@@ -614,6 +621,7 @@ mod tests {
     fn statuses_and_codes_are_stable() {
         let all = [
             (DbtHttpError::NotImplemented, 501, "not_implemented"),
+            (DbtHttpError::NotConfigured, 503, "dbt_not_configured"),
             (DbtHttpError::PipelineNotFound, 404, "pipeline_not_found"),
             (
                 DbtHttpError::PipelineNotDeployed,

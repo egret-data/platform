@@ -11057,10 +11057,15 @@ export type dbtRunJobResponse500 = {
   status: 500
 }
 
+export type dbtRunJobResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtRunJobResponseSuccess = (dbtRunJobResponse202) & {
   headers: Headers;
 };
-export type dbtRunJobResponseError = (dbtRunJobResponse401 | dbtRunJobResponse403 | dbtRunJobResponse404 | dbtRunJobResponse409 | dbtRunJobResponse500) & {
+export type dbtRunJobResponseError = (dbtRunJobResponse401 | dbtRunJobResponse403 | dbtRunJobResponse404 | dbtRunJobResponse409 | dbtRunJobResponse500 | dbtRunJobResponse503) & {
   headers: Headers;
 };
 
@@ -15756,15 +15761,15 @@ export type dbtFormatResponse500 = {
   status: 500
 }
 
-export type dbtFormatResponse501 = {
+export type dbtFormatResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtFormatResponseSuccess = (dbtFormatResponse200) & {
   headers: Headers;
 };
-export type dbtFormatResponseError = (dbtFormatResponse400 | dbtFormatResponse401 | dbtFormatResponse403 | dbtFormatResponse404 | dbtFormatResponse409 | dbtFormatResponse500 | dbtFormatResponse501) & {
+export type dbtFormatResponseError = (dbtFormatResponse400 | dbtFormatResponse401 | dbtFormatResponse403 | dbtFormatResponse404 | dbtFormatResponse409 | dbtFormatResponse500 | dbtFormatResponse503) & {
   headers: Headers;
 };
 
@@ -17928,15 +17933,15 @@ export type dbtLintResponse500 = {
   status: 500
 }
 
-export type dbtLintResponse501 = {
+export type dbtLintResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtLintResponseSuccess = (dbtLintResponse200) & {
   headers: Headers;
 };
-export type dbtLintResponseError = (dbtLintResponse400 | dbtLintResponse401 | dbtLintResponse403 | dbtLintResponse404 | dbtLintResponse409 | dbtLintResponse500 | dbtLintResponse501) & {
+export type dbtLintResponseError = (dbtLintResponse400 | dbtLintResponse401 | dbtLintResponse403 | dbtLintResponse404 | dbtLintResponse409 | dbtLintResponse500 | dbtLintResponse503) & {
   headers: Headers;
 };
 
