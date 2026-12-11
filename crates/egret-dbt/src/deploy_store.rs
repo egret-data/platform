@@ -432,7 +432,8 @@ impl DeployRepo {
         let rows: Vec<JobRow> = sqlx::query_as(concat!(
             job_select!(),
             " WHERE p.workspace_id = $1 AND p.id = $2 \
-             AND ($3::uuid IS NULL OR j.environment_id = $3) ORDER BY j.name"
+             AND ($3::uuid IS NULL OR j.environment_id = $3) \
+             AND j.name NOT LIKE '\\_\\_freshness-%' ORDER BY j.name"
         ))
         .bind(ws)
         .bind(project)

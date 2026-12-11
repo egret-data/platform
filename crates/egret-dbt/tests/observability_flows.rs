@@ -1230,3 +1230,238 @@ async fn a_source_without_a_rule_or_a_check_is_not_an_error() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+// ── P4.5 PR-C2: the freshness snippet and "Check now" ───────────────────────────────────────
+
+impl Env {
+    async fn post(&self, who: &User, rest: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}{rest}", self.project),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+    async fn wait_run(&self, run: &str) {
+        for _ in 0..200 {
+            let r = self.ok(&format!("/runs/{run}")).await;
+            if matches!(
+                r["status"].as_str(),
+                Some("success" | "error" | "timed_out")
+            ) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("run {run} never ended");
+    }
+}
+
+#[tokio::test]
+async fn the_snippet_inserts_or_replaces_a_rule_and_writes_nothing() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    // A source with no rule: insert, in the units dbt wants.
+    let (s, b) = e
+        .post(
+            &e.admin,
+            "/freshness/snippet",
+            json!({"node": SRC, "warn_after_s": 43200, "error_after_s": 90000,
+                   "measure": "loaded_at_field", "column": "updated_at"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["action"], "insert", "{b}");
+    assert_eq!(b["path"], "models/sources.yml");
+    assert_eq!(
+        b["yaml"],
+        "freshness:\n  warn_after: {count: 12, period: hour}\n  error_after: {count: 25, period: hour}\nloaded_at_field: updated_at\n"
+    );
+    // A source that has one: replace; the column it already has is kept when none is given.
+    let (s, b) = e
+        .post(
+            &e.admin,
+            "/freshness/snippet",
+            json!({"node": LATE, "error_after_s": 172800, "measure": "loaded_at_field"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["action"], "replace", "{b}");
+    assert_eq!(
+        b["yaml"],
+        "freshness:\n  error_after: {count: 2, period: day}\nloaded_at_field: _loaded_at\n"
+    );
+    // Refused: unknown node, a model, no column, bad numbers, a column that is not a name.
+    let cases = [
+        (
+            json!({"node": "source.shop.raw.nope", "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({"node": ORDERS, "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 0, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 600, "error_after_s": 60, "measure": "loaded_at_field", "column": "c"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field", "column": "a: b\nc"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"node": SRC, "warn_after_s": 60, "measure": "last_success"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (body, want) in cases {
+        let (s, b) = e.post(&e.admin, "/freshness/snippet", body.clone()).await;
+        assert_eq!(s, want, "{body}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn check_now_queues_a_source_freshness_run_and_one_at_a_time() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // A named source: the run is `source freshness --select source:…`.
+    let (s, b) = e.post(&e.admin, &url, json!({"select": [LATE]})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["run_id"].as_str().unwrap().to_string();
+    e.wait_run(&run).await;
+    let r = e.ok(&format!("/runs/{run}")).await;
+    assert_eq!(r["status"], "success", "{r}");
+    let steps: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(steps_override) FROM dbt.job_runs WHERE id = $1")
+            .bind(run.parse::<Uuid>().unwrap())
+            .fetch_all(&e.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        steps,
+        ["source freshness --select source:shop.raw.payments"]
+    );
+    // The environment's hidden job is not listed with the jobs.
+    let jobs = e.ok("/jobs").await;
+    assert!(jobs.to_string().find("__freshness").is_none(), "{jobs}");
+    // Everything with a rule.
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    e.wait_run(b["run_id"].as_str().unwrap()).await;
+    // While one runs, a second is refused.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'running' WHERE id = $1")
+        .bind(run.parse::<Uuid>().unwrap())
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "freshness_check_running", "{b}");
+    // Refused before anything runs: a source without a rule, a bad id, an empty list.
+    for (body, code) in [
+        (json!({"select": [SRC]}), StatusCode::CONFLICT),
+        (
+            json!({"select": ["source.shop.raw.payments; rm -rf /"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"select": [ORDERS]}), StatusCode::BAD_REQUEST),
+        (json!({"select": []}), StatusCode::BAD_REQUEST),
+    ] {
+        let (s, b) = e.post(&e.admin, &url, body.clone()).await;
+        assert_eq!(s, code, "{body}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn check_now_says_when_nothing_is_configured_or_the_environment_is_not_pinned() {
+    let e = Env::new().await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // The default manifest has no rule at all.
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "freshness_not_configured", "{b}");
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(e.env)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "not_pinned", "{b}");
+}
+
+#[tokio::test]
+async fn freshness_snippet_and_check_need_their_permissions_and_stay_in_the_workspace() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let snippet =
+        json!({"node": SRC, "warn_after_s": 60, "measure": "loaded_at_field", "column": "c"});
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // dbt:job:run alone cannot write a rule; dbt:job:read cannot check.
+    let runner = e.fx.member(&only_role("dbt:job:run")).await;
+    let reader = e.fx.member(&only_role("dbt:job:read")).await;
+    let (s, b) = e.post(&runner, "/freshness/snippet", snippet.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = e.post(&reader, &url, json!({})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = e.post(&runner, &url, json!({"select": [LATE]})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    e.wait_run(b["run_id"].as_str().unwrap()).await;
+    // Another workspace: 404 for the project, and for our environment under its own project.
+    let other = Fixture::new().await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    for rest in [
+        format!("/projects/{}/freshness/snippet", e.project),
+        format!("/projects/{}{url}", e.project),
+    ] {
+        let body = if rest.ends_with("snippet") {
+            snippet.to_string()
+        } else {
+            "{}".into()
+        };
+        let (s, b) = other
+            .send_json("POST", &rest, Some(&stranger), true, &body)
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{rest}: {b}");
+    }
+    let eng = engine(&other, other.ws.0, "trino", Some("ranger"), 1).await;
+    let (s, mine) = other
+        .send_json(
+            "POST",
+            "/projects",
+            Some(&stranger),
+            true,
+            &json!({"name": "Mine", "repo_url": "https://git.example.test:1/acme/mine.git",
+                    "engine_database_id": eng, "dev_catalog": "dbt_dev"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{mine}");
+    let (s, b) = other
+        .send_json(
+            "POST",
+            &format!("/projects/{}{url}", mine["id"].as_str().unwrap()),
+            Some(&stranger),
+            true,
+            "{}",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}

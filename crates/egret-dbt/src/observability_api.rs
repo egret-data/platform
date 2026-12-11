@@ -371,7 +371,7 @@ async fn list_freshness(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/freshness/check",
     summary = "Check freshness now",
-    description = "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.",
+    description = "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. A source named without a rule is 409 `freshness_not_configured`; one check at a time per environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -392,19 +392,23 @@ async fn list_freshness(
 async fn check_freshness(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _env)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtFreshnessCheckRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtFreshnessCheckResponse>)> {
     need_to(&st, &ctx, DBT_JOB_RUN, "check freshness").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let run_id = crate::freshness_ops::check(&st, &ctx, id, env, req).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(DbtFreshnessCheckResponse { run_id }),
+    ))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/freshness/snippet",
     summary = "YAML snippet for a freshness rule",
-    description = "Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.",
+    description = "Returns where and what to write so Studio can insert it. Writes no file. Sources only (`loaded_at_field`); `action` is `replace` when the source already has a rule. `path` is the file of the source and `line` is not known.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -423,12 +427,14 @@ async fn check_freshness(
 async fn freshness_snippet(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
+    Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtFreshnessSnippetRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtFreshnessSnippet>> {
     need_to(&st, &ctx, DBT_DEVELOP, "write a freshness rule").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    Ok(Json(
+        crate::freshness_ops::snippet(&st, ctx.workspace_id.0, id, req).await?,
+    ))
 }
 
 #[utoipa::path(
