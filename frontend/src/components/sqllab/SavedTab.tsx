@@ -20,6 +20,7 @@ import { MoveToFolderItems } from "@/components/explore/MoveToFolderSub";
 import { RowActionsMenu } from "@/components/explore/RowActionsMenu";
 import { ShareDialog } from "@/components/sharing/ShareDialog";
 import { SaveQueryDialog } from "@/components/sqllab/SaveQueryDialog";
+import { ListLoadState } from "@/components/sqllab/ListLoadState";
 import { timeAgo, fullTimestamp } from "@/lib/relativeTime";
 
 function dbName(databases: DatabaseListItem[] | undefined, id: string | null): string {
@@ -73,7 +74,7 @@ export function SavedTab({ ws, databases, onOpen }: {
   /** Open the query in a new SQL Lab tab, titled with its name (KI-083). */
   onOpen: (sql: string, dbId: string | null, name: string, savedId: string) => void;
 }) {
-  const { data } = useSavedQueries(ws);
+  const { data, isLoading, isError } = useSavedQueries(ws);
   const update = useUpdateSavedQuery(ws);
   const del = useDeleteSavedQuery(ws);
 
@@ -112,9 +113,9 @@ export function SavedTab({ ws, databases, onOpen }: {
         </div>
         <div className="truncate text-xs text-muted-foreground" title={q.description || q.sql}>{q.description || q.sql}</div>
       </button>
-      <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+      <div className="flex shrink-0 items-center gap-1 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
         <button className="rounded p-1 hover:bg-background" title="Edit" aria-label="Edit" onClick={() => setEditing(q)}><Pencil className="h-4 w-4" /></button>
-        <button className="rounded p-1 text-red-600 hover:bg-background" title="Delete" aria-label="Delete" onClick={() => setDeleting(q)}><Trash2 className="h-4 w-4" /></button>
+        <button className="rounded p-1 text-destructive hover:bg-background" title="Delete" aria-label="Delete" onClick={() => setDeleting(q)}><Trash2 className="h-4 w-4" /></button>
         <RowActionsMenu>
           <MoveToFolderItems
             folders={folders}
@@ -138,7 +139,8 @@ export function SavedTab({ ws, databases, onOpen }: {
           <FolderPlus className="h-3.5 w-3.5" /> New folder
         </Button>
       </div>
-      {items.length === 0 && !showFolderSections(folders) && (
+      <ListLoadState what="saved queries" isLoading={isLoading} isError={isError} />
+      {!isLoading && !isError && items.length === 0 && !showFolderSections(folders) && (
         <div className="p-4 text-center text-sm text-muted-foreground">No saved queries.</div>
       )}
       {/* The original folderless-header gate, now the shared
