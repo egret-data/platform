@@ -477,7 +477,7 @@ impl Rig {
     async fn checks(&self) -> Vec<(String, String, Option<String>)> {
         sqlx::query_as(
             "SELECT name, status, summary FROM dbt.ci_checks WHERE run_id = $1 \
-             ORDER BY COALESCE(array_position(ARRAY['parse','lint','impact','slim-build','tests'], name), 99), name",
+             ORDER BY COALESCE(array_position(ARRAY['parse','lint','impact','slim-build','tests','data-diff'], name), 99), name",
         )
         .bind(self.run)
         .fetch_all(&self.c.fx.db.pool)
@@ -501,7 +501,7 @@ fn states(c: &[(String, String, Option<String>)]) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cached_baseline() {
+async fn a_change_runs_its_checks_fences_before_the_build_and_defers_to_the_cached_baseline() {
     let r = rig(
         &[("a", "2"), ("b", "1")],
         Some(&[("a", "1"), ("b", "1")]),
@@ -512,7 +512,11 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
     .await;
     r.go().await;
     assert_eq!(r.status().await, "passed");
-    assert_eq!(states(&r.checks().await), ["passed"; 5]);
+    assert_eq!(
+        states(&r.checks().await),
+        ["passed", "passed", "passed", "passed", "passed", "skipped"],
+        "data diff is off by default"
+    );
     let ev = r.events();
     let protect = ev
         .iter()
@@ -547,7 +551,7 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
     // Five checks, pending then final: only the final one of each context goes out.
     let pid = Uuid::parse_str(&r.c.pid).unwrap();
     // Plus the pending `egret/review` status queued when the change request opened.
-    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 6);
+    assert_eq!(r.outbox.tick_for(Some(pid)).await.unwrap(), 7);
     let sent = common::statuses(&r.c.repo);
     let (review, ci): (Vec<_>, Vec<_>) = sent.iter().partition(|s| s.2 == "egret/review");
     assert_eq!(review.len(), 1, "{sent:?}");
@@ -568,7 +572,7 @@ async fn a_change_runs_five_checks_fences_before_the_build_and_defers_to_the_cac
         r.c.fx.slug
     );
     let t = common::targets(&r.c.repo);
-    assert_eq!(t.len(), 6);
+    assert_eq!(t.len(), 7);
     // The review status has no run, so no link; the five checks all link to the page.
     assert_eq!(t.iter().filter(|u| u.is_none()).count(), 1, "{t:?}");
     assert!(
@@ -593,7 +597,7 @@ async fn no_build_runs_when_the_fence_fails() {
     let ch = r.checks().await;
     assert_eq!(
         states(&ch),
-        ["passed", "passed", "passed", "errored", "skipped"]
+        ["passed", "passed", "passed", "errored", "skipped", "skipped"]
     );
     assert!(ch[3].2.as_deref().unwrap().contains("could not be fenced"));
     assert_eq!(r.guard.released.lock().unwrap().len(), 0);
@@ -623,7 +627,10 @@ async fn when_the_baseline_cannot_be_compiled_the_build_is_full_and_impact_only_
     r.go().await;
     assert_eq!(r.status().await, "passed");
     let ch = r.checks().await;
-    assert_eq!(states(&ch), ["passed"; 5]);
+    assert_eq!(
+        states(&ch),
+        ["passed", "passed", "passed", "passed", "passed", "skipped"]
+    );
     assert!(
         ch[2]
             .2
@@ -649,7 +656,7 @@ async fn a_failing_build_fails_the_run_and_skips_tests_and_a_down_host_changes_n
     assert_eq!(r.status().await, "failed");
     assert_eq!(
         states(&r.checks().await),
-        ["passed", "passed", "passed", "failed", "skipped"]
+        ["passed", "passed", "passed", "failed", "skipped", "skipped"]
     );
     // The host is down: the run is still finished, and its statuses wait in the outbox.
     let pid = Uuid::parse_str(&r.c.pid).unwrap();
@@ -667,7 +674,7 @@ async fn a_failed_parse_stops_the_run_and_a_failed_start_is_an_error() {
     assert_eq!(r.status().await, "failed");
     assert_eq!(
         states(&r.checks().await),
-        ["failed", "skipped", "skipped", "skipped", "skipped"]
+        ["failed", "skipped", "skipped", "skipped", "skipped", "skipped"]
     );
     assert!(!r.events().iter().any(|e| e.starts_with("protect")));
 }
@@ -853,6 +860,7 @@ async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() 
             "impact",
             "slim-build",
             "tests",
+            "data-diff",
             "pii-lint",
             "row-count"
         ]
@@ -864,7 +872,10 @@ async fn custom_checks_are_queued_with_the_run_and_run_after_the_builtin_ones() 
         .unwrap();
     r.go().await;
     assert_eq!(r.status().await, "passed");
-    assert_eq!(states(&r.checks().await), ["passed"; 7]);
+    assert_eq!(
+        states(&r.checks().await),
+        ["passed", "passed", "passed", "passed", "passed", "skipped", "passed", "passed"]
+    );
     let ev = r.events();
     let tests = ev.iter().position(|e| e.starts_with("step:test")).unwrap();
     let pii = ev
@@ -1035,11 +1046,14 @@ async fn a_failing_or_hanging_custom_check_fails_the_run_and_the_others_still_ru
     let c = r.checks().await;
     assert_eq!(
         states(&c),
-        ["passed", "passed", "passed", "passed", "passed", "failed", "errored", "passed"]
+        [
+            "passed", "passed", "passed", "passed", "passed", "skipped", "failed", "errored",
+            "passed"
+        ]
     );
-    assert_eq!(c[5].2.as_deref(), Some("the command exited with status 3"));
+    assert_eq!(c[6].2.as_deref(), Some("the command exited with status 3"));
     assert!(
-        c[6].2.as_deref().unwrap().contains("timed out after 5s"),
+        c[7].2.as_deref().unwrap().contains("timed out after 5s"),
         "{c:?}"
     );
 }
@@ -1059,7 +1073,7 @@ async fn custom_checks_do_not_run_when_a_builtin_check_failed() {
     assert_eq!(r.status().await, "failed");
     assert_eq!(
         states(&r.checks().await),
-        ["passed", "passed", "passed", "failed", "skipped", "skipped", "skipped"]
+        ["passed", "passed", "passed", "failed", "skipped", "skipped", "skipped", "skipped"]
     );
     assert!(!r.events().iter().any(|e| e.starts_with("custom:")));
 }

@@ -6,10 +6,11 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtCustomCheck } from './dbtCustomCheck';
+import type { DbtDataDiffPolicy } from './dbtDataDiffPolicy';
 
 export interface DbtChecksPolicy {
   /**
-     * Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the
+     * Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, `data-diff`, or the
      * name of a custom check declared in `custom`.
      */
   required: string[];
@@ -18,4 +19,9 @@ export interface DbtChecksPolicy {
      * the check `<name>` and the commit status `egret/ci/<name>`.
      */
   custom?: DbtCustomCheck[];
+  /**
+     * `checks.data_diff` in `egret.yml` (P4.5). Off by default; never blocks merge unless
+     * `data-diff` is in `required`.
+     */
+  data_diff?: DbtDataDiffPolicy;
 }

@@ -1,0 +1,1345 @@
+//! P4.5 data diff in CI: how a model's table in the baseline environment compares with the one
+//! the CI build made in the `ci_*` schema, counted by the engine (never a row value leaves it).
+//!
+//! Two halves. The first runs in the CI runner ([`compute`]): one handful of `SELECT count`
+//! style statements per model, as the environment's run-as account, which sees everything raw.
+//! The second runs per request ([`redact`]): the stored counts are cut down to what the caller
+//! may see of the published name (a masked column answers `null`, a model with a row filter only
+//! its row counts and schema). The stored artifact therefore holds raw counts and is only ever
+//! read through that second half.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use egret_dbt_api::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::engine_sql::EngineSql;
+
+/// The SQL the engine understands. dbt Studio runs on Trino today; the StarRocks spelling is here
+/// so the same counts can be asked of it (and so a mask test proves the redaction does not depend
+/// on the engine that produced the numbers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Trino,
+    /// Not wired to a project engine yet (dbt Studio is Trino-only); tested.
+    #[allow(dead_code)]
+    StarRocks,
+}
+
+/// What the published name of a model is: the table the caller's policy is checked against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub catalog: String,
+    pub schema: String,
+    pub table: String,
+}
+
+/// What `data_diff.json` holds: the result, and where each model lives in the baseline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stored {
+    pub diff: DbtDataDiff,
+    pub targets: BTreeMap<String, Target>,
+}
+
+/// A name egret may put between quotes in a statement.
+pub fn plain(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+const RESERVED: &[&str] = &[
+    "select",
+    "from",
+    "join",
+    "union",
+    "intersect",
+    "except",
+    "exists",
+    "with",
+    "any",
+    "all",
+    "some",
+    "over",
+    "order",
+    "group",
+    "having",
+    "limit",
+    "offset",
+    "table",
+    "values",
+    "where",
+    "insert",
+    "update",
+    "delete",
+    "drop",
+    "unnest",
+    "lateral",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "in",
+];
+const WORDS: &[&str] = &[
+    "and",
+    "or",
+    "not",
+    "is",
+    "null",
+    "like",
+    "between",
+    "true",
+    "false",
+    "current_date",
+    "current_timestamp",
+    "interval",
+    "date",
+    "timestamp",
+    "day",
+    "days",
+    "week",
+    "month",
+    "year",
+    "hour",
+    "minute",
+    "second",
+];
+const FUNCTIONS: &[&str] = &[
+    "coalesce",
+    "lower",
+    "upper",
+    "abs",
+    "length",
+    "date_trunc",
+    "date_add",
+    "year",
+    "month",
+    "day",
+];
+
+/// Reads a `meta.egret.diff.filter`. It ends up inside a `WHERE` that runs as the run-as account,
+/// so it must be one boolean expression over the model's own columns: literals, comparisons,
+/// `AND`/`OR`/`NOT`, `LIKE`, `BETWEEN`, `IS NULL`, `interval` arithmetic and a few scalar
+/// functions. A subquery, a table, a quoted name or a comment is refused. Returns the columns the
+/// expression reads (lower-cased), or `None` when it is refused. With `known`, every name must be
+/// one of those columns; without, any plain name that is not a keyword counts as a column.
+pub fn filter_columns(f: &str, known: Option<&HashSet<String>>) -> Option<Vec<String>> {
+    let f = f.trim();
+    if f.is_empty() || f.len() > 500 || f.contains(';') || f.contains("--") || f.contains("/*") {
+        return None;
+    }
+    let b = f.as_bytes();
+    let (mut i, mut depth, mut cols) = (0usize, 0i32, Vec::<String>::new());
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
+            b'\'' => {
+                // A string literal; `''` is a quote inside it.
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return None,
+                        Some(b'\'') if b.get(i + 1) == Some(&b'\'') => i += 2,
+                        Some(b'\'') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(0) => return None,
+                        Some(_) => i += 1,
+                    }
+                }
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b',' => i += 1,
+            b'0'..=b'9' | b'.' => {
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                    i += 1;
+                }
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let st = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let w = f[st..i].to_ascii_lowercase();
+                let call = f[i..].trim_start().starts_with('(');
+                if RESERVED.contains(&w.as_str()) {
+                    return None;
+                }
+                if call {
+                    if !FUNCTIONS.contains(&w.as_str()) {
+                        return None;
+                    }
+                } else if known.is_some_and(|k| k.contains(&w)) {
+                    cols.push(w);
+                } else if WORDS.contains(&w.as_str()) {
+                } else if known.is_none() {
+                    cols.push(w);
+                } else {
+                    return None;
+                }
+            }
+            // A quoted name, a backtick, a dot path, `|`, `&`, `\\`, a NUL: not an expression of ours.
+            _ => return None,
+        }
+    }
+    (depth == 0).then_some(cols)
+}
+
+/// `meta.egret.diff.filter` is acceptable as written (the columns are checked once known).
+pub fn safe_filter(f: &str) -> bool {
+    filter_columns(f, None).is_some()
+}
+
+impl Dialect {
+    fn q(self, ident: &str) -> String {
+        match self {
+            Dialect::Trino => format!("\"{}\"", ident.replace('"', "\"\"")),
+            Dialect::StarRocks => format!("`{}`", ident.replace('`', "``")),
+        }
+    }
+
+    fn table(self, catalog: &str, schema: &str, table: &str) -> String {
+        format!("{}.{}.{}", self.q(catalog), self.q(schema), self.q(table))
+    }
+
+    /// `a` differs from `b`, `NULL`s compared as values.
+    fn distinct(self, a: &str, b: &str) -> String {
+        match self {
+            Dialect::Trino => format!("{a} IS DISTINCT FROM {b}"),
+            Dialect::StarRocks => format!("NOT ({a} <=> {b})"),
+        }
+    }
+
+    pub fn columns_sql(self, catalog: &str, schema: &str, table: &str) -> String {
+        let from = match self {
+            Dialect::Trino => format!("{}.information_schema.columns", self.q(catalog)),
+            Dialect::StarRocks => "information_schema.columns".to_string(),
+        };
+        format!(
+            "SELECT column_name, data_type FROM {from} WHERE table_schema = '{schema}' \
+             AND table_name = '{table}' ORDER BY ordinal_position"
+        )
+    }
+}
+
+fn where_of(filter: Option<&str>) -> String {
+    filter.map(|f| format!(" WHERE ({f})")).unwrap_or_default()
+}
+
+pub fn count_sql(d: Dialect, table: &str, filter: Option<&str>) -> String {
+    let _ = d;
+    format!("SELECT count(*) FROM {table}{}", where_of(filter))
+}
+
+/// How many key values appear more than once.
+pub fn duplicate_sql(d: Dialect, table: &str, pk: &[String], filter: Option<&str>) -> String {
+    let keys = pk.iter().map(|k| d.q(k)).collect::<Vec<_>>().join(", ");
+    format!(
+        "SELECT count(*) FROM (SELECT {keys} FROM {table}{} GROUP BY {keys} HAVING count(*) > 1) d",
+        where_of(filter)
+    )
+}
+
+/// One scan: added, removed, changed, unchanged keys, then for each of `cols` the number of
+/// matched rows whose value differs. `before` is `b`, `after` is `a`.
+pub fn key_diff_sql(
+    d: Dialect,
+    before: &str,
+    after: &str,
+    pk: &[String],
+    cols: &[String],
+    filter: Option<&str>,
+) -> String {
+    let w = where_of(filter);
+    let on = pk
+        .iter()
+        .map(|k| format!("b.{0} = a.{0}", d.q(k)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let k0 = d.q(&pk[0]);
+    let matched = format!("a.{k0} IS NOT NULL AND b.{k0} IS NOT NULL");
+    let diffs: Vec<String> = cols
+        .iter()
+        .map(|c| d.distinct(&format!("a.{}", d.q(c)), &format!("b.{}", d.q(c))))
+        .collect();
+    let any = if diffs.is_empty() {
+        "1 = 0".to_string()
+    } else {
+        diffs
+            .iter()
+            .map(|x| format!("({x})"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+    let mut sel = vec![
+        format!("sum(CASE WHEN b.{k0} IS NULL THEN 1 ELSE 0 END)"),
+        format!("sum(CASE WHEN a.{k0} IS NULL THEN 1 ELSE 0 END)"),
+        format!("sum(CASE WHEN {matched} AND ({any}) THEN 1 ELSE 0 END)"),
+        format!("sum(CASE WHEN {matched} AND NOT ({any}) THEN 1 ELSE 0 END)"),
+    ];
+    for x in &diffs {
+        sel.push(format!(
+            "sum(CASE WHEN {matched} AND ({x}) THEN 1 ELSE 0 END)"
+        ));
+    }
+    format!(
+        "SELECT {} FROM (SELECT * FROM {before}{w}) b FULL OUTER JOIN (SELECT * FROM {after}{w}) a ON {on}",
+        sel.join(", ")
+    )
+}
+
+fn num(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Complex types are not compared column by column (no portable `IS DISTINCT FROM`).
+fn complex(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    ["array", "map", "row", "json", "struct", "variant"]
+        .iter()
+        .any(|p| t.starts_with(p))
+}
+
+// ── Inputs ──────────────────────────────────────────────────────────────────
+
+/// Everything [`compute`] needs besides the engine.
+pub struct Input<'a> {
+    pub dialect: Dialect,
+    pub workspace: Uuid,
+    pub database: Uuid,
+    pub catalog: &'a str,
+    pub ci_schema: &'a str,
+    pub run_as: &'a str,
+    pub policy: &'a DbtDataDiffPolicy,
+    /// `manifest.json` of the CI build (the head) and of the baseline release.
+    pub head: &'a Value,
+    pub base: &'a Value,
+    /// `unique_id`s the CI build built successfully.
+    pub built: &'a [String],
+}
+
+#[derive(Debug, Default)]
+pub struct Computed {
+    pub models: Vec<DbtDataDiffModel>,
+    pub targets: BTreeMap<String, Target>,
+}
+
+fn node<'a>(m: &'a Value, id: &str) -> Option<&'a Value> {
+    m.get("nodes").and_then(|n| n.get(id))
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+/// `config.meta.egret.diff` (dbt copies `meta` into `config`; older manifests keep it on the node).
+fn diff_meta(n: &Value) -> Option<&Value> {
+    n.pointer("/config/meta/egret/diff")
+        .or_else(|| n.pointer("/meta/egret/diff"))
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    match v {
+        Value::String(x) => vec![x.clone()],
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn primary_key(n: &Value) -> Vec<String> {
+    if let Some(pk) = diff_meta(n).and_then(|m| m.get("primary_key")) {
+        return strings(pk);
+    }
+    n.pointer("/config/unique_key")
+        .map(strings)
+        .unwrap_or_default()
+}
+
+fn empty_model(id: &str, name: &str) -> DbtDataDiffModel {
+    DbtDataDiffModel {
+        unique_id: id.to_string(),
+        name: name.to_string(),
+        result: DbtDataDiffResult::Unchanged,
+        skip_reason: None,
+        rows: DbtDataDiffRows {
+            before: None,
+            after: None,
+        },
+        primary_key: None,
+        keys: None,
+        columns_added: vec![],
+        columns_removed: vec![],
+        type_changes: vec![],
+        columns: vec![],
+        warnings: vec![],
+        filter: None,
+        elapsed_ms: 0,
+    }
+}
+
+fn skipped(mut m: DbtDataDiffModel, why: DbtDataDiffSkipReason) -> DbtDataDiffModel {
+    m.result = DbtDataDiffResult::Skipped;
+    m.skip_reason = Some(why);
+    m
+}
+
+enum Fail {
+    Timeout,
+    Missing,
+    Other,
+}
+
+struct Eng<'a> {
+    sql: &'a dyn EngineSql,
+    i: &'a Input<'a>,
+    deadline: Instant,
+}
+
+impl Eng<'_> {
+    async fn select(&self, q: &str, max_rows: usize) -> Result<crate::Selected, Fail> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Fail::Timeout);
+        }
+        let run = self.sql.select(
+            self.i.workspace,
+            self.i.database,
+            self.i.catalog,
+            self.i.ci_schema,
+            self.i.run_as,
+            q,
+            max_rows,
+        );
+        match tokio::time::timeout(left.min(Duration::from_secs(3600)), run).await {
+            Err(_) => Err(Fail::Timeout),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "dbt data diff: engine read failed");
+                let l = e.to_lowercase();
+                if l.contains("does not exist")
+                    || l.contains("not found")
+                    || l.contains("cannot be resolved")
+                {
+                    Err(Fail::Missing)
+                } else {
+                    Err(Fail::Other)
+                }
+            }
+            Ok(Ok(v)) => Ok(v),
+        }
+    }
+
+    async fn count(&self, table: &str, filter: Option<&str>) -> Result<i64, Fail> {
+        let r = self
+            .select(&count_sql(self.i.dialect, table, filter), 1)
+            .await?;
+        r.rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(num)
+            .ok_or(Fail::Other)
+    }
+
+    async fn columns(&self, schema: &str, table: &str) -> Result<Vec<(String, String)>, Fail> {
+        let r = self
+            .select(
+                &self.i.dialect.columns_sql(self.i.catalog, schema, table),
+                5000,
+            )
+            .await?;
+        let cols: Vec<(String, String)> = r
+            .rows
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.first()?.as_str()?.to_lowercase(),
+                    r.get(1)?.as_str()?.to_lowercase(),
+                ))
+            })
+            .collect();
+        if cols.is_empty() {
+            Err(Fail::Missing)
+        } else {
+            Ok(cols)
+        }
+    }
+}
+
+fn skip_for(f: &Fail, before: bool) -> DbtDataDiffSkipReason {
+    match f {
+        Fail::Timeout => DbtDataDiffSkipReason::TimedOut,
+        Fail::Missing if before => DbtDataDiffSkipReason::NoBaselineTable,
+        _ => DbtDataDiffSkipReason::Error,
+    }
+}
+
+/// Compares every model the CI build built against its baseline table.
+pub async fn compute(sql: &dyn EngineSql, i: &Input<'_>, deadline: Instant) -> Computed {
+    let eng = Eng { sql, i, deadline };
+    let mut ids: Vec<&String> = i.built.iter().filter(|x| x.starts_with("model.")).collect();
+    ids.sort();
+    ids.dedup();
+    let mut out = Computed::default();
+    for (n, id) in ids.into_iter().enumerate() {
+        let Some(head) = node(i.head, id) else {
+            continue;
+        };
+        let name = s(head, "name").unwrap_or(id).to_string();
+        let base = empty_model(id, &name);
+        if n >= i.policy.max_models as usize {
+            out.models
+                .push(skipped(base, DbtDataDiffSkipReason::TooLarge));
+            continue;
+        }
+        let started = Instant::now();
+        let (mut m, target) = one(&eng, id, head, &name).await;
+        m.elapsed_ms = started.elapsed().as_millis() as i64;
+        if let Some(t) = target {
+            out.targets.insert(id.clone(), t);
+        }
+        out.models.push(m);
+    }
+    out
+}
+
+async fn one(
+    eng: &Eng<'_>,
+    id: &str,
+    head: &Value,
+    name: &str,
+) -> (DbtDataDiffModel, Option<Target>) {
+    let i = eng.i;
+    let d = i.dialect;
+    let mut m = empty_model(id, name);
+    let meta = diff_meta(head);
+    if s(head.get("config").unwrap_or(&Value::Null), "materialized") == Some("view") {
+        return (skipped(m, DbtDataDiffSkipReason::View), None);
+    }
+    let Some(base) = node(i.base, id) else {
+        return (skipped(m, DbtDataDiffSkipReason::NewModel), None);
+    };
+    let alias = s(head, "alias").unwrap_or(name).to_string();
+    let base_alias = s(base, "alias").unwrap_or(name).to_string();
+    let base_schema = s(base, "schema").unwrap_or_default().to_string();
+    if ![&alias, &base_alias, &base_schema].iter().all(|x| plain(x)) {
+        return (skipped(m, DbtDataDiffSkipReason::Error), None);
+    }
+    let target = Target {
+        catalog: i.catalog.to_string(),
+        schema: base_schema.clone(),
+        table: base_alias.clone(),
+    };
+    let before = d.table(i.catalog, &base_schema, &base_alias);
+    let after = d.table(i.catalog, i.ci_schema, &alias);
+    let filter = meta.and_then(|x| s(x, "filter")).map(str::to_string);
+    if let Some(f) = &filter {
+        if !safe_filter(f) {
+            return (skipped(m, DbtDataDiffSkipReason::Error), Some(target));
+        }
+        m.filter = Some(f.trim().to_string());
+        m.warnings.push(DbtDataDiffWarning::Filtered);
+    }
+    let f = m.filter.clone();
+    let f = f.as_deref();
+
+    // Schema first: it also says whether the baseline table exists.
+    let cb = match eng.columns(&base_schema, &base_alias).await {
+        Ok(c) => c,
+        Err(e) => return (skipped(m, skip_for(&e, true)), Some(target)),
+    };
+    let ca = match eng.columns(i.ci_schema, &alias).await {
+        Ok(c) => c,
+        Err(e) => return (skipped(m, skip_for(&e, false)), Some(target)),
+    };
+    let exclude: HashSet<String> = meta
+        .and_then(|x| x.get("exclude_columns"))
+        .map(strings)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.to_lowercase())
+        .collect();
+    let bmap: HashMap<&str, &str> = cb.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+    let amap: HashMap<&str, &str> = ca.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+    m.columns_added = ca
+        .iter()
+        .filter(|(c, _)| !bmap.contains_key(c.as_str()))
+        .map(|(c, _)| c.clone())
+        .collect();
+    m.columns_removed = cb
+        .iter()
+        .filter(|(c, _)| !amap.contains_key(c.as_str()))
+        .map(|(c, _)| c.clone())
+        .collect();
+    let mut common: Vec<(String, String)> = vec![];
+    for (c, t) in &ca {
+        if let Some(bt) = bmap.get(c.as_str()) {
+            if bt != &t.as_str() {
+                m.type_changes.push(DbtDataDiffTypeChange {
+                    column: c.clone(),
+                    before: bt.to_string(),
+                    after: t.clone(),
+                });
+            }
+            common.push((c.clone(), t.clone()));
+        }
+    }
+    if !m.columns_removed.is_empty() {
+        m.warnings.push(DbtDataDiffWarning::ColumnRemoved);
+    }
+    if !m.type_changes.is_empty() {
+        m.warnings.push(DbtDataDiffWarning::TypeChanged);
+    }
+
+    if let Some(fl) = &m.filter {
+        let known: HashSet<String> = common.iter().map(|(c, _)| c.to_lowercase()).collect();
+        if filter_columns(fl, Some(&known)).is_none() {
+            m.filter = None;
+            m.warnings.retain(|w| *w != DbtDataDiffWarning::Filtered);
+            return (skipped(m, DbtDataDiffSkipReason::Error), Some(target));
+        }
+    }
+
+    // Size next: a table over the limit is not scanned unless a filter narrows it.
+    let (rb, ra) = (eng.count(&before, f).await, eng.count(&after, f).await);
+    let (rb, ra) = match (rb, ra) {
+        (Ok(b), Ok(a)) => (b, a),
+        (Err(e), _) => return (skipped(m, skip_for(&e, true)), Some(target)),
+        (_, Err(e)) => return (skipped(m, skip_for(&e, false)), Some(target)),
+    };
+    m.rows = DbtDataDiffRows {
+        before: Some(rb),
+        after: Some(ra),
+    };
+    if f.is_none() && (rb > i.policy.max_rows || ra > i.policy.max_rows) {
+        return (skipped(m, DbtDataDiffSkipReason::TooLarge), Some(target));
+    }
+    if ra < rb {
+        m.warnings.push(DbtDataDiffWarning::RowsRemoved);
+    }
+
+    // Keys, when the model declares them and both tables have them.
+    let pk: Vec<String> = primary_key(head)
+        .into_iter()
+        .map(|k| k.to_lowercase())
+        .collect();
+    let usable_pk = !pk.is_empty()
+        && pk
+            .iter()
+            .all(|k| plain(k) && bmap.contains_key(k.as_str()) && amap.contains_key(k.as_str()));
+    let mut changed = rb != ra
+        || !m.columns_added.is_empty()
+        || !m.columns_removed.is_empty()
+        || !m.type_changes.is_empty();
+    if usable_pk {
+        m.primary_key = Some(pk.clone());
+        let cols: Vec<String> = common
+            .iter()
+            .filter(|(c, t)| !pk.contains(c) && !exclude.contains(c) && plain(c) && !complex(t))
+            .map(|(c, _)| c.clone())
+            .collect();
+        let dup = eng
+            .select(&duplicate_sql(d, &after, &pk, f), 1)
+            .await
+            .map(|r| {
+                r.rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .and_then(num)
+                    .unwrap_or(0)
+            });
+        let diff = eng
+            .select(&key_diff_sql(d, &before, &after, &pk, &cols, f), 1)
+            .await;
+        match (dup, diff) {
+            (Ok(dup), Ok(r)) => {
+                let row = r.rows.first().cloned().unwrap_or_default();
+                let g = |k: usize| row.get(k).and_then(num).unwrap_or(0);
+                let keys = DbtDataDiffKeys {
+                    added: g(0),
+                    removed: g(1),
+                    changed: g(2),
+                    unchanged: g(3),
+                    duplicate_after: dup,
+                };
+                changed |= keys.added > 0 || keys.removed > 0 || keys.changed > 0;
+                if keys.duplicate_after > 0 {
+                    m.warnings.push(DbtDataDiffWarning::DuplicateKeys);
+                }
+                m.columns = common
+                    .iter()
+                    .filter(|(c, _)| !pk.contains(c))
+                    .map(|(c, _)| {
+                        let at = cols.iter().position(|x| x == c);
+                        let n = at.map(|p| g(4 + p));
+                        DbtDataDiffColumn {
+                            name: c.clone(),
+                            changed_rows: n,
+                            changed_pct: n.map(|n| {
+                                let all = (keys.changed + keys.unchanged).max(1);
+                                (n as f64) * 100.0 / (all as f64)
+                            }),
+                            masked: false,
+                        }
+                    })
+                    .collect();
+                m.keys = Some(keys);
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                return (skipped(m, skip_for(&e, false)), Some(target));
+            }
+        }
+    } else {
+        m.columns = common
+            .iter()
+            .map(|(c, _)| DbtDataDiffColumn {
+                name: c.clone(),
+                changed_rows: None,
+                changed_pct: None,
+                masked: false,
+            })
+            .collect();
+    }
+    m.result = if changed {
+        DbtDataDiffResult::Changed
+    } else {
+        DbtDataDiffResult::Unchanged
+    };
+    (m, Some(target))
+}
+
+// ── Per caller ──────────────────────────────────────────────────────────────
+
+/// What a caller may see of one model's published name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    /// Everything, except these columns (a mask applies to them).
+    Open { masked: HashSet<String> },
+    /// A row filter applies to the model: only row counts and schema.
+    Filtered,
+    /// No read on the table (or the caller is unknown): no counts at all.
+    Denied,
+}
+
+/// Cuts one model down to what `access` allows. Idempotent.
+pub fn redact(m: &mut DbtDataDiffModel, access: &Access) {
+    let hide = |c: &mut DbtDataDiffColumn| {
+        c.changed_rows = None;
+        c.changed_pct = None;
+        c.masked = true;
+    };
+    match access {
+        Access::Open { masked }
+            if m.filter.as_deref().is_some_and(|f| {
+                filter_columns(f, None).is_none_or(|cols| {
+                    cols.iter()
+                        .any(|c| masked.iter().any(|x| x.eq_ignore_ascii_case(c)))
+                })
+            }) =>
+        {
+            // The filter reads a column this caller may not read (or is not one we can read):
+            // even its row counts would tell something about it.
+            redact(m, &Access::Filtered);
+            m.rows = DbtDataDiffRows {
+                before: None,
+                after: None,
+            };
+        }
+        Access::Open { masked } => {
+            for c in m.columns.iter_mut().filter(|c| masked.contains(&c.name)) {
+                hide(c);
+            }
+            // Counts of a key a caller may not read tell what the key set did: not for them.
+            if m.primary_key
+                .as_ref()
+                .is_some_and(|pk| pk.iter().any(|k| masked.contains(k)))
+            {
+                m.keys = None;
+            }
+        }
+        Access::Filtered => {
+            m.keys = None;
+            m.columns.iter_mut().for_each(hide);
+            if !m.warnings.contains(&DbtDataDiffWarning::Filtered) {
+                m.warnings.push(DbtDataDiffWarning::Filtered);
+            }
+        }
+        Access::Denied => {
+            m.keys = None;
+            m.rows = DbtDataDiffRows {
+                before: None,
+                after: None,
+            };
+            m.columns.iter_mut().for_each(hide);
+            m.columns_added.clear();
+            m.columns_removed.clear();
+            m.type_changes.clear();
+            m.primary_key = None;
+            if !m.warnings.contains(&DbtDataDiffWarning::Filtered) {
+                m.warnings.push(DbtDataDiffWarning::Filtered);
+            }
+        }
+    }
+}
+
+/// The counts the `data-diff` check carries (and `data_diff_summary` of the plan reads).
+pub fn counts(models: &[DbtDataDiffModel]) -> (i32, i32, i32) {
+    let skipped = models
+        .iter()
+        .filter(|m| m.result == DbtDataDiffResult::Skipped)
+        .count() as i32;
+    let changed = models
+        .iter()
+        .filter(|m| m.result == DbtDataDiffResult::Changed)
+        .count() as i32;
+    (models.len() as i32 - skipped, changed, skipped)
+}
+
+// ── The endpoint ────────────────────────────────────────────────────────────
+
+use egret_core::http::ApiError;
+use egret_core::WorkspaceContext;
+
+use crate::error::{DbtHttpError, DbtResult};
+use crate::routes::DbtState;
+
+fn internal(e: sqlx::Error) -> ApiError<DbtHttpError> {
+    ApiError::Auth(egret_core::Error::Internal(anyhow::anyhow!(e.to_string())))
+}
+
+pub fn check_status(s: &str) -> DbtCheckStatus {
+    match s {
+        "queued" => DbtCheckStatus::Queued,
+        "running" => DbtCheckStatus::Running,
+        "passed" => DbtCheckStatus::Passed,
+        "failed" => DbtCheckStatus::Failed,
+        "skipped" => DbtCheckStatus::Skipped,
+        "cancelled" => DbtCheckStatus::Cancelled,
+        _ => DbtCheckStatus::Errored,
+    }
+}
+
+/// `GET .../change-requests/{n}/data-diff?run=`: the stored counts of the `data-diff` check of the
+/// latest CI run on the head (or of `run`, which must belong to this change request), cut down to
+/// what the caller may see of each model's published name. A project or change request of another
+/// workspace is a 404 before anything is read.
+pub async fn read(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    n: i32,
+    run: Option<Uuid>,
+) -> DbtResult<DbtDataDiff> {
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, project).await?;
+    let cr = st
+        .changes
+        .get_cr(ws, project, n)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ChangeRequestNotFound))?;
+    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT r.id, r.head_sha, c.status FROM dbt.ci_runs r \
+           JOIN dbt.ci_checks c ON c.run_id = r.id AND c.name = 'data-diff' \
+          WHERE r.cr_id = $1 AND r.project_id = $2 \
+            AND (($3::uuid IS NOT NULL AND r.id = $3) OR ($3::uuid IS NULL AND r.head_sha = $4)) \
+          ORDER BY r.queued_at DESC LIMIT 1",
+    )
+    .bind(cr.id)
+    .bind(project)
+    .bind(run)
+    .bind(&cr.head_sha)
+    .fetch_optional(st.ci.pool())
+    .await
+    .map_err(internal)?;
+    let Some((run_id, head_sha, status)) = row else {
+        return Err(ApiError::Domain(DbtHttpError::DataDiffNotFound));
+    };
+    if matches!(status.as_str(), "queued" | "running") {
+        return Err(ApiError::Domain(DbtHttpError::DataDiffRunning));
+    }
+    let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT content FROM dbt.ci_artifacts WHERE run_id = $1 AND name = 'data_diff.json'",
+    )
+    .bind(run_id)
+    .fetch_optional(st.ci.pool())
+    .await
+    .map_err(internal)?;
+    let Some(stored) = bytes.and_then(|b| serde_json::from_slice::<Stored>(&b).ok()) else {
+        // Off, no baseline, or the check errored: no counts, and the status says why none.
+        return Ok(DbtDataDiff {
+            ci_run_id: run_id,
+            head_sha,
+            status: check_status(&status),
+            baseline: None,
+            compared: 0,
+            changed: 0,
+            skipped: 0,
+            models: vec![],
+        });
+    };
+    let mut out = stored.diff;
+    out.ci_run_id = run_id;
+    for m in &mut out.models {
+        let Some(t) = stored.targets.get(&m.unique_id) else {
+            continue;
+        };
+        // The key is not one of `columns` (it is what rows are matched on), but a mask on it
+        // still decides whether the caller may see what the key set did.
+        let cols: Vec<String> = m
+            .columns
+            .iter()
+            .map(|c| c.name.clone())
+            .chain(m.primary_key.iter().flatten().cloned())
+            .collect();
+        let view =
+            crate::preview::CallerView::load(st, ctx, &t.catalog, &t.schema, &t.table).await?;
+        // An unknown caller or catalog reads nothing.
+        let access = view.map(|v| v.access(&cols)).unwrap_or(Access::Denied);
+        redact(m, &access);
+    }
+    Ok(out)
+}
+
+/// The `data_diff_summary` block of the plan: the latest run on the head whose check ran. `None`
+/// when the check is off, skipped or not finished (the merge box then shows nothing).
+pub async fn summary(st: &DbtState, cr: Uuid, head: &str) -> DbtResult<Option<DbtDataDiffSummary>> {
+    let row: Option<(Uuid, String, Option<Value>)> = sqlx::query_as(
+        "SELECT r.id, c.status, c.counts FROM dbt.ci_runs r \
+           JOIN dbt.ci_checks c ON c.run_id = r.id AND c.name = 'data-diff' \
+          WHERE r.cr_id = $1 AND r.head_sha = $2 AND c.status IN ('passed','errored') \
+          ORDER BY r.queued_at DESC LIMIT 1",
+    )
+    .bind(cr)
+    .bind(head)
+    .fetch_optional(st.ci.pool())
+    .await
+    .map_err(internal)?;
+    Ok(row.map(|(id, status, c)| {
+        let g = |k: &str| {
+            c.as_ref()
+                .and_then(|c| c.get(k))
+                .and_then(Value::as_i64)
+                .unwrap_or(0) as i32
+        };
+        DbtDataDiffSummary {
+            ci_run_id: id,
+            status: check_status(&status),
+            compared: g("compared"),
+            changed: g("changed"),
+            skipped: g("skipped"),
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[test]
+    fn a_filter_reads_only_columns_of_the_model() {
+        let known: HashSet<String> = ["dt", "email", "amount"].map(String::from).into();
+        let ok = |f: &str| filter_columns(f, Some(&known));
+        assert_eq!(
+            ok("dt >= current_date - interval '3' day"),
+            Some(vec!["dt".into()])
+        );
+        assert_eq!(
+            ok("EMAIL LIKE 'a%' AND amount > 3"),
+            Some(vec!["email".into(), "amount".into()])
+        );
+        assert_eq!(ok("lower(email) = 'x'"), Some(vec!["email".into()]));
+        // The attack cases: another table, a subquery, a mask read through a subquery, a quoted
+        // name, a schema path, a function that is not ours.
+        for bad in [
+            "amount IN (SELECT 1)",
+            "exists (select 1 from secrets.users where email like 'a%')",
+            "amount > (select count(*) from other)",
+            "\"other\".\"t\" = 1",
+            "other.t = 1",
+            "other_col = 1",
+            "pg_sleep(10) = 1",
+            "amount = 1 union select 1",
+            "`email` = 1",
+            "amount > 1)",
+            "(amount > 1",
+            "'unterminated",
+        ] {
+            assert!(ok(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_filter_on_a_masked_column_hides_every_count() {
+        let mut m = model();
+        m.filter = Some("email LIKE 'a%'".into());
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["email".to_string()].into(),
+            },
+        );
+        assert!(m.rows.before.is_none() && m.rows.after.is_none() && m.keys.is_none());
+        assert!(m
+            .columns
+            .iter()
+            .all(|c| c.masked && c.changed_rows.is_none()));
+        // A filter on a column the caller may read keeps the counts.
+        let mut m = model();
+        m.filter = Some("amount > 1".into());
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["email".to_string()].into(),
+            },
+        );
+        assert!(m.rows.before.is_some() && m.keys.is_some());
+    }
+
+    #[test]
+    fn a_filter_is_one_expression() {
+        assert!(safe_filter("dt >= current_date - interval '3' day"));
+        assert!(!safe_filter("1=1; drop table x"));
+        assert!(!safe_filter("x -- y"));
+        assert!(!safe_filter("x /* y */"));
+        assert!(!safe_filter("   "));
+    }
+
+    #[test]
+    fn the_key_diff_is_one_scan_in_either_dialect() {
+        let pk = vec!["id".to_string()];
+        let cols = vec!["amount".to_string()];
+        let t = key_diff_sql(
+            Dialect::Trino,
+            "\"c\".\"s\".\"b\"",
+            "\"c\".\"ci_x\".\"a\"",
+            &pk,
+            &cols,
+            None,
+        );
+        assert!(
+            t.contains("a.\"amount\" IS DISTINCT FROM b.\"amount\""),
+            "{t}"
+        );
+        assert_eq!(t.matches("FULL OUTER JOIN").count(), 1);
+        let r = key_diff_sql(
+            Dialect::StarRocks,
+            "`c`.`s`.`b`",
+            "`c`.`ci_x`.`a`",
+            &pk,
+            &cols,
+            Some("x > 1"),
+        );
+        assert!(r.contains("NOT (a.`amount` <=> b.`amount`)"), "{r}");
+        assert!(!r.contains("IS DISTINCT FROM"), "{r}");
+        assert!(r.contains("WHERE (x > 1)"), "{r}");
+    }
+
+    fn model() -> DbtDataDiffModel {
+        let mut m = empty_model("model.p.orders", "orders");
+        m.result = DbtDataDiffResult::Changed;
+        m.rows = DbtDataDiffRows {
+            before: Some(10),
+            after: Some(12),
+        };
+        m.primary_key = Some(vec!["id".into()]);
+        m.keys = Some(DbtDataDiffKeys {
+            added: 2,
+            removed: 0,
+            changed: 1,
+            unchanged: 9,
+            duplicate_after: 0,
+        });
+        m.columns = ["amount", "email"]
+            .map(|n| DbtDataDiffColumn {
+                name: n.into(),
+                changed_rows: Some(1),
+                changed_pct: Some(10.0),
+                masked: false,
+            })
+            .into();
+        m.columns_added = vec!["note".into()];
+        m
+    }
+
+    #[test]
+    fn a_masked_column_answers_null_and_the_rest_keeps_its_counts() {
+        let mut m = model();
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["email".to_string()].into(),
+            },
+        );
+        let email = m.columns.iter().find(|c| c.name == "email").unwrap();
+        assert!(email.masked && email.changed_rows.is_none() && email.changed_pct.is_none());
+        let amount = m.columns.iter().find(|c| c.name == "amount").unwrap();
+        assert!(!amount.masked && amount.changed_rows == Some(1));
+        assert!(m.keys.is_some());
+    }
+
+    #[test]
+    fn a_masked_key_hides_the_key_counts() {
+        let mut m = model();
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["id".to_string()].into(),
+            },
+        );
+        assert!(m.keys.is_none());
+    }
+
+    #[test]
+    fn a_row_filter_leaves_row_counts_and_schema_only() {
+        let mut m = model();
+        redact(&mut m, &Access::Filtered);
+        assert_eq!(m.rows.before, Some(10));
+        assert_eq!(m.rows.after, Some(12));
+        assert_eq!(m.columns_added, vec!["note".to_string()]);
+        assert!(m.keys.is_none());
+        assert!(m
+            .columns
+            .iter()
+            .all(|c| c.masked && c.changed_rows.is_none() && c.changed_pct.is_none()));
+        assert!(m.warnings.contains(&DbtDataDiffWarning::Filtered));
+    }
+
+    #[test]
+    fn no_read_leaves_no_counts() {
+        let mut m = model();
+        redact(&mut m, &Access::Denied);
+        assert!(m.rows.before.is_none() && m.rows.after.is_none() && m.keys.is_none());
+        assert!(m.columns_added.is_empty());
+    }
+
+    /// An engine that answers from the statement's text.
+    struct Fake {
+        seen: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineSql for Fake {
+        async fn drop_schema(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn select(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            sql: &str,
+            _: usize,
+        ) -> Result<crate::Selected, String> {
+            self.seen.lock().unwrap().push(sql.to_string());
+            let cols = |rows: Vec<(&str, &str)>| crate::Selected {
+                columns: vec![],
+                rows: rows
+                    .into_iter()
+                    .map(|(a, b)| vec![json!(a), json!(b)])
+                    .collect(),
+                truncated: false,
+            };
+            let one = |v: Vec<i64>| crate::Selected {
+                columns: vec![],
+                rows: vec![v.into_iter().map(|x| json!(x)).collect()],
+                truncated: false,
+            };
+            if sql.contains("information_schema.columns") {
+                if sql.contains("table_schema = 'ci_x'") {
+                    return Ok(cols(vec![
+                        ("id", "bigint"),
+                        ("amount", "double"),
+                        ("note", "varchar"),
+                    ]));
+                }
+                if sql.contains("'gone'") {
+                    return Ok(cols(vec![]));
+                }
+                return Ok(cols(vec![("id", "bigint"), ("amount", "double")]));
+            }
+            if sql.contains("HAVING") {
+                return Ok(one(vec![0]));
+            }
+            if sql.contains("FULL OUTER JOIN") {
+                // added, removed, changed, unchanged, amount
+                return Ok(one(vec![2, 0, 1, 9, 1]));
+            }
+            if sql.contains("\"ci_x\"") {
+                return Ok(one(vec![12]));
+            }
+            Ok(one(vec![10]))
+        }
+    }
+
+    fn manifest(schema: &str, extra: Value) -> Value {
+        json!({"nodes": {
+            "model.p.orders": {"name": "orders", "schema": schema,
+                "config": {"materialized": "table", "unique_key": "id", "meta": extra}},
+            "model.p.vw": {"name": "vw", "schema": schema, "config": {"materialized": "view"}},
+            "model.p.fresh": {"name": "fresh", "schema": schema, "config": {"materialized": "table"}},
+        }})
+    }
+
+    #[tokio::test]
+    async fn counts_come_from_the_engine_and_a_view_or_new_model_is_skipped() {
+        let head = manifest("ci_x", json!({}));
+        let mut base = manifest("analytics", json!({}));
+        base["nodes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("model.p.fresh");
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec![
+            "model.p.orders".to_string(),
+            "model.p.vw".to_string(),
+            "model.p.fresh".to_string(),
+        ];
+        let i = Input {
+            dialect: Dialect::Trino,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "dbt_prod",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let sql = Fake {
+            seen: Default::default(),
+        };
+        let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+        let by = |n: &str| out.models.iter().find(|m| m.name == n).unwrap();
+        let o = by("orders");
+        assert_eq!(o.result, DbtDataDiffResult::Changed);
+        assert_eq!((o.rows.before, o.rows.after), (Some(10), Some(12)));
+        let k = o.keys.as_ref().unwrap();
+        assert_eq!((k.added, k.removed, k.changed, k.unchanged), (2, 0, 1, 9));
+        assert_eq!(o.columns_added, vec!["note".to_string()]);
+        let amount = o.columns.iter().find(|c| c.name == "amount").unwrap();
+        assert_eq!(amount.changed_rows, Some(1));
+        assert_eq!(by("vw").skip_reason, Some(DbtDataDiffSkipReason::View));
+        assert_eq!(
+            by("fresh").skip_reason,
+            Some(DbtDataDiffSkipReason::NewModel)
+        );
+        assert_eq!(
+            out.targets["model.p.orders"],
+            Target {
+                catalog: "dbt_prod".into(),
+                schema: "analytics".into(),
+                table: "orders".into()
+            }
+        );
+        assert_eq!(counts(&out.models), (1, 1, 2));
+    }
+
+    #[tokio::test]
+    async fn a_filter_is_applied_to_both_sides_and_models_over_the_limit_are_skipped() {
+        let head = manifest("ci_x", json!({"egret": {"diff": {"filter": "id >= 0"}}}));
+        let base = manifest("analytics", json!({}));
+        let policy = DbtDataDiffPolicy {
+            max_models: 1,
+            ..Default::default()
+        };
+        let built = vec!["model.p.fresh".to_string(), "model.p.orders".to_string()];
+        let i = Input {
+            dialect: Dialect::Trino,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "dbt_prod",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let sql = Fake {
+            seen: Default::default(),
+        };
+        let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+        // `fresh` sorts first and takes the only slot; `orders` is over the cap.
+        let o = out.models.iter().find(|m| m.name == "orders").unwrap();
+        assert_eq!(o.skip_reason, Some(DbtDataDiffSkipReason::TooLarge));
+        let policy = DbtDataDiffPolicy {
+            max_models: 5,
+            ..Default::default()
+        };
+        let i = Input {
+            policy: &policy,
+            built: &built[1..],
+            ..i
+        };
+        let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+        let o = &out.models[0];
+        assert_eq!(o.filter.as_deref(), Some("id >= 0"));
+        assert!(o.warnings.contains(&DbtDataDiffWarning::Filtered));
+        let seen = sql.seen.lock().unwrap();
+        assert!(seen
+            .iter()
+            .filter(|q| q.contains("FULL OUTER JOIN"))
+            .all(|q| q.matches("WHERE (id >= 0)").count() == 2));
+    }
+
+    #[tokio::test]
+    async fn a_missing_baseline_table_is_skipped_not_failed() {
+        let head = manifest("ci_x", json!({}));
+        let mut base = manifest("gone", json!({}));
+        base["nodes"]["model.p.orders"]["alias"] = json!("gone");
+        let policy = DbtDataDiffPolicy::default();
+        let built = vec!["model.p.orders".to_string()];
+        let i = Input {
+            dialect: Dialect::Trino,
+            workspace: Uuid::nil(),
+            database: Uuid::nil(),
+            catalog: "dbt_prod",
+            ci_schema: "ci_x",
+            run_as: "svc",
+            policy: &policy,
+            head: &head,
+            base: &base,
+            built: &built,
+        };
+        let sql = Fake {
+            seen: Default::default(),
+        };
+        let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
+        assert_eq!(
+            out.models[0].skip_reason,
+            Some(DbtDataDiffSkipReason::NoBaselineTable)
+        );
+    }
+}

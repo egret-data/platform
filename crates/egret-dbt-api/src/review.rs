@@ -429,13 +429,42 @@ pub struct DbtMergePolicy {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtChecksPolicy {
-    /// Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, or the
+    /// Check names that must pass: `parse`, `lint`, `impact`, `slim-build`, `tests`, `data-diff`, or the
     /// name of a custom check declared in `custom`.
     pub required: Vec<String>,
     /// Custom checks from `checks.custom` in `egret.yml`; each runs in the CI pod and reports as
     /// the check `<name>` and the commit status `egret/ci/<name>`.
     #[serde(default)]
     pub custom: Vec<DbtCustomCheck>,
+    /// `checks.data_diff` in `egret.yml` (P4.5). Off by default; never blocks merge unless
+    /// `data-diff` is in `required`.
+    #[serde(default)]
+    pub data_diff: DbtDataDiffPolicy,
+}
+
+/// `checks.data_diff` of `egret.yml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtDataDiffPolicy {
+    /// Default `false`.
+    pub enabled: bool,
+    /// Models compared per run; the rest are skipped as `too_large`. Default 20.
+    pub max_models: i32,
+    /// Rows per table, counted first; above it a model with no `filter` is skipped. Default
+    /// 50 000 000.
+    pub max_rows: i64,
+    /// Seconds for the whole check. Default 600.
+    pub timeout_s: i32,
+}
+
+impl Default for DbtDataDiffPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_models: 20,
+            max_rows: 50_000_000,
+            timeout_s: 600,
+        }
+    }
 }
 
 /// One custom check: a command run in the CI job after the built-in checks.

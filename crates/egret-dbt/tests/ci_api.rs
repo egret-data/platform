@@ -159,7 +159,7 @@ async fn settings_default_validate_and_are_owned_by_the_project() {
 }
 
 #[tokio::test]
-async fn rerun_needs_ci_settings_then_queues_five_checks_and_refuses_a_second_on_the_same_head() {
+async fn rerun_needs_ci_settings_then_queues_its_checks_and_refuses_a_second_on_the_same_head() {
     let c = setup().await;
     let admin = c.fx.member("ws_admin").await;
     let (s, cr) = c.open(&admin, "feat-ci").await;
@@ -181,7 +181,17 @@ async fn rerun_needs_ci_settings_then_queues_five_checks_and_refuses_a_second_on
         .iter()
         .map(|k| k["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["parse", "lint", "impact", "slim-build", "tests"]);
+    assert_eq!(
+        names,
+        [
+            "parse",
+            "lint",
+            "impact",
+            "slim-build",
+            "tests",
+            "data-diff"
+        ]
+    );
     let schema = r["schema"].as_str().unwrap();
     assert!(
         schema.starts_with("ci_") && schema.ends_with("_1"),
@@ -200,7 +210,7 @@ async fn rerun_needs_ci_settings_then_queues_five_checks_and_refuses_a_second_on
     );
     assert_eq!(
         c.n("SELECT count(*) FROM dbt.ci_checks k JOIN dbt.ci_runs r ON r.id = k.run_id WHERE r.project_id = $1").await,
-        5
+        6
     );
     // Listed with its checks; an unknown change request is 404.
     let (s, l) = c.fx.send("GET", &c.runs(1), Some(&admin), false).await;

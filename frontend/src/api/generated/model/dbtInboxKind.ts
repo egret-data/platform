@@ -16,4 +16,5 @@ export const DbtInboxKind = {
   pipeline_failed: 'pipeline_failed',
   backfill_failed: 'backfill_failed',
   backfill_approval: 'backfill_approval',
+  freshness_late: 'freshness_late',
 } as const;

@@ -489,6 +489,10 @@ pub struct DbtPlanDto {
     pub cost_estimate: Option<serde_json::Value>,
     /// `minor` or `model_extending`, from the manifest diff. `null` until P4.3 computes it.
     pub classification: Option<crate::review::DbtCrClassification>,
+    /// The data diff check of the latest CI run on the head; `null` when it is off or has not
+    /// run (P4.5).
+    #[serde(default)]
+    pub data_diff_summary: Option<crate::observability::DbtDataDiffSummary>,
 }
 
 /// Body of `POST .../change-requests/{n}/preview`.

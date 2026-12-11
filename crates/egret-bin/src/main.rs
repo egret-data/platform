@@ -4337,16 +4337,24 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                     Some(audit_sink.clone()),
                     std::time::Duration::from_secs(30),
                 ));
-            let runner = std::sync::Arc::new(egret_dbt::CiRunner::new(
-                db.clone(),
-                exec,
-                guard.clone(),
-                dbt_tokens_ci.clone(),
-                egret_dbt::EngineDirectory::new(db.clone()),
-                outbox,
-                audit_sink.clone(),
-                std::time::Duration::from_secs(30 * 60),
-            ));
+            let runner = std::sync::Arc::new(
+                egret_dbt::CiRunner::new(
+                    db.clone(),
+                    exec,
+                    guard.clone(),
+                    dbt_tokens_ci.clone(),
+                    egret_dbt::EngineDirectory::new(db.clone()),
+                    outbox,
+                    audit_sink.clone(),
+                    std::time::Duration::from_secs(30 * 60),
+                )
+                .with_engine_sql(std::sync::Arc::new(
+                    egret_dbt::TrinoEngineSql::new(
+                        egret_dbt::EngineDirectory::new(db.clone()),
+                        dbt_tokens_ci.clone(),
+                    ),
+                )),
+            );
             let _ = d.release_hook.set(runner.clone());
             let cleaner = egret_dbt::CiCleaner::new(
                 db.clone(),
