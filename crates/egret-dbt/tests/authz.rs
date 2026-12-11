@@ -212,6 +212,44 @@ async fn p45_routes_answer_501_after_authorisation() {
     }
 }
 
+/// `dbt.launcher = none`: every route that needs a session runner says so with 503
+/// `dbt_not_configured` (sessions, files, git, lint, format, manifest), never 501 "not implemented".
+#[tokio::test]
+async fn every_session_route_without_a_launcher_is_503_dbt_not_configured() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let editor = fx.member("ws_editor").await;
+    let id = Uuid::new_v4();
+    let s = format!("/projects/{id}/session");
+    let routes = [
+        ("POST", s.clone()),
+        ("GET", s.clone()),
+        ("DELETE", s.clone()),
+        ("GET", format!("{s}/files")),
+        ("GET", format!("{s}/file?path=models/a.sql")),
+        ("PUT", format!("{s}/file")),
+        ("DELETE", format!("{s}/file?path=models/a.sql")),
+        ("POST", format!("{s}/file/move")),
+        ("GET", format!("{s}/git/status")),
+        ("POST", format!("{s}/lint")),
+        ("POST", format!("{s}/format")),
+        ("GET", format!("{s}/manifest/lineage")),
+        ("GET", format!("{s}/manifest/index")),
+    ];
+    for (m, rest) in routes {
+        let body = if rest.ends_with("/file") && m == "PUT" {
+            r#"{"content":"select 1"}"#
+        } else if rest.ends_with("/file/move") {
+            r#"{"from":"models/a.sql","to":"models/b.sql"}"#
+        } else {
+            r#"{"path":"models/a.sql"}"#
+        };
+        let (st, b) = fx.send_json(m, &rest, Some(&editor), true, body).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{m} {rest}: {b}");
+        assert_eq!(b["code"], "dbt_not_configured", "{m} {rest}: {b}");
+    }
+}
+
 #[tokio::test]
 async fn mutating_routes_require_the_csrf_header() {
     let fx = Fixture::new().await;

@@ -16535,15 +16535,15 @@ export type dbtGetSessionResponse500 = {
   status: 500
 }
 
-export type dbtGetSessionResponse501 = {
+export type dbtGetSessionResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGetSessionResponseSuccess = (dbtGetSessionResponse200) & {
   headers: Headers;
 };
-export type dbtGetSessionResponseError = (dbtGetSessionResponse401 | dbtGetSessionResponse403 | dbtGetSessionResponse404 | dbtGetSessionResponse500 | dbtGetSessionResponse501) & {
+export type dbtGetSessionResponseError = (dbtGetSessionResponse401 | dbtGetSessionResponse403 | dbtGetSessionResponse404 | dbtGetSessionResponse500 | dbtGetSessionResponse503) & {
   headers: Headers;
 };
 
@@ -16688,15 +16688,15 @@ export type dbtStartSessionResponse500 = {
   status: 500
 }
 
-export type dbtStartSessionResponse501 = {
+export type dbtStartSessionResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtStartSessionResponseSuccess = (dbtStartSessionResponse200) & {
   headers: Headers;
 };
-export type dbtStartSessionResponseError = (dbtStartSessionResponse401 | dbtStartSessionResponse403 | dbtStartSessionResponse404 | dbtStartSessionResponse422 | dbtStartSessionResponse500 | dbtStartSessionResponse501) & {
+export type dbtStartSessionResponseError = (dbtStartSessionResponse401 | dbtStartSessionResponse403 | dbtStartSessionResponse404 | dbtStartSessionResponse422 | dbtStartSessionResponse500 | dbtStartSessionResponse503) & {
   headers: Headers;
 };
 
@@ -16800,15 +16800,15 @@ export type dbtStopSessionResponse500 = {
   status: 500
 }
 
-export type dbtStopSessionResponse501 = {
+export type dbtStopSessionResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtStopSessionResponseSuccess = (dbtStopSessionResponse200) & {
   headers: Headers;
 };
-export type dbtStopSessionResponseError = (dbtStopSessionResponse401 | dbtStopSessionResponse403 | dbtStopSessionResponse404 | dbtStopSessionResponse500 | dbtStopSessionResponse501) & {
+export type dbtStopSessionResponseError = (dbtStopSessionResponse401 | dbtStopSessionResponse403 | dbtStopSessionResponse404 | dbtStopSessionResponse500 | dbtStopSessionResponse503) & {
   headers: Headers;
 };
 
@@ -17152,15 +17152,15 @@ export type dbtReadFileResponse500 = {
   status: 500
 }
 
-export type dbtReadFileResponse501 = {
+export type dbtReadFileResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtReadFileResponseSuccess = (dbtReadFileResponse200) & {
   headers: Headers;
 };
-export type dbtReadFileResponseError = (dbtReadFileResponse401 | dbtReadFileResponse403 | dbtReadFileResponse404 | dbtReadFileResponse409 | dbtReadFileResponse500 | dbtReadFileResponse501) & {
+export type dbtReadFileResponseError = (dbtReadFileResponse401 | dbtReadFileResponse403 | dbtReadFileResponse404 | dbtReadFileResponse409 | dbtReadFileResponse500 | dbtReadFileResponse503) & {
   headers: Headers;
 };
 
@@ -17319,15 +17319,15 @@ export type dbtSaveFileResponse500 = {
   status: 500
 }
 
-export type dbtSaveFileResponse501 = {
+export type dbtSaveFileResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtSaveFileResponseSuccess = (dbtSaveFileResponse200) & {
   headers: Headers;
 };
-export type dbtSaveFileResponseError = (dbtSaveFileResponse401 | dbtSaveFileResponse403 | dbtSaveFileResponse404 | dbtSaveFileResponse409 | dbtSaveFileResponse500 | dbtSaveFileResponse501) & {
+export type dbtSaveFileResponseError = (dbtSaveFileResponse401 | dbtSaveFileResponse403 | dbtSaveFileResponse404 | dbtSaveFileResponse409 | dbtSaveFileResponse500 | dbtSaveFileResponse503) & {
   headers: Headers;
 };
 
@@ -17446,15 +17446,15 @@ export type dbtDeleteFileResponse500 = {
   status: 500
 }
 
-export type dbtDeleteFileResponse501 = {
+export type dbtDeleteFileResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtDeleteFileResponseSuccess = (dbtDeleteFileResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteFileResponseError = (dbtDeleteFileResponse401 | dbtDeleteFileResponse403 | dbtDeleteFileResponse404 | dbtDeleteFileResponse409 | dbtDeleteFileResponse500 | dbtDeleteFileResponse501) & {
+export type dbtDeleteFileResponseError = (dbtDeleteFileResponse401 | dbtDeleteFileResponse403 | dbtDeleteFileResponse404 | dbtDeleteFileResponse409 | dbtDeleteFileResponse500 | dbtDeleteFileResponse503) & {
   headers: Headers;
 };
 
@@ -17571,15 +17571,15 @@ export type dbtMoveFileResponse500 = {
   status: 500
 }
 
-export type dbtMoveFileResponse501 = {
+export type dbtMoveFileResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtMoveFileResponseSuccess = (dbtMoveFileResponse200) & {
   headers: Headers;
 };
-export type dbtMoveFileResponseError = (dbtMoveFileResponse401 | dbtMoveFileResponse403 | dbtMoveFileResponse404 | dbtMoveFileResponse409 | dbtMoveFileResponse500 | dbtMoveFileResponse501) & {
+export type dbtMoveFileResponseError = (dbtMoveFileResponse401 | dbtMoveFileResponse403 | dbtMoveFileResponse404 | dbtMoveFileResponse409 | dbtMoveFileResponse500 | dbtMoveFileResponse503) & {
   headers: Headers;
 };
 
@@ -17693,15 +17693,15 @@ export type dbtListFilesResponse500 = {
   status: 500
 }
 
-export type dbtListFilesResponse501 = {
+export type dbtListFilesResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtListFilesResponseSuccess = (dbtListFilesResponse200) & {
   headers: Headers;
 };
-export type dbtListFilesResponseError = (dbtListFilesResponse401 | dbtListFilesResponse403 | dbtListFilesResponse404 | dbtListFilesResponse409 | dbtListFilesResponse422 | dbtListFilesResponse500 | dbtListFilesResponse501) & {
+export type dbtListFilesResponseError = (dbtListFilesResponse401 | dbtListFilesResponse403 | dbtListFilesResponse404 | dbtListFilesResponse409 | dbtListFilesResponse422 | dbtListFilesResponse500 | dbtListFilesResponse503) & {
   headers: Headers;
 };
 
@@ -17984,15 +17984,15 @@ export type dbtGitCreateBranchResponse500 = {
   status: 500
 }
 
-export type dbtGitCreateBranchResponse501 = {
+export type dbtGitCreateBranchResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitCreateBranchResponseSuccess = (dbtGitCreateBranchResponse200) & {
   headers: Headers;
 };
-export type dbtGitCreateBranchResponseError = (dbtGitCreateBranchResponse401 | dbtGitCreateBranchResponse403 | dbtGitCreateBranchResponse404 | dbtGitCreateBranchResponse409 | dbtGitCreateBranchResponse500 | dbtGitCreateBranchResponse501) & {
+export type dbtGitCreateBranchResponseError = (dbtGitCreateBranchResponse401 | dbtGitCreateBranchResponse403 | dbtGitCreateBranchResponse404 | dbtGitCreateBranchResponse409 | dbtGitCreateBranchResponse500 | dbtGitCreateBranchResponse503) & {
   headers: Headers;
 };
 
@@ -18101,15 +18101,15 @@ export type dbtGitBranchesResponse500 = {
   status: 500
 }
 
-export type dbtGitBranchesResponse501 = {
+export type dbtGitBranchesResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitBranchesResponseSuccess = (dbtGitBranchesResponse200) & {
   headers: Headers;
 };
-export type dbtGitBranchesResponseError = (dbtGitBranchesResponse401 | dbtGitBranchesResponse403 | dbtGitBranchesResponse404 | dbtGitBranchesResponse409 | dbtGitBranchesResponse500 | dbtGitBranchesResponse501) & {
+export type dbtGitBranchesResponseError = (dbtGitBranchesResponse401 | dbtGitBranchesResponse403 | dbtGitBranchesResponse404 | dbtGitBranchesResponse409 | dbtGitBranchesResponse500 | dbtGitBranchesResponse503) & {
   headers: Headers;
 };
 
@@ -18254,15 +18254,15 @@ export type dbtGitCheckoutResponse500 = {
   status: 500
 }
 
-export type dbtGitCheckoutResponse501 = {
+export type dbtGitCheckoutResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitCheckoutResponseSuccess = (dbtGitCheckoutResponse200) & {
   headers: Headers;
 };
-export type dbtGitCheckoutResponseError = (dbtGitCheckoutResponse401 | dbtGitCheckoutResponse403 | dbtGitCheckoutResponse404 | dbtGitCheckoutResponse409 | dbtGitCheckoutResponse500 | dbtGitCheckoutResponse501) & {
+export type dbtGitCheckoutResponseError = (dbtGitCheckoutResponse401 | dbtGitCheckoutResponse403 | dbtGitCheckoutResponse404 | dbtGitCheckoutResponse409 | dbtGitCheckoutResponse500 | dbtGitCheckoutResponse503) & {
   headers: Headers;
 };
 
@@ -18376,15 +18376,15 @@ export type dbtGitCommitResponse500 = {
   status: 500
 }
 
-export type dbtGitCommitResponse501 = {
+export type dbtGitCommitResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitCommitResponseSuccess = (dbtGitCommitResponse200) & {
   headers: Headers;
 };
-export type dbtGitCommitResponseError = (dbtGitCommitResponse401 | dbtGitCommitResponse403 | dbtGitCommitResponse404 | dbtGitCommitResponse409 | dbtGitCommitResponse422 | dbtGitCommitResponse500 | dbtGitCommitResponse501) & {
+export type dbtGitCommitResponseError = (dbtGitCommitResponse401 | dbtGitCommitResponse403 | dbtGitCommitResponse404 | dbtGitCommitResponse409 | dbtGitCommitResponse422 | dbtGitCommitResponse500 | dbtGitCommitResponse503) & {
   headers: Headers;
 };
 
@@ -18494,15 +18494,15 @@ export type dbtGitDiffResponse500 = {
   status: 500
 }
 
-export type dbtGitDiffResponse501 = {
+export type dbtGitDiffResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitDiffResponseSuccess = (dbtGitDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGitDiffResponseError = (dbtGitDiffResponse401 | dbtGitDiffResponse403 | dbtGitDiffResponse404 | dbtGitDiffResponse409 | dbtGitDiffResponse500 | dbtGitDiffResponse501) & {
+export type dbtGitDiffResponseError = (dbtGitDiffResponse401 | dbtGitDiffResponse403 | dbtGitDiffResponse404 | dbtGitDiffResponse409 | dbtGitDiffResponse500 | dbtGitDiffResponse503) & {
   headers: Headers;
 };
 
@@ -18661,15 +18661,15 @@ export type dbtGitPruneResponse500 = {
   status: 500
 }
 
-export type dbtGitPruneResponse501 = {
+export type dbtGitPruneResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitPruneResponseSuccess = (dbtGitPruneResponse200) & {
   headers: Headers;
 };
-export type dbtGitPruneResponseError = (dbtGitPruneResponse401 | dbtGitPruneResponse403 | dbtGitPruneResponse404 | dbtGitPruneResponse409 | dbtGitPruneResponse500 | dbtGitPruneResponse501) & {
+export type dbtGitPruneResponseError = (dbtGitPruneResponse401 | dbtGitPruneResponse403 | dbtGitPruneResponse404 | dbtGitPruneResponse409 | dbtGitPruneResponse500 | dbtGitPruneResponse503) & {
   headers: Headers;
 };
 
@@ -18778,15 +18778,15 @@ export type dbtGitPullResponse500 = {
   status: 500
 }
 
-export type dbtGitPullResponse501 = {
+export type dbtGitPullResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitPullResponseSuccess = (dbtGitPullResponse200) & {
   headers: Headers;
 };
-export type dbtGitPullResponseError = (dbtGitPullResponse401 | dbtGitPullResponse403 | dbtGitPullResponse404 | dbtGitPullResponse409 | dbtGitPullResponse500 | dbtGitPullResponse501) & {
+export type dbtGitPullResponseError = (dbtGitPullResponse401 | dbtGitPullResponse403 | dbtGitPullResponse404 | dbtGitPullResponse409 | dbtGitPullResponse500 | dbtGitPullResponse503) & {
   headers: Headers;
 };
 
@@ -18900,15 +18900,15 @@ export type dbtGitPushResponse500 = {
   status: 500
 }
 
-export type dbtGitPushResponse501 = {
+export type dbtGitPushResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitPushResponseSuccess = (dbtGitPushResponse200) & {
   headers: Headers;
 };
-export type dbtGitPushResponseError = (dbtGitPushResponse401 | dbtGitPushResponse403 | dbtGitPushResponse404 | dbtGitPushResponse409 | dbtGitPushResponse422 | dbtGitPushResponse500 | dbtGitPushResponse501) & {
+export type dbtGitPushResponseError = (dbtGitPushResponse401 | dbtGitPushResponse403 | dbtGitPushResponse404 | dbtGitPushResponse409 | dbtGitPushResponse422 | dbtGitPushResponse500 | dbtGitPushResponse503) & {
   headers: Headers;
 };
 
@@ -19018,15 +19018,15 @@ export type dbtGitRevertResponse500 = {
   status: 500
 }
 
-export type dbtGitRevertResponse501 = {
+export type dbtGitRevertResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitRevertResponseSuccess = (dbtGitRevertResponse200) & {
   headers: Headers;
 };
-export type dbtGitRevertResponseError = (dbtGitRevertResponse401 | dbtGitRevertResponse403 | dbtGitRevertResponse404 | dbtGitRevertResponse409 | dbtGitRevertResponse500 | dbtGitRevertResponse501) & {
+export type dbtGitRevertResponseError = (dbtGitRevertResponse401 | dbtGitRevertResponse403 | dbtGitRevertResponse404 | dbtGitRevertResponse409 | dbtGitRevertResponse500 | dbtGitRevertResponse503) & {
   headers: Headers;
 };
 
@@ -19135,15 +19135,15 @@ export type dbtGitStatusResponse500 = {
   status: 500
 }
 
-export type dbtGitStatusResponse501 = {
+export type dbtGitStatusResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtGitStatusResponseSuccess = (dbtGitStatusResponse200) & {
   headers: Headers;
 };
-export type dbtGitStatusResponseError = (dbtGitStatusResponse401 | dbtGitStatusResponse403 | dbtGitStatusResponse404 | dbtGitStatusResponse409 | dbtGitStatusResponse500 | dbtGitStatusResponse501) & {
+export type dbtGitStatusResponseError = (dbtGitStatusResponse401 | dbtGitStatusResponse403 | dbtGitStatusResponse404 | dbtGitStatusResponse409 | dbtGitStatusResponse500 | dbtGitStatusResponse503) & {
   headers: Headers;
 };
 
@@ -20156,15 +20156,15 @@ export type dbtManifestIndexResponse500 = {
   status: 500
 }
 
-export type dbtManifestIndexResponse501 = {
+export type dbtManifestIndexResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtManifestIndexResponseSuccess = (dbtManifestIndexResponse200) & {
   headers: Headers;
 };
-export type dbtManifestIndexResponseError = (dbtManifestIndexResponse401 | dbtManifestIndexResponse403 | dbtManifestIndexResponse404 | dbtManifestIndexResponse409 | dbtManifestIndexResponse500 | dbtManifestIndexResponse501) & {
+export type dbtManifestIndexResponseError = (dbtManifestIndexResponse401 | dbtManifestIndexResponse403 | dbtManifestIndexResponse404 | dbtManifestIndexResponse409 | dbtManifestIndexResponse500 | dbtManifestIndexResponse503) & {
   headers: Headers;
 };
 
@@ -20309,15 +20309,15 @@ export type dbtManifestLineageResponse500 = {
   status: 500
 }
 
-export type dbtManifestLineageResponse501 = {
+export type dbtManifestLineageResponse503 = {
   data: ErrorBody
-  status: 501
+  status: 503
 }
 
 export type dbtManifestLineageResponseSuccess = (dbtManifestLineageResponse200) & {
   headers: Headers;
 };
-export type dbtManifestLineageResponseError = (dbtManifestLineageResponse401 | dbtManifestLineageResponse403 | dbtManifestLineageResponse404 | dbtManifestLineageResponse409 | dbtManifestLineageResponse500 | dbtManifestLineageResponse501) & {
+export type dbtManifestLineageResponseError = (dbtManifestLineageResponse401 | dbtManifestLineageResponse403 | dbtManifestLineageResponse404 | dbtManifestLineageResponse409 | dbtManifestLineageResponse500 | dbtManifestLineageResponse503) & {
   headers: Headers;
 };
 

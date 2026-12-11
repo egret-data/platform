@@ -514,7 +514,7 @@ impl DbtHttpError {
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
             Self::NotConfigured => {
-                "dbt Studio is not enabled on this server; an administrator must configure the dbt session runner"
+                "dbt Studio is not enabled on this server; an administrator must configure it (dbt.launcher for sessions, dbt.job_executor for runs)"
             }
             Self::YamlSyntax(_) => "the yaml does not parse",
             Self::PipelineNotFound => "there is no such pipeline",

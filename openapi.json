@@ -50123,8 +50123,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50240,8 +50240,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50349,8 +50349,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50739,8 +50739,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50875,8 +50875,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50995,8 +50995,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51125,8 +51125,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51274,8 +51274,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51543,8 +51543,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51664,8 +51664,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51792,8 +51792,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51933,8 +51933,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52062,8 +52062,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52181,8 +52181,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52311,8 +52311,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52452,8 +52452,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52582,8 +52582,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -52702,8 +52702,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53633,8 +53633,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -53761,8 +53761,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "503": {
+            "description": "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)",
             "content": {
               "application/json": {
                 "schema": {
