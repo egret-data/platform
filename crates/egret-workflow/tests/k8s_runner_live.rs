@@ -2705,6 +2705,19 @@ fn main() {
     let filter = args.iter().find(|a| !a.starts_with('-')).cloned();
     let matches = |name: &str| filter.as_ref().is_none_or(|f| name.contains(f.as_str()));
     let all = cases();
+    // nextest asks a test binary for its tests (`--list --format terse`, then once more with
+    // `--ignored`) and runs each in its own process (`<name> --exact`); this hand-rolled `main`
+    // has to answer in libtest's format. Cases here are never `#[ignore]`d: they report
+    // themselves ignored at run time.
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            for (n, _) in &all {
+                println!("{n}: test");
+            }
+        }
+        return;
+    }
+
     let selected: Vec<&(&str, Case)> = all.iter().filter(|(n, _)| matches(n)).collect();
     let filtered_out = all.len() - selected.len();
     let started = std::time::Instant::now();

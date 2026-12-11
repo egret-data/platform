@@ -1,0 +1,46 @@
+# cargo-nextest configuration. CI runs `cargo nextest run --workspace --profile ci`
+# (.github/workflows/ci.yml, job `rust`); locally `cargo nextest run` uses the default profile.
+#
+# nextest runs every test in its own process and all binaries at once, where `cargo test` ran the
+# binaries one after the other. A test that relied on a sibling in the same process (a shared
+# static, an environment variable, order) is a bug under nextest, and gets fixed rather than
+# skipped. Doctests are not run by nextest: CI runs `cargo test --workspace --doc` next to it.
+
+[profile.default]
+fail-fast = false
+
+[profile.ci]
+# `cargo test --no-fail-fast`: every failure of a run is reported, not only the first.
+fail-fast = false
+test-threads = "num-cpus"
+retries = 0
+# A test is "slow" after 60 s and killed after 10 minutes (60 s × 10); the slowest legitimate
+# ones are the Keycloak and Docker suites below.
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "slow"
+final-status-level = "fail"
+
+# Suites that start containers (Keycloak, Docker daemon, a JVM plugin host, OPA, Valkey) share one
+# Docker daemon: on CI that is dind. With a thread per CPU they would start dozens of containers at
+# once, so they run a few at a time.
+[test-groups]
+docker = { max-threads = 4 }
+keycloak = { max-threads = 2 }
+
+[[profile.ci.overrides]]
+filter = 'binary_id(egret-auth::oidc_keycloak) | binary_id(egret-auth::backchannel_logout)'
+test-group = 'keycloak'
+slow-timeout = { period = "120s", terminate-after = 10 }
+
+[[profile.ci.overrides]]
+filter = '''
+  binary_id(egret-provisioner::docker_live)
+  | binary_id(egret-workflow::container_docker_live)
+  | binary_id(egret-workflow::working_dir_docker_live)
+  | binary_id(egret-workflow::plugin_host_live)
+  | binary_id(egret-workflow::k8s_runner_live)
+  | binary_id(egret-perm-compile::opa_differential)
+  | binary_id(egret-dataapi::serving_shared_store)
+'''
+test-group = 'docker'
+slow-timeout = { period = "120s", terminate-after = 10 }

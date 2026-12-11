@@ -52,6 +52,9 @@ async fn test_db() -> Option<Db> {
     let dsn = egret_test_db::url().await?;
     let db = Db::connect(&dsn, 5).await.expect("connect");
     db.migrate().await.expect("migrate");
+    // The `lakekeeper.tabular` stub the catalog reads. It used to exist only because a sibling test
+    // in the same process had made it; nextest runs each test in its own process.
+    lakekeeper_stub::install(&db).await;
     Some(db)
 }
 
