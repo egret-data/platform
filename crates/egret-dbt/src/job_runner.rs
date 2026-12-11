@@ -567,9 +567,15 @@ impl JobRunner {
         let me = self.clone();
         if self.exec.is_none() {
             // No launcher: nothing to run or reap, but a deployment's `wait_minutes` must still
-            // elapse, so the loop only settles deployments.
+            // elapse, so the loop settles deployments. The history import and prune do not need a
+            // launcher either, so they run on the same cadence as below.
             tokio::spawn(async move {
+                let mut round: u64 = 0;
                 loop {
+                    if round.is_multiple_of(120) {
+                        me.history_upkeep(round == 0).await;
+                    }
+                    round += 1;
                     me.settle_deployments().await;
                     tokio::time::sleep(every).await;
                 }
