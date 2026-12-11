@@ -7,9 +7,11 @@ mod common;
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration as Days, NaiveTime, TimeZone, Utc};
 use common::{engine, noread_role, only_role, set_pipelines, Fixture, User};
+use egret_dbt::freshness::{self, SourceResult};
 use egret_dbt::history_store::{HistoryRepo, RunInfo};
 use egret_dbt::run_results;
 use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
+use egret_dbt_api::DbtFreshnessStatus;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +30,7 @@ const T_NOT_NULL: &str = "test.shop.not_null_orders_status.2b";
 struct Pod {
     results: Mutex<Option<Vec<u8>>>,
     manifest: Mutex<Option<Vec<u8>>>,
+    sources: Mutex<Option<Vec<u8>>>,
 }
 
 #[async_trait::async_trait]
@@ -59,6 +62,7 @@ impl JobExecutor for Pod {
     async fn artifact(&self, _pod: &str, name: &str) -> Option<Vec<u8>> {
         match name {
             "run_results.json" => self.results.lock().unwrap().clone(),
+            "sources.json" => self.sources.lock().unwrap().clone(),
             "manifest.json" => self
                 .manifest
                 .lock()
@@ -744,7 +748,7 @@ async fn the_catalog_lists_reads_and_follows_a_node() {
     assert_eq!(lin["health"][ORDERS], "tests_failing");
     assert_eq!(lin["health"][SRC], "unknown");
 
-    // Freshness of a node waits for PR-C: 200 and "not configured".
+    // A source with no freshness rule: 200 and "not configured".
     let fr = e
         .ok(&format!("/catalog/nodes/{SRC}/freshness?env={env}"))
         .await;
@@ -813,6 +817,7 @@ async fn another_workspace_gets_404_everywhere() {
         format!("/projects/{p}/catalog/nodes/{ORDERS}/history?env={env}"),
         format!("/projects/{p}/catalog/nodes/{ORDERS}/tests?env={env}"),
         format!("/projects/{p}/catalog/nodes/{ORDERS}/freshness?env={env}"),
+        format!("/projects/{p}/freshness?env={env}"),
         format!("/projects/{p}/catalog/lineage?env={env}&node={ORDERS}"),
         // The release is the first workspace's, the project the stranger's own.
         format!("/projects/{p}/catalog?env={env}&release={}", e.release),
@@ -840,6 +845,7 @@ async fn another_workspace_gets_404_everywhere() {
     for rest in [
         format!("/projects/{mine}/health?env={env}"),
         format!("/projects/{mine}/catalog?env={env}"),
+        format!("/projects/{mine}/freshness?env={env}"),
         format!("/projects/{mine}/catalog/nodes/{ORDERS}/history?env={env}"),
     ] {
         let (s, b) = other
@@ -874,6 +880,7 @@ async fn health_needs_dbt_read_and_run_read_and_the_catalog_only_dbt_read() {
         format!("/catalog/nodes/{ORDERS}?env={env}"),
         format!("/catalog/lineage?env={env}&node={ORDERS}"),
         format!("/catalog/nodes/{ORDERS}/freshness?env={env}"),
+        format!("/freshness?env={env}"),
     ];
     e.record(Uuid::new_v4(), 5, &[(ORDERS, "success", 1.0, None, "")])
         .await;
@@ -916,4 +923,310 @@ async fn health_needs_dbt_read_and_run_read_and_the_catalog_only_dbt_read() {
         e.fx.send_json("GET", "/health/summary", Some(&both), true, "")
             .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+// ── P4.5 PR-C: freshness ────────────────────────────────────────────────────────────────────
+
+const LATE: &str = "source.shop.raw.payments";
+const NEVER: &str = "source.shop.raw.refunds";
+
+/// The manifest of `manifest()` plus two sources with a rule: `payments` (warn 6 h, error 1 d on
+/// `_loaded_at`) and `refunds` (error after 2 h), the second of which no run ever checks.
+fn manifest_with_rules() -> Value {
+    let mut m = manifest();
+    m["sources"][LATE] = json!({"name": "payments", "source_name": "raw", "package_name": "shop",
+        "loaded_at_field": "_loaded_at", "original_file_path": "models/sources.yml",
+        "freshness": {"warn_after": {"count": 6, "period": "hour"},
+                      "error_after": {"count": 1, "period": "day"}}});
+    m["sources"][NEVER] = json!({"name": "refunds", "source_name": "raw", "package_name": "shop",
+        "original_file_path": "models/sources.yml",
+        "freshness": {"warn_after": {"count": null, "period": null},
+                      "error_after": {"count": 2, "period": "hour"}}});
+    m
+}
+
+/// A `sources.json` written at `at` with `payments` in `status` (`pass`, `warn`, `error` or
+/// `runtime error`) and that many seconds late.
+fn sources_json(at: chrono::DateTime<Utc>, status: &str, lag_s: i64) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "metadata": {"generated_at": at.to_rfc3339()},
+        "results": [{"unique_id": LATE, "status": status,
+            "max_loaded_at": (at - Days::seconds(lag_s)).to_rfc3339(),
+            "snapshotted_at": at.to_rfc3339(),
+            "max_loaded_at_time_ago_in_s": lag_s as f64,
+            "error": if status == "runtime error" { json!("Database Error (models/sources.yml)\n boom") } else { Value::Null }}]
+    }))
+    .unwrap()
+}
+
+impl Env {
+    async fn set_manifest(&self, m: &Value) {
+        sqlx::query("UPDATE dbt.release_manifests SET content = $2 WHERE release_id = $1")
+            .bind(self.release)
+            .bind(serde_json::to_vec(m).unwrap())
+            .execute(&self.fx.db.pool)
+            .await
+            .unwrap();
+        *self.pod.manifest.lock().unwrap() = Some(serde_json::to_vec(m).unwrap());
+    }
+
+    /// Hand one `sources.json` result to the repo, as the runner does after a step.
+    async fn check(&self, at: chrono::DateTime<Utc>, status: &str, lag_s: i64) {
+        let r = freshness::parse(
+            &sources_json(at, status, lag_s),
+            Some(&manifest_with_rules()),
+        );
+        self.fx
+            .state
+            .jobs
+            .repo
+            .freshness()
+            .record(
+                &RunInfo {
+                    run_id: Uuid::new_v4(),
+                    project_id: self.project,
+                    environment_id: self.env,
+                    release_id: Some(self.release),
+                    ended_at: at,
+                },
+                at,
+                &r,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn alerts(&self) -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "SELECT status, resolved_at IS NOT NULL FROM dbt.freshness_alerts \
+             WHERE environment_id = $1 ORDER BY opened_at",
+        )
+        .bind(self.env)
+        .fetch_all(&self.fx.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn inbox(&self, who: &User) -> Vec<Value> {
+        let (s, b) = self
+            .fx
+            .send_json("GET", "/inbox", Some(who), true, "{}")
+            .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        b["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "freshness_late")
+            .cloned()
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_leaves_sources_json_sets_freshness_everywhere_it_shows() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let at = Utc::now() - Days::minutes(2);
+    *e.pod.sources.lock().unwrap() = Some(sources_json(at, "warn", 8 * 3600));
+    // No run_results.json at all (`dbt source freshness` writes only sources.json).
+    let job = e.job().await;
+    let run = e.run(&job, "source freshness").await;
+    let env = e.env;
+
+    let fr = e
+        .ok(&format!("/catalog/nodes/{LATE}/freshness?env={env}"))
+        .await;
+    let cur = &fr["current"];
+    assert_eq!(cur["status"], "warn", "{fr}");
+    assert_eq!(cur["lag_s"], 8 * 3600);
+    assert_eq!(cur["check_run_id"], run.to_string());
+    assert_eq!(cur["name"], "raw.payments");
+    assert_eq!(cur["policy"]["warn_after_s"], 6 * 3600);
+    assert_eq!(cur["policy"]["error_after_s"], 24 * 3600);
+    assert_eq!(cur["policy"]["column"], "_loaded_at");
+    assert_eq!(cur["policy"]["measure"], "loaded_at_field");
+    assert_eq!(fr["points"].as_array().unwrap().len(), 1);
+
+    // The list: the late one first, the rule nobody has checked is `unknown`, in that order.
+    let list = e.ok(&format!("/freshness?env={env}")).await;
+    let got: Vec<(&str, &str)> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["unique_id"].as_str().unwrap(),
+                i["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(got, [(LATE, "warn"), (NEVER, "unknown")]);
+    let only: Value = e.ok(&format!("/freshness?env={env}&status=unknown")).await;
+    assert_eq!(only["items"].as_array().unwrap().len(), 1);
+
+    // The catalog rows: checked, never checked, and no rule at all (no error).
+    let rows = e.cat("&type=source").await;
+    let by = |id: &str| {
+        rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["unique_id"] == id)
+            .unwrap_or_else(|| panic!("{id} in {rows}"))["freshness"]
+            .clone()
+    };
+    assert_eq!(by(LATE), "warn");
+    assert_eq!(by(NEVER), "unknown");
+    assert_eq!(by(SRC), "not_configured");
+    let node = e.ok(&format!("/catalog/nodes/{LATE}?env={env}")).await;
+    assert_eq!(node["freshness"], "warn", "{node}");
+    // A source with no rule: its freshness answers, `not_configured`, no error.
+    let none = e
+        .ok(&format!("/catalog/nodes/{SRC}/freshness?env={env}"))
+        .await;
+    assert_eq!(none["current"]["status"], "not_configured");
+    assert!(none["current"]["policy"].is_null());
+
+    // Health: the project page lists it, the summary counts it.
+    let h = e.ok(&format!("/health?env={env}")).await;
+    assert_eq!(h["freshness_total"], 2, "{h}");
+    assert_eq!(h["freshness"][0]["unique_id"], LATE);
+    let (s, sm) =
+        e.fx.send_json("GET", "/health/summary", Some(&e.admin), true, "")
+            .await;
+    assert_eq!(s, StatusCode::OK, "{sm}");
+    let counts = &sm["freshness"];
+    assert!(counts["warn"].as_i64().unwrap() >= 1, "{sm}");
+
+    // The inbox says so once.
+    let inbox = e.inbox(&e.admin).await;
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert_eq!(inbox[0]["status"], "warn");
+    assert!(inbox[0]["title"].as_str().unwrap().contains("raw.payments"));
+}
+
+#[tokio::test]
+async fn lateness_is_told_once_and_again_only_after_it_cleared() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let now = Utc::now();
+    let t = move |m: i64| now - Days::minutes(60 - m);
+    // Late on three checks in a row (and worse on the third): one item, not three.
+    e.check(t(1), "warn", 7 * 3600).await;
+    e.check(t(2), "warn", 8 * 3600).await;
+    let first = e.inbox(&e.admin).await;
+    assert_eq!(first.len(), 1);
+    e.check(t(3), "error", 25 * 3600).await;
+    assert_eq!(e.alerts().await, [("error".to_string(), false)]);
+    let worse = e.inbox(&e.admin).await;
+    assert_eq!(
+        (worse.len(), worse[0]["status"].as_str()),
+        (1, Some("error"))
+    );
+    // The same file read again (a later step of the run) changes nothing, not even the points.
+    e.check(t(3), "error", 25 * 3600).await;
+    let points: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.freshness_points WHERE environment_id = $1 AND unique_id = $2",
+    )
+    .bind(e.env)
+    .bind(LATE)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(points, 3);
+    // An older measurement than the state does not move it.
+    e.check(t(0), "pass", 60).await;
+    assert_eq!(e.alerts().await, [("error".to_string(), false)]);
+    // Unreadable: neither closes nor opens anything.
+    e.check(t(4), "runtime error", 0).await;
+    assert_eq!(e.alerts().await, [("error".to_string(), false)]);
+    let cur = e
+        .ok(&format!("/catalog/nodes/{LATE}/freshness?env={}", e.env))
+        .await;
+    assert_eq!(cur["current"]["status"], "unknown");
+    assert!(!cur["current"]["error"].as_str().unwrap().contains('/'));
+    // Fresh again: the item goes away.
+    e.check(t(5), "pass", 600).await;
+    assert!(e.inbox(&e.admin).await.is_empty());
+    assert_eq!(e.alerts().await, [("error".to_string(), true)]);
+    // Late again: a second item.
+    e.check(t(6), "warn", 7 * 3600).await;
+    assert_eq!(
+        e.alerts().await,
+        [("error".to_string(), true), ("warn".to_string(), false)]
+    );
+    assert_eq!(e.inbox(&e.admin).await.len(), 1);
+    // Whoever cannot read runs does not hear of it.
+    let reader = e.fx.member(&only_role("dbt:job:read")).await;
+    assert!(e.inbox(&reader).await.is_empty());
+    let runs = e.fx.member(&only_role("dbt:run:read")).await;
+    assert_eq!(e.inbox(&runs).await.len(), 1);
+    // The other workspace's inbox never carries it.
+    let other = Fixture::new().await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    let (_, b) = other
+        .send_json("GET", "/inbox", Some(&stranger), true, "{}")
+        .await;
+    assert!(b["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["kind"] != "freshness_late"));
+    // Old points and closed alerts are pruned; an open one stays.
+    sqlx::query(
+        "UPDATE dbt.freshness_points SET at = at - interval '40 days' WHERE environment_id = $1",
+    )
+    .bind(e.env)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.freshness_alerts SET resolved_at = now() - interval '400 days' WHERE environment_id = $1 AND resolved_at IS NOT NULL")
+        .bind(e.env)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    e.fx.state.jobs.repo.freshness().prune(180).await.unwrap();
+    assert_eq!(e.alerts().await, [("warn".to_string(), false)]);
+}
+
+#[tokio::test]
+async fn a_source_without_a_rule_or_a_check_is_not_an_error() {
+    let e = Env::new().await;
+    // The default manifest has one source and no rule; no run has left a sources.json.
+    let env = e.env;
+    let list = e.ok(&format!("/freshness?env={env}")).await;
+    assert!(list["items"].as_array().unwrap().is_empty());
+    assert!(list["next_cursor"].is_null());
+    let (s, b) = e
+        .get(&e.admin, &format!("/freshness?env={env}&cursor=zz"))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let (s, b) = e
+        .get(&e.admin, &format!("/freshness?env={env}&status=late"))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    // A source in sources.json that the manifest does not know (a stale file) is kept as it is.
+    e.set_manifest(&manifest_with_rules()).await;
+    let r = freshness::parse(&sources_json(Utc::now(), "pass", 10), None);
+    assert_eq!(r[0].status, DbtFreshnessStatus::Fresh);
+    let _: &SourceResult = &r[0];
+    let (s, b) = e
+        .get(
+            &e.admin,
+            &format!("/catalog/nodes/{NEVER}/freshness?env={env}"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["current"]["status"], "unknown");
+    assert_eq!(b["current"]["policy"]["error_after_s"], 7200);
+    assert!(b["current"]["policy"]["warn_after_s"].is_null());
+    let (s, _) = e
+        .get(
+            &e.admin,
+            &format!("/catalog/nodes/source.shop.raw.nope/freshness?env={env}"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

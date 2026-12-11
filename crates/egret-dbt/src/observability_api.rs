@@ -1,5 +1,5 @@
-//! P4.5 Health and Catalog (real, `observability.rs`), plus the routes that are still contract
-//! only: the freshness list, check and snippet, and data diff authorise, then answer 501
+//! P4.5 Health, Catalog and the freshness list (real, `observability.rs`), plus the routes that
+//! are still contract only: freshness check and snippet, and data diff authorise, then answer 501
 //! `not_implemented` until their PR lands. See `egret-dbt-api::observability` and
 //! `drafts/p4.5-api-contract.md`.
 
@@ -337,7 +337,7 @@ async fn catalog_lineage(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/freshness",
     summary = "Freshness of every source and model with a policy",
-    description = "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+    description = "Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -351,18 +351,20 @@ async fn catalog_lineage(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "`invalid_cursor`", body = ErrorBody),
+        (status = 404, description = "Project or environment not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_freshness(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtFreshnessPage>> {
     need_to(&st, &ctx, DBT_READ, "read dbt freshness").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::list_freshness(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(

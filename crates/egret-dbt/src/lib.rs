@@ -24,6 +24,7 @@ mod deploy_validate;
 mod engine;
 mod engine_sql;
 mod env_access;
+pub mod freshness;
 mod gate;
 mod gate_ops;
 mod gate_store;

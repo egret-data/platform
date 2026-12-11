@@ -1000,17 +1000,10 @@ impl JobRunner {
     /// `run_results.json` (with the `manifest.json` that says what a test is attached to).
     /// Best effort: a step without results (a `dbt deps`) or a failure to store never fails a run.
     async fn record_nodes(&self, exec: &Arc<dyn JobExecutor>, pod: &str, plan: &RunPlanRow) {
-        let Some(results) = exec.artifact(pod, "run_results.json").await else {
-            return;
-        };
-        if results.len() as u64 > self.limits.artifact_bytes {
-            return;
-        }
         let manifest = exec
             .artifact(pod, "manifest.json")
             .await
             .filter(|m| m.len() as u64 <= self.limits.artifact_bytes);
-        let nodes = crate::run_results::parse(&results, manifest.as_deref());
         let info = crate::history_store::RunInfo {
             run_id: plan.id,
             project_id: plan.project_id,
@@ -1018,8 +1011,44 @@ impl JobRunner {
             release_id: plan.release_id,
             ended_at: chrono::Utc::now(),
         };
+        self.record_freshness(exec, pod, &info, manifest.as_deref())
+            .await;
+        let Some(results) = exec.artifact(pod, "run_results.json").await else {
+            return;
+        };
+        if results.len() as u64 > self.limits.artifact_bytes {
+            return;
+        }
+        let nodes = crate::run_results::parse(&results, manifest.as_deref());
         if let Err(e) = self.repo.history().record(&info, &nodes).await {
             tracing::warn!(run = %plan.id, "could not record dbt node results: {e:?}");
+        }
+    }
+
+    /// Keep what a `sources.json` in the pod says. A file read again after a later step is the
+    /// same measurement (same `generated_at`) and changes nothing.
+    async fn record_freshness(
+        &self,
+        exec: &Arc<dyn JobExecutor>,
+        pod: &str,
+        info: &crate::history_store::RunInfo,
+        manifest: Option<&[u8]>,
+    ) {
+        let Some(sources) = exec
+            .artifact(pod, "sources.json")
+            .await
+            .filter(|s| s.len() as u64 <= self.limits.artifact_bytes)
+        else {
+            return;
+        };
+        let manifest = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(m).ok());
+        let results = crate::freshness::parse(&sources, manifest.as_ref());
+        if results.is_empty() {
+            return;
+        }
+        let at = crate::freshness::generated_at(&sources).unwrap_or(info.ended_at);
+        if let Err(e) = self.repo.freshness().record(info, at, &results).await {
+            tracing::warn!(run = %info.run_id, "could not record dbt freshness: {e:?}");
         }
     }
 
@@ -1033,6 +1062,9 @@ impl JobRunner {
         }
         if let Err(e) = h.prune(self.history_days).await {
             tracing::warn!("dbt history prune failed: {e:?}");
+        }
+        if let Err(e) = self.repo.freshness().prune(self.history_days).await {
+            tracing::warn!("dbt freshness prune failed: {e:?}");
         }
     }
 

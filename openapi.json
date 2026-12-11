@@ -45133,7 +45133,7 @@
           "dbt"
         ],
         "summary": "Freshness of every source and model with a policy",
-        "description": "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+        "description": "Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.",
         "operationId": "list_freshness",
         "parameters": [
           {
@@ -45236,8 +45236,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal error",
+          "404": {
+            "description": "Project or environment not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -45246,8 +45246,8 @@
               }
             }
           },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
