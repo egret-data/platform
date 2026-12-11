@@ -3,7 +3,7 @@ import { Check, Loader2, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Forbidden } from "@/routes/Forbidden";
 import { Link } from "react-router-dom";
-import { dbtErrorMessage, SESSION_FAILURES, sessionFailure } from "../dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, SESSION_FAILURES, SESSION_TLS_FAILED_MESSAGE, sessionFailure } from "../dbtErrors";
 import type { SessionPhase } from "./session";
 
 const STEPS = [
@@ -44,6 +44,9 @@ export function SessionGate({
       <Screen icon={<Loader2 className="h-6 w-6 animate-spin" />} title="Opening the Studio" testId="dbt-session-wait">
         <p>{phase.kind === "none" ? "Requesting a session…" : "Checking your session…"}</p>
         {startError ? <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p> : null}
+        {dbtErrorKind(startError) === "session_tls_failed" ? (
+          <Button onClick={onStart} disabled={starting}>Reopen session</Button>
+        ) : null}
       </Screen>
     );
   }
@@ -51,6 +54,7 @@ export function SessionGate({
   if (s.state === "ready") return <>{children(s)}</>;
 
   if (s.state === "failed") {
+    const tls = dbtErrorKind(startError) === "session_tls_failed" || /^session_tls_failed\b/.test(s.error ?? "");
     const known = sessionFailure(s.error);
     const info = known ? SESSION_FAILURES[known.code] : null;
     return (
@@ -72,7 +76,7 @@ export function SessionGate({
           </>
         ) : (
           <>
-            <p className="text-destructive">The server could not start your session.</p>
+            <p className="text-destructive">{tls && !startError ? SESSION_TLS_FAILED_MESSAGE : "The server could not start your session."}</p>
             {s.error?.trim() ? (
               <pre
                 data-testid="dbt-session-failed-detail"
@@ -86,9 +90,11 @@ export function SessionGate({
           </>
         )}
         {startError ? <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p> : null}
-        <Button onClick={onStart} disabled={starting}>
-          Try again
-        </Button>
+        {isDbtNotConfigured(startError) ? null : (
+          <Button onClick={onStart} disabled={starting}>
+            {tls ? "Reopen session" : "Try again"}
+          </Button>
+        )}
       </Screen>
     );
   }

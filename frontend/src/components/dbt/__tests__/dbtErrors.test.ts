@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { dbtErrorKind, dbtErrorMessage, sessionFailure, sessionWarning } from "../dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, sessionFailure, sessionWarning } from "../dbtErrors";
 
 describe("dbtErrorKind", () => {
   it("reads the code the contract defines", () => {
@@ -80,5 +80,24 @@ describe("sessionWarning", () => {
     expect(sessionWarning(null)).toBeNull();
     expect(sessionWarning(undefined)).toBeNull();
     expect(sessionWarning("  ")).toBeNull();
+  });
+});
+
+describe("dbt_not_configured and session_tls_failed (503)", () => {
+  it("reads both codes whatever the status", () => {
+    expect(dbtErrorKind(new ApiError(503, "x", "dbt_not_configured"))).toBe("dbt_not_configured");
+    expect(dbtErrorKind(new ApiError(503, "x", "session_tls_failed"))).toBe("session_tls_failed");
+    expect(dbtErrorKind(new ApiError(503, "x"))).toBe("other");
+  });
+  it("says it in words, not in the server's text", () => {
+    expect(dbtErrorMessage(new ApiError(503, "runner is None", "dbt_not_configured"), "f")).toMatch(/not switched on for this server.*administrator/);
+    const tls = dbtErrorMessage(new ApiError(503, "rustls handshake", "session_tls_failed"), "f");
+    expect(tls).toMatch(/Reopen the session/);
+    expect(tls).toMatch(/internal CA/);
+    expect(tls).not.toMatch(/rustls/);
+  });
+  it("tells the screen a retry is useless only for the first", () => {
+    expect(isDbtNotConfigured(new ApiError(503, "x", "dbt_not_configured"))).toBe(true);
+    expect(isDbtNotConfigured(new ApiError(503, "x", "session_tls_failed"))).toBe(false);
   });
 });
