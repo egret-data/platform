@@ -121,6 +121,12 @@ impl RangerProvisioner {
         let (grant_id, created) = match existing {
             Some(id) => (id, false),
             None => {
+                // Profile locks before any `perm.*` row, the order `lock_services_in_tx`
+                // documents: `perm.compiled` cascades from `perm.grants`, so the opposite
+                // order deadlocks with a concurrent delete or recompile.
+                egret_perm_compile::trigger::lock_services_in_tx(&mut tx, &[service])
+                    .await
+                    .map_err(|e| format!("could not lock the access profile: {e}"))?;
                 let id = create_grant_in_tx(
                     &mut tx,
                     &Grant {
@@ -243,6 +249,10 @@ impl RangerProvisioner {
         if ids.is_empty() {
             return Ok(None);
         }
+        // Profile lock first, as in `grant` (see `lock_services_in_tx`).
+        egret_perm_compile::trigger::lock_services_in_tx(&mut tx, &[service])
+            .await
+            .map_err(|e| format!("could not lock the access profile: {e}"))?;
         for id in &ids {
             egret_perm::store::delete_grant_in_tx(&mut tx, *id)
                 .await
@@ -377,14 +387,18 @@ impl PersonalSchemaProvisioner for RangerProvisioner {
         if ids.is_empty() {
             return Ok(Some(0));
         }
+        let mut services: Vec<i64> = engines.iter().map(|e| e.1).collect();
+        services.sort_unstable();
+        services.dedup();
+        // Every profile lock, ascending, before the first `perm.*` row (`lock_services_in_tx`).
+        egret_perm_compile::trigger::lock_services_in_tx(&mut tx, &services)
+            .await
+            .map_err(|e| format!("could not lock the access profile: {e}"))?;
         for id in &ids {
             egret_perm::store::delete_grant_in_tx(&mut tx, *id)
                 .await
                 .map_err(|e| format!("could not remove the grant: {e}"))?;
         }
-        let mut services: Vec<i64> = engines.iter().map(|e| e.1).collect();
-        services.sort_unstable();
-        services.dedup();
         for service in services {
             egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, service)
                 .await
