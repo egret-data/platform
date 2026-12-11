@@ -91,7 +91,7 @@ def pr_json(slug, n):
         mergeable = r.returncode == 0
     repo = {"full_name": slug}
     return {
-        "number": n, "title": p["title"], "body": p["body"], "draft": p["draft"],
+        "number": int(n), "title": p["title"], "body": p["body"], "draft": p["draft"],
         "state": "open" if p["state"] == "open" else "closed", "merged": merged,
         "merged_at": p.get("merged_at"), "merge_commit_sha": p.get("merge_sha") if merged else None,
         "node_id": f"PR_{slug.replace('/', '_')}_{n}", "mergeable": mergeable,
@@ -158,7 +158,7 @@ def merge_pr(slug, n, b):
     else:
         r = git(slug, "merge-tree", "--write-tree", base, head, check=False)
         if r.returncode:
-            return 409, {"message": "Merge conflict"}
+            return 405, {"message": "Pull Request is not mergeable"}  # GitHub answers 405 for a conflict; 409 is a stale sha
         if method == "rebase":
             return 405, {"message": "Rebase merge is only supported when the branch fast-forwards"}
         tree = r.stdout.split()[0]
