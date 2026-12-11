@@ -105,4 +105,21 @@ describe("SqlTab on a narrow viewport (< 768px)", () => {
     await userEvent.keyboard("{Enter}");
     expect(await screen.findByText("Hide explorer")).toBeInTheDocument();
   });
+
+  // The palette is opened with the real ⌘/Ctrl+K shortcut, as a user would.
+  test("the command palette does not offer 'Hide explorer' at 390px", async () => {
+    stubWidth(390);
+    mount();
+    await userEvent.keyboard("{Control>}k{/Control}");
+    expect(await screen.findByText("Go to Results")).toBeInTheDocument();
+    expect(screen.queryByText(/hide explorer|show explorer/i)).toBeNull();
+  });
+
+  test("the command palette still offers 'Hide explorer' at 1280px", async () => {
+    stubWidth(1280);
+    mount();
+    await userEvent.keyboard("{Control>}k{/Control}");
+    expect(await screen.findByText("Go to Results")).toBeInTheDocument();
+    expect(screen.getByText("Hide explorer")).toBeInTheDocument();
+  });
 });

@@ -70,6 +70,19 @@ const typeIn = async (el: HTMLElement, text: string) => {
 const editor = (path: string) => screen.findByRole("textbox", { name: `Editor dbt:///${path}` }, LONG);
 
 describe("dbt Studio", () => {
+  /** Class-level only: jsdom applies no Tailwind CSS, so this checks the class names, not the computed margin. */
+  it("cancels the main padding with a negative margin only from sm up (phones keep p-2)", async () => {
+    const { container } = renderStudio();
+    await screen.findByTestId("dbt-status-branch", undefined, LONG);
+    const root = container.querySelector<HTMLElement>('[class~="min-h-[32rem]"]')!;
+    const tokens = root.className.split(/\s+/);
+    expect(tokens).not.toContain("-m-6");
+    expect(tokens).not.toContain("h-[calc(100%+3rem)]");
+    expect(tokens).toContain("p-2");
+    expect(tokens).toContain("sm:-m-6");
+    expect(tokens).toContain("sm:h-[calc(100%+3rem)]");
+  });
+
   it("shows the current branch and the protected flag in the status bar", async () => {
     renderStudio();
     const branch = await screen.findByTestId("dbt-status-branch", undefined, LONG);
