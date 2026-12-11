@@ -125,3 +125,35 @@ test("a parent re-render with the same props does not re-render the grid", async
   expect(spy.mock.calls.length).toBe(mounted);
   spy.mockRestore();
 });
+
+/** S3: cells open the value dialog from the keyboard, with a roving tab stop. */
+test("a cell opens the expand dialog with Enter and Space, and focus returns to it", async () => {
+  const user = userEvent.setup();
+  render(<ResultsGrid page={mk([[1, "alpha"], [2, "beta"]])} csvHref={null} truncated={false} />);
+  const cell = screen.getByText("alpha");
+  cell.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("dialog")).toHaveTextContent("alpha");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(cell).toHaveFocus();
+  await user.keyboard(" ");
+  expect(await screen.findByRole("dialog")).toHaveTextContent("label");
+});
+
+test("only one cell is a tab stop and arrow keys move focus", async () => {
+  const user = userEvent.setup();
+  render(<ResultsGrid page={mk([[1, "a"], [2, "b"]])} csvHref={null} truncated={false} />);
+  const cells = Array.from(document.querySelectorAll<HTMLElement>("td[data-r]"));
+  expect(cells.filter((c) => c.tabIndex === 0)).toHaveLength(1);
+  cells[0].focus();
+  await user.keyboard("{ArrowRight}");
+  expect(cells[1]).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(cells[3]).toHaveFocus();
+  expect(cells.filter((c) => c.tabIndex === 0)).toEqual([cells[3]]);
+  await user.keyboard("{Home}");
+  expect(cells[2]).toHaveFocus();
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(cells[0]).toHaveFocus();
+});

@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle, ArrowDown, Ban, ArrowUp, ChevronsUpDown, Copy, Download, Search, TableProperties,
@@ -58,6 +58,8 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
   const [filter, setFilter] = useState("");
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [expanded, setExpanded] = useState<{ col: string; value: unknown } | null>(null);
+  const bodyRef = useRef<HTMLTableSectionElement>(null);
+  const lastCell = useRef<HTMLElement | null>(null);
   const drag = useRef<{ col: number; startX: number; startW: number } | null>(null);
 
   const cols = page?.columns ?? [];
@@ -118,6 +120,39 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
     URL.revokeObjectURL(a.href);
   }
 
+  // Roving tabindex, DOM-driven: exactly one body cell is tabIndex 0. Kept out of React state so moving
+  // between cells never re-renders a (possibly 1000-row) grid.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (body && !body.querySelector('td[tabindex="0"]')) body.querySelector<HTMLElement>("td[data-r]")?.setAttribute("tabindex", "0");
+  }, [rows]);
+  const onCellFocus = (e: FocusEvent<HTMLTableSectionElement>) => {
+    const td = (e.target as HTMLElement).closest<HTMLElement>("td[data-r]");
+    if (!td || !bodyRef.current) return;
+    bodyRef.current.querySelector('td[tabindex="0"]')?.setAttribute("tabindex", "-1");
+    td.setAttribute("tabindex", "0");
+  };
+  const onCellKeyDown = (e: KeyboardEvent<HTMLTableSectionElement>) => {
+    const td = (e.target as HTMLElement).closest<HTMLElement>("td[data-r]");
+    if (!td || e.target !== td) return;
+    const r = Number(td.dataset.r), c = Number(td.dataset.c);
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      lastCell.current = td;
+      setExpanded({ col: cols[c]?.name ?? "", value: rows[r]?.[c] });
+      return;
+    }
+    const last = cols.length - 1;
+    const next: Record<string, [number, number]> = {
+      ArrowUp: [r - 1, c], ArrowDown: [r + 1, c], ArrowLeft: [r, c - 1], ArrowRight: [r, c + 1],
+      Home: [r, 0], End: [r, last],
+    };
+    const to = next[e.key];
+    if (!to) return;
+    e.preventDefault();
+    bodyRef.current?.querySelector<HTMLElement>(`td[data-r="${to[0]}"][data-c="${Math.min(Math.max(to[1], 0), last)}"]`)?.focus();
+  };
+
   if (error) {
     return (
       <div className="flex h-full flex-col">
@@ -170,6 +205,7 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
     : loadedAll ? `all ${rowsLabel(rows.length)}`
     : `${rows.length.toLocaleString()} loaded ${rows.length === 1 ? "row" : "rows"}`;
   const scope = (text: string) => <span className="ml-auto pl-4 text-xs text-muted-foreground">{text}</span>;
+
   return (
     <div className="flex h-full flex-col">
       {/* Result toolbar: filter + export. */}
@@ -210,7 +246,7 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-separate border-spacing-0 text-sm">
+        <table role="grid" className="w-full border-separate border-spacing-0 text-sm">
           <thead>
             <tr>
               <th className="sticky left-0 top-0 z-20 w-10 border-b border-r bg-secondary px-2 py-1.5 text-right font-mono text-[11px] font-normal text-muted-foreground">#</th>
@@ -236,7 +272,9 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
               })}
             </tr>
           </thead>
-          <tbody>
+          {/* Key/focus handling is delegated here (the cells inside are role=gridcell) so a 1000-row grid carries no handler per cell. */}
+          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+          <tbody ref={bodyRef} onKeyDown={onCellKeyDown} onFocus={onCellFocus}>
             {rows.map((row, i) => (
               <tr key={i} className="group hover:bg-accent/50 [&:nth-child(even)]:bg-muted/30">
                 <td className="sticky left-0 z-10 border-b border-r bg-background px-2 py-1 text-right font-mono text-[11px] text-muted-foreground group-hover:bg-accent">
@@ -246,10 +284,12 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
                   const numeric = isNumeric(cols[j]?.type ?? "");
                   const isNull = cell === null || cell === undefined;
                   return (
-                    <td key={j} onClick={() => setExpanded({ col: cols[j]?.name ?? "", value: cell })}
-                      title="Click to expand"
+                    <td key={j} role="gridcell" data-r={i} data-c={j} tabIndex={i === 0 && j === 0 ? 0 : -1}
+                      onClick={(e) => { lastCell.current = e.currentTarget; setExpanded({ col: cols[j]?.name ?? "", value: cell }); }}
+                      aria-haspopup="dialog"
+                      title="Click or press Enter to expand"
                       style={widths[j] ? { maxWidth: widths[j] } : undefined}
-                      className={`max-w-[28rem] cursor-pointer truncate border-b px-3 py-1 font-mono text-xs hover:underline ${numeric ? "text-right tabular-nums" : "text-left"} ${isNull ? "italic text-muted-foreground/60" : ""}`}>
+                      className={`max-w-[28rem] cursor-pointer truncate border-b px-3 py-1 font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${numeric ? "text-right tabular-nums" : "text-left"} ${isNull ? "italic text-muted-foreground/60" : ""}`}>
                       {isNull ? "NULL" : displayText(cell, cols[j]?.type ?? "")}
                     </td>
                   );
@@ -268,7 +308,10 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
 
       {/* Cell value expander. */}
       <Dialog open={expanded != null} onOpenChange={(o) => { if (!o) setExpanded(null); }}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl" onCloseAutoFocus={(e) => {
+          // Radix only restores focus to a Trigger; cells are not one, so hand it back to the cell that opened the dialog.
+          if (lastCell.current?.isConnected) { e.preventDefault(); lastCell.current.focus(); }
+        }}>
           <DialogHeader><DialogTitle className="font-mono text-sm">{expanded?.col}</DialogTitle></DialogHeader>
           <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/40 p-3 font-mono text-xs">
             {expanded == null ? "" : expanded.value === null || expanded.value === undefined ? "NULL" : String(expanded.value)}
