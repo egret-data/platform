@@ -289,8 +289,19 @@ async fn freshness_error_and_warn_differ() {
         DbtAlertScopeKind::Project,
         None,
     );
+    // Each alert counts its own level: the source past the error limit is not also a warning.
     assert_eq!(c.n(&err).await, 1);
-    assert_eq!(c.n(&warn).await, 2);
+    assert_eq!(c.n(&warn).await, 1);
+    let w = c.port.measure(c.fx.ws.0, &warn).await.unwrap();
+    assert_eq!(w.incidents[0].key, "source.shop.raw.w");
+    // The incident points at the source's catalog page, on its Freshness tab.
+    assert_eq!(
+        w.incidents[0].path,
+        format!(
+            "/catalog/{}/source.shop.raw.w?env={}&tab=freshness",
+            c.project, c.env
+        )
+    );
     let one = c.cond(
         DbtAlertKind::FreshnessWarn,
         DbtAlertScopeKind::Node,

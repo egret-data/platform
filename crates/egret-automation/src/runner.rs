@@ -195,13 +195,20 @@ impl AutomationRunner {
             ),
             // A "resolved" message goes out once, when the incidents are gone. It must not start
             // the quiet period: the next incident has to be told right away.
+            // When nobody could be told, the run keeps no value: the next run then still sees the
+            // incidents of the run before and sends the message again. (Someone reached: not
+            // repeated, so the ones who got it do not get it twice.)
             Ok(Outcome::Resolved { value, delivered }) => (
                 if delivered.failures.is_empty() {
                     "success"
                 } else {
                     "error"
                 },
-                value,
+                if delivered.reached_someone() {
+                    value
+                } else {
+                    None
+                },
                 delivered.detail(),
                 false,
             ),
@@ -479,7 +486,7 @@ impl AutomationRunner {
             return Err(EvalError::NotRunnable("dbt_alert is missing its condition"));
         };
         let owner = self.resolve_owner(s.id).await?;
-        if !owner_can_read_dbt(&*self.pdp, owner, s.workspace_id).await? {
+        if !owner_can_read_dbt(&self.db, &*self.pdp, owner, s.workspace_id).await? {
             return Err(EvalError::DbtAccessRevoked);
         }
         let measure = self
@@ -1422,10 +1429,21 @@ fn dbt_evaluation(
 /// re-check of a `dbt_alert`, with the owner's own direct grants (no groups), like the Data API
 /// one below.
 async fn owner_can_read_dbt(
+    db: &Db,
     pdp: &dyn egret_core::authz::Pdp,
     owner: uuid::Uuid,
     workspace_id: uuid::Uuid,
 ) -> Result<bool, EvalError> {
+    // A user who was deactivated (at the IdP, or by an admin) keeps their grants but may not read
+    // anything: the alert must not keep sending data on their behalf.
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM users WHERE id = $1")
+        .bind(owner)
+        .fetch_optional(&db.pool)
+        .await
+        .map_err(|e| EvalError::Query(e.to_string()))?;
+    if status.as_deref() != Some("active") {
+        return Ok(false);
+    }
     let subject = egret_core::authz::Subject {
         user_id: egret_core::UserId(owner),
         group_ids: Vec::new(),

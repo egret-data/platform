@@ -414,6 +414,154 @@ async fn an_owner_who_lost_dbt_read_gets_an_error_and_nothing_is_sent(pool: sqlx
     }
 }
 
+/// A resolved message nobody could take is sent again on the next run; one that was taken is not.
+struct DownDns;
+#[async_trait::async_trait]
+impl Resolver for DownDns {
+    async fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::SocketAddr>, std::io::Error> {
+        Err(std::io::Error::other("dns is down"))
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_resolved_message_that_could_not_be_sent_is_sent_again(pool: sqlx::PgPool) {
+    let mut fx = setup(pool, 2, true, 3600).await;
+    tick(&fx).await;
+    *fx.dbt.open.lock().unwrap() = 0;
+    let up = fx.runner.resolver.clone();
+    fx.runner.resolver = Arc::new(DownDns);
+    tick(&fx).await;
+    tick(&fx).await;
+    // Both runs failed to say "resolved" (the second tried again); the log says so.
+    let l = log(&fx).await;
+    assert_eq!(l[0].0, "success");
+    assert_eq!(
+        (l[1].0.as_str(), l[2].0.as_str()),
+        ("error", "error"),
+        "{l:?}"
+    );
+    assert_eq!(fx.hooks.lock().unwrap().len(), 1, "only the alert got out");
+    // The webhook is back: the next run says it, once.
+    fx.runner.resolver = up;
+    tick(&fx).await;
+    tick(&fx).await;
+    {
+        let hooks = fx.hooks.lock().unwrap();
+        assert_eq!(hooks.len(), 2, "the all-clear arrived once");
+        assert!(hooks[1].contains("\"state\":\"resolved\""), "{}", hooks[1]);
+    }
+    let states: Vec<String> = log(&fx).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(states, vec!["success", "error", "error", "success", "noop"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_deactivated_owner_gets_an_error_and_nothing_is_sent(pool: sqlx::PgPool) {
+    // The PDP (a fake that allows everything) still lists their grants.
+    let fx = setup(pool, 2, true, 0).await;
+    sqlx::query(
+        "UPDATE users SET status = 'disabled' WHERE id = \
+         (SELECT user_id FROM automation.schedule_owners WHERE schedule_id = $1)",
+    )
+    .bind(fx.schedule)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    tick(&fx).await;
+    let l = log(&fx).await;
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].0, "error");
+    assert_eq!(
+        l[0].2.as_deref(),
+        Some("owner can no longer read this project")
+    );
+    assert_eq!(*fx.dbt.measured.lock().unwrap(), 0, "nothing was measured");
+    assert!(fx.hooks.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// The real policy engine: an owner with the two dbt read permissions is served; the same owner
+/// once their grant is gone (policy rebuilt) or once deactivated, is not.
+#[sqlx::test(migrations = "../../migrations")]
+async fn with_the_real_policy_engine_an_owner_who_loses_the_grant_or_the_account_gets_an_error(
+    pool: sqlx::PgPool,
+) {
+    let mut fx = setup(pool, 2, true, 0).await;
+    let (owner, ws): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT o.user_id, s.workspace_id FROM automation.schedule_owners o \
+         JOIN automation.schedules s ON s.id = o.schedule_id WHERE s.id = $1",
+    )
+    .bind(fx.schedule)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO roles (scope, name, description) VALUES ('workspace', 'ws_test_dbt_reader', 't')",
+    )
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    for p in ["dbt:read", "dbt:run:read"] {
+        sqlx::query(
+            "INSERT INTO role_permissions (role_id, permission) \
+             SELECT id, $1 FROM roles WHERE scope = 'workspace' AND name = 'ws_test_dbt_reader'",
+        )
+        .bind(p)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let grant = || async {
+        sqlx::query(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+             SELECT 'user', $1, r.id, 'workspace', $2 FROM roles r \
+             WHERE r.scope = 'workspace' AND r.name = 'ws_test_dbt_reader'",
+        )
+        .bind(owner)
+        .bind(ws)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    };
+    let pdp = |db: Db| async move {
+        Arc::new(
+            egret_auth::pdp::CedarPdp::build(db, &egret_events::EventBus::new())
+                .await
+                .expect("build CedarPdp"),
+        )
+    };
+    // With the grant: the alert fires.
+    grant().await;
+    fx.runner.pdp = pdp(fx.db.clone()).await;
+    tick(&fx).await;
+    assert_eq!(log(&fx).await[0].0, "success");
+    assert_eq!(fx.hooks.lock().unwrap().len(), 1);
+    // The grant is taken away: an error, nothing measured or sent this time.
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
+        .bind(owner)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    fx.runner.pdp = pdp(fx.db.clone()).await;
+    let measured = *fx.dbt.measured.lock().unwrap();
+    tick(&fx).await;
+    let l = log(&fx).await;
+    assert_eq!(l[1].0, "error", "{l:?}");
+    assert_eq!(*fx.dbt.measured.lock().unwrap(), measured);
+    assert_eq!(fx.hooks.lock().unwrap().len(), 1);
+    // Granted again, but the account is deactivated: still an error.
+    grant().await;
+    fx.runner.pdp = pdp(fx.db.clone()).await;
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(owner)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    tick(&fx).await;
+    let l = log(&fx).await;
+    assert_eq!(l[2].0, "error", "{l:?}");
+    assert_eq!(*fx.dbt.measured.lock().unwrap(), measured);
+    assert_eq!(fx.hooks.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();

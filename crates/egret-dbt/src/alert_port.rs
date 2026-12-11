@@ -260,8 +260,9 @@ impl DbtAlerts {
             .collect())
     }
 
-    /// `warn`: past the warning limit (a node past the error limit is past it too); otherwise only
-    /// past the error limit.
+    /// `warn`: the sources whose state is `warn`; otherwise the ones whose state is `error`. The
+    /// two alerts are separate on purpose (contract §7: "`freshness_state` at that level"), so a
+    /// source past its error limit does not also count for the warning alert.
     async fn freshness(
         &self,
         t: &Target,
@@ -277,7 +278,7 @@ impl DbtAlerts {
             "SELECT f.unique_id, f.name, f.status, f.checked_at \
              FROM dbt.freshness_state f \
              WHERE f.project_id = $1 AND f.environment_id = $2 \
-               AND (f.status = 'error' OR ($3 AND f.status = 'warn')) \
+               AND f.status = CASE WHEN $3 THEN 'warn' ELSE 'error' END \
                AND ($4::text IS NULL OR f.unique_id = $4) \
                AND ($5::text[] IS NULL OR f.unique_id = ANY($5)) \
              ORDER BY f.name, f.unique_id",
@@ -294,8 +295,14 @@ impl DbtAlerts {
             .into_iter()
             .map(|(id, name, status, at)| DbtAlertIncident {
                 title: format!("{name} is late ({status})"),
+                // The catalog page of the source, on its Freshness tab.
+                path: format!(
+                    "/catalog/{}/{}?env={}&tab=freshness",
+                    t.project,
+                    path_segment(&id),
+                    t.env
+                ),
                 key: id,
-                path: format!("/{}", t.project),
                 since: Some(at),
             })
             .collect())
@@ -400,4 +407,17 @@ impl DbtAlerts {
             since: Some(now),
         }])
     }
+}
+
+/// A `unique_id` as one URL path segment (what the UI's `encodeURIComponent` makes of it).
+fn path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
