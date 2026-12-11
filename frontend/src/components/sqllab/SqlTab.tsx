@@ -19,6 +19,8 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import {
   csvUrl, useCancelQuery, useDatabases, useQueryStatus, useResults,
   useSaveQuery, useSavedQueries, useUpdateSavedQuery, useSubmitQuery,
@@ -72,6 +74,10 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   const [overwriteOpen, setOverwriteOpen] = useState(false);
   const [datasetOpen, setDatasetOpen] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
+  // Below md the explorer is not a resizable panel beside the editor (it would squeeze
+  // the editor to a sliver): it becomes a left sheet behind a "Data" button.
+  const narrow = useIsNarrowViewport(768);
+  const [dataOpen, setDataOpen] = useState(false);
   const [selectedSql, setSelectedSql] = useState("");
   const [tabValue, setTabValue] = useState("results");
   const [customLimit, setCustomLimit] = useState(false);
@@ -223,6 +229,11 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
         <div className="flex h-full flex-col">
           {/* Toolbar — grouped, wraps gracefully instead of clipping. */}
           <div className="flex flex-wrap items-center gap-1.5 border-b bg-muted/20 px-2 py-1.5">
+            {narrow && (
+              <Button size="sm" variant="outline" className="h-8 gap-1.5" aria-haspopup="dialog" onClick={() => setDataOpen(true)}>
+                <Database className="h-3.5 w-3.5" /> Data
+              </Button>
+            )}
             <Button size="sm" className="h-8 gap-1.5" title="Run (⌘/Ctrl+↵)"
               onClick={() => run(hasSelection ? selectedSql : undefined)} disabled={running}>
               {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
@@ -435,6 +446,24 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       </Dialog>
     </>
   );
+
+  if (narrow) {
+    return (
+      <div className="h-full min-w-0">
+        {main}
+        <Sheet open={dataOpen} onOpenChange={setDataOpen}>
+          <SheetContent side="left" className="max-w-[22rem] gap-0 p-0" aria-describedby="sqllab-data-desc">
+            <SheetTitle className="sr-only">Data</SheetTitle>
+            <SheetDescription id="sqllab-data-desc" className="sr-only">Browse databases, schemas and tables.</SheetDescription>
+            <DataPanel ws={ws} dbId={tab.dbId} onDb={(id) => patch({ dbId: id })} onInsert={(t) => { insert(t); setDataOpen(false); }} onWords={setWords} onSchema={setSchema}
+              onPreview={(fqn) => { setDataOpen(false); onOpenPreview?.({ title: fqn.split(".").pop() ?? fqn, sql: `SELECT * FROM ${fqn} LIMIT 100`, dbId: tab.dbId }); }}
+              onCollapse={() => setDataOpen(false)} />
+          </SheetContent>
+        </Sheet>
+        {dialogs}
+      </div>
+    );
+  }
 
   if (panelCollapsed) {
     return (
