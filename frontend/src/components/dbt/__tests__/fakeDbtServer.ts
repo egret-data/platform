@@ -180,6 +180,13 @@ export class FakeDbtServer {
   ciRuns: Record<string, any>[] = [];
   /** Plan of a change request by number; one without answers 409 plan_not_ready. */
   plans = new Map<number, Record<string, any>>();
+  /** Alerts & Reports rows the fake keeps (the dbt screens create `dbt_alert`s here); `alertCreateError` makes the next create fail. */
+  schedules: Record<string, any>[] = [];
+  alertCreateError: string | null = null;
+  /** `true`: creating an alert answers 501, as a server without `dbt_alert` does. */
+  alertCreateNotImplemented = false;
+  /** P4.5 data diff of CR 12; `null` while it is off (the default). `seedDataDiff()` turns it on. */
+  dataDiff: Record<string, any> | null = null;
   /** P4.3 review and merge gate state; `seedReviewGate()` fills it (see `fakeReviewGate.ts`). */
   rg = newReviewGateState();
   seedReviewGate() {
@@ -531,6 +538,30 @@ export class FakeDbtServer {
     ];
   }
 
+  /** One late source in the inbox (P4.5). Opt-in so tests that count inbox rows stay as they are. */
+  seedFreshnessLate() {
+    this.inbox = [...this.inbox, { kind: "freshness_late", title: "raw.shop.orders is 7 h late", status: "error", waiting_on: null, updated_at: "2026-12-08T07:50:00Z", href: `/explore/${WS}/dbt/catalog/${PROJECT}/${encodeURIComponent("source.shop.raw.orders")}?tab=freshness` }];
+  }
+
+  /** Turns data diff on for CR 12: a `data-diff` check on its CI run, the diff itself and the plan summary. */
+  seedDataDiff() {
+    const rows = (before: number | null, after: number | null) => ({ before, after });
+    const m = (o: Record<string, any>) => ({ skip_reason: null, primary_key: ["order_id"], keys: null, columns_added: [], columns_removed: [], type_changes: [], columns: [], warnings: [], filter: null, elapsed_ms: 900, ...o });
+    this.dataDiff = {
+      ci_run_id: "run12b", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", status: "passed", baseline: { release_id: "rel1", release_label: "r1" }, compared: 6, changed: 2, skipped: 1,
+      models: [
+        m({ unique_id: "model.shop.stg_orders", name: "stg_orders", result: "changed", rows: rows(1204331, 1204390), keys: { added: 61, removed: 2, changed: 340, unchanged: 1203928, duplicate_after: 0 }, columns_removed: ["customer_id"], type_changes: [{ column: "amount", before: "INT", after: "DECIMAL(18,2)" }], columns: [{ name: "status", changed_rows: 340, changed_pct: 0.03, masked: false }, { name: "email", changed_rows: null, changed_pct: null, masked: true }], warnings: ["rows_removed", "column_removed", "type_changed"] }),
+        m({ unique_id: "model.shop.revenue", name: "revenue", result: "changed", rows: rows(900, 900), keys: { added: 0, removed: 0, changed: 12, unchanged: 888, duplicate_after: 3 }, columns: [{ name: "total", changed_rows: 12, changed_pct: 1.33, masked: false }], warnings: ["duplicate_keys"] }),
+        m({ unique_id: "model.shop.orders_weekly", name: "orders_weekly", result: "unchanged", rows: rows(52, 52), keys: { added: 0, removed: 0, changed: 0, unchanged: 52, duplicate_after: 0 } }),
+        m({ unique_id: "model.shop.orders_daily", name: "orders_daily", result: "skipped", skip_reason: "new_model", rows: rows(null, 410), primary_key: null }),
+      ],
+    };
+    const run = this.ciRuns.find((r) => r.id === "run12b");
+    if (run && !run.checks.some((c: any) => c.name === "data-diff")) run.checks.push({ name: "data-diff", status: "passed", started_at: "2026-12-08T07:38:00Z", finished_at: "2026-12-08T07:39:00Z", summary: "6 models compared, 2 changed, 1 skipped", log_url: null, counts: null });
+    const plan = this.plans.get(12);
+    if (plan) plan.data_diff_summary = { ci_run_id: "run12b", status: "passed", compared: 6, changed: 2, skipped: 1 };
+  }
+
   /** The P4.2 routes: Git host, change requests, CI runs, plan and preview. `null` when `rel` is none of them. */
   private cr(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
@@ -609,6 +640,10 @@ export class FakeDbtServer {
       if (sub === "close") Object.assign(c, { status: "closed", closed_at: "2026-12-08T08:05:00Z" });
       if (sub === "reopen") Object.assign(c, { status: "open", closed_at: null });
       return { status: 200, body: this.crDto(c) };
+    }
+    if (sub === "data-diff" && method === "GET") {
+      if (!this.dataDiff) return err(404, "data_diff_off", "Data diff is not enabled for this project.");
+      return { status: 200, body: this.dataDiff };
     }
     if (sub === "plan" && method === "GET") {
       const plan = this.plans.get(n);
@@ -950,6 +985,21 @@ export class FakeDbtServer {
     }
     if (path === `/api/ws/${WS}/dbt/inbox` && method === "GET") {
       return this.permissions.includes("dbt:read") ? { status: 200, body: { items: this.inbox } } : err(403, "forbidden", "You need the dbt:read permission.");
+    }
+    // Alerts & Reports, only what the dbt screens touch: list by type, create.
+    if (path === `/api/ws/${WS}/alerts`) {
+      if (method === "GET") {
+        const t = new URLSearchParams(query).get("type");
+        return { status: 200, body: this.schedules.filter((x) => !t || x.type === t) };
+      }
+      if (method === "POST") {
+        if (!this.permissions.includes("alert:manage")) return err(403, "forbidden", "You need the alert:manage permission.");
+        if (this.alertCreateNotImplemented) return err(501, "not_implemented", "not implemented");
+        if (this.alertCreateError) return err(422, "schedule_invalid", this.alertCreateError);
+        const created = { id: `sch${this.schedules.length + 1}`, active: true, last_state: null, can_manage: true, ...b };
+        this.schedules.push(created);
+        return { status: 201, body: created };
+      }
     }
     const obsWs = handleObsWorkspace(this, method, path, query);
     if (obsWs) return obsWs;

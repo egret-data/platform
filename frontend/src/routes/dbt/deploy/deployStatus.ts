@@ -113,7 +113,9 @@ const INBOX_ONLY_STATUS: Record<string, string> = {
 };
 
 /** "Waiting for approval", never `pending_approval`; a status we do not know is humanized, not hidden. */
-export function statusLabel(status: string): string {
+export function statusLabel(status: string, kind?: string): string {
+  // A late source says how late: "Late (warn)" / "Late (error)", the words the Health page uses.
+  if (kind === "freshness_late" && (status === "warn" || status === "error")) return status === "warn" ? "Late (warn)" : "Late (error)";
   const known = INBOX_ONLY_STATUS[status] ?? (DEPLOYMENT_STATUS_LABEL as Record<string, string>)[status];
   if (known) return known;
   const words = status.replace(/_/g, " ").trim();

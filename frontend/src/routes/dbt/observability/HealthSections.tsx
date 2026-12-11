@@ -14,6 +14,7 @@ import { dbtCheckFreshness, dbtHealthFailures, dbtRerunRun } from "@/api/generat
 import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { catalogPath, hasCatalogPage, FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
+import { AlertMeButton } from "@/components/dbt/alerts/AlertMeButton";
 import { Spark } from "@/routes/dbt/observability/Spark";
 
 const RERUN_WHY: Record<string, string> = {
@@ -105,6 +106,7 @@ function FailureRow({ ws, projectId, envId, f }: { ws: string; projectId: string
             </Link>
           </Button>
           <RerunButton ws={ws} projectId={projectId} f={f} />
+          <AlertMeButton ws={ws} projectId={projectId} envId={envId} preset={{ kind: "node_failed", node: hasCatalogPage(f.unique_id) ? { uniqueId: f.unique_id, name: f.name } : f.attached_node && hasCatalogPage(f.attached_node) ? { uniqueId: f.attached_node, name: f.attached_node.split(".").pop() ?? f.attached_node } : null }} ariaLabel={`Alert me about ${f.name}`} />
         </div>
       </TableCell>
     </TableRow>
@@ -194,7 +196,7 @@ function CheckNow({ ws, projectId, envId, f }: { ws: string; projectId: string; 
       toast.success(`Checking ${f.name}. The run shows in Runs.`);
       void qc.invalidateQueries({ queryKey: ["dbt", ws, projectId] });
     },
-    onError: (e) => toast.error(e instanceof ApiError && e.code === "freshness_check_running" ? "A freshness check is already running here." : (e as Error).message),
+    onError: (e) => toast.error(e instanceof ApiError && e.code === "freshness_check_running" ? "A freshness check is already running here." : e instanceof ApiError && e.status === 501 ? "Check now is not available on this server yet." : (e as Error).message),
   });
   return (
     <Button size="sm" variant="outline" disabled={m.isPending} onClick={() => m.mutate()} aria-label={`Check ${f.name} now`}>
@@ -247,6 +249,8 @@ export function FreshnessRegion({ ws, projectId, envId, health, canCheck }: { ws
                   <TableCell className="text-sm tabular-nums">{secondsText(f.lag_s)}</TableCell>
                   <TableCell className="text-sm">{f.checked_at ? <RelativeTime iso={f.checked_at} /> : "Not checked"}</TableCell>
                   <TableCell className="text-right">
+                    <div className="flex justify-end gap-2">
+                    <AlertMeButton ws={ws} projectId={projectId} envId={envId} preset={{ kind: "freshness_error", node: { uniqueId: f.unique_id, name: f.name } }} ariaLabel={`Alert me about ${f.name}`} />
                     {f.resource_type === "source" && envId ? (
                       <span title={canCheck ? undefined : "You need the dbt:job:run permission."}>
                         {canCheck ? <CheckNow ws={ws} projectId={projectId} envId={envId} f={f} /> : (
@@ -256,6 +260,7 @@ export function FreshnessRegion({ ws, projectId, envId, health, canCheck }: { ws
                         )}
                       </span>
                     ) : null}
+                    </div>
                   </TableCell>
                 </TableRow>
               );

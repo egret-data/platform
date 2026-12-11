@@ -74,6 +74,7 @@ export const CHECK_TITLE: Record<string, string> = {
   impact: "Impact",
   "slim-build": "Slim build",
   tests: "Tests",
+  "data-diff": "Data diff",
 };
 
 export const SCHEMA_STATE_LABEL: Record<DbtCiSchemaState, string> = {

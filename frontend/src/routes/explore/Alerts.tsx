@@ -117,14 +117,21 @@ export default function Alerts() {
     isError: dataapiIsError,
     error: dataapiError,
   } = useSchedules(ws, "dataapi_alert", showTrash);
+  // A `dbt_alert` (P4.5) rides the same tab and merge, for the same reason.
+  const {
+    data: dbtRaw,
+    isLoading: dbtLoading,
+    isError: dbtIsError,
+    error: dbtError,
+  } = useSchedules(ws, "dbt_alert", showTrash);
   const data = useMemo(() => {
     const base = primaryData ?? [];
     if (tab !== "alert") return base;
-    return [...base, ...(dataapiRaw ?? []).filter((s) => s.type === "dataapi_alert")];
-  }, [primaryData, dataapiRaw, tab]);
-  const isLoading = tab === "alert" ? primaryLoading || dataapiLoading : primaryLoading;
-  const isError = tab === "alert" ? primaryIsError || dataapiIsError : primaryIsError;
-  const error = tab === "alert" ? (primaryError ?? dataapiError) : primaryError;
+    return [...base, ...(dataapiRaw ?? []).filter((s) => s.type === "dataapi_alert"), ...(dbtRaw ?? []).filter((s) => s.type === "dbt_alert")];
+  }, [primaryData, dataapiRaw, dbtRaw, tab]);
+  const isLoading = tab === "alert" ? primaryLoading || dataapiLoading || dbtLoading : primaryLoading;
+  const isError = tab === "alert" ? primaryIsError || dataapiIsError || dbtIsError : primaryIsError;
+  const error = tab === "alert" ? (primaryError ?? dataapiError ?? dbtError) : primaryError;
   const {
     remove,
     runNow,
@@ -392,6 +399,11 @@ export default function Alerts() {
             {s.type === "dataapi_alert" && (
               <Badge variant="outline" className="ml-1.5 align-middle">
                 Data API
+              </Badge>
+            )}
+            {s.type === "dbt_alert" && (
+              <Badge variant="outline" className="ml-1.5 align-middle">
+                dbt
               </Badge>
             )}
             {s.description && (
