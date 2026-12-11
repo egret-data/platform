@@ -3,6 +3,10 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+import { toast } from "sonner";
+import { ApiError } from "@/api/client";
+
 // ── Mock factories ────────────────────────────────────────────────────────────
 const databasesMock = vi.fn();
 const createMutateAsync = vi.fn();
@@ -372,6 +376,18 @@ describe("DatabasesPage", () => {
   });
 
   // ── Delete ────────────────────────────────────────────────────────────────
+
+  it("says a refused delete (403) in plain words", async () => {
+    renderAt();
+    fireEvent.click(screen.getByRole("button", { name: /delete prod-trino/i }));
+    await screen.findByText(/Delete «prod-trino»/);
+    fireEvent.change(screen.getByPlaceholderText("delete"), { target: { value: "delete" } });
+    fireEvent.click(screen.getByRole("button", { name: /^delete$/i }));
+    await waitFor(() => expect(deleteMutate).toHaveBeenCalled());
+    const opts = deleteMutate.mock.calls[0][1] as { onError: (e: unknown) => void };
+    opts.onError(new ApiError(403, "Forbidden"));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/permission/));
+  });
 
   it("calls deleteMutation when delete is confirmed", async () => {
     renderAt();
