@@ -24,7 +24,9 @@ use crate::deploy_api::need;
 use crate::env_access::{EnvAccessRepo, Want};
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::routes::DbtState;
-use crate::{DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ};
+use crate::{
+    DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ, DBT_RUN_READ,
+};
 
 fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
@@ -804,6 +806,13 @@ async fn inbox(
     items.extend(
         crate::change_inbox::items(&st.projects.db().pool, ws, &slug, user, manages_policy).await?,
     );
+    // Lateness of a source is shown to whoever can read the runs (the Health page it opens).
+    if egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ)
+        .await
+        .is_ok()
+    {
+        items.extend(crate::freshness::inbox_items(&st.jobs.repo.freshness(), ws, &slug).await?);
+    }
     items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Ok(Json(DbtInboxPage { items }))
 }

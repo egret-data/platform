@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPE_KIND_LABEL, conditionLine, conditionProblem } from "@/components/dbt/alerts/dbtAlert";
+import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPE_KIND_LABEL, conditionLine, conditionProblem, dbtAlertError, savedWarnings } from "@/components/dbt/alerts/dbtAlert";
 import type { DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
 import {
   useSchedule,
@@ -259,6 +259,8 @@ export function ScheduleEditor({
   /** Alerts only: attach a rendering of this chart/dashboard when it fires. */
   const [attachTarget, setAttachTarget] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refused dbt condition shows beside the condition, not only at the top of the form.
+  const [conditionError, setConditionError] = useState<string | null>(null);
 
   /**
    * Whether the loaded schedule has been copied into the fields yet. Until it
@@ -535,6 +537,7 @@ export function ScheduleEditor({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setConditionError(null);
     // `required` cannot be used here: a section the user is not looking at is
     // unmounted, and the browser refuses to submit while silently failing to
     // focus a control it cannot see. Check it ourselves and take them there.
@@ -552,14 +555,17 @@ export function ScheduleEditor({
       }
     }
     const body = buildBody();
+    let saved: unknown;
     try {
       if (scheduleId) {
         // `type` is immutable server-side and absent from the update body.
         const { type: _omit, ...rest } = body as Record<string, unknown>;
-        await update.mutateAsync({ id: scheduleId, body: rest as never });
+        saved = await update.mutateAsync({ id: scheduleId, body: rest as never });
       } else {
-        await create.mutateAsync(body as never);
+        saved = await create.mutateAsync(body as never);
       }
+      // What the server softened or ignored (create and update only; absent when empty). Never blocks.
+      for (const w of savedWarnings(saved)) toast.warning(w);
       // Saving navigates back to the list, so without this the write lands with
       // no acknowledgement at all — every other mutation in this app says what
       // it did, and a silent success reads as a lost click.
@@ -568,6 +574,16 @@ export function ScheduleEditor({
     } catch (err) {
       // The server's message names the field to fix ("an alert needs sql",
       // "invalid crontab: …"); a generic "could not save" would throw that away.
+      const known = isDbtAlert ? dbtAlertError(err) : null;
+      if (known?.field === "condition") {
+        onSectionChange?.("what");
+        setConditionError(known.text);
+        return;
+      }
+      if (known) {
+        setError(known.text);
+        return;
+      }
       const body = (err as { body?: { error?: string } }).body;
       setError(body?.error ?? (err as Error).message ?? "Could not save");
     }
@@ -806,6 +822,11 @@ export function ScheduleEditor({
           <p className="mb-3 rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
             {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved."}
           </p>
+          {conditionError ? (
+            <p role="alert" className="mb-3 text-sm text-destructive" data-testid="dbt-condition-error">
+              {conditionError}
+            </p>
+          ) : null}
           {existing?.dbt_condition ? (
             <ConfigTable valueClassName="w-52 lg:w-80">
               <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">

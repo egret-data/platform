@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, within, configure } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
+import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
@@ -15,8 +16,8 @@ async function pick(user: ReturnType<typeof userEvent.setup>, label: RegExp, opt
 
 // `vi.hoisted`: the mock factory is lifted above every `const`, so a plain
 // top-level spy is not initialised yet when the factory runs.
-const { toastSuccess, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), databasesMock: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn() } }));
+const { toastSuccess, toastWarning, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastWarning: vi.fn(), databasesMock: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn(), warning: toastWarning } }));
 
 const schedulesMock = vi.fn();
 const scheduleMock = vi.fn(
@@ -1348,6 +1349,50 @@ describe("dbt alert in the editor (P4.5)", () => {
     expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
       kind: "build_time_above", project_id: "p1", environment_id: "e1", scope: { kind: "tag", value: "finance" }, threshold_pct: 200, send_resolved: false,
     });
+  });
+
+  it.each([
+    [new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"), "The server did not accept this condition.", "dbt-condition-error"],
+    [new ApiError(422, "threshold_pct must be 10..1000", "dbt_condition_invalid"), "threshold_pct must be 10..1000.", "dbt-condition-error"],
+    [new ApiError(422, "a dbt alert needs dbt_condition", "dbt_condition_required"), "Choose what this alert watches before saving.", "dbt-condition-error"],
+  ])("says a refused condition next to the condition (%#)", async (err, text, testid) => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(err);
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect((await screen.findByTestId(testid)).textContent).toContain(text);
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it.each([
+    [new ApiError(403, "forbidden", "forbidden"), "You need the alert:manage and dbt:read permissions to save a dbt alert."],
+    [new ApiError(404, "dbt project or environment not found", "project_not_found"), "This dbt project or environment is not in this workspace any more."],
+  ])("says a refused save in words (%#)", async (err, text) => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(err);
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(await screen.findByText(new RegExp(text.replace(/[.]/g, "\\.")))).toBeTruthy();
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
+  it("shows the warnings of a save without blocking it", async () => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockResolvedValue({ id: "s1", warnings: ["pipeline nightly is not in the pinned release"] });
+    toastWarning.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await screen.findByTestId("dbt-condition");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("pipeline nightly is not in the pinned release"));
+    expect(toastSuccess).toHaveBeenCalled();
   });
 
   it("refuses a limit outside 10 to 1000 and says so", async () => {

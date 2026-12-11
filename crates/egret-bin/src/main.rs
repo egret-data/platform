@@ -2695,6 +2695,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         minter: engine_minter.clone(),
         pdp: pdp.clone(),
         dataapi_endpoints: std::sync::Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: std::sync::Arc::new(egret_dbt::DbtAlerts::new(db.clone())),
         query: std::sync::Arc::new(egret_automation::evaluator::EngineRunner {
             databases: databases.clone(),
             factory: std::sync::Arc::new(
@@ -2763,6 +2764,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // constructible without caring whether `dataapi` (built further down
         // this function) exists yet.
         dataapi_endpoints: std::sync::Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: std::sync::Arc::new(egret_dbt::DbtAlerts::new(db.clone())),
         // Same `EngineRunner` shape `automation_runner` above uses for alert
         // evaluation, but with the chart-run ceiling (`egret_bi`'s
         // `MAX_CHART_ROWS`/30s) rather than the alert evaluator's
@@ -4276,6 +4278,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             audit_sink.clone(),
         )
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
+        .with_history_retention(i64::from(config.dbt.history_retention_days))
         .with_wap_opt(wap)
         .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(

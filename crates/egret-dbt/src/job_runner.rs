@@ -270,6 +270,8 @@ pub struct JobRunner {
     notifier: Option<Arc<dyn RunNotifier>>,
     /// What the write-audit-publish phase machine runs on; none leaves WAP deployments waiting.
     wap: Option<WapWiring>,
+    /// Days of node history kept (`dbt.history_retention_days`).
+    history_days: i64,
 }
 
 /// The engine, the access guard and the dbt build behind write-audit-publish deployments.
@@ -390,6 +392,7 @@ impl JobRunner {
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             notifier: None,
             wap: None,
+            history_days: crate::history_store::DEFAULT_RETENTION_DAYS,
         }
     }
 
@@ -425,6 +428,17 @@ impl JobRunner {
     /// Cap every run's timeout at `cap` (operator setting; also how a test shortens it).
     pub fn with_max_timeout(mut self, cap: Duration) -> Self {
         self.max_timeout = Some(cap);
+        self
+    }
+
+    /// Days of per-node history kept.
+    pub fn history_days(&self) -> i64 {
+        self.history_days
+    }
+
+    /// How many days of per-node history to keep (at least 1).
+    pub fn with_history_retention(mut self, days: i64) -> Self {
+        self.history_days = days.max(1);
         self
     }
 
@@ -553,9 +567,15 @@ impl JobRunner {
         let me = self.clone();
         if self.exec.is_none() {
             // No launcher: nothing to run or reap, but a deployment's `wait_minutes` must still
-            // elapse, so the loop only settles deployments.
+            // elapse, so the loop settles deployments. The history import and prune do not need a
+            // launcher either, so they run on the same cadence as below.
             tokio::spawn(async move {
+                let mut round: u64 = 0;
                 loop {
+                    if round.is_multiple_of(120) {
+                        me.history_upkeep(round == 0).await;
+                    }
+                    round += 1;
                     me.settle_deployments().await;
                     tokio::time::sleep(every).await;
                 }
@@ -563,7 +583,12 @@ impl JobRunner {
             return;
         }
         tokio::spawn(async move {
+            let mut round: u64 = 0;
             loop {
+                if round.is_multiple_of(120) {
+                    me.history_upkeep(round == 0).await;
+                }
+                round += 1;
                 if let Err(e) = me.reap().await {
                     tracing::warn!(error = %e, "dbt run reaper failed");
                 }
@@ -927,6 +952,9 @@ impl JobRunner {
                 StepEnd::Cancelled => DbtRunStatus::Cancelled,
             };
             let _ = self.repo.step_finish(plan.id, idx, step_status).await;
+            if !matches!(end, StepEnd::Cancelled) {
+                self.record_nodes(exec, &started.pod_ref, plan).await;
+            }
             match end {
                 StepEnd::Success => {}
                 StepEnd::Failed(why) => {
@@ -966,6 +994,78 @@ impl JobRunner {
             }
         }
         (DbtRunStatus::Success, None)
+    }
+
+    /// Store what dbt reports for each node after a step, failed or not: the run's
+    /// `run_results.json` (with the `manifest.json` that says what a test is attached to).
+    /// Best effort: a step without results (a `dbt deps`) or a failure to store never fails a run.
+    async fn record_nodes(&self, exec: &Arc<dyn JobExecutor>, pod: &str, plan: &RunPlanRow) {
+        let manifest = exec
+            .artifact(pod, "manifest.json")
+            .await
+            .filter(|m| m.len() as u64 <= self.limits.artifact_bytes);
+        let info = crate::history_store::RunInfo {
+            run_id: plan.id,
+            project_id: plan.project_id,
+            environment_id: plan.environment_id,
+            release_id: plan.release_id,
+            ended_at: chrono::Utc::now(),
+        };
+        self.record_freshness(exec, pod, &info, manifest.as_deref())
+            .await;
+        let Some(results) = exec.artifact(pod, "run_results.json").await else {
+            return;
+        };
+        if results.len() as u64 > self.limits.artifact_bytes {
+            return;
+        }
+        let nodes = crate::run_results::parse(&results, manifest.as_deref());
+        if let Err(e) = self.repo.history().record(&info, &nodes).await {
+            tracing::warn!(run = %plan.id, "could not record dbt node results: {e:?}");
+        }
+    }
+
+    /// Keep what a `sources.json` in the pod says. A file read again after a later step is the
+    /// same measurement (same `generated_at`) and changes nothing.
+    async fn record_freshness(
+        &self,
+        exec: &Arc<dyn JobExecutor>,
+        pod: &str,
+        info: &crate::history_store::RunInfo,
+        manifest: Option<&[u8]>,
+    ) {
+        let Some(sources) = exec
+            .artifact(pod, "sources.json")
+            .await
+            .filter(|s| s.len() as u64 <= self.limits.artifact_bytes)
+        else {
+            return;
+        };
+        let manifest = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(m).ok());
+        let results = crate::freshness::parse(&sources, manifest.as_ref());
+        if results.is_empty() {
+            return;
+        }
+        let at = crate::freshness::generated_at(&sources).unwrap_or(info.ended_at);
+        if let Err(e) = self.repo.freshness().record(info, at, &results).await {
+            tracing::warn!(run = %info.run_id, "could not record dbt freshness: {e:?}");
+        }
+    }
+
+    /// Import the last 30 days of kept results once, then prune the history past its retention.
+    async fn history_upkeep(&self, import: bool) {
+        let h = self.repo.history();
+        if import {
+            if let Err(e) = h.import_recent(30, 500).await {
+                tracing::warn!("dbt history import failed: {e:?}");
+            }
+        }
+        if let Err(e) = h.prune(self.history_days).await {
+            tracing::warn!("dbt history prune failed: {e:?}");
+        }
+        if let Err(e) = self.repo.freshness().prune(self.history_days).await {
+            tracing::warn!("dbt freshness prune failed: {e:?}");
+        }
     }
 
     /// Settle runs whose driver is gone, and remove pods nobody owns. A run is taken only when

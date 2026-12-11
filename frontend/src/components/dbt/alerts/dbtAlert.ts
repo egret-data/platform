@@ -121,3 +121,31 @@ export function conditionProblem(c: DbtAlertCondition): string | null {
   }
   return null;
 }
+
+/**
+ * A refused save of a dbt alert, in words. `field` says where it belongs: the condition (`dbt_condition_*`)
+ * is shown beside the condition, the rest at the top of the form. `null` for an error this does not know,
+ * so the caller keeps the server's own message.
+ */
+export function dbtAlertError(e: unknown): { field: "condition" | "form"; text: string } | null {
+  const x = e as { status?: number; code?: string; message?: string } | null;
+  if (!x || typeof x !== "object") return null;
+  if (x.status === 501 || x.code === "not_implemented") return { field: "form", text: "dbt alerts are not supported on this server yet." };
+  if (x.code === "dbt_condition_required") return { field: "condition", text: "Choose what this alert watches before saving." };
+  if (x.code === "dbt_condition_invalid") {
+    const why = x.message && x.message !== "dbt_condition_invalid" ? ` ${x.message.replace(/\.?$/, ".")}` : "";
+    return { field: "condition", text: `The server did not accept this condition.${why} Check the kind, the scope and the limit, then try again.` };
+  }
+  if (x.code === "project_not_found" || (x.status === 404 && /project|environment/i.test(x.message ?? ""))) {
+    return { field: "form", text: "This dbt project or environment is not in this workspace any more. Create the alert again from its Catalog or Health page." };
+  }
+  if (x.status === 403) return { field: "form", text: "You need the alert:manage and dbt:read permissions to save a dbt alert." };
+  return null;
+}
+
+/** The `warnings` of a saved alert: orval hands back `{ data }`, a bare detail in tests. Empty when absent. */
+export function savedWarnings(res: unknown): string[] {
+  const r = res as { warnings?: unknown; data?: { warnings?: unknown } } | undefined;
+  const w = r?.data?.warnings ?? r?.warnings;
+  return Array.isArray(w) ? w.filter((x): x is string => typeof x === "string") : [];
+}
