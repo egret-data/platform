@@ -27,6 +27,12 @@ env:
   # optional in CI.
   EGRET_TEST_SHARED_STORE_URL: redis://localhost:6379
 
+# A newer push to the same pull request makes the older run useless: cancel it so the shared runner
+# pool works on current heads only. Pushes to main are never cancelled (each one is a merge to verify).
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Which jobs a pull request needs. A change that touches only docs, top-level Markdown or a workflow
   # other than this one cannot change what rust, ranger-differential or frontend test: no Rust test
