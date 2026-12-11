@@ -40,7 +40,7 @@ fi
 DB=$(get "/api/ws/$WS/databases" | jq_ 'next(x["id"] for x in (d.get("items",d) if isinstance(d,dict) else d) if x["name"]=="dbt-demo-trino")')
 PROJ=$(get "/api/ws/$WS/dbt/projects" | jq_ 'next((p["id"] for p in (d.get("items",d) if isinstance(d,dict) else d) if p["name"]=="jaffle-shop"),"")')
 if [ -z "$PROJ" ]; then
-  PROJ=$(call POST "/api/ws/$WS/dbt/projects" "{\"name\":\"jaffle-shop\",\"repo_url\":\"https://githost-stub:8443/demo/jaffle-shop.git\",\"default_branch\":\"main\",\"git_secret_id\":\"$SECRET\",\"engine_database_id\":\"$DB\",\"dev_catalog\":\"tpch\"}" | jq_ 'd["id"]')
+  PROJ=$(call POST "/api/ws/$WS/dbt/projects" "{\"name\":\"jaffle-shop\",\"repo_url\":\"https://githost-stub:8443/demo/jaffle-shop.git\",\"default_branch\":\"main\",\"git_secret_id\":\"$SECRET\",\"engine_database_id\":\"$DB\",\"dev_catalog\":\"memory\"}" | jq_ 'd["id"]')
   echo "project jaffle-shop $PROJ"
 else echo "project jaffle-shop exists"; fi
 

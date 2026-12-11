@@ -30,5 +30,5 @@ Limits you should know:
   (`{repo, number, login, state, body}`); signed webhooks: `POST /__stub/webhook`; state: `GET /__stub/state`.
   Its API is plain http (`http://githost-stub:8099`, set by SQL: `PUT git-host` demands https and the egress
   client does not trust the stub's self-signed CA); git goes over https (`https://githost-stub:8443`), trusted by the image.
-- The engine is the demo Trino (`tpch`) marked as a Ranger profile; egret does not grant the personal schema.
+- The engine is the demo Trino marked as a Ranger profile; egret does not grant the personal schema. dbt writes to the writable `memory` catalog (`dev_catalog`), because `tpch` is read-only and cannot create the personal schema.
 - Subprocess launcher: no isolation between sessions. Never expose this stack to a network.
