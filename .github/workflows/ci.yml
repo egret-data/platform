@@ -1,9 +1,17 @@
 name: CI
 
+# Pull requests only, plus a nightly full run and a manual button. No run on push to main:
+# every pull request is rebased on the latest main and green before it is merged (merges go
+# one at a time), so re-running the whole suite on the merge commit only doubled the wait on
+# the single self-hosted runner. The nightly run (02:00 Asia/Bangkok, when the runner is idle)
+# still catches anything that slips through, and it is the run that refreshes the main-scoped
+# GitHub Actions caches pull requests restore from (rust-cache, npm, maven on hosted runners).
+# images.yml and oss-hygiene.yml keep their own push-to-main triggers.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,7 +39,7 @@ jobs:
   # Which jobs a pull request needs. A change that touches only docs, top-level Markdown or a workflow
   # other than this one cannot change what rust, ranger-differential or frontend test: no Rust test
   # reads a file under docs/ (checked: the docs paths in crates/ are message strings), and the
-  # frontend reads three docs files, listed below. A push to main always runs everything, and so does a
+  # frontend reads three docs files, listed below. The nightly and manual runs always run everything, and so does a
   # pull request whose `changes` job did not succeed (fail closed: never a vacuous green).
   changes:
     if: github.event_name == 'pull_request'
