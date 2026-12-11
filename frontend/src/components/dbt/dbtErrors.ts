@@ -16,6 +16,7 @@ export type DbtErrorKind =
   | "subdirectory_not_found"
   | "default_branch_not_found"
   | "not_implemented"
+  | "retry_unavailable"
   | "secret_name_taken"
   | "secret_in_use"
   | "git_secret_bind_forbidden"
@@ -90,6 +91,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "subdirectory_not_found":
     case "default_branch_not_found":
     case "not_implemented":
+    case "retry_unavailable":
     case "secret_name_taken":
     case "secret_in_use":
     case "git_secret_bind_forbidden":
