@@ -35,6 +35,9 @@ export default function DbtRoutes() {
       <Route path="deploy" element={<DeployPage />} />
       <Route path="deploy/:projectId/deployments/:depId" element={<DeploymentPage />} />
       <Route path="runs" element={<WorkspaceRunsPage />} />
+      <Route path="runs/:projectId/:runId" element={<RunPage />} />
+      <Route path="runs/:projectId/:runId/docs" element={<RunDocsPage />} />
+      <Route path="runs/:projectId/:runId/results" element={<RunResultsPage />} />
       <Route path="changes" element={<ChangesPage />} />
       <Route path="changes/:projectId/:n" element={<ChangeRequestPage />} />
       <Route path="settings" element={<ProjectSettingsEntry />} />

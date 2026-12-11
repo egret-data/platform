@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useMatch, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, Download, XCircle } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -21,6 +21,9 @@ import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { runsListKey, RUNS_POLL_MS } from "@/routes/dbt/deploy/RunsTab";
+import { FailedBanner, InputsList, ModelsTable, WaitingNote } from "@/routes/dbt/runs/PipelineRunParts";
+import { isPipelineRun, stepTitle } from "@/routes/dbt/runs/runDetailModel";
+import { dayLabel, triggeredByText } from "@/routes/dbt/runs/runsModel";
 import { RUN_STATUS_LABEL, RUN_STATUS_TONE, triggerText, isActiveRun, runDuration, shortSha } from "@/routes/dbt/deploy/runStatus";
 
 /**
@@ -47,7 +50,13 @@ export default function RunPage() {
   const jobsQuery = useDbtListJobs(ws, projectId, undefined, { query: { retry: false, enabled: can("dbt:job:read") } });
   const jobName = run && jobsQuery.data?.status === 200 ? jobsQuery.data.data.find((j) => j.id === run.job_id)?.name : undefined;
   const cancel = useDbtCancelRun();
-  const back = { to: "../..?tab=runs", label: "Runs" };
+  const pipelineRun = !!run && isPipelineRun(run);
+  // Opened from the workspace Runs list: the sidebar says Runs, and Back keeps the filters you had there.
+  const fromRuns = !!useMatch("/explore/:workspace/dbt/runs/:projectId/:runId/*");
+  const loc = useLocation();
+  const listSearch = (loc.state as { search?: string } | null)?.search ?? "";
+  const runBase = fromRuns ? `/explore/${ws}/dbt/runs/${projectId}` : `/explore/${ws}/dbt/${projectId}/runs`;
+  const back = pipelineRun || fromRuns ? { to: `/explore/${ws}/dbt/runs${listSearch}`, label: "Runs" } : { to: "../..?tab=runs", label: "Runs" };
 
   async function onCancel(r: DbtRunDto) {
     try {
@@ -98,8 +107,8 @@ export default function RunPage() {
     <PageContainer>
       <DetailHeader
         back={back}
-        title={jobName ?? `Run ${run.id.slice(0, 8)}`}
-        description={jobName ? <span className="font-mono text-xs">Run {run.id}</span> : undefined}
+        title={pipelineRun ? `${run.pipeline ?? "Pipeline"}${run.partition ? ` · ${dayLabel(run.partition)}` : ""}` : (jobName ?? `Run ${run.id.slice(0, 8)}`)}
+        description={pipelineRun || jobName ? <span className="font-mono text-xs">Run {run.id}</span> : undefined}
         status={<StatusBadge tone={RUN_STATUS_TONE[run.status]}>{RUN_STATUS_LABEL[run.status]}</StatusBadge>}
         actions={
           active && can("dbt:job:run") ? (
@@ -110,14 +119,22 @@ export default function RunPage() {
         }
         meta={
           <>
-            {fact("Started by", triggerText(run.triggered_by, me))}
+            {run.env ? fact("Environment", run.env.name) : null}
+            {fact("Started by", pipelineRun && run.trigger ? triggeredByText(run.trigger) : triggerText(run.triggered_by, me))}
             {fact("Queued", <RelativeTime iso={run.queued_at} />)}
             {duration ? fact("Duration", duration) : null}
             {run.git_sha ? fact("Commit", <span className="font-mono text-xs" title={run.git_sha}>{shortSha(run.git_sha)}</span>) : null}
           </>
         }
       />
-      {run.error ? (
+      {pipelineRun ? <WaitingNote run={run} /> : null}
+      {pipelineRun ? <FailedBanner ws={ws} projectId={projectId} run={run} runBase={runBase} /> : null}
+      {run.retry_of ? (
+        <p className="mb-4 text-sm text-muted-foreground">
+          Rerun of <Link to={`${runBase}/${run.retry_of}`} state={loc.state} className="underline underline-offset-2">run {run.retry_of.slice(0, 8)}</Link>.
+        </p>
+      ) : null}
+      {run.error && !(pipelineRun && run.failed) ? (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>{run.error}</AlertDescription>
         </Alert>
@@ -128,18 +145,25 @@ export default function RunPage() {
         </Alert>
       ) : null}
       <Steps ws={ws} projectId={projectId} run={run} />
+      {pipelineRun ? <ModelsTable run={run} /> : null}
+      {pipelineRun ? <InputsList run={run} /> : null}
       {run.artifacts.length > 0 ? <Artifacts ws={ws} projectId={projectId} run={run} /> : null}
       <p className="mt-6 text-sm text-muted-foreground">
-        <Link to="../..?tab=jobs" relative="path" className="underline underline-offset-2">
-          Back to jobs
-        </Link>
+        {pipelineRun || fromRuns ? (
+          <Link to={back.to} className="underline underline-offset-2">Back to runs</Link>
+        ) : (
+          <Link to="../..?tab=jobs" relative="path" className="underline underline-offset-2">
+            Back to jobs
+          </Link>
+        )}
       </p>
     </PageContainer>
   );
 }
 
 /** The step to show open when the reader has not chosen: the one running, else the first that failed, else the last. */
-function defaultOpenStep(steps: DbtRunStepDto[]): number | null {
+function defaultOpenStep(steps: DbtRunStepDto[], status: DbtRunDto["status"]): number | null {
+  if (status === "queued") return null; // nothing has run, so there is no log to show
   const pick =
     steps.find((s) => s.status === "running") ??
     steps.find((s) => s.status === "error" || s.status === "timed_out") ??
@@ -150,7 +174,7 @@ function defaultOpenStep(steps: DbtRunStepDto[]): number | null {
 function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: DbtRunDto }) {
   // `undefined` = the reader has not chosen yet; `null` = they closed every step.
   const [chosen, setChosen] = useState<number | null | undefined>(undefined);
-  const open = chosen === undefined ? defaultOpenStep(run.steps) : chosen;
+  const open = chosen === undefined ? defaultOpenStep(run.steps, run.status) : chosen;
   if (run.steps.length === 0) return <p className="text-sm text-muted-foreground">This run has no steps yet.</p>;
   return (
     <section aria-label="Steps" className="space-y-2">
@@ -169,7 +193,7 @@ function Steps({ ws, projectId, run }: { ws: string; projectId: string; run: Dbt
               >
                 {isOpen ? <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" /> : <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0" />}
                 <span className="text-muted-foreground">{s.index + 1}.</span>
-                <code className="min-w-0 flex-1 break-all font-mono text-xs">{s.command}</code>
+                <code className="min-w-0 flex-1 break-all font-mono text-xs">{stepTitle(s)}</code>
                 <StatusBadge tone={RUN_STATUS_TONE[s.status]}>{RUN_STATUS_LABEL[s.status]}</StatusBadge>
               </button>
               {isOpen ? (
