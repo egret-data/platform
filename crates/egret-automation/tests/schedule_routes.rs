@@ -165,6 +165,7 @@ async fn setup() -> Option<Fx> {
     .await
     .unwrap();
 
+    seed_dbt_roles(&db).await;
     let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
         egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
@@ -214,6 +215,7 @@ async fn setup() -> Option<Fx> {
         }),
         pdp: pdp.clone(),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: Arc::new(RoutePort),
         resolver: Arc::new(egret_automation::deliver::destination::SystemResolver),
         policy: egret_automation::deliver::destination::SsrfPolicy::default(),
         smtp: smtp.clone(),
@@ -266,6 +268,7 @@ async fn setup() -> Option<Fx> {
         users: egret_auth::users::UserRepo::new(db.clone()),
         engine_minter: Arc::new(NoMinter),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: Arc::new(RoutePort),
         // Not exercised by this file's tests; wired for the struct to
         // construct at all.
         query: Arc::new(egret_automation::evaluator::EngineRunner {
@@ -3890,4 +3893,207 @@ async fn set_active_on_a_dataapi_alert_needs_endpoint_read_for_an_object_grantee
         .await
         .unwrap();
     assert!(active, "row must stay active");
+}
+
+/// A dbt port that knows one project: the nil id is "someone else's", the node `ghost` is not in
+/// the release.
+struct RoutePort;
+
+#[async_trait::async_trait]
+impl egret_dbt_api::DbtAlertPort for RoutePort {
+    async fn check(
+        &self,
+        _ws: Uuid,
+        c: &egret_automation_api::DbtAlertCondition,
+    ) -> Result<Vec<String>, egret_dbt_api::DbtAlertPortError> {
+        if c.project_id.is_nil() {
+            return Err(egret_dbt_api::DbtAlertPortError::ProjectNotFound);
+        }
+        Ok(match c.scope.value.as_deref() {
+            Some("ghost") => vec!["node ghost is not in the pinned release".to_string()],
+            _ => vec![],
+        })
+    }
+    async fn measure(
+        &self,
+        _ws: Uuid,
+        _c: &egret_automation_api::DbtAlertCondition,
+    ) -> Result<egret_dbt_api::DbtAlertMeasure, egret_dbt_api::DbtAlertPortError> {
+        Err(egret_dbt_api::DbtAlertPortError::Internal(
+            "not used".into(),
+        ))
+    }
+}
+
+const DBT_ROLE_PERMS: [&str; 4] = ["alert:manage", "alert:read", "dbt:read", "dbt:run:read"];
+
+fn dbt_role_name(missing: Option<&str>) -> String {
+    match missing {
+        None => "ws_test_dbtal_all".to_string(),
+        Some(m) => format!("ws_test_dbtal_no_{}", m.replace(':', "_")),
+    }
+}
+
+/// Workspace roles for the dbt alert tests, created before the policy engine is built (it reads
+/// the roles once and on `RolesChanged`).
+async fn seed_dbt_roles(db: &Db) {
+    let mut roles: Vec<(String, Vec<&str>)> = vec![(dbt_role_name(None), DBT_ROLE_PERMS.to_vec())];
+    for m in ["dbt:read", "dbt:run:read"] {
+        roles.push((
+            dbt_role_name(Some(m)),
+            DBT_ROLE_PERMS.iter().copied().filter(|p| *p != m).collect(),
+        ));
+    }
+    for (name, perms) in roles {
+        sqlx::query(
+            "INSERT INTO roles (scope, name, description) VALUES ('workspace', $1, 'test') \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&name)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        for p in perms {
+            sqlx::query(
+                "INSERT INTO role_permissions (role_id, permission) \
+                 SELECT id, $2 FROM roles WHERE scope = 'workspace' AND name = $1 \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&name)
+            .bind(p)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+async fn member_with(fx: &Fx, missing: Option<&str>) -> String {
+    let user = mk_user(&fx.db, "dbtal").await;
+    grant_ws_role(&fx.db, user, fx.ws, &dbt_role_name(missing)).await;
+    fx.token_for(user).await
+}
+
+fn dbt_json(project: Uuid, scope_value: &str, extra: serde_json::Value) -> String {
+    let mut b = serde_json::json!({
+        "type": "dbt_alert",
+        "crontab": "",
+        "name": format!("dbt-{}", Uuid::new_v4().simple()),
+        "active": true,
+        "timezone": "UTC",
+        "recipients": [{"kind": "email", "config": {"addresses": ["on-call@t.local"]}}],
+        "dbt_condition": {
+            "kind": "node_failed", "project_id": project, "environment_id": Uuid::new_v4(),
+            "scope": {"kind": "node", "value": scope_value}
+        },
+    });
+    for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+        b[k] = v;
+    }
+    b.to_string()
+}
+
+#[tokio::test]
+async fn a_dbt_alert_is_checked_against_the_workspace_and_the_dbt_permissions() {
+    let Some(fx) = setup().await else { return };
+    let path = format!("/ws/{}/alerts", fx.slug);
+    let ok = member_with(&fx, None).await;
+    let proj = Uuid::new_v4();
+
+    // Created; a node missing from the release is a warning, not a refusal.
+    let (s, v) = req(
+        &fx,
+        &ok,
+        "POST",
+        &path,
+        Some(dbt_json(proj, "ghost", serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["type"], "dbt_alert");
+    assert_eq!(v["warnings"][0], "node ghost is not in the pinned release");
+    assert_eq!(v["crontab"], "*/5 * * * *");
+    assert_eq!(v["dbt_condition"]["kind"], "node_failed");
+
+    // Another workspace's project.
+    let (s, v) = req(
+        &fx,
+        &ok,
+        "POST",
+        &path,
+        Some(dbt_json(Uuid::nil(), "x", serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("project_not_found")),
+        "{v}"
+    );
+
+    // No condition, or a malformed one.
+    let mut body: serde_json::Value =
+        serde_json::from_str(&dbt_json(proj, "x", serde_json::json!({}))).unwrap();
+    body.as_object_mut().unwrap().remove("dbt_condition");
+    let (s, v) = req(&fx, &ok, "POST", &path, Some(body.to_string())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("dbt_condition_required")
+        ),
+        "{v}"
+    );
+    let mut body: serde_json::Value =
+        serde_json::from_str(&dbt_json(proj, "x", serde_json::json!({}))).unwrap();
+    body["dbt_condition"]["kind"] = "build_time_above".into();
+    body["dbt_condition"]["scope"] = serde_json::json!({"kind": "node", "value": "x"});
+    let (s, v) = req(&fx, &ok, "POST", &path, Some(body.to_string())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("dbt_condition_invalid")
+        ),
+        "{v}"
+    );
+    body["dbt_condition"]["scope"] = serde_json::json!({"kind": "project"});
+    body["dbt_condition"]["threshold_pct"] = 5.into();
+    let (s, v) = req(&fx, &ok, "POST", &path, Some(body.to_string())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("dbt_condition_invalid")
+        ),
+        "{v}"
+    );
+    // A condition on a plain alert is refused too.
+    let mut plain: serde_json::Value = serde_json::from_str(&alert_json(&fx, "plain")).unwrap();
+    plain["dbt_condition"] =
+        serde_json::from_str::<serde_json::Value>(&dbt_json(proj, "x", serde_json::json!({})))
+            .unwrap()["dbt_condition"]
+            .clone();
+    let (s, v) = req(&fx, &ok, "POST", &path, Some(plain.to_string())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("dbt_condition_invalid")
+        ),
+        "{v}"
+    );
+
+    // Without dbt:read, or without dbt:run:read: 403.
+    for missing in ["dbt:read", "dbt:run:read"] {
+        let t = member_with(&fx, Some(missing)).await;
+        let (s, v) = req(
+            &fx,
+            &t,
+            "POST",
+            &path,
+            Some(dbt_json(proj, "x", serde_json::json!({}))),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{missing}: {v}");
+    }
 }
