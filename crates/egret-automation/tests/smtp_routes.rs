@@ -130,6 +130,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         }),
         pdp: pdp.clone(),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
         resolver: Arc::new(egret_automation::deliver::destination::SystemResolver),
         policy: egret_automation::deliver::destination::SsrfPolicy::default(),
         smtp: smtp.clone(),
@@ -182,6 +183,7 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
         users: egret_auth::users::UserRepo::new(db.clone()),
         engine_minter: Arc::new(NoMinter),
         dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+        dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
         // Not exercised by this file's tests; wired for the struct to
         // construct at all.
         query: Arc::new(egret_automation::evaluator::EngineRunner {

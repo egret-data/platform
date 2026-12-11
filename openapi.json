@@ -103479,6 +103479,13 @@
               }
             ]
           },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Soft findings of the last save (P4.5): for a `dbt_alert`, a node or pipeline the pinned\nrelease does not have. Only on the answer to a create or an update; empty otherwise."
+          },
           "grace_period_s": {
             "type": "integer",
             "format": "int32"

@@ -53,6 +53,10 @@ pub enum EvalError {
     /// silently kept running, and never falls back to a service identity.
     #[error("owner can no longer read the watched Data API endpoint")]
     EndpointAccessRevoked,
+    /// A `dbt_alert`'s owner lost `dbt:read` or `dbt:run:read` after the alert was saved (P4.5).
+    /// Recorded as `error`, and nothing is measured or sent.
+    #[error("owner can no longer read this project")]
+    DbtAccessRevoked,
     /// The renderer (`egret-renderer`) refused or could not be reached. Its
     /// own message rides through verbatim — it is already redacted of the
     /// render token (`renderer/server.js`'s `safeLocation`) before it ever
