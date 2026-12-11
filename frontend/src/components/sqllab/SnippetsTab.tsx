@@ -49,8 +49,8 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
         </Button>
       </div>
 
-      {isLoading || isError ? (
-        <ListLoadState what="snippets" isLoading={isLoading} isError={isError} />
+      {isLoading || (isError && !data) ? (
+        <ListLoadState what="snippets" isLoading={isLoading} isError={isError && !data} />
       ) : items.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
           <Braces className="h-7 w-7 opacity-40" />

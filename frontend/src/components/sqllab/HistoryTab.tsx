@@ -28,7 +28,9 @@ export function HistoryTab({ ws, databases, onLoad, onRun }: {
   const items = data ?? [];
   const [q, setQ] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-  if (isLoading || isError) return <ListLoadState what="query history" isLoading={isLoading} isError={isError} />;
+  // A failed background refetch keeps the rows it already has; the error state is for "never loaded".
+  const failed = isError && !data;
+  if (isLoading || failed) return <ListLoadState what="query history" isLoading={isLoading} isError={failed} />;
   if (items.length === 0) return <div className="p-4 text-center text-sm text-muted-foreground">No queries run yet.</div>;
 
   async function copy(sql: string) {

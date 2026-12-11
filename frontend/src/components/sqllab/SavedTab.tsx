@@ -140,8 +140,8 @@ export function SavedTab({ ws, databases, onOpen }: {
           <FolderPlus className="h-3.5 w-3.5" /> New folder
         </Button>
       </div>
-      <ListLoadState what="saved queries" isLoading={isLoading} isError={isError} />
-      {!isLoading && !isError && items.length === 0 && !showFolderSections(folders) && (
+      <ListLoadState what="saved queries" isLoading={isLoading} isError={isError && !data} />
+      {!isLoading && !(isError && !data) && items.length === 0 && !showFolderSections(folders) && (
         <div className="p-4 text-center text-sm text-muted-foreground">No saved queries.</div>
       )}
       {/* The original folderless-header gate, now the shared
