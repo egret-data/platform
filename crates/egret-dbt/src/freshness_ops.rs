@@ -1,9 +1,9 @@
 //! P4.5 freshness: the YAML snippet of a rule and "Check now".
 //!
-//! "Check now" runs `dbt source freshness` through the ordinary job runner: each environment gets
-//! one hidden job (`__freshness-<environment id>`, never listed with the jobs, no schedule) and a
-//! check is a run of it with the steps of the request. It therefore shows in Runs, takes a
-//! workspace slot like any run, and the `sources.json` it leaves is read like that of any other run.
+//! "Check now" queues a run of kind `freshness` that runs `dbt source freshness`. The run belongs
+//! to no job (`job_id` is NULL): it is not counted with the jobs, never becomes the state of an
+//! environment, and is deleted with the environment. It still shows in Runs, takes a workspace
+//! slot like any run, and the `sources.json` it leaves is read like that of any other run.
 
 use egret_core::http::ApiError;
 use egret_dbt_api::*;
@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::error::{DbtHttpError, DbtResult};
 use crate::routes::DbtState;
-use crate::run_store::{Created, Trigger};
 
 /// Most `unique_id`s one check may name.
 const MAX_SELECT: usize = 100;
@@ -154,31 +153,6 @@ fn selector(id: &str) -> Option<String> {
     ok.then(|| format!("source:{rest}"))
 }
 
-/// The hidden job of the environment, made on the first check.
-async fn check_job(
-    st: &DbtState,
-    ws: Uuid,
-    project: Uuid,
-    env: Uuid,
-    user: Uuid,
-) -> DbtResult<Uuid> {
-    sqlx::query_scalar(
-        "INSERT INTO dbt.jobs (project_id, environment_id, name, steps, on_overlap, created_by) \
-         SELECT p.id, $3, $4, ARRAY['source freshness'], 'skip', $5 FROM dbt.projects p \
-         WHERE p.id = $2 AND p.workspace_id = $1 \
-         ON CONFLICT (project_id, name) DO UPDATE SET updated_at = dbt.jobs.updated_at \
-         RETURNING id",
-    )
-    .bind(ws)
-    .bind(project)
-    .bind(env)
-    .bind(format!("__freshness-{env}"))
-    .bind(user)
-    .fetch_one(&st.projects.db().pool)
-    .await
-    .map_err(internal)
-}
-
 /// `POST .../environments/{env}/freshness/check`: queue the run, answer its id.
 pub async fn check(
     st: &DbtState,
@@ -250,19 +224,12 @@ pub async fn check(
             step.push_str(&sel.join(" "));
         }
     }
-    let job = check_job(st, ws, project, env, user).await?;
-    let steps = vec![step];
-    let id = match st
+    let id = st
         .jobs
         .repo
-        .create(ws, project, job, Trigger::User(user), None, Some(&steps))
+        .create_freshness(project, env, user, &step)
         .await?
-    {
-        Created::Run(id) => id,
-        Created::Overlap | Created::Skipped(_) => {
-            return Err(domain(DbtHttpError::FreshnessCheckRunning))
-        }
-    };
+        .ok_or_else(|| domain(DbtHttpError::FreshnessCheckRunning))?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),

@@ -79,7 +79,8 @@ pub struct RunPlanRow {
     pub id: Uuid,
     pub project_id: Uuid,
     pub workspace_id: Uuid,
-    pub job_id: Uuid,
+    /// `None` for a freshness check, which belongs to no job.
+    pub job_id: Option<Uuid>,
     pub environment_id: Uuid,
     pub git_ref: Option<String>,
     /// The release the environment ran when the run was created, and its commit.
@@ -126,7 +127,8 @@ pub enum Deferral {
 #[derive(FromRow)]
 struct RunRow {
     id: Uuid,
-    job_id: Uuid,
+    job_id: Option<Uuid>,
+    purpose: String,
     environment_id: Uuid,
     status: String,
     git_sha: Option<String>,
@@ -142,7 +144,7 @@ struct RunRow {
 
 macro_rules! run_select {
     () => {
-        "SELECT r.id, r.job_id, r.environment_id, r.status, r.git_sha, r.release_id, r.triggered_kind, \
+        "SELECT r.id, r.job_id, r.purpose, r.environment_id, r.status, r.git_sha, r.release_id, r.triggered_kind, \
          r.triggered_user, r.queued_at, r.started_at, r.finished_at, r.error, r.overlap_skipped \
          FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id "
     };
@@ -279,6 +281,61 @@ impl RunRepo {
         Ok(Created::Run(id))
     }
 
+    /// Queue a source-freshness check of `env`: a run of its own kind that belongs to no job
+    /// (`job_id` NULL). `None`: one is already queued or running (the unique index), so two
+    /// clicks at once give one run.
+    pub async fn create_freshness(
+        &self,
+        project: Uuid,
+        env: Uuid,
+        user: Uuid,
+        step: &str,
+    ) -> Result<Option<Uuid>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, steps_override, \
+             triggered_kind, triggered_user, release_id, git_sha, purpose) \
+             SELECT $1, NULL, $2, ARRAY[$4::text], 'user', $3, e.release_id, \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), 'freshness' \
+             FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 \
+             ON CONFLICT (environment_id) WHERE purpose = 'freshness' \
+               AND status IN ('queued','running') DO NOTHING \
+             RETURNING id",
+        )
+        .bind(project)
+        .bind(env)
+        .bind(user)
+        .bind(step)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some(id) = id else { return Ok(None) };
+        sqlx::query("INSERT INTO dbt.job_run_steps (run_id, idx, command) VALUES ($1,0,$2)")
+            .bind(id)
+            .bind(step)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(Some(id))
+    }
+
+    /// Delete finished freshness checks of `env` beyond the newest `keep`.
+    pub async fn retain_freshness(&self, env: Uuid, keep: i64) -> Result<u64> {
+        let n = sqlx::query(
+            "DELETE FROM dbt.job_runs WHERE id IN (SELECT id FROM dbt.job_runs \
+             WHERE environment_id = $1 AND purpose = 'freshness' \
+             AND status NOT IN ('queued','running') ORDER BY queued_at DESC, id DESC OFFSET $2)",
+        )
+        .bind(env)
+        .bind(keep)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?
+        .rows_affected();
+        Ok(n)
+    }
+
     async fn dto(&self, r: RunRow) -> Result<DbtRunDto> {
         let steps: Vec<(i32, String, String)> = sqlx::query_as(
             "SELECT idx, command, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
@@ -301,7 +358,7 @@ impl RunRepo {
         };
         Ok(DbtRunDto {
             id: r.id,
-            job_id: Some(r.job_id),
+            job_id: r.job_id,
             environment_id: r.environment_id,
             status: parse_status(&r.status),
             git_sha: r.git_sha,
@@ -331,7 +388,11 @@ impl RunRepo {
                 .into_iter()
                 .map(|(name, size)| DbtRunArtifactDto { name, size })
                 .collect(),
-            kind: DbtRunKind::Job,
+            kind: if r.purpose == "freshness" {
+                DbtRunKind::Freshness
+            } else {
+                DbtRunKind::Job
+            },
             pipeline: None,
             partition: None,
             backfill_id: None,
@@ -542,12 +603,13 @@ impl RunRepo {
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, r.environment_id, r.git_ref, \
-             COALESCE(r.steps_override, j.steps) AS steps, j.timeout_s, j.generate_docs, \
+             COALESCE(r.steps_override, j.steps, ARRAY[]::text[]) AS steps, \
+             COALESCE(j.timeout_s, 3600) AS timeout_s, COALESCE(j.generate_docs, false) AS generate_docs, \
              e.git_ref AS env_git_ref, e.target_catalog, e.target_schema, e.dbt_version, \
              e.env_vars, e.run_as_principal, r.release_id, CASE WHEN r.release_id IS NOT NULL THEN r.git_sha END AS pinned_sha, p.engine_database_id, p.repo_url, p.default_branch, p.subdirectory, \
              j.defer_environment_id, j.defer_job_id \
              FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
-             JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
+             LEFT JOIN dbt.jobs j ON j.id = r.job_id JOIN dbt.environments e ON e.id = r.environment_id \
              WHERE r.id = $1",
         )
         .bind(run)
@@ -848,6 +910,7 @@ impl RunRepo {
              JOIN dbt.projects p ON p.id = r.project_id \
              JOIN dbt.environments e ON e.id = r.environment_id AND e.deployment_type = 'production' \
              WHERE r.environment_id = $3 AND r.project_id = $2 AND p.workspace_id = $1 AND r.status = 'success' \
+             AND r.purpose <> 'freshness' \
              ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1",
         )
         .bind(ws)
@@ -1015,7 +1078,7 @@ impl RunRepo {
     }
 
     pub async fn job_ids_with_runs(&self) -> Result<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs")
+        sqlx::query_scalar("SELECT DISTINCT job_id FROM dbt.job_runs WHERE job_id IS NOT NULL")
             .fetch_all(&self.db.pool)
             .await
             .map_err(internal)

@@ -1058,7 +1058,7 @@ mod tests {
             id: uuid::Uuid::new_v4(),
             project_id: uuid::Uuid::new_v4(),
             workspace_id: uuid::Uuid::new_v4(),
-            job_id: uuid::Uuid::new_v4(),
+            job_id: Some(uuid::Uuid::new_v4()),
             environment_id: uuid::Uuid::new_v4(),
             release_id: None,
             pinned_sha: None,

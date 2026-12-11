@@ -73,6 +73,8 @@ pub enum DbtRunKind {
     #[default]
     Job,
     Pipeline,
+    /// A source-freshness check ("Check now"): it belongs to no job.
+    Freshness,
 }
 
 /// What the run was started with (`vars` hold values; they are never audited).

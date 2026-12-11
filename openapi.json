@@ -90251,7 +90251,8 @@
         "type": "string",
         "enum": [
           "job",
-          "pipeline"
+          "pipeline",
+          "freshness"
         ]
       },
       "DbtRunLogLine": {
