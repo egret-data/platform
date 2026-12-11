@@ -55,6 +55,29 @@ impl egret_dbt::BranchProbe for FakeBranches {
 static AUTHORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
     std::sync::OnceLock::new();
 
+static PIPELINES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<egret_dbt::PipelineFile>>>,
+> = std::sync::OnceLock::new();
+
+/// The `pipelines/*.yml` files `FakeCommits` reports at `sha`, as `(file name, text)`; the blob id
+/// is made from the text.
+pub fn set_pipelines(sha: &str, files: &[(&str, &str)]) {
+    use sha2::Digest;
+    let v = files
+        .iter()
+        .map(|(n, t)| egret_dbt::PipelineFile {
+            path: format!("pipelines/{n}"),
+            blob_sha: format!("{:x}", sha2::Sha256::digest(t.as_bytes()))[..40].to_string(),
+            text: Some(t.to_string()),
+        })
+        .collect();
+    PIPELINES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(sha.into(), v);
+}
+
 /// The author e-mail `FakeCommits` reports for `sha` (default `author@example.test`).
 pub fn set_author(sha: &str, email: &str) {
     AUTHORS
@@ -114,9 +137,17 @@ impl egret_dbt::CommitInspector for FakeCommits {
             subject: "chore: earlier (#12)".into(),
             committed_at: at,
         };
+        let pipelines = PIPELINES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .get(sha)
+            .cloned()
+            .unwrap_or_default();
         Ok(egret_dbt::CommitReport {
             log: vec![head.clone(), earlier],
             head,
+            pipelines,
         })
     }
 }

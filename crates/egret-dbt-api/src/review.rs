@@ -447,6 +447,10 @@ pub struct DbtCustomCheck {
     pub run: String,
     /// Seconds, 1 to 900.
     pub timeout_s: i32,
+    /// `true` hands the check a short-lived engine token (`DBT_ENV_SECRET_EGRET_ENGINE_TOKEN`),
+    /// valid for the check's own time limit at most. Default `false`: the script gets none.
+    #[serde(default)]
+    pub needs_engine: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

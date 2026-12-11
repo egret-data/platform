@@ -188,6 +188,16 @@ pub struct SecurityConfig {
     pub secret_key: String,
 }
 
+/// `GET /metrics` access (KI-147).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetricsSettings {
+    /// Bearer token a scraper must send (`Authorization: Bearer <token>`).
+    /// Empty (default) disables the endpoint: it answers 404, so an unconfigured
+    /// deployment never exposes Prometheus metrics.
+    #[serde(default)]
+    pub token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangerSettings {
     pub enabled: bool,
@@ -614,6 +624,8 @@ pub struct Config {
     pub catalog: CatalogSettings,
     pub storage: StorageSettings,
     pub ranger: RangerSettings,
+    #[serde(default)]
+    pub metrics: MetricsSettings,
     pub secrets: SecretsConfig,
     pub engine: EngineConfig,
     pub audit: AuditConfig,
@@ -2804,6 +2816,7 @@ impl Default for Config {
                 auth_token: String::new(),
                 auth_mode: RangerAuthMode::Required,
             },
+            metrics: MetricsSettings::default(),
             secrets: SecretsConfig {
                 master_key: String::new(),
             },

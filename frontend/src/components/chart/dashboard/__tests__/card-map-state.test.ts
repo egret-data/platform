@@ -23,6 +23,40 @@ describe("columnsForParam", () => {
   });
 });
 
+describe("columnsForParam with the dataset's columns (KI-062)", () => {
+  const ds = [
+    { column_name: "created_at", type_generic: "temporal", is_temporal: true },
+    { column_name: "country", type_generic: "string", is_temporal: false },
+    { column_name: "amount", type_generic: "numeric", is_temporal: false },
+    { column_name: "city", type_generic: "string", is_temporal: false },
+  ];
+  it("offers every dataset column to a scalar or gauge card that has no dimensions", () => {
+    const scalar = { dimensions: [], columns: [] };
+    expect(columnsForParam(scalar, "category", ds)).toEqual(["created_at", "country", "amount", "city"]);
+    expect(cardMapState({ ...chartCard, columns: columnsForParam(scalar, "category", ds) }).kind).toBe("pick");
+  });
+  it("offers a time-series a column that is not one of its dimensions, own columns first", () => {
+    const spec = { dimensions: ["created_at"], columns: [] };
+    expect(columnsForParam(spec, "text", ds)).toEqual(["created_at", "country", "amount", "city"]);
+    expect(columnsForParam({ dimensions: ["city"], columns: [] }, "text", ds)[0]).toBe("city");
+  });
+  it("narrows by filter type: number to numeric, date to temporal, the rest to anything", () => {
+    const spec = { dimensions: [], columns: [] };
+    expect(columnsForParam(spec, "number", ds)).toEqual(["amount"]);
+    expect(columnsForParam(spec, "date", ds)).toEqual(["created_at"]);
+    expect(columnsForParam(spec, "id", ds)).toHaveLength(4);
+  });
+  it("keeps a chart column the dataset does not describe, and falls back to the chart's own columns before the dataset loads", () => {
+    const spec = { dimensions: ["expr_1"], columns: ["city"] };
+    expect(columnsForParam(spec, "number", ds)).toEqual(["expr_1", "amount"]);
+    expect(columnsForParam(spec, "text")).toEqual(["expr_1", "city"]);
+  });
+  it("leaves temporal_unit on the chart's own buckets whatever the dataset has", () => {
+    expect(columnsForParam({ dimensions: [], columns: [], temporal_units: { created_at: "month" } }, "temporal_unit", ds)).toEqual(["created_at"]);
+    expect(columnsForParam({ dimensions: [], columns: [] }, "temporal_unit", ds)).toEqual([]);
+  });
+});
+
 describe("cardMapState", () => {
   it("offers the picker with Metabase's header on a chart card", () => {
     expect(cardMapState(chartCard)).toEqual({

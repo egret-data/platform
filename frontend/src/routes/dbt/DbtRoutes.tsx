@@ -9,6 +9,7 @@ import CatalogPage from "@/routes/dbt/catalog/CatalogPage";
 import CatalogNodePage from "@/routes/dbt/catalog/CatalogNodePage";
 import DeployPage from "@/routes/dbt/DeployPage";
 import ChangesPage from "@/routes/dbt/ChangesPage";
+import WorkspaceRunsPage from "@/routes/dbt/WorkspaceRunsPage";
 import ChangeRequestPage from "@/routes/dbt/ChangeRequestPage";
 import DeploymentPage from "@/routes/dbt/DeploymentPage";
 import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
@@ -39,6 +40,7 @@ export default function DbtRoutes() {
       <Route path="catalog/:projectId/:node" element={<CatalogNodePage />} />
       <Route path="deploy" element={<DeployPage />} />
       <Route path="deploy/:projectId/deployments/:depId" element={<DeploymentPage />} />
+      <Route path="runs" element={<WorkspaceRunsPage />} />
       <Route path="changes" element={<ChangesPage />} />
       <Route path="changes/:projectId/:n" element={<ChangeRequestPage />} />
       <Route path="settings" element={<ProjectSettingsEntry />} />

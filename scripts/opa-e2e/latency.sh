@@ -34,6 +34,8 @@ COMPOSE=(docker compose -f "$REPO/deploy/opa-e2e/docker-compose.yml" -p egret-op
 export WORK="${WORK:-${TMPDIR:-/tmp}/egret-opa-e2e}"
 export EGRET_OPA_E2E_PORT="${EGRET_OPA_E2E_PORT:-28081}"
 BASE="http://127.0.0.1:${EGRET_OPA_E2E_PORT}"
+# `GET /metrics` needs a bearer token (KI-147); the compose file gives egret this same value.
+export METRICS_TOKEN="${EGRET_OPA_E2E_METRICS_TOKEN:-opa-e2e-metrics-token}"
 OPA_CONTAINER=egret-engine-egret-engines-trino-opa-coordinator
 CATALOG=lake
 OUT="${LATENCY_OUT:-$WORK/latency}"
@@ -181,7 +183,9 @@ def must(container, user, sql):
 
 
 def metrics():
-    txt = urllib.request.urlopen(BASE + "/metrics", timeout=10).read().decode()
+    req = urllib.request.Request(
+        BASE + "/metrics", headers={"Authorization": "Bearer " + os.environ["METRICS_TOKEN"]})
+    txt = urllib.request.urlopen(req, timeout=10).read().decode()
     out = {}
     for line in txt.splitlines():
         m = re.match(r'egret_opa_(allow|deny|error|unread)_total\{route="([a-z_]+)"\} (\d+)', line)

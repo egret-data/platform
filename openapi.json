@@ -83493,6 +83493,10 @@
             "type": "integer",
             "format": "int32",
             "description": "Seconds, 1 to 900."
+          },
+          "needs_engine": {
+            "type": "boolean",
+            "description": "`true` hands the check a short-lived engine token (`DBT_ENV_SECRET_EGRET_ENGINE_TOKEN`),\nvalid for the check's own time limit at most. Default `false`: the script gets none."
           }
         }
       },

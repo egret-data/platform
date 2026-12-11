@@ -215,6 +215,7 @@ async fn main() -> anyhow::Result<()> {
     // bug in this process, not an environment egret should carry on into.
     egret_server::install_metrics_recorder()
         .map_err(|e| anyhow::anyhow!("installing the metrics recorder: {e}"))?;
+    egret_server::set_metrics_token(&config.metrics.token);
 
     match cli.command {
         Command::Serve => serve(config).await,

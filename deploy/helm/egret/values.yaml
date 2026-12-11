@@ -105,6 +105,12 @@ opa:
 admin:
   email: admin@egret.local
   password: Admin12345!
+metrics:
+  # Bearer token a Prometheus scraper must send to GET /metrics (KI-147), rendered
+  # as EGRET_METRICS__TOKEN from the egret-secrets Secret. Empty (default):
+  # /metrics answers 404. /healthz and /readyz stay public for the probes.
+  # Scrape config: `authorization: { credentials: <token> }` (type Bearer).
+  token: ""
 oidc:
   # Bundles a Keycloak and points egret's SSO at it. It needs `devRealm: true`
   # below: the only realm this chart ships is the DEVELOPMENT one.

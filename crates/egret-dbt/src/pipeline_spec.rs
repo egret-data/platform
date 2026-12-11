@@ -1,0 +1,834 @@
+//! P4.4 pipeline as code: reads, checks and prints `pipelines/<name>.yml`.
+//!
+//! Pure: no database, no git host, no clock. The handlers in `pipeline_api` and the release
+//! snapshot (`pipeline_store`) call these; nothing here runs a pipeline. A check finding carries a
+//! stable `code` (see `egret_dbt_api::issue_codes`); the form editor and the code editor show the
+//! same findings because both go through [`check`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
+
+use egret_dbt_api::issue_codes as code;
+use egret_dbt_api::*;
+use serde_json::{json, Value};
+
+/// A pipeline file is small; anything bigger is refused before it is parsed.
+pub const MAX_YAML_BYTES: usize = 64 * 1024;
+pub const MAX_STEPS: usize = 30;
+pub const MAX_TRIGGERS: usize = 5;
+pub const MAX_DESCRIPTION: usize = 500;
+pub const MAX_SELECTOR: usize = 500;
+
+fn ident_ok(s: &str, max_len: usize) -> bool {
+    let mut it = s.chars();
+    matches!(it.next(), Some('a'..='z'))
+        && s.chars().count() <= max_len
+        && it.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+}
+
+/// `^[a-z][a-z0-9_]{0,62}$`
+pub fn name_ok(s: &str) -> bool {
+    ident_ok(s, 63)
+}
+
+fn step_id_ok(s: &str) -> bool {
+    ident_ok(s, 41)
+}
+
+fn issue(path: impl Into<String>, code: &str, message: impl Into<String>) -> DbtPipelineIssue {
+    DbtPipelineIssue {
+        path: path.into(),
+        step_id: None,
+        line: None,
+        column: None,
+        suggestion: None,
+        code: code.to_string(),
+        message: message.into(),
+    }
+}
+
+fn step_issue(
+    i: usize,
+    step: &DbtPipelineStepDto,
+    sub: &str,
+    c: &str,
+    m: String,
+) -> DbtPipelineIssue {
+    let path = if sub.is_empty() {
+        format!("steps[{i}]")
+    } else {
+        format!("steps[{i}].{sub}")
+    };
+    DbtPipelineIssue {
+        step_id: Some(step.id.clone()),
+        ..issue(path, c, m)
+    }
+}
+
+// ── YAML in, YAML out ───────────────────────────────────────────────────────
+
+/// A parsed file and whether it carried comments (a form edit would drop them).
+pub struct Parsed {
+    pub spec: DbtPipelineSpec,
+    pub has_comments: bool,
+}
+
+/// Reads the YAML into a spec. A file that is too big, is not YAML or does not have the shape of
+/// a pipeline answers one `yaml_syntax` finding with the line and column when the parser has them.
+pub fn parse_yaml(text: &str) -> Result<Parsed, Box<DbtPipelineIssue>> {
+    if text.len() > MAX_YAML_BYTES {
+        return Err(Box::new(issue(
+            "",
+            code::LIMIT_EXCEEDED,
+            format!("the file is over {} KB", MAX_YAML_BYTES / 1024),
+        )));
+    }
+    match serde_norway::from_str::<DbtPipelineSpec>(text) {
+        Ok(spec) => Ok(Parsed {
+            spec,
+            has_comments: has_comments(text),
+        }),
+        Err(e) => {
+            let loc = e.location();
+            Err(Box::new(DbtPipelineIssue {
+                line: loc.as_ref().map(|l| l.line() as i32),
+                column: loc.as_ref().map(|l| l.column() as i32),
+                ..issue("", code::YAML_SYNTAX, e.to_string())
+            }))
+        }
+    }
+}
+
+/// Whether the text has a `#` comment: one that starts a line or follows whitespace outside a
+/// quoted string. A block scalar's `#` may be reported as a comment; that only locks the form.
+pub fn has_comments(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut quote: Option<char> = None;
+        let mut prev_space = true;
+        for c in line.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') if prev_space => quote = Some(c),
+                (None, '#') if prev_space => return true,
+                _ => {}
+            }
+            prev_space = c.is_whitespace();
+        }
+        false
+    })
+}
+
+/// Drops nulls, empty lists and default values so the printed file is the one a person writes.
+fn strip_defaults(v: &mut serde_norway::Value) {
+    use serde_norway::Value as Y;
+    match v {
+        Y::Mapping(m) => {
+            let drop: Vec<Y> = m
+                .iter()
+                .filter(|(k, val)| {
+                    let k = k.as_str().unwrap_or("");
+                    matches!(val, Y::Null)
+                        || matches!(val, Y::Sequence(s) if s.is_empty())
+                        || (k == "on_overlap" && val.as_str() == Some("skip"))
+                        || (k == "on_failure" && val.as_str() == Some("stop"))
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in drop {
+                m.remove(&k);
+            }
+            let keys: Vec<Y> = m.keys().cloned().collect();
+            for k in keys {
+                if let Some(child) = m.get_mut(&k) {
+                    strip_defaults(child);
+                }
+            }
+        }
+        Y::Sequence(s) => {
+            for c in s {
+                strip_defaults(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The canonical text of a spec: fixed key order, defaults left out, no comments.
+pub fn to_yaml(spec: &DbtPipelineSpec) -> String {
+    let mut v = serde_norway::to_value(spec).unwrap_or(serde_norway::Value::Null);
+    strip_defaults(&mut v);
+    serde_norway::to_string(&v).unwrap_or_default()
+}
+
+// ── Checks ──────────────────────────────────────────────────────────────────
+
+/// What [`check`] found, and the graph of the steps.
+pub struct Checked {
+    pub errors: Vec<DbtPipelineIssue>,
+    pub warnings: Vec<DbtPipelineIssue>,
+    pub graph: DbtPipelineGraph,
+}
+
+fn tz_ok(tz: &str) -> bool {
+    chrono_tz::Tz::from_str(tz).is_ok()
+}
+
+fn cron_ok(c: &str) -> bool {
+    c.split_whitespace().count() == 5 && croner::Cron::from_str(c.trim()).is_ok()
+}
+
+fn is_dbt(t: DbtStepType) -> bool {
+    !matches!(t, DbtStepType::WaitAsset | DbtStepType::Notify)
+}
+
+fn check_selector(
+    errors: &mut Vec<DbtPipelineIssue>,
+    i: usize,
+    step: &DbtPipelineStepDto,
+    key: &str,
+) {
+    let Some(v) = step.params.get(key) else {
+        return;
+    };
+    let ok = v.as_str().is_some_and(|s| {
+        !s.trim().is_empty() && s.len() <= MAX_SELECTOR && !s.chars().any(char::is_control)
+    });
+    if !ok {
+        errors.push(step_issue(
+            i,
+            step,
+            &format!("params.{key}"),
+            code::SELECTOR_INVALID,
+            format!(
+                "`{key}` must be a non-empty dbt selector of at most {MAX_SELECTOR} characters"
+            ),
+        ));
+    }
+}
+
+/// Checks a spec. `file_name` is the name of the file it was read from (without `.yml`), when it
+/// came from one: the two must agree. Pool and asset names are checked against the workspace by
+/// the caller that knows it, not here.
+pub fn check(spec: &DbtPipelineSpec, file_name: Option<&str>) -> Checked {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !name_ok(&spec.name) {
+        errors.push(issue(
+            "name",
+            code::NAME_INVALID,
+            "a pipeline name starts with a lowercase letter and has up to 63 lowercase letters, digits or underscores",
+        ));
+    } else if file_name.is_some_and(|f| f != spec.name) {
+        errors.push(issue(
+            "name",
+            code::NAME_MISMATCH,
+            "the name must equal the file name",
+        ));
+    }
+    if spec
+        .description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > MAX_DESCRIPTION)
+    {
+        errors.push(issue(
+            "description",
+            code::LIMIT_EXCEEDED,
+            format!("the description is over {MAX_DESCRIPTION} characters"),
+        ));
+    }
+    if let Some(p) = &spec.partition {
+        if !tz_ok(&p.timezone) {
+            errors.push(issue(
+                "partition.timezone",
+                code::TIMEZONE_INVALID,
+                format!("`{}` is not an IANA time zone", p.timezone),
+            ));
+        }
+    }
+    if spec.triggers.len() > MAX_TRIGGERS {
+        errors.push(issue(
+            "triggers",
+            code::LIMIT_EXCEEDED,
+            format!("at most {MAX_TRIGGERS} triggers"),
+        ));
+    }
+    for (i, t) in spec.triggers.iter().enumerate() {
+        match t {
+            DbtPipelineTrigger::Schedule { cron, timezone } => {
+                if !cron_ok(cron) {
+                    errors.push(issue(
+                        format!("triggers[{i}].cron"),
+                        code::TRIGGER_INVALID_CRON,
+                        format!("`{cron}` is not a five-field cron expression"),
+                    ));
+                }
+                if !tz_ok(timezone) {
+                    errors.push(issue(
+                        format!("triggers[{i}].timezone"),
+                        code::TIMEZONE_INVALID,
+                        format!("`{timezone}` is not an IANA time zone"),
+                    ));
+                }
+            }
+            DbtPipelineTrigger::Asset { asset } => {
+                if spec.partition.is_none() {
+                    errors.push(issue(
+                        format!("triggers[{i}]"),
+                        code::PARTITION_REQUIRED_FOR_ASSET_TRIGGER,
+                        "an asset trigger needs the pipeline to be partitioned",
+                    ));
+                }
+                if asset.trim().is_empty() {
+                    errors.push(issue(
+                        format!("triggers[{i}].asset"),
+                        code::ASSET_UNKNOWN,
+                        "name the asset",
+                    ));
+                }
+            }
+        }
+    }
+
+    // Steps.
+    if spec.steps.is_empty() || spec.steps.len() > MAX_STEPS {
+        errors.push(issue(
+            "steps",
+            code::LIMIT_EXCEEDED,
+            format!("a pipeline has 1 to {MAX_STEPS} steps"),
+        ));
+    }
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, s) in spec.steps.iter().enumerate() {
+        if !step_id_ok(&s.id) {
+            errors.push(step_issue(
+                i,
+                s,
+                "id",
+                code::NAME_INVALID,
+                "a step id starts with a lowercase letter and has up to 41 lowercase letters, digits or underscores".into(),
+            ));
+        }
+        if seen.insert(&s.id, i).is_some() {
+            errors.push(step_issue(
+                i,
+                s,
+                "id",
+                code::STEP_ID_DUPLICATE,
+                format!("the step id `{}` is used twice", s.id),
+            ));
+        }
+        for (j, a) in s.after.iter().enumerate() {
+            if !spec.steps.iter().any(|o| &o.id == a) {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    &format!("after[{j}]"),
+                    code::STEP_ID_UNKNOWN_AFTER,
+                    format!("`{a}` is not a step of this pipeline"),
+                ));
+            }
+        }
+        if is_dbt(s.step_type) {
+            if s.params.get("full_refresh").and_then(Value::as_bool) == Some(true) {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.full_refresh",
+                    code::FULL_REFRESH_IN_CODE,
+                    "a full refresh is chosen when a run starts, never in the file".into(),
+                ));
+            }
+            check_selector(&mut errors, i, s, "select");
+            check_selector(&mut errors, i, s, "exclude");
+        } else if s.step_type == DbtStepType::WaitAsset {
+            let asset_ok = s
+                .params
+                .get("asset")
+                .and_then(Value::as_str)
+                .is_some_and(|a| !a.trim().is_empty());
+            if !asset_ok {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.asset",
+                    code::ASSET_UNKNOWN,
+                    "name the asset to wait for".into(),
+                ));
+            }
+            let t = s.params.get("timeout_s").and_then(Value::as_i64);
+            if !t.is_some_and(|t| (60..=172_800).contains(&t)) {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.timeout_s",
+                    code::LIMIT_EXCEEDED,
+                    "timeout_s is 60 to 172800".into(),
+                ));
+            }
+        } else {
+            let ch = s
+                .params
+                .get("channel")
+                .and_then(Value::as_str)
+                .is_some_and(|c| !c.trim().is_empty());
+            if !ch {
+                errors.push(step_issue(
+                    i,
+                    s,
+                    "params.channel",
+                    code::LIMIT_EXCEEDED,
+                    "a notify step needs a channel".into(),
+                ));
+            }
+        }
+    }
+
+    let (order, cyclic) = topo_order(&spec.steps);
+    if cyclic {
+        errors.push(issue(
+            "steps",
+            code::CYCLE,
+            "the `after` lists of the steps form a cycle",
+        ));
+    } else if has_parallel_layer(&spec.steps) {
+        warnings.push(issue(
+            "steps",
+            code::STEPS_SERIALIZED,
+            "steps that could run side by side run one at a time for now",
+        ));
+    }
+
+    let graph = DbtPipelineGraph {
+        nodes: order
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                let s = &spec.steps[i];
+                DbtGraphNode {
+                    id: s.id.clone(),
+                    step_type: s.step_type,
+                    label: s.label.clone().unwrap_or_else(|| s.id.clone()),
+                    order: n as i32 + 1,
+                }
+            })
+            .collect(),
+        edges: spec
+            .steps
+            .iter()
+            .flat_map(|s| {
+                s.after
+                    .iter()
+                    .filter(|a| spec.steps.iter().any(|o| &&o.id == a))
+                    .map(|a| DbtGraphEdge {
+                        from: a.clone(),
+                        to: s.id.clone(),
+                    })
+            })
+            .collect(),
+        parallel: false,
+    };
+    Checked {
+        errors,
+        warnings,
+        graph,
+    }
+}
+
+/// Indexes of the steps in run order: topological, ties in file order. The flag is `true` when the
+/// `after` lists have a cycle (the order then falls back to file order). Unknown `after` ids are
+/// ignored here; they are reported separately.
+fn topo_order(steps: &[DbtPipelineStepDto]) -> (Vec<usize>, bool) {
+    let idx: BTreeMap<&str, usize> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    let mut deps: Vec<BTreeSet<usize>> = steps
+        .iter()
+        .map(|s| {
+            s.after
+                .iter()
+                .filter_map(|a| idx.get(a.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    let mut done = vec![false; steps.len()];
+    let mut out = Vec::with_capacity(steps.len());
+    while out.len() < steps.len() {
+        let Some(next) = (0..steps.len()).find(|&i| !done[i] && deps[i].is_empty()) else {
+            return ((0..steps.len()).collect(), true);
+        };
+        done[next] = true;
+        out.push(next);
+        for d in deps.iter_mut() {
+            d.remove(&next);
+        }
+    }
+    (out, false)
+}
+
+/// Whether some two steps do not depend on each other, so a parallel runner could overlap them.
+fn has_parallel_layer(steps: &[DbtPipelineStepDto]) -> bool {
+    let idx: BTreeMap<&str, usize> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    // Layer of a step = 1 + the deepest layer it waits for.
+    let mut layer = vec![0usize; steps.len()];
+    let (order, _) = topo_order(steps);
+    for &i in &order {
+        layer[i] = steps[i]
+            .after
+            .iter()
+            .filter_map(|a| idx.get(a.as_str()))
+            .map(|&d| layer[d] + 1)
+            .max()
+            .unwrap_or(0);
+    }
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    for l in layer {
+        *counts.entry(l).or_default() += 1;
+    }
+    counts.values().any(|&n| n > 1)
+}
+
+// ── Step types ──────────────────────────────────────────────────────────────
+
+fn dbt_params_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "select": {"type": "string", "maxLength": MAX_SELECTOR},
+            "exclude": {"type": "string", "maxLength": MAX_SELECTOR},
+            "vars": {"type": "object"},
+            "full_refresh": {"type": "boolean", "const": false,
+                "description": "A true value in a file is refused; choose it when you run."},
+            "pass_partition": {"type": "boolean"}
+        },
+        "additionalProperties": false
+    })
+}
+
+/// The step types the MVP runs, with the JSON Schema of each `params`.
+pub fn step_types() -> DbtStepTypeList {
+    let dbt = |t, l: &str| DbtStepTypeDto {
+        step_type: t,
+        label: l.to_string(),
+        params_schema: dbt_params_schema(),
+    };
+    DbtStepTypeList {
+        items: vec![
+            dbt(DbtStepType::DbtBuild, "dbt build"),
+            dbt(DbtStepType::DbtRun, "dbt run"),
+            dbt(DbtStepType::DbtTest, "dbt test"),
+            dbt(DbtStepType::DbtSeed, "dbt seed"),
+            dbt(DbtStepType::DbtSnapshot, "dbt snapshot"),
+            dbt(DbtStepType::DbtSourceFreshness, "dbt source freshness"),
+            DbtStepTypeDto {
+                step_type: DbtStepType::WaitAsset,
+                label: "Wait for an asset".into(),
+                params_schema: json!({
+                    "type": "object",
+                    "required": ["asset", "timeout_s"],
+                    "properties": {
+                        "asset": {"type": "string", "minLength": 1},
+                        "partition": {"enum": ["same", "previous"], "default": "same"},
+                        "timeout_s": {"type": "integer", "minimum": 60, "maximum": 172800}
+                    },
+                    "additionalProperties": false
+                }),
+            },
+            DbtStepTypeDto {
+                step_type: DbtStepType::Notify,
+                label: "Notify".into(),
+                params_schema: json!({
+                    "type": "object",
+                    "required": ["channel"],
+                    "properties": {
+                        "channel": {"type": "string", "minLength": 1},
+                        "message": {"type": "string"},
+                        "when": {"enum": ["failure", "always"], "default": "failure"}
+                    },
+                    "additionalProperties": false
+                }),
+            },
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = "\
+name: daily_sales
+description: Daily revenue
+partition:
+  kind: daily
+  timezone: Asia/Ho_Chi_Minh
+  start: 2026-01-01
+triggers:
+  - kind: schedule
+    cron: \"0 2 * * *\"
+    timezone: Asia/Ho_Chi_Minh
+steps:
+  - id: staging
+    type: dbt.build
+    params:
+      select: tag:staging
+  - id: marts
+    type: dbt.build
+    after: [staging]
+    params:
+      select: tag:marts
+";
+
+    fn good() -> DbtPipelineSpec {
+        parse_yaml(GOOD).ok().unwrap().spec
+    }
+
+    fn codes_of(c: &Checked) -> Vec<&str> {
+        c.errors.iter().map(|i| i.code.as_str()).collect()
+    }
+
+    fn step(id: &str, after: &[&str]) -> DbtPipelineStepDto {
+        DbtPipelineStepDto {
+            id: id.into(),
+            label: None,
+            step_type: DbtStepType::DbtBuild,
+            params: json!({}),
+            after: after.iter().map(|a| a.to_string()).collect(),
+            on_failure: DbtStepOnFailure::Stop,
+            publish_assets: vec![],
+        }
+    }
+
+    #[test]
+    fn a_good_file_parses_and_checks_clean() {
+        let p = parse_yaml(GOOD).ok().unwrap();
+        assert!(!p.has_comments);
+        assert_eq!(p.spec.steps.len(), 2);
+        let c = check(&p.spec, Some("daily_sales"));
+        assert!(c.errors.is_empty(), "{:?}", codes_of(&c));
+        assert!(c.warnings.is_empty());
+        assert_eq!(c.graph.nodes[0].id, "staging");
+        assert_eq!(c.graph.nodes[1].order, 2);
+        assert_eq!(c.graph.edges.len(), 1);
+        assert!(!c.graph.parallel);
+    }
+
+    #[test]
+    fn spec_to_yaml_to_spec_is_stable_and_drops_defaults() {
+        let spec = good();
+        let y = to_yaml(&spec);
+        assert!(!y.contains("on_overlap"), "{y}");
+        assert!(!y.contains("on_failure"), "{y}");
+        assert!(!y.contains("null"), "{y}");
+        let back = parse_yaml(&y).ok().unwrap().spec;
+        assert_eq!(to_yaml(&back), y);
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&spec).unwrap()
+        );
+        // The name comes first, then the description, the way a person writes it.
+        assert!(y.starts_with("name: daily_sales\ndescription:"), "{y}");
+    }
+
+    #[test]
+    fn comments_are_noticed_outside_quotes_only() {
+        assert!(has_comments("# top\nname: a"));
+        assert!(has_comments("name: a # trailing"));
+        assert!(!has_comments("name: \"a # not a comment\""));
+        assert!(!has_comments("name: 'a #b'\nselect: tag:x#y"));
+        let p = parse_yaml(&format!("# owner: data\n{GOOD}")).ok().unwrap();
+        assert!(p.has_comments);
+    }
+
+    #[test]
+    fn a_broken_file_is_one_yaml_syntax_finding_with_a_line() {
+        let e = parse_yaml("name: a\nsteps: [").err().unwrap();
+        assert_eq!(e.code, code::YAML_SYNTAX);
+        assert!(e.line.is_some());
+        let e = parse_yaml("name: a\n").err().unwrap();
+        assert_eq!(
+            e.code,
+            code::YAML_SYNTAX,
+            "a file with no steps has the wrong shape"
+        );
+        let e = parse_yaml(&"x".repeat(MAX_YAML_BYTES + 1)).err().unwrap();
+        assert_eq!(e.code, code::LIMIT_EXCEEDED);
+    }
+
+    #[test]
+    fn names_and_the_file_name() {
+        let mut s = good();
+        s.name = "Daily".into();
+        assert_eq!(codes_of(&check(&s, None)), [code::NAME_INVALID]);
+        s.name = "daily".into();
+        assert_eq!(codes_of(&check(&s, Some("other"))), [code::NAME_MISMATCH]);
+        assert!(check(&s, Some("daily")).errors.is_empty());
+        s.name = format!("a{}", "b".repeat(63));
+        assert_eq!(codes_of(&check(&s, None)), [code::NAME_INVALID]);
+    }
+
+    #[test]
+    fn triggers_are_checked() {
+        let mut s = good();
+        s.triggers = vec![
+            DbtPipelineTrigger::Schedule {
+                cron: "0 2 * *".into(),
+                timezone: "Mars/Base".into(),
+            },
+            DbtPipelineTrigger::Schedule {
+                cron: "* * * * * *".into(),
+                timezone: "UTC".into(),
+            },
+        ];
+        let c = check(&s, None);
+        assert_eq!(
+            codes_of(&c),
+            [
+                code::TRIGGER_INVALID_CRON,
+                code::TIMEZONE_INVALID,
+                code::TRIGGER_INVALID_CRON
+            ]
+        );
+        assert_eq!(c.errors[0].path, "triggers[0].cron");
+        s.triggers = vec![
+            DbtPipelineTrigger::Schedule {
+                cron: "0 2 * * 1-5".into(),
+                timezone: "UTC".into(),
+            };
+            6
+        ];
+        assert_eq!(codes_of(&check(&s, None)), [code::LIMIT_EXCEEDED]);
+    }
+
+    #[test]
+    fn an_asset_trigger_needs_a_partition() {
+        let mut s = good();
+        s.partition = None;
+        s.triggers = vec![DbtPipelineTrigger::Asset {
+            asset: "raw.orders".into(),
+        }];
+        assert_eq!(
+            codes_of(&check(&s, None)),
+            [code::PARTITION_REQUIRED_FOR_ASSET_TRIGGER]
+        );
+    }
+
+    #[test]
+    fn partition_timezone_is_checked() {
+        let mut s = good();
+        s.partition.as_mut().unwrap().timezone = "Nowhere".into();
+        assert_eq!(codes_of(&check(&s, None)), [code::TIMEZONE_INVALID]);
+    }
+
+    #[test]
+    fn step_ids_after_and_cycles() {
+        let mut s = good();
+        s.steps = vec![step("a", &[]), step("a", &[]), step("b", &["zzz"])];
+        let c = check(&s, None);
+        assert_eq!(
+            codes_of(&c),
+            [code::STEP_ID_DUPLICATE, code::STEP_ID_UNKNOWN_AFTER]
+        );
+        assert_eq!(c.errors[1].step_id.as_deref(), Some("b"));
+        assert_eq!(c.errors[1].path, "steps[2].after[0]");
+
+        s.steps = vec![step("a", &["b"]), step("b", &["a"])];
+        assert_eq!(codes_of(&check(&s, None)), [code::CYCLE]);
+        s.steps = vec![step("a", &["a"])];
+        assert_eq!(codes_of(&check(&s, None)), [code::CYCLE]);
+
+        s.steps = vec![];
+        assert_eq!(codes_of(&check(&s, None)), [code::LIMIT_EXCEEDED]);
+        s.steps = (0..31).map(|i| step(&format!("s{i}"), &[])).collect();
+        assert!(codes_of(&check(&s, None)).contains(&code::LIMIT_EXCEEDED));
+        s.steps = vec![step("Bad-Id", &[])];
+        assert_eq!(codes_of(&check(&s, None)), [code::NAME_INVALID]);
+    }
+
+    #[test]
+    fn independent_steps_warn_that_they_run_one_at_a_time() {
+        let mut s = good();
+        s.steps = vec![step("a", &[]), step("b", &[]), step("c", &["a", "b"])];
+        let c = check(&s, None);
+        assert!(c.errors.is_empty());
+        assert_eq!(c.warnings.len(), 1);
+        assert_eq!(c.warnings[0].code, code::STEPS_SERIALIZED);
+        assert!(!c.graph.parallel);
+        let ids: Vec<_> = c.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        // A chain has nothing to serialize.
+        s.steps = vec![step("a", &[]), step("b", &["a"])];
+        assert!(check(&s, None).warnings.is_empty());
+    }
+
+    #[test]
+    fn run_order_is_topological_with_ties_in_file_order() {
+        let mut s = good();
+        s.steps = vec![
+            step("c", &["b"]),
+            step("b", &["a"]),
+            step("a", &[]),
+            step("z", &[]),
+        ];
+        let c = check(&s, None);
+        let ids: Vec<_> = c.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "z"]);
+        let orders: Vec<_> = c.graph.nodes.iter().map(|n| n.order).collect();
+        assert_eq!(orders, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn params_are_checked_by_step_type() {
+        let mut s = good();
+        s.steps[0].params = json!({"full_refresh": true, "select": "  "});
+        let c = check(&s, None);
+        assert_eq!(
+            codes_of(&c),
+            [code::FULL_REFRESH_IN_CODE, code::SELECTOR_INVALID]
+        );
+        assert_eq!(c.errors[0].path, "steps[0].params.full_refresh");
+        s.steps[0].params = json!({"full_refresh": false, "select": "tag:x+", "exclude": "legacy"});
+        assert!(check(&s, None).errors.is_empty());
+
+        s.steps[0].step_type = DbtStepType::WaitAsset;
+        s.steps[0].params = json!({"asset": "raw.orders", "timeout_s": 30});
+        let c = check(&s, None);
+        assert_eq!(codes_of(&c), [code::LIMIT_EXCEEDED]);
+        s.steps[0].params = json!({"timeout_s": 3600});
+        assert_eq!(codes_of(&check(&s, None)), [code::ASSET_UNKNOWN]);
+        s.steps[0].params = json!({"asset": "raw.orders", "timeout_s": 3600});
+        assert!(check(&s, None).errors.is_empty());
+
+        s.steps[0].step_type = DbtStepType::Notify;
+        s.steps[0].params = json!({"message": "hi"});
+        assert_eq!(codes_of(&check(&s, None)), [code::LIMIT_EXCEEDED]);
+        s.steps[0].params = json!({"channel": "data-alerts"});
+        assert!(check(&s, None).errors.is_empty());
+    }
+
+    #[test]
+    fn step_types_cover_every_type_once() {
+        let l = step_types();
+        assert_eq!(l.items.len(), 8);
+        let all: BTreeSet<String> = l
+            .items
+            .iter()
+            .map(|t| {
+                serde_json::to_value(t.step_type)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(all.len(), 8);
+        assert!(all.contains("wait_asset") && all.contains("dbt.source_freshness"));
+    }
+}

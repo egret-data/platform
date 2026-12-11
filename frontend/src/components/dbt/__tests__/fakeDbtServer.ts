@@ -9,6 +9,7 @@
  */
 import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeReviewGate";
 import { handleObsWorkspace, handleObservability, newObsState, seedObservability } from "./fakeObservability";
+import { FakeWorkspaceRuns } from "./fakeWorkspaceRuns";
 
 export interface Reply {
   status: number;
@@ -111,6 +112,8 @@ interface Inv {
 }
 
 export class FakeDbtServer {
+  /** P4.4: `GET /dbt/runs`, the runs of every project. */
+  wsRuns = new FakeWorkspaceRuns();
   files = new Map<string, string>(Object.entries(SEED));
   /** What the working tree held at the last commit: the base of the change list. */
   committed = new Map<string, string>(Object.entries(SEED));
@@ -891,6 +894,7 @@ export class FakeDbtServer {
       return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project()] };
+    if (path === `/api/ws/${WS}/dbt/runs` && method === "GET") return this.wsRuns.list(query, this.permissions);
     if (path === `/api/ws/${WS}/dbt/git-secrets` && method === "GET") {
       if (!this.permissions.includes("dbt:develop")) return err(403, "forbidden", "You need the dbt:develop permission.");
       return { status: 200, body: this.gitSecrets };
