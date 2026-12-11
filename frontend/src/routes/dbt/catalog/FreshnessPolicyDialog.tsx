@@ -54,7 +54,6 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
   const [warnUnit, setWarnUnit] = useState<Unit>("h");
   const [err, setErr] = useState("12");
   const [errUnit, setErrUnit] = useState<Unit>("h");
-  const isSource = node.resource_type === "source";
   const measure = MEASURE;
   const [column, setColumn] = useState("");
   const [snippet, setSnippet] = useState<DbtFreshnessSnippet | null>(null);
@@ -102,7 +101,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{snippet ? "Paste this into your project" : "Freshness policy"}</DialogTitle>
-          <DialogDescription>{!isSource ? `Where a freshness rule can be set.` : snippet ? "Nothing was saved. The policy takes effect when this change is merged and deployed." : `How late ${node.name} may be before it warns or fails. The policy is written in the project's YAML.`}</DialogDescription>
+          <DialogDescription>{snippet ? "Nothing was saved. The policy takes effect when this change is merged and deployed." : `How late ${node.name} may be before it warns or fails. The policy is written in the project's YAML.`}</DialogDescription>
         </DialogHeader>
         {snippet ? (
           <div className="space-y-2">
@@ -114,10 +113,6 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
               {snippet.yaml}
             </pre>
           </div>
-        ) : !isSource ? (
-          <p className="text-sm" data-testid="freshness-source-only">
-            A freshness rule can be written for a source only, because it measures how late the data arrived from a load-time column. {node.name} is not a source. To get a warning when its data is late, set the rule on the source it reads from.
-          </p>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
@@ -154,7 +149,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button disabled={!isSource || !!problem || m.isPending} onClick={() => m.mutate()}>
+              <Button disabled={!!problem || m.isPending} onClick={() => m.mutate()}>
                 Show the YAML
               </Button>
             </>
