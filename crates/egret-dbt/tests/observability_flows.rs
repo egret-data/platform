@@ -5,7 +5,7 @@
 
 mod common;
 use axum::http::StatusCode;
-use chrono::{Duration as Days, Utc};
+use chrono::{DateTime, Duration as Days, NaiveTime, TimeZone, Utc};
 use common::{engine, noread_role, only_role, set_pipelines, Fixture, User};
 use egret_dbt::freshness::{self, SourceResult};
 use egret_dbt::history_store::{HistoryRepo, RunInfo};
@@ -236,7 +236,7 @@ impl Env {
                     project_id: self.project,
                     environment_id: self.env,
                     release_id: Some(self.release),
-                    ended_at: Utc::now() - Days::minutes(ago_min),
+                    ended_at: anchor(Utc::now()) - Days::minutes(ago_min),
                 },
                 &nodes,
             )
@@ -303,6 +303,23 @@ impl Env {
             .fetch_one(&self.fx.db.pool)
             .await
             .unwrap()
+    }
+}
+
+/// The moment "N minutes ago" counts back from. The health pages answer for one UTC day, so a
+/// run recorded "60 minutes ago" a few minutes after 00:00 UTC would land on yesterday's page. The
+/// anchor is `now`, pushed forward just enough that the oldest sample (60 min) is still today.
+fn anchor(now: DateTime<Utc>) -> DateTime<Utc> {
+    let midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+    now.max(midnight + Days::minutes(61))
+}
+
+#[test]
+fn the_anchor_keeps_every_sample_on_the_day_it_is_asked_for() {
+    for (h, m) in [(0, 0), (0, 5), (0, 59), (1, 0), (12, 30), (23, 59)] {
+        let now = Utc.with_ymd_and_hms(2026, 12, 11, h, m, 0).unwrap();
+        let at = anchor(now) - Days::minutes(60);
+        assert_eq!(at.date_naive(), now.date_naive(), "{h}:{m}");
     }
 }
 
