@@ -835,6 +835,8 @@ describe("Sidebar – dbt section lights exactly one item", () => {
 
   it("matches the section from the path alone", () => {
     expect(dbtSection("/explore/eng/dbt/p1/runs/r1", "/explore/eng")).toBe("develop");
+    // A run opened from the workspace Runs list lights Runs.
+    expect(dbtSection("/explore/eng/dbt/runs/p1/r1", "/explore/eng")).toBe("runs");
     expect(dbtSection("/explore/eng/dbt/changes/p1/3", "/explore/eng")).toBe("changes");
     expect(dbtSection("/explore/eng/dbt/health", "/explore/eng")).toBe("health");
     expect(dbtSection("/explore/eng/dbt/catalog/p1/model.shop.orders", "/explore/eng")).toBe("catalog");
