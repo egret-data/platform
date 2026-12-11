@@ -714,7 +714,8 @@ async fn rerun_run(
             &name,
             spec.on_overlap,
             &plan,
-            ctx.principal.user_id.0,
+            crate::pipeline_run::RunBy::User(ctx.principal.user_id.0),
+            None,
         )
         .await?;
     let new = match created {
