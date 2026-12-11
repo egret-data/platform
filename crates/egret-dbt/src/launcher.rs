@@ -149,19 +149,28 @@ impl SubprocessDbtLauncher {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         };
         let leader = ps("pgid=").is_some_and(|g| g == pid.to_string());
-        let program = self.command.first().map(|c| {
-            std::path::Path::new(c)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| c.clone())
-        });
-        let ours = match (program, ps("command=")) {
-            // Case-insensitive: a launcher shim may re-exec the real binary under another name.
-            (Some(p), Some(cmd)) => cmd.to_lowercase().contains(&p.to_lowercase()),
-            _ => false,
-        };
+        let ours = ps("command=").is_some_and(|cmd| command_matches(&self.command, &cmd));
         leader && ours
     }
+}
+
+/// Whether a `ps` command line is our launch command. The program name is not enough: a shim
+/// (macOS `python3`, a wrapper script) re-execs the real binary under another name, so the line
+/// no longer contains it. The arguments survive the re-exec, so they count too.
+fn command_matches(command: &[String], ps_cmd: &str) -> bool {
+    let ps_cmd = ps_cmd.to_lowercase();
+    let Some(first) = command.first() else {
+        return false;
+    };
+    let program = std::path::Path::new(first)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| first.clone());
+    if ps_cmd.contains(&program.to_lowercase()) {
+        return true;
+    }
+    let args = command[1..].join(" ").to_lowercase();
+    !args.is_empty() && ps_cmd.contains(&args)
 }
 
 /// The last lines of a server's stderr as `: <tail>`, secrets replaced, or nothing.
@@ -574,6 +583,26 @@ mod tests {
         let err = l.launch(&spec).await.unwrap_err();
         assert!(err.contains("did not listen"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn command_match_survives_a_shim_that_renames_the_program() {
+        let cmd: Vec<String> = ["python3", "-c", "import os,time\ntime.sleep(300)"]
+            .map(String::from)
+            .to_vec();
+        // Linux: the program name is in the line.
+        assert!(command_matches(
+            &cmd,
+            "python3 -c import os,time\ntime.sleep(300)"
+        ));
+        // macOS: /usr/bin/python3 re-execs `.../Python.app/Contents/MacOS/Python`.
+        assert!(command_matches(
+            &cmd,
+            "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python -c import os,time\ntime.sleep(300)"
+        ));
+        // Another process is not ours.
+        assert!(!command_matches(&cmd, "/usr/bin/vim notes.txt"));
+        assert!(!command_matches(&[], "python3"));
     }
 
     fn alive(pid: i32) -> bool {

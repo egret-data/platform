@@ -4,7 +4,8 @@ type Reply = { status: number; body?: unknown };
 type Source = { source: "pipeline" | "job" | "backfill" | "ci"; status: "ok" | "error" | "forbidden" };
 
 /** Now of the fixtures, fixed so a snapshot of the page does not move. */
-export const RUNS_NOW = Date.parse("2026-12-10T10:00:00Z");
+// Relative to the real clock: the page asks for `since = now - window`, so a fixed date would fall out of the window as days pass.
+export const RUNS_NOW = Date.now();
 const ago = (min: number) => new Date(RUNS_NOW - min * 60_000).toISOString();
 
 const USER = (id: string, display_name: string) => ({ kind: "user" as const, user: { id, display_name } });
