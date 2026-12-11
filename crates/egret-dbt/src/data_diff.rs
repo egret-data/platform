@@ -49,16 +49,160 @@ pub fn plain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// `meta.egret.diff.filter` ends up inside a `WHERE`: one expression, no statement separator and
-/// no comment.
-pub fn safe_filter(f: &str) -> bool {
+const RESERVED: &[&str] = &[
+    "select",
+    "from",
+    "join",
+    "union",
+    "intersect",
+    "except",
+    "exists",
+    "with",
+    "any",
+    "all",
+    "some",
+    "over",
+    "order",
+    "group",
+    "having",
+    "limit",
+    "offset",
+    "table",
+    "values",
+    "where",
+    "insert",
+    "update",
+    "delete",
+    "drop",
+    "unnest",
+    "lateral",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "in",
+];
+const WORDS: &[&str] = &[
+    "and",
+    "or",
+    "not",
+    "is",
+    "null",
+    "like",
+    "between",
+    "true",
+    "false",
+    "current_date",
+    "current_timestamp",
+    "interval",
+    "date",
+    "timestamp",
+    "day",
+    "days",
+    "week",
+    "month",
+    "year",
+    "hour",
+    "minute",
+    "second",
+];
+const FUNCTIONS: &[&str] = &[
+    "coalesce",
+    "lower",
+    "upper",
+    "abs",
+    "length",
+    "date_trunc",
+    "date_add",
+    "year",
+    "month",
+    "day",
+];
+
+/// Reads a `meta.egret.diff.filter`. It ends up inside a `WHERE` that runs as the run-as account,
+/// so it must be one boolean expression over the model's own columns: literals, comparisons,
+/// `AND`/`OR`/`NOT`, `LIKE`, `BETWEEN`, `IS NULL`, `interval` arithmetic and a few scalar
+/// functions. A subquery, a table, a quoted name or a comment is refused. Returns the columns the
+/// expression reads (lower-cased), or `None` when it is refused. With `known`, every name must be
+/// one of those columns; without, any plain name that is not a keyword counts as a column.
+pub fn filter_columns(f: &str, known: Option<&HashSet<String>>) -> Option<Vec<String>> {
     let f = f.trim();
-    !f.is_empty()
-        && f.len() <= 500
-        && !f.contains(';')
-        && !f.contains("--")
-        && !f.contains("/*")
-        && !f.contains('\0')
+    if f.is_empty() || f.len() > 500 || f.contains(';') || f.contains("--") || f.contains("/*") {
+        return None;
+    }
+    let b = f.as_bytes();
+    let (mut i, mut depth, mut cols) = (0usize, 0i32, Vec::<String>::new());
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
+            b'\'' => {
+                // A string literal; `''` is a quote inside it.
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => return None,
+                        Some(b'\'') if b.get(i + 1) == Some(&b'\'') => i += 2,
+                        Some(b'\'') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(0) => return None,
+                        Some(_) => i += 1,
+                    }
+                }
+            }
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                i += 1;
+            }
+            b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b',' => i += 1,
+            b'0'..=b'9' | b'.' => {
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                    i += 1;
+                }
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let st = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let w = f[st..i].to_ascii_lowercase();
+                let call = f[i..].trim_start().starts_with('(');
+                if RESERVED.contains(&w.as_str()) {
+                    return None;
+                }
+                if call {
+                    if !FUNCTIONS.contains(&w.as_str()) {
+                        return None;
+                    }
+                } else if known.is_some_and(|k| k.contains(&w)) {
+                    cols.push(w);
+                } else if WORDS.contains(&w.as_str()) {
+                } else if known.is_none() {
+                    cols.push(w);
+                } else {
+                    return None;
+                }
+            }
+            // A quoted name, a backtick, a dot path, `|`, `&`, `\\`, a NUL: not an expression of ours.
+            _ => return None,
+        }
+    }
+    (depth == 0).then_some(cols)
+}
+
+/// `meta.egret.diff.filter` is acceptable as written (the columns are checked once known).
+pub fn safe_filter(f: &str) -> bool {
+    filter_columns(f, None).is_some()
 }
 
 impl Dialect {
@@ -467,6 +611,15 @@ async fn one(
         m.warnings.push(DbtDataDiffWarning::TypeChanged);
     }
 
+    if let Some(fl) = &m.filter {
+        let known: HashSet<String> = common.iter().map(|(c, _)| c.to_lowercase()).collect();
+        if filter_columns(fl, Some(&known)).is_none() {
+            m.filter = None;
+            m.warnings.retain(|w| *w != DbtDataDiffWarning::Filtered);
+            return (skipped(m, DbtDataDiffSkipReason::Error), Some(target));
+        }
+    }
+
     // Size next: a table over the limit is not scanned unless a filter narrows it.
     let (rb, ra) = (eng.count(&before, f).await, eng.count(&after, f).await);
     let (rb, ra) = match (rb, ra) {
@@ -596,6 +749,22 @@ pub fn redact(m: &mut DbtDataDiffModel, access: &Access) {
         c.masked = true;
     };
     match access {
+        Access::Open { masked }
+            if m.filter.as_deref().is_some_and(|f| {
+                filter_columns(f, None).is_none_or(|cols| {
+                    cols.iter()
+                        .any(|c| masked.iter().any(|x| x.eq_ignore_ascii_case(c)))
+                })
+            }) =>
+        {
+            // The filter reads a column this caller may not read (or is not one we can read):
+            // even its row counts would tell something about it.
+            redact(m, &Access::Filtered);
+            m.rows = DbtDataDiffRows {
+                before: None,
+                after: None,
+            };
+        }
         Access::Open { masked } => {
             for c in m.columns.iter_mut().filter(|c| masked.contains(&c.name)) {
                 hide(c);
@@ -787,6 +956,66 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_filter_reads_only_columns_of_the_model() {
+        let known: HashSet<String> = ["dt", "email", "amount"].map(String::from).into();
+        let ok = |f: &str| filter_columns(f, Some(&known));
+        assert_eq!(
+            ok("dt >= current_date - interval '3' day"),
+            Some(vec!["dt".into()])
+        );
+        assert_eq!(
+            ok("EMAIL LIKE 'a%' AND amount > 3"),
+            Some(vec!["email".into(), "amount".into()])
+        );
+        assert_eq!(ok("lower(email) = 'x'"), Some(vec!["email".into()]));
+        // The attack cases: another table, a subquery, a mask read through a subquery, a quoted
+        // name, a schema path, a function that is not ours.
+        for bad in [
+            "amount IN (SELECT 1)",
+            "exists (select 1 from secrets.users where email like 'a%')",
+            "amount > (select count(*) from other)",
+            "\"other\".\"t\" = 1",
+            "other.t = 1",
+            "other_col = 1",
+            "pg_sleep(10) = 1",
+            "amount = 1 union select 1",
+            "`email` = 1",
+            "amount > 1)",
+            "(amount > 1",
+            "'unterminated",
+        ] {
+            assert!(ok(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_filter_on_a_masked_column_hides_every_count() {
+        let mut m = model();
+        m.filter = Some("email LIKE 'a%'".into());
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["email".to_string()].into(),
+            },
+        );
+        assert!(m.rows.before.is_none() && m.rows.after.is_none() && m.keys.is_none());
+        assert!(m
+            .columns
+            .iter()
+            .all(|c| c.masked && c.changed_rows.is_none()));
+        // A filter on a column the caller may read keeps the counts.
+        let mut m = model();
+        m.filter = Some("amount > 1".into());
+        redact(
+            &mut m,
+            &Access::Open {
+                masked: ["email".to_string()].into(),
+            },
+        );
+        assert!(m.rows.before.is_some() && m.keys.is_some());
+    }
 
     #[test]
     fn a_filter_is_one_expression() {
@@ -1039,10 +1268,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_filter_is_applied_to_both_sides_and_models_over_the_limit_are_skipped() {
-        let head = manifest(
-            "ci_x",
-            json!({"egret": {"diff": {"filter": "dt >= current_date"}}}),
-        );
+        let head = manifest("ci_x", json!({"egret": {"diff": {"filter": "id >= 0"}}}));
         let base = manifest("analytics", json!({}));
         let policy = DbtDataDiffPolicy {
             max_models: 1,
@@ -1079,13 +1305,13 @@ mod tests {
         };
         let out = compute(&sql, &i, Instant::now() + Duration::from_secs(30)).await;
         let o = &out.models[0];
-        assert_eq!(o.filter.as_deref(), Some("dt >= current_date"));
+        assert_eq!(o.filter.as_deref(), Some("id >= 0"));
         assert!(o.warnings.contains(&DbtDataDiffWarning::Filtered));
         let seen = sql.seen.lock().unwrap();
         assert!(seen
             .iter()
             .filter(|q| q.contains("FULL OUTER JOIN"))
-            .all(|q| q.matches("WHERE (dt >= current_date)").count() == 2));
+            .all(|q| q.matches("WHERE (id >= 0)").count() == 2));
     }
 
     #[tokio::test]
