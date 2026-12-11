@@ -158,6 +158,14 @@ else
     "$ETC/ranger-trino-security.xml" && rm -f "$ETC/ranger-trino-security.xml.bak"
   log "installed trino-opa's Ranger plugin files (service $PROFILE) for trino-ranger"
 fi
+# E2E ONLY: the oracle's plugin polls egret's policy download every second instead of the product
+# default of 30 s (the golden templates keep 30000), so layer2.sh's wait_synced does not spend
+# ~25 s per write waiting for the next poll. Runs every time, also when the files were kept.
+POLL_MS="${E2E_RANGER_POLL_MS:-1000}"
+sed -i.bak -E "s#(<name>ranger.plugin.trino.policy.pollIntervalMs</name><value>)[^<]*#\1${POLL_MS}#" \
+  "$ETC/ranger-trino-security.xml" && rm -f "$ETC/ranger-trino-security.xml.bak"
+grep -q "<name>ranger.plugin.trino.policy.pollIntervalMs</name><value>${POLL_MS}<" "$ETC/ranger-trino-security.xml" \
+  || die "could not set ranger.plugin.trino.policy.pollIntervalMs=$POLL_MS in $ETC/ranger-trino-security.xml"
 
 # --- 7b. trino-ranger authenticates exactly as egret renders trino-opa -------------------
 # Port-8080 hardening (A5): trino-opa refuses authentication over plain HTTP. The oracle gets the
