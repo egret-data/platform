@@ -48,6 +48,21 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
   mkdirSync(SHOTS, { recursive: true });
 
   for (const theme of ["light", "dark"] as const) {
+    test(`self-requested backfill: Approve and Reject are locked with the reason: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS });
+      server.wsRuns.seed();
+      server.seedPipelineRuns();
+      server.backfills.seedAwaitingApproval(true);
+      await mockApi(page, server);
+      await go(page, `backfills/${PROJECT}/bf-wait`, theme, 1440);
+      await expect(page.getByTestId("bf-approve")).toBeDisabled();
+      await expect(page.getByTestId("bf-reject")).toBeDisabled();
+      await expect(page.getByTestId("bf-reject").locator("..")).toHaveAttribute("title", /someone else has to approve or reject it/);
+      await page.screenshot({ path: `${SHOTS}/backfill-self-requested-${theme}.png`, clip: { x: 0, y: 0, width: 1440, height: 320 } });
+    });
+  }
+
+  for (const theme of ["light", "dark"] as const) {
     for (const width of [1440, 768]) {
       test(`approve, reject and cancel: ${theme} ${width}px`, async ({ page }) => {
         const server = new FakeDbtServer({ permissions: PERMS });
@@ -65,6 +80,8 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
         await page.getByTestId("bf-reject").click();
         await expect(page.getByTestId("bf-reject-confirm")).toBeDisabled();
         await page.getByTestId("bf-reject-reason").fill("The range starts before the pipeline did.");
+        await expect(page.getByTestId("bf-reject-confirm")).toBeEnabled();
+        await page.waitForTimeout(600);
         await page.screenshot({ path: `${SHOTS}/backfill-reject-${theme}-${width}.png` });
         await page.keyboard.press("Escape");
 
@@ -79,15 +96,4 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
       });
     }
   }
-
-  test("a backfill you requested cannot be approved by you, and says why", async ({ page }) => {
-    const server = new FakeDbtServer({ permissions: PERMS });
-    server.wsRuns.seed();
-    server.backfills.seedAwaitingApproval(true);
-    await mockApi(page, server);
-    await go(page, `backfills/${PROJECT}/bf-wait`, "light", 1440);
-    const approve = page.getByTestId("bf-approve");
-    await expect(approve).toBeDisabled();
-    await expect(approve.locator("..")).toHaveAttribute("title", /someone else has to approve/);
-  });
 });
