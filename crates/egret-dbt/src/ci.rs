@@ -63,12 +63,58 @@ struct CustomCheck {
     name: String,
     command: String,
     timeout_s: i32,
+    needs_engine: bool,
 }
 
 /// What a step runs: a dbt command (with its index) or a custom check command (with its limit).
 enum StepKind<'a> {
     Dbt(usize, &'a str),
-    Custom(&'a str, Duration),
+    /// The command, its limit, and whether the check asked for the engine (`needs_engine`).
+    Custom(&'a str, Duration, bool),
+}
+
+/// Every form of a secret a script could print to get around a plain replace: the text, reversed,
+/// base64 (standard and URL-safe, padded or not), hex, percent-encoded, and, for a JWT, each of
+/// its dot-separated parts in the same forms. Longest first, so a part never leaves a rest of the
+/// whole behind. Parts under 8 characters are left alone: they would mask ordinary text.
+fn secret_forms(secret: &str) -> Vec<String> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    fn forms(s: &str, out: &mut Vec<String>) {
+        let b = s.as_bytes();
+        out.push(s.to_string());
+        out.push(s.chars().rev().collect());
+        out.push(STANDARD.encode(b));
+        out.push(STANDARD_NO_PAD.encode(b));
+        out.push(URL_SAFE.encode(b));
+        out.push(URL_SAFE_NO_PAD.encode(b));
+        out.push(hex::encode(b));
+        out.push(hex::encode_upper(b));
+        out.push(b.iter().map(|c| format!("%{c:02X}")).collect());
+    }
+    let mut out = vec![];
+    if secret.len() >= 8 {
+        forms(secret, &mut out);
+        for part in secret.split('.').filter(|p| p.len() >= 8) {
+            if part != secret {
+                forms(part, &mut out);
+            }
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    out.dedup();
+    out.retain(|f| f.len() >= 8);
+    out
+}
+
+fn mask_secret(line: &str, forms: &[String]) -> String {
+    let mut s = line.to_string();
+    for f in forms {
+        if s.contains(f.as_str()) {
+            s = s.replace(f.as_str(), "***");
+        }
+    }
+    s
 }
 
 #[derive(FromRow)]
@@ -375,50 +421,61 @@ impl CiRunner {
         deadline: Instant,
     ) -> (StepEnd, String) {
         let mut remaining = deadline.saturating_duration_since(Instant::now());
+        // A custom check's token lives for the check's own limit, not for the rest of the run.
+        if let StepKind::Custom(_, limit, _) = &kind {
+            remaining = remaining.min(*limit);
+        }
         if remaining.is_zero() {
             return (StepEnd::TimedOut, String::new());
         }
-        let ident = match self
-            .tokens
-            .mint_service(&plan.run_as_principal, remaining.as_secs().max(1))
-            .await
-        {
-            Ok(i) => i,
-            Err(_) => {
-                return (
-                    StepEnd::Failed(
-                        "principal_inactive: the run-as principal cannot be used".into(),
-                    ),
-                    String::new(),
+        // A custom check that did not ask for the engine gets no token and no profile: none is
+        // minted at all.
+        let wants_engine = !matches!(kind, StepKind::Custom(_, _, false));
+        let (engine, token) = if wants_engine {
+            let ident = match self
+                .tokens
+                .mint_service(&plan.run_as_principal, remaining.as_secs().max(1))
+                .await
+            {
+                Ok(i) => i,
+                Err(_) => {
+                    return (
+                        StepEnd::Failed(
+                            "principal_inactive: the run-as principal cannot be used".into(),
+                        ),
+                        String::new(),
+                    )
+                }
+            };
+            match self
+                .engines
+                .profile(
+                    plan.workspace_id,
+                    plan.engine_database_id,
+                    &plan.target_catalog,
+                    &plan.target_schema,
+                    &ident,
                 )
+                .await
+            {
+                Ok(e) => (e, ident.token.clone()),
+                Err(_) => {
+                    return (
+                        StepEnd::Failed("the project's engine was not found".into()),
+                        String::new(),
+                    )
+                }
             }
-        };
-        let engine = match self
-            .engines
-            .profile(
-                plan.workspace_id,
-                plan.engine_database_id,
-                &plan.target_catalog,
-                &plan.target_schema,
-                &ident,
-            )
-            .await
-        {
-            Ok(e) => e,
-            Err(_) => {
-                return (
-                    StepEnd::Failed("the project's engine was not found".into()),
-                    String::new(),
-                )
-            }
+        } else {
+            (Value::Null, String::new())
         };
         let (tx, mut rx) = mpsc::unbounded_channel::<(String, String)>();
-        let token = ident.token.clone();
+        let forms = secret_forms(&token);
         let drain = tokio::spawn(async move {
             let mut log = String::new();
             while let Some((_, line)) = rx.recv().await {
                 if log.len() < LOG_CAP {
-                    log.push_str(&line.replace(&token, "***"));
+                    log.push_str(&mask_secret(&line, &forms));
                     log.push('\n');
                 }
             }
@@ -449,13 +506,11 @@ impl CiRunner {
                     .run_step(pod, idx, command, &engine, remaining, tx)
                     .await
             }
-            StepKind::Custom(run, limit) => {
-                remaining = remaining.min(limit);
+            StepKind::Custom(run, _, _) => {
                 self.exec.run_custom(pod, run, &engine, remaining, tx).await
             }
         };
         watch.abort();
-        drop(ident);
         let log = drain.await.unwrap_or_default();
         (end, log)
     }
@@ -737,7 +792,11 @@ impl CiRunner {
                     l,
                     plan,
                     pod,
-                    StepKind::Custom(&c.command, Duration::from_secs(c.timeout_s as u64)),
+                    StepKind::Custom(
+                        &c.command,
+                        Duration::from_secs(c.timeout_s as u64),
+                        c.needs_engine,
+                    ),
                     deadline,
                 )
                 .await;
@@ -774,7 +833,7 @@ impl CiRunner {
     /// The custom checks queued with this run, in name order.
     async fn custom_checks(&self, run: Uuid) -> Vec<CustomCheck> {
         sqlx::query_as(
-            "SELECT name, command, timeout_s FROM dbt.ci_checks \
+            "SELECT name, command, timeout_s, needs_engine FROM dbt.ci_checks \
               WHERE run_id = $1 AND kind = 'custom' AND status = 'queued' ORDER BY name",
         )
         .bind(run)
@@ -1099,5 +1158,34 @@ fn redact_cap(s: &str) -> String {
 impl crate::ReleaseHook for CiRunner {
     async fn release_created(&self, project: Uuid, release: Uuid) {
         let _ = self.compile_release(project, release).await;
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::{mask_secret, secret_forms};
+    use base64::Engine as _;
+
+    const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdmMifQ.c2lnbmF0dXJlLXBhcnQ";
+
+    #[test]
+    fn every_form_a_script_can_print_is_masked() {
+        let forms = secret_forms(JWT);
+        let rev: String = JWT.chars().rev().collect();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(JWT);
+        let url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(JWT);
+        let hexed = hex::encode(JWT);
+        let pct: String = JWT.bytes().map(|c| format!("%{c:02X}")).collect();
+        let payload = JWT.split('.').nth(1).unwrap();
+        let sig_rev: String = JWT.split('.').nth(2).unwrap().chars().rev().collect();
+        for shown in [JWT, &rev, &b64, &url, &hexed, &pct, payload, &sig_rev] {
+            let line = format!("token is {shown} ok");
+            let out = mask_secret(&line, &forms);
+            assert_eq!(out, "token is *** ok", "{shown}");
+        }
+        // Ordinary text and short parts are left alone.
+        assert_eq!(mask_secret("nothing here", &forms), "nothing here");
+        assert!(secret_forms("short").is_empty());
+        assert!(secret_forms("").is_empty());
     }
 }

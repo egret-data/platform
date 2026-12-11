@@ -42,6 +42,8 @@ utoipa.workspace = true
 # crate depends on the `metrics` facade instead. Already in the tree at this
 # version via lakekeeper's `axum-prometheus`, so it adds no build.
 metrics-exporter-prometheus.workspace = true
+# Constant-time bearer comparison for `GET /metrics` (KI-147).
+sha2.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
@@ -56,7 +58,6 @@ http-body-util = "0.1"
 # committed `openapi.json` cannot drift from the committed frontend client. Both
 # are already in the tree at these versions (sha2 via argon2/rsa, hex widely), so
 # they add no build.
-sha2.workspace = true
 hex.workspace = true
 # Router-mount reachability test: builds a `WorkspaceState` by hand (lazy DB
 # pool, stub Pdp) without a live Postgres.

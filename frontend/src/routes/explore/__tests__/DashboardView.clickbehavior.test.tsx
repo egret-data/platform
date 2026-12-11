@@ -32,7 +32,8 @@ vi.mock("@/api/charts", async (orig) => ({
     created_by: null, updated_at: "" }] }),
 }));
 vi.mock("@/api/datasets", () => ({
-  useDatasetsFilterOff: () => new Map(),
+  useDatasetsColumns: () => new Map(),
+  filterOffOf: () => new Map(),
   // The card's dataset names `region` "Khu vực" (KI-290).
   useDatasetDetails: () => new Map([["ds1", { columns: [{ column_name: "region", verbose_name: "Khu vực", data_type: "varchar" }], metrics: [] }]]),
   useDataset: (_ws: string, id: string | null) => ({

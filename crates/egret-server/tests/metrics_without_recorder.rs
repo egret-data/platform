@@ -20,10 +20,12 @@ use tower::ServiceExt;
 /// would say forever.
 #[tokio::test]
 async fn a_process_with_no_recorder_answers_503_rather_than_an_empty_200() {
+    egret_server::set_metrics_token("test-scrape-token");
     let res = build_router(AppState::without_db())
         .oneshot(
             Request::builder()
                 .uri("/metrics")
+                .header("authorization", "Bearer test-scrape-token")
                 .body(Body::empty())
                 .unwrap(),
         )

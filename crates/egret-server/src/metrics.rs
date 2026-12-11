@@ -32,8 +32,12 @@
 //!
 //! # Exposure
 //!
-//! Mounted unauthenticated beside the health routes, which is what a Prometheus
-//! scrape job in the same cluster expects. That is only defensible because of
+//! Mounted beside the health routes but protected by a bearer token
+//! (`metrics.token`, KI-147); unset means 404. The paragraph below describes the
+//! label discipline that remains the second line of defence.
+//!
+//! Formerly unauthenticated: a Prometheus
+//! scrape job in the same cluster expected that. That is only defensible because of
 //! the label discipline one layer down: `egret_dataapi::serving::metrics` carries
 //! no workspace, no endpoint id, no path and no client id, so a scrape reveals
 //! deployment-wide request rates and latency and nothing that belongs to a
@@ -141,8 +145,48 @@ pub fn install_recorder() -> Result<(), BuildError> {
     Ok(())
 }
 
+static SCRAPE_TOKEN: Mutex<String> = Mutex::new(String::new());
+
+/// Set the bearer token `GET /metrics` requires (KI-147). Empty disables the
+/// endpoint (404). Process-global for the same reason as the recorder.
+pub fn set_scrape_token(token: &str) {
+    *SCRAPE_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token.to_string();
+}
+
+/// Length-independent constant-time equality over SHA-256 digests.
+fn token_matches(given: &str, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let a = Sha256::digest(given.as_bytes());
+    let b = Sha256::digest(expected.as_bytes());
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
 /// `GET /metrics` — the Prometheus text exposition of everything recorded so far.
-pub(crate) async fn metrics_scrape() -> Response {
+///
+/// Unconfigured token: 404. Missing/wrong bearer: 401.
+pub(crate) async fn metrics_scrape(headers: axum::http::HeaderMap) -> Response {
+    let expected = SCRAPE_TOKEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if expected.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !token_matches(given, &expected) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
+    }
     let Some(handle) = HANDLE.get() else {
         // 503 and not 200: see [`install_recorder`]. A scrape job alerts on a
         // failing target; it cannot alert on a target that is up and reporting

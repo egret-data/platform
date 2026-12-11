@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::CookieJar;
 use egret_core::{Error, Principal};
 
-use crate::cookie::{read_session, secure_cookies};
+use crate::cookie::{has_duplicate_egret_cookie, read_session, secure_cookies};
 use crate::session::SessionService;
 
 /// Wrapper so we can implement `FromRequestParts` for a foreign type (`Principal`).
@@ -20,6 +20,10 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        // A duplicated name over plain http is a cookie toss (KI-179): never pick one.
+        if !secure_cookies() && has_duplicate_egret_cookie(&parts.headers) {
+            return Err(AuthError(Error::Unauthorized));
+        }
         let jar = CookieJar::from_headers(&parts.headers);
         let token = read_session(&jar, secure_cookies())
             .map(|c| c.value().to_string())

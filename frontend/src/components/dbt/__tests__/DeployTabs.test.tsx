@@ -423,6 +423,8 @@ describe("Jobs tab", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Edit nightly" }, LONG));
     await userEvent.type(screen.getByLabelText("When a run fails"), "ana@example.com, ops@example.com");
     await userEvent.type(screen.getByLabelText("When a run succeeds"), "lead@example.com");
+    // Save refuses while the schedule is unchecked; the form checks it 400 ms after opening.
+    await screen.findByText("Next runs:", undefined, LONG);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(sent("PATCH", "/jobs/job1")).toHaveLength(1), LONG);
     expect((sent("PATCH", "/jobs/job1")[0].body as { notifications: unknown }).notifications).toEqual({

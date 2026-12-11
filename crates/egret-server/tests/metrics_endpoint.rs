@@ -16,10 +16,12 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 async fn scrape() -> (StatusCode, String, String) {
+    egret_server::set_metrics_token("test-scrape-token");
     let res = build_router(AppState::without_db())
         .oneshot(
             Request::builder()
                 .uri("/metrics")
+                .header("authorization", "Bearer test-scrape-token")
                 .body(Body::empty())
                 .unwrap(),
         )
