@@ -13,11 +13,8 @@ import { ApiError } from "@/api/client";
 
 const UNITS = { m: 60, h: 3600, d: 86400 } as const;
 type Unit = keyof typeof UNITS;
-const MEASURES: { value: DbtFreshnessMeasure; label: string }[] = [
-  { value: "last_success", label: "Last successful build" },
-  { value: "loaded_at_field", label: "A load-time column" },
-  { value: "max_column", label: "The latest value of a column" },
-];
+// The server writes a rule for a source measured from its load-time column only (`loaded_at_field`).
+const MEASURE: DbtFreshnessMeasure = "loaded_at_field";
 
 /** Turns an amount and a unit into seconds; empty means "no limit", anything else that is not a positive whole number is refused. */
 export function limitSeconds(amount: string, unit: Unit): number | null | "invalid" {
@@ -57,13 +54,15 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
   const [warnUnit, setWarnUnit] = useState<Unit>("h");
   const [err, setErr] = useState("12");
   const [errUnit, setErrUnit] = useState<Unit>("h");
-  const [measure, setMeasure] = useState<DbtFreshnessMeasure>(node.resource_type === "source" ? "loaded_at_field" : "last_success");
+  const isSource = node.resource_type === "source";
+  const measure = MEASURE;
   const [column, setColumn] = useState("");
   const [snippet, setSnippet] = useState<DbtFreshnessSnippet | null>(null);
 
   const w = limitSeconds(warn, warnUnit);
   const e = limitSeconds(err, errUnit);
-  const needsColumn = measure !== "last_success";
+  // Optional: the server uses the source's own `loaded_at_field` when it has one, and says so when it has none.
+  const hasColumn = column.trim() !== "";
   const problem =
     w === "invalid" || e === "invalid"
       ? "A limit is a whole number above zero."
@@ -71,13 +70,11 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
         ? "Set at least one limit."
         : w !== null && e !== null && w >= e
           ? "The warn limit must be shorter than the error limit."
-          : needsColumn && !column.trim()
-            ? "Name the column."
-            : null;
+          : null;
 
   const m = useMutation({
     mutationFn: async (): Promise<DbtFreshnessSnippet> => {
-      const r = await dbtFreshnessSnippet(ws, projectId, { node: node.unique_id, warn_after_s: w as number | null, error_after_s: e as number | null, measure, ...(needsColumn ? { column: column.trim() } : {}) });
+      const r = await dbtFreshnessSnippet(ws, projectId, { node: node.unique_id, warn_after_s: w as number | null, error_after_s: e as number | null, measure, ...(hasColumn ? { column: column.trim() } : {}) });
       if (r.status !== 200) throw new ApiError(r.status, (r.data as { error?: string } | undefined)?.error ?? "Could not build the snippet.");
       return r.data;
     },
@@ -105,7 +102,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{snippet ? "Paste this into your project" : "Freshness policy"}</DialogTitle>
-          <DialogDescription>{snippet ? "Nothing was saved. The policy takes effect when this change is merged and deployed." : `How late ${node.name} may be before it warns or fails. The policy is written in the project's YAML.`}</DialogDescription>
+          <DialogDescription>{!isSource ? `Where a freshness rule can be set.` : snippet ? "Nothing was saved. The policy takes effect when this change is merged and deployed." : `How late ${node.name} may be before it warns or fails. The policy is written in the project's YAML.`}</DialogDescription>
         </DialogHeader>
         {snippet ? (
           <div className="space-y-2">
@@ -117,6 +114,10 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
               {snippet.yaml}
             </pre>
           </div>
+        ) : !isSource ? (
+          <p className="text-sm" data-testid="freshness-source-only">
+            A freshness rule can be written for a source only, because it measures how late the data arrived from a load-time column. {node.name} is not a source. To get a warning when its data is late, set the rule on the source it reads from.
+          </p>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
@@ -124,26 +125,10 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
               <LimitField id="fresh-error" label="Error after" amount={err} unit={errUnit} onAmount={setErr} onUnit={setErrUnit} />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="fresh-measure">Measured from</Label>
-              <Select value={measure} onValueChange={(v) => setMeasure(v as DbtFreshnessMeasure)}>
-                <SelectTrigger id="fresh-measure">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MEASURES.map((o) => (
-                    <SelectItem key={o.value} value={o.value}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="fresh-column">Load-time column (optional)</Label>
+              <Input id="fresh-column" value={column} onChange={(ev) => setColumn(ev.target.value)} />
+              <p className="text-xs text-muted-foreground">How late is measured: from the newest value of this column. Leave it empty to use the column the source already names as its loaded_at_field.</p>
             </div>
-            {needsColumn ? (
-              <div className="space-y-1">
-                <Label htmlFor="fresh-column">Column</Label>
-                <Input id="fresh-column" value={column} onChange={(ev) => setColumn(ev.target.value)} />
-              </div>
-            ) : null}
             {problem ? (
               <p className="text-sm text-destructive" role="alert">
                 {problem}
@@ -169,7 +154,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button disabled={!!problem || m.isPending} onClick={() => m.mutate()}>
+              <Button disabled={!isSource || !!problem || m.isPending} onClick={() => m.mutate()}>
                 Show the YAML
               </Button>
             </>

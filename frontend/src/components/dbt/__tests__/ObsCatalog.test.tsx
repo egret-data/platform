@@ -191,36 +191,58 @@ describe("Catalog node", () => {
     expect(within(cur).getByRole("button", { name: "Change freshness policy" })).toBeTruthy();
   });
 
-  it("builds the YAML for a freshness policy and writes nothing", async () => {
+  it("builds the YAML for a source's freshness policy and writes nothing", async () => {
     const user = userEvent.setup();
-    open(nodePath("seed.shop.country_codes", "?tab=freshness"));
-    await user.click(await screen.findByRole("button", { name: "Add freshness policy" }, LONG));
+    open(nodePath(CAT_SRC, "?tab=freshness"));
+    await user.click(await screen.findByRole("button", { name: "Change freshness policy" }, LONG));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Show the YAML" }));
     const yaml = await within(dialog).findByTestId("snippet-yaml", undefined, LONG);
     expect(yaml).toHaveTextContent("freshness");
     expect(within(dialog).getByText("models/marts/schema.yml")).toBeTruthy();
-    expect(server.obs.catalog.snippetAsked).toEqual([{ node: "seed.shop.country_codes", warn_after_s: 21600, error_after_s: 43200, measure: "last_success" }]);
+    expect(server.obs.catalog.snippetAsked).toEqual([{ node: CAT_SRC, warn_after_s: 21600, error_after_s: 43200, measure: "loaded_at_field" }]);
     expect(server.calls.filter((c) => c.method !== "GET" && c.method !== "POST")).toHaveLength(0);
     expect(within(dialog).getByText(/Nothing was saved/)).toBeTruthy();
   });
 
   it("says a freshness policy cannot be built yet when the server answers 501", async () => {
     const user = userEvent.setup();
-    open(nodePath("seed.shop.country_codes", "?tab=freshness"), undefined, (s) => {
+    open(nodePath(CAT_SRC, "?tab=freshness"), undefined, (s) => {
       s.obs.catalog.snippetReply = { status: 501, body: { error: "not implemented yet", code: "not_implemented" } };
     });
-    await user.click(await screen.findByRole("button", { name: "Add freshness policy" }, LONG));
+    await user.click(await screen.findByRole("button", { name: "Change freshness policy" }, LONG));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Show the YAML" }));
     expect(await within(dialog).findByText("Freshness policies cannot be built on this server yet.", undefined, LONG)).toBeTruthy();
     expect(within(dialog).queryByText("not implemented yet")).toBeNull();
   });
 
-  it("refuses a warn limit that is not shorter than the error limit", async () => {
+  it("sends the load-time column when one is typed", async () => {
+    const user = userEvent.setup();
+    open(nodePath(CAT_SRC, "?tab=freshness"));
+    await user.click(await screen.findByRole("button", { name: "Change freshness policy" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Load-time column/), "loaded_at");
+    await user.click(within(dialog).getByRole("button", { name: "Show the YAML" }));
+    await within(dialog).findByTestId("snippet-yaml", undefined, LONG);
+    expect(server.obs.catalog.snippetAsked).toEqual([{ node: CAT_SRC, warn_after_s: 21600, error_after_s: 43200, measure: "loaded_at_field", column: "loaded_at" }]);
+  });
+
+  it("says a model cannot get a freshness rule and offers no YAML", async () => {
     const user = userEvent.setup();
     open(nodePath("seed.shop.country_codes", "?tab=freshness"));
     await user.click(await screen.findByRole("button", { name: "Add freshness policy" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("freshness-source-only")).toHaveTextContent(/for a source only/);
+    expect(within(dialog).queryByLabelText("Warn after")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Show the YAML" })).toBeDisabled();
+    expect(server.obs.catalog.snippetAsked).toEqual([]);
+  });
+
+  it("refuses a warn limit that is not shorter than the error limit", async () => {
+    const user = userEvent.setup();
+    open(nodePath(CAT_SRC, "?tab=freshness"));
+    await user.click(await screen.findByRole("button", { name: "Change freshness policy" }, LONG));
     const dialog = await screen.findByRole("dialog");
     const warn = within(dialog).getByLabelText("Warn after");
     await user.clear(warn);

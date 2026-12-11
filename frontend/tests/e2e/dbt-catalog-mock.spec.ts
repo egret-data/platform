@@ -11,7 +11,7 @@ import { go, mockApi, noHScroll } from "./dbtMock";
  */
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? `${process.env.HOME}/tmp-p45/shots`;
-const PERMS = ["dbt:read", "dbt:run:read", "dbt:environment:read", "dbt:cr:read", "dbt:job:run"];
+const PERMS = ["dbt:read", "dbt:run:read", "dbt:environment:read", "dbt:cr:read", "dbt:job:run", "dbt:develop"];
 const node = (tab?: string) => `catalog/p1/${encodeURIComponent(CAT_ORDERS)}${tab ? `?tab=${tab}` : ""}`;
 
 test.describe("dbt Catalog on the mock API", () => {
@@ -61,16 +61,26 @@ test.describe("dbt Catalog on the mock API", () => {
     });
   }
 
-  test("a freshness policy is shown as YAML to copy, nothing is saved", async ({ page }) => {
+  test("a source's freshness policy is shown as YAML to copy, nothing is saved", async ({ page }) => {
     const server = fresh();
     await mockApi(page, server);
-    await go(page, `catalog/p1/${encodeURIComponent("seed.shop.country_codes")}?tab=freshness`);
-    await page.getByRole("button", { name: "Add freshness policy" }).click();
+    await go(page, `catalog/p1/${encodeURIComponent("source.shop.raw.orders")}?tab=freshness`);
+    await page.getByRole("button", { name: "Change freshness policy" }).click();
     await page.screenshot({ path: `${SHOTS}/catalog-freshness-dialog.png` });
     await page.getByRole("button", { name: "Show the YAML" }).click();
     await expect(page.getByTestId("snippet-yaml")).toContainText("freshness");
     await page.screenshot({ path: `${SHOTS}/catalog-freshness-snippet.png` });
     expect(server.obs.catalog.snippetAsked).toHaveLength(1);
+  });
+
+  test("a model is told a freshness rule is for sources only", async ({ page }) => {
+    const server = fresh();
+    await mockApi(page, server);
+    await go(page, `catalog/p1/${encodeURIComponent("seed.shop.country_codes")}?tab=freshness`);
+    await page.getByRole("button", { name: "Add freshness policy" }).click();
+    await expect(page.getByTestId("freshness-source-only")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/catalog-freshness-model.png` });
+    expect(server.obs.catalog.snippetAsked).toHaveLength(0);
   });
 
   test("a node that is gone says so", async ({ page }) => {
