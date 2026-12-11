@@ -3,6 +3,7 @@
 pub mod metrics;
 
 pub use metrics::install_recorder as install_metrics_recorder;
+pub use metrics::set_scrape_token as set_metrics_token;
 
 use axum::extract::State;
 use axum::http::StatusCode;

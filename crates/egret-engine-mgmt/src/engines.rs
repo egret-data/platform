@@ -17091,7 +17091,9 @@ mod tests {
             );
             return;
         };
-        let _pass = USER_SYNC_PASS.read().await;
+        // Exclusive: it grants a platform-wide `platform_admin`, which every other engine that
+        // serves a workspace would sync as one more user while it runs.
+        let _pass = USER_SYNC_PASS.write().await;
         let pool = st.engine_mgmt.pool();
         let admin = uname("padmin");
         let admin_id: Uuid = sqlx::query_scalar(

@@ -108,6 +108,8 @@ pub enum DbtHttpError {
     KindNotSupported,
     /// 409: no manifest exists for this ref yet (CI `parse` has not run).
     ManifestUnavailable,
+    /// 422: the YAML of a pipeline does not parse.
+    YamlSyntax(String),
     /// 404: the node is not in the release and has no history.
     NodeNotFound,
     /// 422: `day` is in the future or not `YYYY-MM-DD`.
@@ -278,6 +280,7 @@ impl DbtHttpError {
             | Self::PlanMismatch
             | Self::MaxParallelExceedsPool
             | Self::PoolUnknown
+            | Self::YamlSyntax(_)
             | Self::SlotsInvalid
             | Self::DayInvalid
             | Self::DaysOutOfRange => StatusCode::UNPROCESSABLE_ENTITY,
@@ -378,6 +381,7 @@ impl DbtHttpError {
             Self::InvalidCursor => codes::INVALID_CURSOR,
             Self::KindNotSupported => codes::KIND_NOT_SUPPORTED,
             Self::ManifestUnavailable => codes::MANIFEST_UNAVAILABLE,
+            Self::YamlSyntax(_) => codes::YAML_SYNTAX,
             Self::NodeNotFound => codes::NODE_NOT_FOUND,
             Self::DayInvalid => codes::DAY_INVALID,
             Self::DaysOutOfRange => codes::DAYS_OUT_OF_RANGE,
@@ -457,6 +461,7 @@ impl DbtHttpError {
 
     pub fn message(&self) -> String {
         match self {
+            Self::YamlSyntax(m) => m.clone(),
             Self::DeployWaiting(at) => format!(
                 "A deployment to this environment is approved and activates at {}; \
                  cancel it before deploying another release",
@@ -486,6 +491,7 @@ impl DbtHttpError {
             // The same message a refusal from the policy engine carries; only `code` is new.
             Self::GitSecretBindForbidden | Self::GitHostChangeRequiresBind => "forbidden",
             Self::NotImplemented => "not implemented yet",
+            Self::YamlSyntax(_) => "the yaml does not parse",
             Self::PipelineNotFound => "there is no such pipeline",
             Self::PipelineNotDeployed => "the environment has no release that contains this pipeline",
             Self::PipelineInvalid => "the pipeline in the release does not validate, so it cannot run",
@@ -702,6 +708,7 @@ mod tests {
             (DbtHttpError::SlotsInvalid, 422, "slots_invalid"),
             (DbtHttpError::InvalidCursor, 400, "invalid_cursor"),
             (DbtHttpError::KindNotSupported, 400, "kind_not_supported"),
+            (DbtHttpError::YamlSyntax("x".into()), 422, "yaml_syntax"),
             (
                 DbtHttpError::ManifestUnavailable,
                 409,

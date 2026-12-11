@@ -16,4 +16,9 @@ export interface DbtCustomCheck {
   run: string;
   /** Seconds, 1 to 900. */
   timeout_s: number;
+  /**
+     * `true` hands the check a short-lived engine token (`DBT_ENV_SECRET_EGRET_ENGINE_TOKEN`),
+     * valid for the check's own time limit at most. Default `false`: the script gets none.
+     */
+  needs_engine?: boolean;
 }

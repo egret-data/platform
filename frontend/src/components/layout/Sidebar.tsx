@@ -40,7 +40,7 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
 };
-type DbtSection = "home" | "develop" | "changes" | "deploy" | "health" | "catalog" | "settings";
+type DbtSection = "home" | "develop" | "changes" | "deploy" | "runs" | "health" | "catalog" | "settings";
 
 /**
  * Which one dbt sidebar item a path belongs to, so a route lights exactly one. Under `<base>/dbt`:
@@ -58,6 +58,7 @@ export function dbtSection(pathname: string, base: string): DbtSection | null {
   if (first === "deploy") return "deploy";
   if (first === "health") return "health";
   if (first === "catalog") return "catalog";
+  if (first === "runs") return "runs";
   if (first === "settings") return "settings";
   if (second === undefined) return "settings";
   // Only the project's own sub-pages are Develop; a path no route serves lights nothing.
@@ -126,7 +127,7 @@ const EXPLORE_GROUPS: NavGroup[] = [
     // `dbt:read` (the project list). The Studio itself needs `dbt:develop`;
     // a reader without it sees the project's read-only page instead.
     // P4: the order follows the prototype. Develop is the dbt Studio that was here
-    // before; Pipelines and Runs open the Workflows screens; Sources and
+    // before; Pipelines opens the Workflows screens; Runs is the merged list of every run; Sources and
     // Destinations have no backend yet, so they are listed disabled with the reason.
     items: [
       { label: "Home", icon: Home, to: "dbt/home", section: "home", feature: "dbt", wsPerm: "dbt:read" },
@@ -136,7 +137,7 @@ const EXPLORE_GROUPS: NavGroup[] = [
       { label: "Pipelines", icon: Workflow, to: "workflows/flows", feature: "workflows", wsPerm: "workflow:read" },
       { label: "Sources", icon: ArrowDownToLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Sources are not available yet." },
       { label: "Destinations", icon: ArrowUpFromLine, feature: "dbt", wsPerm: "dbt:read", disabledReason: "Destinations are not available yet." },
-      { label: "Runs", icon: History, to: "workflows/executions", feature: "workflows", wsPerm: "workflow:read" },
+      { label: "Runs", icon: History, to: "dbt/runs", section: "runs", feature: "dbt", wsPerm: "dbt:run:read" },
       { label: "Health", icon: HeartPulse, to: "dbt/health", section: "health", feature: "dbt", wsPerm: "dbt:run:read" },
       { label: "Catalog", icon: Table2, to: "dbt/catalog", section: "catalog", feature: "dbt", wsPerm: "dbt:read" },
       { label: "Project settings", icon: Settings, to: "dbt/settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },

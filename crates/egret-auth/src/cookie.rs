@@ -64,6 +64,124 @@ pub fn read_csrf(jar: &CookieJar, secure: bool) -> Option<&Cookie<'static>> {
     jar.get(csrf_cookie_name(secure))
 }
 
+/// How many times each egret cookie name appears in the `Cookie` header(s), counted the
+/// way [`CookieJar::from_headers`] reads them: each `;`-separated pair is parsed with
+/// `Cookie::parse_encoded`, which percent-DECODES the name (`egret%5Fsession` is
+/// `egret_session`), and a pair that does not parse is skipped. Comparing raw strings
+/// instead would let `egret_session=real; egret%5Fsession=evil` through while the jar
+/// picks `evil` (the later one wins).
+fn egret_cookie_counts(headers: &axum::http::HeaderMap) -> (usize, usize) {
+    let (mut sessions, mut csrfs) = (0, 0);
+    for raw in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw) = raw.to_str() else { continue };
+        for pair in raw.split(';') {
+            let Ok(c) = Cookie::parse_encoded(pair.trim().to_string()) else {
+                continue;
+            };
+            match c.name() {
+                SESSION_COOKIE => sessions += 1,
+                CSRF_COOKIE => csrfs += 1,
+                _ => {}
+            }
+        }
+    }
+    (sessions, csrfs)
+}
+
+/// Whether the `Cookie` header(s) carry the same egret cookie name more than once
+/// (after percent-decoding, see [`egret_cookie_counts`]).
+///
+/// Over plain http the `__Host-` prefix is unavailable, so a page on a sibling host
+/// (the apps origin) can toss `egret_session=<attacker's>; Domain=<parent>` and the
+/// browser then sends it next to the real host-only cookie, often FIRST. A browser
+/// never sends two cookies of one name unless one of them came from a different scope,
+/// so a duplicate of an egret name is the signature of a toss and the request is
+/// refused rather than guessing which value is real. Secure deployments do not need
+/// this: only the `__Host-` names are read there, and those cannot be tossed.
+pub fn has_duplicate_egret_cookie(headers: &axum::http::HeaderMap) -> bool {
+    let (sessions, csrfs) = egret_cookie_counts(headers);
+    sessions > 1 || csrfs > 1
+}
+
+/// Message sent with a refusal caused by a duplicated egret cookie.
+pub const DUPLICATE_COOKIE_HELP: &str = "duplicate egret cookie: delete this site's cookies \
+(egret_session, egret_csrf) in the browser, or use a private window, then sign in again";
+
+/// Response header that marks a refusal as the duplicate-cookie case.
+pub const COOKIE_CONFLICT_HEADER: &str = "x-egret-cookie-conflict";
+
+/// `Set-Cookie` values that expire `egret_session` and `egret_csrf` for every scope a
+/// tossed copy could live in, so a locked-out user recovers by retrying instead of
+/// having to find the cookie in the browser.
+///
+/// A cookie is removed only by a `Set-Cookie` with the same name, `Domain` and `Path`,
+/// and the attacker's `Domain`/`Path` are unknown, so this expires: host-only plus
+/// `Domain=` the request host and each of its parents down to two labels (a tossed
+/// cookie must be set for a parent of the apps origin, which shares those), for
+/// `Path=/` and every prefix of the request path. The real, host-only session is cleared
+/// too: the user signs in again, which is the point.
+pub fn clear_duplicate_cookie_headers(
+    headers: &axum::http::HeaderMap,
+    request_path: &str,
+) -> Vec<axum::http::HeaderValue> {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| {
+            h.rsplit_once(':')
+                .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
+                .map_or(h, |(n, _)| n)
+        })
+        .unwrap_or("");
+    let valid_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let mut domains: Vec<Option<String>> = vec![None];
+    if valid_host && !host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        let labels: Vec<&str> = host.split('.').collect();
+        for i in 0..labels.len().saturating_sub(1) {
+            domains.push(Some(labels[i..].join(".")));
+        }
+    }
+    let mut paths = vec!["/".to_string()];
+    let mut acc = String::new();
+    for seg in request_path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .take(8)
+    {
+        if !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            break;
+        }
+        acc.push('/');
+        acc.push_str(seg);
+        paths.push(acc.clone());
+    }
+    let mut out = Vec::new();
+    for name in [SESSION_COOKIE, CSRF_COOKIE] {
+        for path in &paths {
+            for domain in &domains {
+                let mut v = format!("{name}=; Max-Age=0; Path={path}");
+                if let Some(d) = domain {
+                    v.push_str("; Domain=");
+                    v.push_str(d);
+                }
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&v) {
+                    out.push(hv);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Build the session cookie (HttpOnly).
 pub fn session_cookie(value: String, secure: bool, max_age_secs: i64) -> Cookie<'static> {
     Cookie::build((session_cookie_name(secure), value))
@@ -164,6 +282,81 @@ mod tests {
         // without it would leave the cookie in place.
         assert_eq!(clear_cookie(HOST_SESSION_COOKIE).secure(), Some(true));
         assert_eq!(clear_cookie(SESSION_COOKIE).secure(), None);
+    }
+
+    #[test]
+    fn a_duplicated_plain_cookie_is_flagged_as_a_toss() {
+        use axum::http::{header::COOKIE, HeaderMap, HeaderValue};
+        let h = |v: &[&str]| {
+            let mut m = HeaderMap::new();
+            for x in v {
+                m.append(COOKIE, HeaderValue::from_str(x).unwrap());
+            }
+            m
+        };
+        assert!(!has_duplicate_egret_cookie(&h(&[])));
+        assert!(!has_duplicate_egret_cookie(&h(&[
+            "egret_session=a; egret_csrf=b; other=c"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=evil; egret_session=real"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_csrf=evil; x=1; egret_csrf=real"
+        ])));
+        // Across two Cookie headers (HTTP/2) too.
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=a",
+            "egret_session=b"
+        ])));
+        // A percent-encoded spelling of the name is the same name to the jar (the later
+        // pair wins there), so it counts as a duplicate, for both cookies.
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=real; egret%5Fsession=evil"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_session=real; %65gret_session=evil"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret_csrf=real; egret%5Fcsrf=evil"
+        ])));
+        assert!(has_duplicate_egret_cookie(&h(&[
+            "egret%5Fcsrf=a; %65gret_csrf=b"
+        ])));
+        // Whatever the check says, the jar must agree: one name left means one value.
+        for v in ["egret_session=a; egret_csrf=b", "egret%5Fsession=a"] {
+            assert!(!has_duplicate_egret_cookie(&h(&[v])));
+        }
+        // A different name that merely contains ours is not a duplicate.
+        assert!(!has_duplicate_egret_cookie(&h(&[
+            "xegret_session=a; egret_session=b"
+        ])));
+    }
+
+    #[test]
+    fn clearing_headers_cover_host_parents_and_path_prefixes() {
+        use axum::http::{header::HOST, HeaderMap, HeaderValue};
+        let mut m = HeaderMap::new();
+        m.insert(HOST, HeaderValue::from_static("egret.localtest.me:8080"));
+        let v: Vec<String> = clear_duplicate_cookie_headers(&m, "/api/me?x=1")
+            .iter()
+            .map(|h| h.to_str().unwrap().to_string())
+            .collect();
+        for want in [
+            "egret_session=; Max-Age=0; Path=/",
+            "egret_session=; Max-Age=0; Path=/; Domain=localtest.me",
+            "egret_session=; Max-Age=0; Path=/; Domain=egret.localtest.me",
+            "egret_csrf=; Max-Age=0; Path=/api/me; Domain=localtest.me",
+        ] {
+            assert!(v.iter().any(|x| x == want), "missing {want}: {v:?}");
+        }
+        // Never a bare TLD, never an IP as a Domain.
+        assert!(!v.iter().any(|x| x.ends_with("Domain=me")));
+        let mut ip = HeaderMap::new();
+        ip.insert(HOST, HeaderValue::from_static("127.0.0.1:8080"));
+        assert!(!clear_duplicate_cookie_headers(&ip, "/")
+            .iter()
+            .any(|h| h.to_str().unwrap().contains("Domain=")));
     }
 
     #[test]

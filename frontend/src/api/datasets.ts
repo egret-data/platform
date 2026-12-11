@@ -323,21 +323,29 @@ export function useDatasetDetails(ws: string, datasetIds: string[]): Map<string,
 }
 
 /**
- * For each of `datasetIds`, the names of its columns with the **Filter** switch off (KI-096). A
- * dashboard's filter-to-card mapping draws on every card at once, so this loads one dataset per
- * distinct id, and only while `enabled` (a filter's mapping is being edited). An id still loading
- * or failing has no entry, which offers every column: the switch narrows a picker, and a picker
- * that cannot load the switch must not come up empty.
+ * Each of `datasetIds`' columns, keyed by id. A dashboard's filter-to-card mapping draws on every
+ * card at once, so this loads one dataset per distinct id, and only while `enabled` (a filter's
+ * mapping is being edited). It feeds both the mappable-column list (KI-062: any column of the
+ * dataset) and the **Filter** switch (KI-096). An id still loading or failing has no entry, which
+ * offers the chart's own columns unfiltered: a picker that cannot load the dataset must not come
+ * up empty.
  */
-export function useDatasetsFilterOff(ws: string, datasetIds: string[], enabled: boolean): Map<string, Set<string>> {
+export function useDatasetsColumns(ws: string, datasetIds: string[], enabled: boolean): Map<string, DatasetColumn[]> {
   const ids = [...new Set(datasetIds)].sort();
   const results = useQueries({
     queries: ids.map((id) => getDatasetsDsGetQueryOptions(ws, id, { query: { enabled } })),
   });
-  const out = new Map<string, Set<string>>();
+  const out = new Map<string, DatasetColumn[]>();
   results.forEach((r, i) => {
     const d = (r.data as { data?: DatasetDetail } | undefined)?.data;
-    if (d?.columns) out.set(ids[i], new Set(d.columns.filter((c) => c.filterable === false).map((c) => c.column_name)));
+    if (d?.columns) out.set(ids[i], d.columns);
   });
+  return out;
+}
+
+/** The names of the columns with the **Filter** switch off (KI-096), per dataset id. */
+export function filterOffOf(columnsByDataset: Map<string, DatasetColumn[]>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  columnsByDataset.forEach((cols, id) => out.set(id, new Set(cols.filter((c) => c.filterable === false).map((c) => c.column_name))));
   return out;
 }

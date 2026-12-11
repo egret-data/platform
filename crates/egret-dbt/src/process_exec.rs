@@ -338,9 +338,14 @@ impl ProcessJobExecutor {
         let project_dir = dir.join("work");
         // The profile egret writes, as a session or a pod does: `egret`, target `dev`, the engine
         // reached with the run-as JWT. Without it a bare `dbt` looks for `~/.dbt` and fails.
-        let profiles = match write_profile(&dir, engine) {
-            Ok(p) => p,
-            Err(e) => return StepEnd::Failed(e),
+        // A custom check that did not ask for the engine gets a null one: no profile, no token.
+        let profiles = if shell.is_some() && engine.is_null() {
+            dir.join("no-profile")
+        } else {
+            match write_profile(&dir, engine) {
+                Ok(p) => p,
+                Err(e) => return StepEnd::Failed(e),
+            }
         };
         let mut cmd;
         if let Some(run) = shell {
@@ -374,8 +379,11 @@ impl ProcessJobExecutor {
         }
         if let Ok(env) = std::fs::read_to_string(dir.join(".env")) {
             for l in env.lines() {
+                // The names `start()` accepts only: a file edited since cannot add `LD_PRELOAD`.
                 if let Some((k, v)) = l.split_once('=') {
-                    cmd.env(k, v);
+                    if crate::deploy_validate::env_name_allowed(k) {
+                        cmd.env(k, v);
+                    }
                 }
             }
         }
@@ -588,6 +596,49 @@ mod tests {
         }
         std::env::remove_var("EGRET_SECURITY__SECRET_KEY");
         std::env::remove_var("EGRET_TEST_SERVER_URL");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without an engine (a check that did not ask for one) the script sees no token and no
+    /// profile; a `.env` written after `start()` cannot add `LD_PRELOAD` or a secret name.
+    #[tokio::test]
+    async fn a_custom_check_without_the_engine_sees_no_token_and_no_loader_variables() {
+        let root = std::env::temp_dir().join(format!("egret-proc-noeng-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        let pod = pod_name(run);
+        std::fs::create_dir_all(root.join(&pod).join("work")).unwrap();
+        std::fs::write(
+            root.join(&pod).join(".env"),
+            "LD_PRELOAD=/evil.so\nDBT_ENV_SECRET_EGRET_ENGINE_TOKEN=stolen\nDBT_ENV_SECRET_OTHER=x\nlower=1\nPROJECT_VAR=ok\n",
+        )
+        .unwrap();
+        let exec = ProcessJobExecutor::new(root.clone(), "unused");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let end = exec
+            .run_custom(
+                &pod,
+                "/usr/bin/env",
+                &serde_json::Value::Null,
+                Duration::from_secs(20),
+                tx,
+            )
+            .await;
+        assert!(matches!(end, StepEnd::Success), "{end:?}");
+        let mut out = String::new();
+        while let Ok((_, l)) = rx.try_recv() {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        for bad in [
+            "LD_PRELOAD",
+            "ENGINE_TOKEN",
+            "stolen",
+            "DBT_ENV_SECRET",
+            "lower=",
+        ] {
+            assert!(!out.contains(bad), "{bad} reached the check: {out}");
+        }
+        assert!(out.contains("PROJECT_VAR=ok\n"), "{out}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
