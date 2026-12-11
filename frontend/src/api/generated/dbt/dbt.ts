@@ -16261,6 +16261,11 @@ export const useDbtCancelRun = <TError = ErrorBody,
   status: 202
 }
 
+export type dbtRerunRunResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtRerunRunResponse401 = {
   data: ErrorBody
   status: 401
@@ -16299,7 +16304,7 @@ export type dbtRerunRunResponse501 = {
 export type dbtRerunRunResponseSuccess = (dbtRerunRunResponse202) & {
   headers: Headers;
 };
-export type dbtRerunRunResponseError = (dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse422 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
+export type dbtRerunRunResponseError = (dbtRerunRunResponse400 | dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse422 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
   headers: Headers;
 };
 
