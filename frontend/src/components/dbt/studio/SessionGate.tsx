@@ -77,7 +77,7 @@ export function SessionGate({
         ) : (
           <>
             <p className="text-destructive">{tls && !startError ? SESSION_TLS_FAILED_MESSAGE : "The server could not start your session."}</p>
-            {s.error?.trim() ? (
+            {tls ? null : s.error?.trim() ? (
               <pre
                 data-testid="dbt-session-failed-detail"
                 className="max-h-48 w-full max-w-xl overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted p-3 text-left font-mono text-xs"

@@ -93,7 +93,8 @@ describe("dbt_not_configured and session_tls_failed (503)", () => {
     expect(dbtErrorMessage(new ApiError(503, "runner is None", "dbt_not_configured"), "f")).toMatch(/not switched on for this server.*administrator/);
     const tls = dbtErrorMessage(new ApiError(503, "rustls handshake", "session_tls_failed"), "f");
     expect(tls).toMatch(/Reopen the session/);
-    expect(tls).toMatch(/internal CA/);
+    expect(tls).toMatch(/secure connection between Egret and the dbt session/);
+    expect(tls).not.toMatch(/\bCA\b/);
     expect(tls).not.toMatch(/rustls/);
   });
   it("tells the screen a retry is useless only for the first", () => {

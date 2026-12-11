@@ -164,7 +164,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
 }
 
 export const DBT_NOT_CONFIGURED_MESSAGE = "dbt Studio is not switched on for this server. An administrator needs to configure the part that runs dbt sessions.";
-export const SESSION_TLS_FAILED_MESSAGE = "Could not make a secure connection to the dbt session. Reopen the session; if it still fails, ask an administrator to check the internal CA.";
+export const SESSION_TLS_FAILED_MESSAGE = "Could not make a secure connection to the dbt session. Reopen the session; if it still fails, ask an administrator to check the secure connection between Egret and the dbt session.";
 
 /** Retrying cannot help while the server has no dbt runner: the screen hides the retry button for it. */
 export function isDbtNotConfigured(error: unknown): boolean {

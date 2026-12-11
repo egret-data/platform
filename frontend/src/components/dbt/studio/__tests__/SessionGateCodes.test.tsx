@@ -20,12 +20,14 @@ function gate(props: Partial<Parameters<typeof SessionGate>[0]>) {
 describe("SessionGate error codes", () => {
   it("offers Reopen session and the CA sentence on session_tls_failed", () => {
     gate({ startError: new ApiError(503, "tls", "session_tls_failed") });
-    expect(screen.getByText(/internal CA/)).toBeInTheDocument();
+    expect(screen.getByText(/secure connection between Egret and the dbt session/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reopen session" })).toBeEnabled();
   });
   it("reads the code from a failed session's error text too", () => {
     gate({ phase: failed("session_tls_failed: handshake") });
     expect(screen.getByRole("button", { name: "Reopen session" })).toBeInTheDocument();
+    expect(screen.queryByTestId("dbt-session-failed-detail")).toBeNull();
+    expect(screen.queryByText(/handshake/)).toBeNull();
   });
   it("shows no retry button when dbt is not configured", () => {
     gate({ startError: new ApiError(503, "x", "dbt_not_configured") });
