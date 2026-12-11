@@ -346,8 +346,11 @@ async fn probe(db: &Db, worker: &PgPool, rows: &[Row]) -> Vec<String> {
     }
     for tag in [TAG, NS_TAG] {
         let n: i64 = sqlx::query_scalar(
+            // This process's own database only: under nextest every test is its own process
+            // with its own clone, and a sibling test's worker carries the same tag.
             "SELECT count(*) FROM pg_stat_activity \
-              WHERE application_name = $1 AND state LIKE 'idle in transaction%'",
+              WHERE application_name = $1 AND datname = current_database() \
+                AND state LIKE 'idle in transaction%'",
         )
         .bind(tag)
         .fetch_one(&db.pool)
