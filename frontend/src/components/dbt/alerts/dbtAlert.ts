@@ -18,10 +18,19 @@ export const SCOPE_KIND_LABEL: Record<DbtAlertScopeKind, string> = {
   pipeline: "A pipeline",
 };
 
-/** The scopes that make sense for a kind: a pipeline alert watches a pipeline, the others watch nodes. */
+/** What each kind may watch: the server's table (`validate_dbt_condition`), anything else is a 422. */
+export const SCOPES_ALLOWED: Record<DbtAlertKind, DbtAlertScopeKind[]> = {
+  node_failed: ["project", "node", "tag", "pipeline"],
+  freshness_error: ["project", "node", "tag"],
+  freshness_warn: ["project", "node", "tag"],
+  pipeline_failed: ["project", "pipeline"],
+  build_time_above: ["project"],
+};
+
+/** The scopes offered for a kind in the dialog: what the server allows, the model only when the row came from one. */
 export function scopeKindsFor(kind: DbtAlertKind, hasNode: boolean): DbtAlertScopeKind[] {
-  if (kind === "pipeline_failed") return ["project", "pipeline"];
-  return hasNode ? ["node", "tag", "project"] : ["tag", "project"];
+  const order: DbtAlertScopeKind[] = kind === "pipeline_failed" ? ["project", "pipeline"] : hasNode ? ["node", "tag", "project"] : ["tag", "project"];
+  return order.filter((k) => SCOPES_ALLOWED[kind].includes(k));
 }
 
 /** "Check every": how often the alert looks, as the cron the Alerts engine runs. */
@@ -110,4 +119,43 @@ export function conditionLine(c: DbtAlertCondition): string {
   const base = c.kind === "build_time_above" ? `Build time is above ${c.threshold_pct ?? "?"}% of the 14-day median` : ALERT_KIND_LABEL[c.kind];
   const scope = c.scope.kind === "project" ? "in the whole project" : c.scope.kind === "node" ? `on ${c.scope.value?.split(".").pop() ?? "a model"}` : `on ${c.scope.kind} ${c.scope.value ?? ""}`.trim();
   return `${base} ${scope}`;
+}
+
+/** What to fix before a dbt alert can be saved; `null` when the condition is complete. */
+export function conditionProblem(c: DbtAlertCondition): string | null {
+  if (!SCOPES_ALLOWED[c.kind].includes(c.scope.kind)) return `${ALERT_KIND_LABEL[c.kind]} cannot watch ${SCOPE_KIND_LABEL[c.scope.kind].toLowerCase()}; pick another place to watch.`;
+  if (c.scope.kind !== "project" && (c.scope.value ?? "").trim() === "") return c.scope.kind === "tag" ? "Enter the tag to watch." : c.scope.kind === "pipeline" ? "Enter the pipeline to watch." : "Enter the model to watch.";
+  if (c.kind === "build_time_above") {
+    const n = c.threshold_pct;
+    if (n == null || !Number.isInteger(n) || n < 10 || n > 1000) return "The limit is a whole number from 10 to 1000.";
+  }
+  return null;
+}
+
+/**
+ * A refused save of a dbt alert, in words. `field` says where it belongs: the condition (`dbt_condition_*`)
+ * is shown beside the condition, the rest at the top of the form. `null` for an error this does not know,
+ * so the caller keeps the server's own message.
+ */
+export function dbtAlertError(e: unknown): { field: "condition" | "form"; text: string } | null {
+  const x = e as { status?: number; code?: string; message?: string } | null;
+  if (!x || typeof x !== "object") return null;
+  if (x.status === 501 || x.code === "not_implemented") return { field: "form", text: "dbt alerts are not supported on this server yet." };
+  if (x.code === "dbt_condition_required") return { field: "condition", text: "Choose what this alert watches before saving." };
+  if (x.code === "dbt_condition_invalid") {
+    const why = x.message && x.message !== "dbt_condition_invalid" ? ` ${x.message.replace(/\.?$/, ".")}` : "";
+    return { field: "condition", text: `The server did not accept this condition.${why} Check the kind, the scope and the limit, then try again.` };
+  }
+  if (x.code === "project_not_found" || (x.status === 404 && /project|environment/i.test(x.message ?? ""))) {
+    return { field: "form", text: "This dbt project or environment is not in this workspace any more. Create the alert again from its Catalog or Health page." };
+  }
+  if (x.status === 403) return { field: "form", text: "You need the alert:manage and dbt:read permissions to save a dbt alert." };
+  return null;
+}
+
+/** The `warnings` of a saved alert: orval hands back `{ data }`, a bare detail in tests. Empty when absent. */
+export function savedWarnings(res: unknown): string[] {
+  const r = res as { warnings?: unknown; data?: { warnings?: unknown } } | undefined;
+  const w = r?.data?.warnings ?? r?.warnings;
+  return Array.isArray(w) ? w.filter((x): x is string => typeof x === "string") : [];
 }

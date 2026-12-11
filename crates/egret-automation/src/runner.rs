@@ -94,6 +94,8 @@ pub struct AutomationRunner {
     /// because the seam already exists — see the report for the full
     /// reachability argument.
     pub dataapi_endpoints: Arc<dyn egret_dataapi_api::DataApiEndpointPort>,
+    /// What a `dbt_alert` measures through (P4.5).
+    pub dbt_alerts: Arc<dyn egret_dbt_api::DbtAlertPort>,
     pub resolver: Arc<dyn Resolver>,
     pub policy: SsrfPolicy,
     pub smtp: SmtpConfigRepo,
@@ -191,6 +193,18 @@ impl AutomationRunner {
                 delivered.detail(),
                 delivered.reached_someone(),
             ),
+            // A "resolved" message goes out once, when the incidents are gone. It must not start
+            // the quiet period: the next incident has to be told right away.
+            Ok(Outcome::Resolved { value, delivered }) => (
+                if delivered.failures.is_empty() {
+                    "success"
+                } else {
+                    "error"
+                },
+                value,
+                delivered.detail(),
+                false,
+            ),
             Ok(Outcome::NotFired { value }) => ("noop", value, None, false),
             Ok(Outcome::Suppressed { value }) => ("grace", value, None, false),
             Err(e) => ("error", None, Some(e.to_string()), false),
@@ -265,6 +279,7 @@ impl AutomationRunner {
                 return self.render_and_deliver(s).await;
             }
             "dataapi_alert" => return self.evaluate_and_deliver_dataapi_alert(s).await,
+            "dbt_alert" => return self.evaluate_and_deliver_dbt_alert(s).await,
             "alert" => {}
             _ => return Err(EvalError::NotRunnable("schedule has an unrecognised type")),
         }
@@ -448,6 +463,121 @@ impl AutomationRunner {
         };
         let delivered = self.deliver(s, &eval).await;
         Ok(Outcome::Fired { value, delivered })
+    }
+
+    /// A `dbt_alert` (P4.5): count the open incidents of the watched dbt environment and fire
+    /// when the count crosses the alert's operator and threshold.
+    ///
+    /// The owner's permissions are re-checked on every run, BEFORE anything is measured: an owner
+    /// who lost `dbt:read` or `dbt:run:read` gets an `error` run and no data goes to the
+    /// recipients. `egret-dbt` is reached through the port only; it scopes every read to the
+    /// workspace, so a project that was moved to another workspace is "not found".
+    async fn evaluate_and_deliver_dbt_alert(&self, s: &Schedule) -> Result<Outcome, EvalError> {
+        let Some(cond) = s.dbt_condition.clone().and_then(|v| {
+            serde_json::from_value::<egret_automation_api::DbtAlertCondition>(v).ok()
+        }) else {
+            return Err(EvalError::NotRunnable("dbt_alert is missing its condition"));
+        };
+        let owner = self.resolve_owner(s.id).await?;
+        if !owner_can_read_dbt(&*self.pdp, owner, s.workspace_id).await? {
+            return Err(EvalError::DbtAccessRevoked);
+        }
+        let measure = self
+            .dbt_alerts
+            .measure(s.workspace_id, &cond)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?;
+        let value = Some(measure.value);
+        let fired = should_fire(ValidatorType::Operator, &s.validator_config, value)?;
+
+        if !fired {
+            // Incidents to none: one "resolved" message, when the run before saw them.
+            if cond.send_resolved {
+                let before = crate::scheduler::previous_value(&self.db, s.id)
+                    .await
+                    .map_err(|e| EvalError::Query(e.to_string()))?;
+                if should_fire(ValidatorType::Operator, &s.validator_config, before)? {
+                    let msg = self.dbt_message(s, &cond, &measure, true).await;
+                    let eval = dbt_evaluation(value, &measure);
+                    let delivered = self.deliver_with(s, &eval, Some(&msg)).await;
+                    return Ok(Outcome::Resolved { value, delivered });
+                }
+            }
+            return Ok(Outcome::NotFired { value });
+        }
+        if in_grace(&self.db, s.id, s.grace_period_s)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?
+        {
+            return Ok(Outcome::Suppressed { value });
+        }
+        let msg = self.dbt_message(s, &cond, &measure, false).await;
+        let eval = dbt_evaluation(value, &measure);
+        let delivered = self.deliver_with(s, &eval, Some(&msg)).await;
+        Ok(Outcome::Fired { value, delivered })
+    }
+
+    /// The text of a dbt alert: `[<env>] <summary>`, then up to ten incidents with an absolute
+    /// link each.
+    async fn dbt_message(
+        &self,
+        s: &Schedule,
+        cond: &egret_automation_api::DbtAlertCondition,
+        m: &egret_dbt_api::DbtAlertMeasure,
+        resolved: bool,
+    ) -> AlertMessage {
+        use egret_automation_api::DbtAlertKind as K;
+        let n = m.value.round() as i64;
+        let what = match cond.kind {
+            K::NodeFailed => "failing node(s)",
+            K::FreshnessError => "source(s) past the freshness error limit",
+            K::FreshnessWarn => "source(s) past the freshness warning limit",
+            K::PipelineFailed => "failed pipeline(s)",
+            K::BuildTimeAbove => "build time above its usual level",
+        };
+        let summary = if resolved {
+            format!("resolved: {what}")
+        } else {
+            format!("{n} {what}")
+        };
+        let title = format!("[{}] {summary}", m.environment);
+        let base = self.browser_url.trim_end_matches('/');
+        let slug = self.workspace_slug(s.workspace_id).await;
+        let href = |path: &str| format!("{base}/explore/{slug}/dbt{path}");
+        let mut body = format!("{title}\n");
+        if !resolved {
+            for i in m.incidents.iter().take(MAX_INCIDENTS_IN_MESSAGE) {
+                body.push_str(&format!("\n- {} {}", i.title, href(&i.path)));
+            }
+            if n as usize > MAX_INCIDENTS_IN_MESSAGE {
+                body.push_str(&format!(
+                    "\n…and {} more",
+                    n as usize - MAX_INCIDENTS_IN_MESSAGE
+                ));
+            }
+        }
+        let incidents = if resolved {
+            Vec::new()
+        } else {
+            m.incidents
+                .iter()
+                .take(MAX_INCIDENTS_IN_MESSAGE)
+                .map(|i| {
+                    serde_json::json!({
+                        "key": i.key,
+                        "title": i.title,
+                        "href": href(&i.path),
+                        "since": i.since,
+                    })
+                })
+                .collect()
+        };
+        AlertMessage {
+            title,
+            body,
+            state: if resolved { "resolved" } else { "success" },
+            incidents: serde_json::Value::Array(incidents),
+        }
     }
 
     /// The identity everything downstream runs as (§5.2) — shared by the
@@ -870,6 +1000,16 @@ impl AutomationRunner {
     /// grace period starts only if at least one destination was reached — see
     /// `scheduler::in_grace`.
     async fn deliver(&self, s: &Schedule, eval: &crate::evaluator::Evaluation) -> Delivery {
+        self.deliver_with(s, eval, None).await
+    }
+
+    /// `deliver`, with the words of a `dbt_alert` instead of the generic ones (`msg`).
+    async fn deliver_with(
+        &self,
+        s: &Schedule,
+        eval: &crate::evaluator::Evaluation,
+        msg: Option<&AlertMessage>,
+    ) -> Delivery {
         let mut delivery = Delivery::default();
         let recipients = match self.schedules.recipients_for(s.id).await {
             Ok(r) => r,
@@ -901,10 +1041,12 @@ impl AutomationRunner {
                 schedule: &s.name,
                 schedule_id: &s.id.to_string(),
                 ty: &s.r#type,
-                state: "success",
+                state: msg.map(|m| m.state).unwrap_or("success"),
                 value: eval.value,
                 triggered_at: chrono::Utc::now(),
-                rows: eval.rows.clone(),
+                rows: msg
+                    .map(|m| m.incidents.clone())
+                    .unwrap_or_else(|| eval.rows.clone()),
             };
             if let Err(e) = webhook::deliver(
                 url,
@@ -925,15 +1067,14 @@ impl AutomationRunner {
             .value
             .map(|v| v.to_string())
             .unwrap_or_else(|| "(no value)".into());
-        self.deliver_slack(
-            s,
-            &format!("Observed value: {value}"),
-            &recipients,
-            &mut delivery,
-        )
-        .await;
+        let slack_text = match msg {
+            Some(m) => m.body.clone(),
+            None => format!("Observed value: {value}"),
+        };
+        self.deliver_slack(s, &slack_text, &recipients, &mut delivery)
+            .await;
         if !email_to.is_empty() {
-            match self.send_email(s, eval, &email_to).await {
+            match self.send_email(s, eval, &email_to, msg).await {
                 Ok(None) => delivery.sent += 1,
                 // Sent, but with a note for the run log (fix round 1) — e.g.
                 // an alert's attachment was skipped because its target
@@ -1148,6 +1289,7 @@ impl AutomationRunner {
         s: &Schedule,
         eval: &crate::evaluator::Evaluation,
         to: &[String],
+        msg: Option<&AlertMessage>,
     ) -> Result<Option<String>, String> {
         let config = self
             .smtp
@@ -1161,12 +1303,18 @@ impl AutomationRunner {
             .await
             .map_err(|e| e.to_string())?;
 
-        let subject = render_subject(s, &format!("[egret] {} triggered", s.name));
+        let subject = match msg {
+            Some(m) => render_subject(s, &m.title),
+            None => render_subject(s, &format!("[egret] {} triggered", s.name)),
+        };
         let value = eval
             .value
             .map(|v| v.to_string())
             .unwrap_or_else(|| "(no value)".into());
-        let body = alert_email_body(&s.r#type, &s.name, &value);
+        let body = match msg {
+            Some(m) => m.body.clone(),
+            None => alert_email_body(&s.r#type, &s.name, &value),
+        };
 
         // A `dataapi_alert` measures `dataapi.access_log` directly — there is
         // no query result set (`evaluate_and_deliver_dataapi_alert` always
@@ -1179,7 +1327,7 @@ impl AutomationRunner {
         // once on a live check; a `dataapi_alert` must never reach this
         // branch at all. See `alert_email_body`'s test for the prior wording.
         let mut attachments: Vec<email::Attachment> = Vec::new();
-        if s.r#type != "dataapi_alert" {
+        if s.r#type != "dataapi_alert" && s.r#type != "dbt_alert" {
             // The query's own column names. Falls back to positional headers
             // only if the engine returned none — a header of `column_1` is a
             // last resort, not the normal case, because an alert email is
@@ -1237,6 +1385,65 @@ impl AutomationRunner {
         .map_err(|e| e.to_string())?;
         Ok(note)
     }
+}
+
+/// What a `dbt_alert` says: the title (`[<env>] <summary>`), the body and the incidents.
+struct AlertMessage {
+    title: String,
+    body: String,
+    /// The webhook's `state`: `success` for an alert, `resolved` for its all-clear.
+    state: &'static str,
+    incidents: serde_json::Value,
+}
+
+/// At most this many incidents go into one message; the count says how many there are.
+const MAX_INCIDENTS_IN_MESSAGE: usize = 10;
+
+/// A `dbt_alert` has no query rows; the incidents ride where the rows would (webhook `rows`).
+fn dbt_evaluation(
+    value: Option<f64>,
+    m: &egret_dbt_api::DbtAlertMeasure,
+) -> crate::evaluator::Evaluation {
+    crate::evaluator::Evaluation {
+        fired: true,
+        value,
+        rows: serde_json::to_value(
+            m.incidents
+                .iter()
+                .take(MAX_INCIDENTS_IN_MESSAGE)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or(serde_json::Value::Null),
+        columns: Vec::new(),
+    }
+}
+
+/// Whether `owner` still holds `dbt:read` and `dbt:run:read` on the workspace: the run-time
+/// re-check of a `dbt_alert`, with the owner's own direct grants (no groups), like the Data API
+/// one below.
+async fn owner_can_read_dbt(
+    pdp: &dyn egret_core::authz::Pdp,
+    owner: uuid::Uuid,
+    workspace_id: uuid::Uuid,
+) -> Result<bool, EvalError> {
+    let subject = egret_core::authz::Subject {
+        user_id: egret_core::UserId(owner),
+        group_ids: Vec::new(),
+    };
+    let resource = egret_core::authz::Resource::Workspace(egret_core::WorkspaceId(workspace_id));
+    for perm in [
+        egret_dbt_api::ALERT_DBT_READ,
+        egret_dbt_api::ALERT_DBT_RUN_READ,
+    ] {
+        let d = pdp
+            .authorize(&subject, perm, &resource)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?;
+        if !d.allow {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `owner` may still read `endpoint_id` (or, when `None`, holds
@@ -1346,6 +1553,11 @@ fn slugify(name: &str) -> String {
 }
 
 enum Outcome {
+    /// The open incidents of a `dbt_alert` dropped to nothing and the "resolved" message went out.
+    Resolved {
+        value: Option<f64>,
+        delivered: Delivery,
+    },
     Fired {
         value: Option<f64>,
         delivered: Delivery,
@@ -1689,6 +1901,7 @@ mod tests {
             query,
             pdp: Arc::new(NeverPdp),
             dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+            dbt_alerts: Arc::new(egret_dbt_api::NoDbtAlerts),
             resolver: Arc::new(PublicDns),
             policy: SsrfPolicy::default(),
             smtp: SmtpConfigRepo::new(

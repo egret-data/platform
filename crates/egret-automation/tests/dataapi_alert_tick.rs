@@ -250,6 +250,7 @@ async fn setup(
             query: engine.clone(),
             pdp: pdp.clone(),
             dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+            dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
             resolver: Arc::new(PublicDns),
             policy: SsrfPolicy::default(),
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
@@ -376,6 +377,7 @@ async fn setup_endpoint_scoped(
             query: engine.clone(),
             pdp: pdp.clone(),
             dataapi_endpoints: Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
+            dbt_alerts: std::sync::Arc::new(egret_dbt_api::NoDbtAlerts),
             resolver: Arc::new(PublicDns),
             policy: SsrfPolicy::default(),
             smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(

@@ -1081,6 +1081,47 @@ async fn wait_minutes_delays_activation_until_due() {
 }
 
 #[tokio::test]
+async fn the_history_is_pruned_without_a_launcher_through_the_maintenance_loop() {
+    let c = setup().await;
+    let env = id(&c.env("staging", "staging").await);
+    for (name, days) in [("old", 400), ("fresh", 1)] {
+        sqlx::query(
+            "INSERT INTO dbt.run_models (run_id, unique_id, project_id, environment_id, name, \
+             resource_type, status, finished_at) \
+             VALUES (gen_random_uuid(), $4, $1, $2::uuid, $4, 'model', 'success', \
+             now() - make_interval(days => $3))",
+        )
+        .bind(c.project)
+        .bind(&env)
+        .bind(days)
+        .bind(format!("model.shop.{name}"))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    // The default executor is none: the loop must still prune what is past its retention.
+    let (runner, _audit) = c.fx.runner_without_launcher();
+    runner.spawn_maintenance(std::time::Duration::from_millis(50));
+    let mut left: Vec<String> = vec![];
+    for _ in 0..100 {
+        left = sqlx::query_scalar("SELECT name FROM dbt.run_models WHERE project_id = $1")
+            .bind(c.project)
+            .fetch_all(&c.fx.db.pool)
+            .await
+            .unwrap();
+        if left == ["model.shop.fresh"] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        left,
+        ["model.shop.fresh"],
+        "the 400-day-old row is pruned, the new one stays"
+    );
+}
+
+#[tokio::test]
 async fn a_wait_elapses_without_a_launcher_through_the_maintenance_loop() {
     let c = setup().await;
     let env = id(&c.env("staging", "staging").await);

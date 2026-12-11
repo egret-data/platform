@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { ApiError } from "@/api/client";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -19,6 +18,8 @@ import {
   QUIET_PERIOD,
   SCOPE_KIND_LABEL,
   buildDbtAlert,
+  dbtAlertError,
+  savedWarnings,
   defaultDraft,
   draftProblem,
   scopeKindsFor,
@@ -59,12 +60,14 @@ export function DbtAlertDialog({ ws, projectId, environmentId, preset, open, onO
     if (!environmentId) return setError("Choose an environment first.");
     try {
       const body = buildDbtAlert(view, { projectId, environmentId, nodeName: preset.node?.name ?? null, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
-      await create.mutateAsync(body);
+      const created = await create.mutateAsync(body);
       onOpenChange(false);
+      // The server lists what it softened or ignored (create and update only; absent when empty).
+      for (const w of savedWarnings(created)) toast.warning(w);
       toast.success("Alert created", { action: { label: "View in Alerts & Reports", onClick: () => navigate(`/explore/${ws}/alerts`) } });
     } catch (e) {
-      // The server may still answer 501 for `dbt_alert`: say it is not there yet, not an opaque failure.
-      if (e instanceof ApiError && (e.status === 501 || e.code === "not_implemented")) setError("dbt alerts are not supported on this server yet.");
+      const known = dbtAlertError(e);
+      if (known) setError(known.text);
       else setError(e instanceof Error && e.message ? e.message : "Could not create the alert.");
     }
   }

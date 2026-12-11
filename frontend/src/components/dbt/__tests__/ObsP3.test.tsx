@@ -159,6 +159,33 @@ describe("Alert me (dbt_alert)", () => {
     expect((await within(dialog).findByRole("alert", undefined, LONG)).textContent).toContain("name already used");
   });
 
+  it.each([
+    [{ status: 422, code: "dbt_condition_invalid", message: "threshold_pct must be 10..1000" }, "threshold_pct must be 10..1000"],
+    [{ status: 422, code: "dbt_condition_required", message: "a dbt alert needs dbt_condition" }, "Choose what this alert watches"],
+    [{ status: 404, code: "project_not_found", message: "dbt project or environment not found" }, "not in this workspace any more"],
+    [{ status: 403, code: "forbidden", message: "You need the alert:manage permission." }, "alert:manage and dbt:read permissions"],
+  ])("says a coded refusal in words (%#)", async (coded, text) => {
+    const user = userEvent.setup();
+    open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => { s.alertCreateCoded = coded; });
+    await user.click(await screen.findByRole("button", { name: /Alert me about orders/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+    expect((await within(dialog).findByRole("alert", undefined, LONG)).textContent).toContain(text);
+    expect(server.schedules).toHaveLength(0);
+  });
+
+  it("creates the alert and shows the server's warnings", async () => {
+    const user = userEvent.setup();
+    open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => { s.alertCreateWarnings = ["model orders is not in the pinned release"]; });
+    await user.click(await screen.findByRole("button", { name: /Alert me about orders/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Send to"), "data@example.com");
+    await user.click(within(dialog).getByRole("button", { name: "Create alert" }));
+    expect(await screen.findByText("model orders is not in the pinned release", undefined, LONG)).toBeTruthy();
+    expect(server.schedules).toHaveLength(1);
+  });
+
   it("is not offered without alert:manage", async () => {
     open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS.filter((p) => p !== "alert:manage"));
     await screen.findByTestId("node-table", undefined, LONG);

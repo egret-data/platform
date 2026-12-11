@@ -171,6 +171,16 @@ fn decode_cursor(c: &str) -> Result<(DateTime<Utc>, Uuid)> {
 }
 
 impl RunRepo {
+    /// The history of what runs did to nodes, on the same database.
+    pub fn history(&self) -> crate::history_store::HistoryRepo {
+        crate::history_store::HistoryRepo::new(self.db.clone())
+    }
+
+    /// What `sources.json` said about each source, and the lateness alerts.
+    pub fn freshness(&self) -> crate::freshness::FreshnessRepo {
+        crate::freshness::FreshnessRepo::new(self.db.clone())
+    }
+
     pub fn db(&self) -> Db {
         self.db.clone()
     }

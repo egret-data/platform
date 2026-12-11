@@ -1,6 +1,6 @@
-//! P4.5 Health, Catalog, freshness and data diff (contract stage): every route authorises, then
-//! answers 501 `not_implemented`. History, Health, Catalog, freshness and data diff land in the
-//! following PRs; the shapes here are final. See `egret-dbt-api::observability` and
+//! P4.5 Health, Catalog and the freshness list (real, `observability.rs`), plus the routes that
+//! are still contract only: freshness check and snippet, and data diff authorise, then answer 501
+//! `not_implemented` until their PR lands. See `egret-dbt-api::observability` and
 //! `drafts/p4.5-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
@@ -23,7 +23,7 @@ use crate::{DBT_CR_READ, DBT_DEVELOP, DBT_JOB_RUN, DBT_READ, DBT_RUN_READ};
     get,
     path = "/api/ws/{workspace}/dbt/health/summary",
     summary = "Health cards for the dbt Home",
-    description = "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day. P4.5 contract: 501 until its PR lands.",
+    description = "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -36,24 +36,26 @@ use crate::{DBT_CR_READ, DBT_DEVELOP, DBT_JOB_RUN, DBT_READ, DBT_RUN_READ};
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 422, description = "`day_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn health_summary(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
     Path(_ws): Path<String>,
-    RawQuery(_raw): RawQuery,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtHealthSummary>> {
+    need_to(&st, &ctx, DBT_READ, "read dbt health").await?;
     need_to(&st, &ctx, DBT_RUN_READ, "read dbt health").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::health_summary(&st, ctx.workspace_id.0, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/health",
     summary = "Health of a project in an environment",
-    description = "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists. P4.5 contract: 501 until its PR lands.",
+    description = "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -67,24 +69,26 @@ async fn health_summary(
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 422, description = "`day_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn project_health(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtProjectHealth>> {
+    need_to(&st, &ctx, DBT_READ, "read dbt health").await?;
     need_to(&st, &ctx, DBT_RUN_READ, "read dbt health").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::project_health(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/health/failures",
     summary = "Failing nodes of a day",
-    description = "Every failing build, test failure and test warning of the day, one keyset page. P4.5 contract: 501 until its PR lands.",
+    description = "Every failing build, test failure and test warning of the day, one keyset page.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -100,24 +104,26 @@ async fn project_health(
         (status = 400, description = "`invalid_cursor`", body = ErrorBody),
         (status = 422, description = "`day_invalid`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn health_failures(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtHealthFailurePage>> {
+    need_to(&st, &ctx, DBT_READ, "read dbt failures").await?;
     need_to(&st, &ctx, DBT_RUN_READ, "read dbt failures").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::health_failures(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog",
     summary = "List the nodes of the catalog",
-    description = "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`. P4.5 contract: 501 until its PR lands.",
+    description = "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -138,24 +144,25 @@ async fn health_failures(
         (status = 400, description = "`invalid_cursor`", body = ErrorBody),
         (status = 409, description = "`manifest_unavailable`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_catalog(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtCatalogPage>> {
     need_to(&st, &ctx, DBT_READ, "read the dbt catalog").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::list_catalog(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}",
     summary = "One node of the catalog",
-    description = "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`. P4.5 contract: 501 until its PR lands.",
+    description = "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -171,24 +178,25 @@ async fn list_catalog(
         (status = 404, description = "`node_not_found`", body = ErrorBody),
         (status = 409, description = "`manifest_unavailable`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_catalog_node(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _node)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, node)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtCatalogNode>> {
     need_to(&st, &ctx, DBT_READ, "read the dbt catalog").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::catalog_node(&st, ctx.workspace_id.0, id, &node, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/history",
     summary = "Runs and cost of a node",
-    description = "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days. P4.5 contract: 501 until its PR lands.",
+    description = "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -206,24 +214,26 @@ async fn get_catalog_node(
         (status = 404, description = "`node_not_found`", body = ErrorBody),
         (status = 422, description = "`days_out_of_range`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_catalog_node_history(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _node)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, node)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtNodeHistory>> {
+    need_to(&st, &ctx, DBT_READ, "read the history of a dbt node").await?;
     need_to(&st, &ctx, DBT_RUN_READ, "read the history of a dbt node").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::node_history(&st, ctx.workspace_id.0, id, &node, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/tests",
     summary = "Tests of a node",
-    description = "The tests attached to the node with their last result and history. P4.5 contract: 501 until its PR lands.",
+    description = "The tests attached to the node with their last result and history.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -239,24 +249,26 @@ async fn get_catalog_node_history(
         (status = 404, description = "`node_not_found`", body = ErrorBody),
         (status = 422, description = "`days_out_of_range`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_catalog_node_tests(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _node)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, node)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtNodeTests>> {
+    need_to(&st, &ctx, DBT_READ, "read the tests of a dbt node").await?;
     need_to(&st, &ctx, DBT_RUN_READ, "read the tests of a dbt node").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::node_tests(&st, ctx.workspace_id.0, id, &node, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/freshness",
     summary = "Freshness of a node",
-    description = "The current freshness and the lag over the last `days`. P4.5 contract: 501 until its PR lands.",
+    description = "The current freshness and the lag over the last `days`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -272,24 +284,25 @@ async fn get_catalog_node_tests(
         (status = 404, description = "`node_not_found`", body = ErrorBody),
         (status = 422, description = "`days_out_of_range`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_catalog_node_freshness(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _node)): Path<(String, Uuid, String)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id, node)): Path<(String, Uuid, String)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtNodeFreshness>> {
     need_to(&st, &ctx, DBT_READ, "read the freshness of a dbt node").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::node_freshness(&st, ctx.workspace_id.0, id, &node, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/catalog/lineage",
     summary = "Lineage of a release around a node",
-    description = "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node. P4.5 contract: 501 until its PR lands.",
+    description = "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -306,24 +319,25 @@ async fn get_catalog_node_freshness(
         (status = 404, description = "`node_not_found`", body = ErrorBody),
         (status = 409, description = "`manifest_unavailable`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn catalog_lineage(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtCatalogLineage>> {
     need_to(&st, &ctx, DBT_READ, "read dbt lineage").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::lineage(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/freshness",
     summary = "Freshness of every source and model with a policy",
-    description = "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+    description = "Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -337,18 +351,20 @@ async fn catalog_lineage(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "`invalid_cursor`", body = ErrorBody),
+        (status = 404, description = "Project or environment not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_freshness(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtFreshnessPage>> {
     need_to(&st, &ctx, DBT_READ, "read dbt freshness").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    Ok(Json(
+        crate::observability::list_freshness(&st, ctx.workspace_id.0, id, raw).await?,
+    ))
 }
 
 #[utoipa::path(

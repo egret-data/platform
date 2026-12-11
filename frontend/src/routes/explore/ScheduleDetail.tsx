@@ -152,7 +152,7 @@ export default function ScheduleDetail() {
               <DetailFact
                 icon={Icon}
                 label="Type"
-                value={isAlert ? "Alert" : isDataapiAlert ? "Data API alert" : "Report"}
+                value={isAlert ? "Alert" : isDataapiAlert ? "Data API alert" : isDbtAlert ? "dbt alert" : "Report"}
                 to={backHref}
               />
               <DetailFact
