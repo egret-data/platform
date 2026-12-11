@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { conditionLine } from "@/components/dbt/alerts/dbtAlert";
+import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPE_KIND_LABEL, conditionLine, conditionProblem } from "@/components/dbt/alerts/dbtAlert";
+import type { DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
 import {
   useSchedule,
   useScheduleMutations,
@@ -212,6 +213,12 @@ export function ScheduleEditor({
   const [threshold, setThreshold] = useState("0");
   /** Data API alerts only. `""` means "whole workspace" — see `buildBody`. */
   const [dataapiEndpointId, setDataapiEndpointId] = useState("");
+  /** dbt alerts only: the condition as edited. The project and environment are kept as saved. */
+  const [dbtKind, setDbtKind] = useState<DbtAlertKind>("node_failed");
+  const [dbtScopeKind, setDbtScopeKind] = useState<DbtAlertScopeKind>("project");
+  const [dbtScopeValue, setDbtScopeValue] = useState("");
+  const [dbtThreshold, setDbtThreshold] = useState("50");
+  const [dbtSendResolved, setDbtSendResolved] = useState(true);
   const [dataapiMetric, setDataapiMetric] = useState<string>(DataapiMetric.error_rate);
   const [dataapiErrorCode, setDataapiErrorCode] = useState("");
   const [dataapiWindowS, setDataapiWindowS] = useState("300");
@@ -293,6 +300,14 @@ export function ScheduleEditor({
     if (typeof cfg.op === "string") setOp(cfg.op);
     if (typeof cfg.threshold === "number") setThreshold(String(cfg.threshold));
     setDataapiEndpointId(existing.dataapi_endpoint_id ?? "");
+    if (existing.dbt_condition) {
+      const c = existing.dbt_condition;
+      setDbtKind(c.kind);
+      setDbtScopeKind(c.scope.kind);
+      setDbtScopeValue(c.scope.value ?? "");
+      setDbtThreshold(c.threshold_pct != null ? String(c.threshold_pct) : "50");
+      setDbtSendResolved(c.send_resolved ?? true);
+    }
     setDataapiMetric(existing.dataapi_metric ?? DataapiMetric.error_rate);
     setDataapiErrorCode(existing.dataapi_error_code ?? "");
     setDataapiWindowS(
@@ -369,6 +384,15 @@ export function ScheduleEditor({
   const isDataapiAlert = type === "dataapi_alert";
   /** A dbt alert is created from the Catalog or Health; here only its notice settings change and its condition is kept as saved. */
   const isDbtAlert = type === "dbt_alert";
+  const dbtCondition: DbtAlertCondition | null = existing?.dbt_condition
+    ? {
+        ...existing.dbt_condition,
+        kind: dbtKind,
+        scope: dbtScopeKind === "project" ? { kind: "project", value: null } : { kind: dbtScopeKind, value: dbtScopeValue.trim() },
+        threshold_pct: dbtKind === "build_time_above" ? Number(dbtThreshold) : null,
+        send_resolved: dbtSendResolved,
+      }
+    : null;
   /** A stored owner is a user id; a chip has to show the person. An id with no
    *  matching member is shown as itself rather than hidden — a former member
    *  still owns the schedule, and silently dropping them from the field would
@@ -419,8 +443,8 @@ export function ScheduleEditor({
       return {
         ...shared,
         type: "dbt_alert" as const,
-        // PUT replaces: the condition must travel back unchanged or it would be deleted.
-        dbt_condition: existing?.dbt_condition ?? null,
+        // PUT replaces: the condition always travels back, edited or not, or it would be deleted.
+        dbt_condition: dbtCondition,
         validator_type: "operator" as const,
         validator_config: { op, threshold: Number(threshold) },
       };
@@ -518,6 +542,14 @@ export function ScheduleEditor({
       onSectionChange?.("general");
       setError("A name is required.");
       return;
+    }
+    if (isDbtAlert && dbtCondition) {
+      const problem = conditionProblem(dbtCondition);
+      if (problem) {
+        onSectionChange?.("what");
+        setError(problem);
+        return;
+      }
     }
     const body = buildBody();
     try {
@@ -770,10 +802,39 @@ export function ScheduleEditor({
           </ConfigTable>
         </ConfigSection>
       ) : isDbtAlert ? (
-        <ConfigSection level={2} title="Alert condition" description="What in dbt makes this fire. Create a new alert from the Catalog or Health to watch something else.">
-          <p className="rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
+        <ConfigSection level={2} title="Alert condition" description="What in dbt makes this fire. The project and environment stay as saved; create a new alert from the Catalog or Health to watch another project.">
+          <p className="mb-3 rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
             {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved."}
           </p>
+          {existing?.dbt_condition ? (
+            <ConfigTable valueClassName="w-52 lg:w-80">
+              <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">
+                <Select value={dbtKind} onValueChange={(v) => setDbtKind(v as DbtAlertKind)}>
+                  <SelectTrigger id="sched-dbt-kind" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>{ALERT_KINDS.map((k) => <SelectItem key={k} value={k}>{ALERT_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                </Select>
+              </ConfigTableRow>
+              <ConfigTableRow label="Where" htmlFor="sched-dbt-scope" details="What it watches.">
+                <div className="space-y-2">
+                  <Select value={dbtScopeKind} onValueChange={(v) => { if (v !== dbtScopeKind) setDbtScopeValue(""); setDbtScopeKind(v as DbtAlertScopeKind); }}>
+                    <SelectTrigger id="sched-dbt-scope" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>{(Object.keys(SCOPE_KIND_LABEL) as DbtAlertScopeKind[]).map((k) => <SelectItem key={k} value={k}>{SCOPE_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                  </Select>
+                  {dbtScopeKind !== "project" ? (
+                    <Input aria-label={dbtScopeKind === "node" ? "Model id" : dbtScopeKind === "tag" ? "Tag" : "Pipeline"} value={dbtScopeValue} onChange={(e) => setDbtScopeValue(e.target.value)} placeholder={dbtScopeKind === "node" ? "model.shop.orders" : dbtScopeKind === "tag" ? "finance" : "daily_sales"} />
+                  ) : null}
+                </div>
+              </ConfigTableRow>
+              {dbtKind === "build_time_above" ? (
+                <ConfigTableRow label="Limit (%)" htmlFor="sched-dbt-pct" details="Fires when a build takes this much longer than the 14-day median, in percent.">
+                  <Input id="sched-dbt-pct" inputMode="numeric" value={dbtThreshold} onChange={(e) => setDbtThreshold(e.target.value)} />
+                </ConfigTableRow>
+              ) : null}
+              <ConfigTableRow label="Tell me when it is fixed" htmlFor="sched-dbt-resolved" details="Send one more notice when the last incident closes.">
+                <Checkbox id="sched-dbt-resolved" checked={dbtSendResolved} onCheckedChange={(v) => setDbtSendResolved(v === true)} />
+              </ConfigTableRow>
+            </ConfigTable>
+          ) : null}
         </ConfigSection>
       ) : isDataapiAlert ? (
         <ConfigSection

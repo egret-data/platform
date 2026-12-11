@@ -1324,4 +1324,44 @@ describe("dbt alert in the editor (P4.5)", () => {
     expect(body.validator_type).toBe("operator");
     expect("type" in body).toBe(false);
   });
+
+  const saved = () => scheduleMock.mockReturnValue({
+    data: { ...row({ type: "dbt_alert" }), dbt_condition: condition, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+    isLoading: false,
+  });
+
+  it("edits the condition and sends the new one, keeping the project and environment", async () => {
+    saved();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    await user.click(screen.getByLabelText("Where"));
+    await user.click(await screen.findByRole("option", { name: "A tag" }));
+    await user.type(screen.getByLabelText("Tag"), "finance");
+    const pct = screen.getByLabelText("Limit (%)");
+    await user.clear(pct);
+    await user.type(pct, "200");
+    await user.click(screen.getByLabelText("Tell me when it is fixed"));
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+      kind: "build_time_above", project_id: "p1", environment_id: "e1", scope: { kind: "tag", value: "finance" }, threshold_pct: 200, send_resolved: false,
+    });
+  });
+
+  it("refuses a limit outside 10 to 1000 and says so", async () => {
+    saved();
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    const pct = screen.getByLabelText("Limit (%)");
+    await user.clear(pct);
+    await user.type(pct, "5");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    expect(await screen.findByText("The limit is a whole number from 10 to 1000.")).toBeTruthy();
+    expect(updateMutate).not.toHaveBeenCalled();
+  });
 });
