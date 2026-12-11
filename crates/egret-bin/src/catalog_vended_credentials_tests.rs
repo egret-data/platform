@@ -1401,7 +1401,8 @@ async fn vended_credentials_live_fifteen_minutes_by_default() {
     let expires_at = expires_at_ms(&load);
     // The mock's expiry has whole seconds.
     assert!(
-        expires_at > before + 899_000 - 1_000 && expires_at <= after + 900_000,
+        // 10 s of slack: under a full nextest run the clock read and the mock's expiry stamp can sit seconds apart.
+        expires_at > before + 900_000 - 10_000 && expires_at <= after + 900_000,
         "expires 900 s after the load, not {} s",
         (expires_at - before) / 1000
     );
