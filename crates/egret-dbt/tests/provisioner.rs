@@ -20,38 +20,9 @@ struct World {
     database: Uuid,
     catalog: String,
     user: Uuid,
-    _gate: Gate,
-}
-
-/// Held by a test for its whole body. A test that recompiles the profiles of EVERY service
-/// naming a role (`an_admin_made_after_the_fence_is_excepted_from_the_deny`: `platform_admin` is
-/// named by the profiles of all the other tests' worlds) takes it alone; the others share it.
-/// Without this the role-wide recompile takes its profile locks while the other tests write
-/// their grants, and the two orders deadlock (40P01 on `perm.compiled` / `authz_services`),
-/// failing whichever test the database picks. The provisioner writing its grant before it locks
-/// the profile is reported separately; this only stops the test from racing it.
-static GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
-
-#[allow(dead_code)]
-enum Gate {
-    /// A second world of a test that already holds the gate: taking it again would wait on itself
-    /// as soon as a writer is queued.
-    Held,
-    Shared(tokio::sync::RwLockReadGuard<'static, ()>),
-    Alone(tokio::sync::RwLockWriteGuard<'static, ()>),
 }
 
 async fn world(mechanism: &str, attach: bool) -> World {
-    world_gated(mechanism, attach, Some(false)).await
-}
-
-/// `Some(true)`: alone; `Some(false)`: shared; `None`: the test already holds the gate.
-async fn world_gated(mechanism: &str, attach: bool, alone: Option<bool>) -> World {
-    let gate = match alone {
-        Some(true) => Gate::Alone(GATE.write().await),
-        Some(false) => Gate::Shared(GATE.read().await),
-        None => Gate::Held,
-    };
     let fx = Fixture::new().await;
     let db = &fx.db;
     let policy = PolicyStore::new(db.clone());
@@ -152,7 +123,6 @@ async fn world_gated(mechanism: &str, attach: bool, alone: Option<bool>) -> Worl
         catalog,
         user,
         fx,
-        _gate: gate,
     }
 }
 
@@ -1009,7 +979,7 @@ async fn ci_guard_only_touches_the_exact_name_and_needs_ranger_and_a_plugin() {
         .await
         .unwrap_err();
     assert!(e.contains("not loaded it yet"), "no plugin: {e}");
-    let o = world_gated("opa", true, None).await;
+    let o = world("opa", true).await;
     let s2 = svc_user(&o).await;
     let e = guard(&o, 300)
         .protect(&ci_req(&o, &s2, "ci_abcdef12_7"))
@@ -1022,7 +992,7 @@ async fn ci_guard_only_touches_the_exact_name_and_needs_ranger_and_a_plugin() {
 /// role, expanded by the compiler, and a role-membership change recompiles the profile.
 #[tokio::test]
 async fn an_admin_made_after_the_fence_is_excepted_from_the_deny() {
-    let w = world_gated("ranger", true, Some(true)).await;
+    let w = world("ranger", true).await;
     let p = plugin(&w);
     let svc = svc_user(&w).await;
     let schema = "ci_abcdef12_9";
