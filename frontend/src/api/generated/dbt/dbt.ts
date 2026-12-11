@@ -2728,15 +2728,10 @@ export type dbtListBackfillsResponse500 = {
   status: 500
 }
 
-export type dbtListBackfillsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListBackfillsResponseSuccess = (dbtListBackfillsResponse200) & {
   headers: Headers;
 };
-export type dbtListBackfillsResponseError = (dbtListBackfillsResponse400 | dbtListBackfillsResponse401 | dbtListBackfillsResponse403 | dbtListBackfillsResponse404 | dbtListBackfillsResponse500 | dbtListBackfillsResponse501) & {
+export type dbtListBackfillsResponseError = (dbtListBackfillsResponse400 | dbtListBackfillsResponse401 | dbtListBackfillsResponse403 | dbtListBackfillsResponse404 | dbtListBackfillsResponse500) & {
   headers: Headers;
 };
 
@@ -2768,7 +2763,7 @@ export const getDbtListBackfillsUrl = (workspace: string,
 }
 
 /**
- * Newest first. P4.4 contract: 501 until its PR lands.
+ * Newest first.
  * @summary List backfills of a project
  */
 export const dbtListBackfills = async (workspace: string,
@@ -2899,15 +2894,10 @@ export type dbtGetBackfillResponse500 = {
   status: 500
 }
 
-export type dbtGetBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetBackfillResponseSuccess = (dbtGetBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtGetBackfillResponseError = (dbtGetBackfillResponse401 | dbtGetBackfillResponse403 | dbtGetBackfillResponse404 | dbtGetBackfillResponse500 | dbtGetBackfillResponse501) & {
+export type dbtGetBackfillResponseError = (dbtGetBackfillResponse401 | dbtGetBackfillResponse403 | dbtGetBackfillResponse404 | dbtGetBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -2924,7 +2914,7 @@ export const getDbtGetBackfillUrl = (workspace: string,
 }
 
 /**
- * With all its partitions. There is no stream: poll it every 3 seconds while it is active. P4.4 contract: 501 until its PR lands.
+ * With all its partitions. There is no stream: poll it every 3 seconds while it is active.
  * @summary Get a backfill
  */
 export const dbtGetBackfill = async (workspace: string,
@@ -3060,15 +3050,10 @@ export type dbtApproveBackfillResponse500 = {
   status: 500
 }
 
-export type dbtApproveBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtApproveBackfillResponseSuccess = (dbtApproveBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtApproveBackfillResponseError = (dbtApproveBackfillResponse401 | dbtApproveBackfillResponse403 | dbtApproveBackfillResponse404 | dbtApproveBackfillResponse409 | dbtApproveBackfillResponse500 | dbtApproveBackfillResponse501) & {
+export type dbtApproveBackfillResponseError = (dbtApproveBackfillResponse401 | dbtApproveBackfillResponse403 | dbtApproveBackfillResponse404 | dbtApproveBackfillResponse409 | dbtApproveBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3085,7 +3070,7 @@ export const getDbtApproveBackfillUrl = (workspace: string,
 }
 
 /**
- * Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited. P4.4 contract: 501 until its PR lands.
+ * Same rule as a production deployment: not the requester, and the approver must be allowed to approve in the environment. Audited.
  * @summary Approve a backfill
  */
 export const dbtApproveBackfill = async (workspace: string,
@@ -3179,15 +3164,10 @@ export type dbtCancelBackfillResponse500 = {
   status: 500
 }
 
-export type dbtCancelBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCancelBackfillResponseSuccess = (dbtCancelBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtCancelBackfillResponseError = (dbtCancelBackfillResponse401 | dbtCancelBackfillResponse403 | dbtCancelBackfillResponse404 | dbtCancelBackfillResponse409 | dbtCancelBackfillResponse500 | dbtCancelBackfillResponse501) & {
+export type dbtCancelBackfillResponseError = (dbtCancelBackfillResponse401 | dbtCancelBackfillResponse403 | dbtCancelBackfillResponse404 | dbtCancelBackfillResponse409 | dbtCancelBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3204,7 +3184,7 @@ export const getDbtCancelBackfillUrl = (workspace: string,
 }
 
 /**
- * Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval. P4.4 contract: 501 until its PR lands.
+ * Cancels the partitions not started. `include_running` also cancels the running ones. Also withdraws one that waits for approval.
  * @summary Cancel a backfill
  */
 export const dbtCancelBackfill = async (workspace: string,
@@ -3544,15 +3524,10 @@ export type dbtRejectBackfillResponse500 = {
   status: 500
 }
 
-export type dbtRejectBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRejectBackfillResponseSuccess = (dbtRejectBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtRejectBackfillResponseError = (dbtRejectBackfillResponse400 | dbtRejectBackfillResponse401 | dbtRejectBackfillResponse403 | dbtRejectBackfillResponse404 | dbtRejectBackfillResponse409 | dbtRejectBackfillResponse500 | dbtRejectBackfillResponse501) & {
+export type dbtRejectBackfillResponseError = (dbtRejectBackfillResponse400 | dbtRejectBackfillResponse401 | dbtRejectBackfillResponse403 | dbtRejectBackfillResponse404 | dbtRejectBackfillResponse409 | dbtRejectBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3569,7 +3544,7 @@ export const getDbtRejectBackfillUrl = (workspace: string,
 }
 
 /**
- * A reason of 1 to 1000 characters is required. Audited. P4.4 contract: 501 until its PR lands.
+ * A reason of 1 to 1000 characters is required. Audited.
  * @summary Reject a backfill
  */
 export const dbtRejectBackfill = async (workspace: string,
@@ -10562,15 +10537,10 @@ export type dbtPausePipelineResponse500 = {
   status: 500
 }
 
-export type dbtPausePipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPausePipelineResponseSuccess = (dbtPausePipelineResponse200) & {
   headers: Headers;
 };
-export type dbtPausePipelineResponseError = (dbtPausePipelineResponse401 | dbtPausePipelineResponse403 | dbtPausePipelineResponse404 | dbtPausePipelineResponse409 | dbtPausePipelineResponse500 | dbtPausePipelineResponse501) & {
+export type dbtPausePipelineResponseError = (dbtPausePipelineResponse401 | dbtPausePipelineResponse403 | dbtPausePipelineResponse404 | dbtPausePipelineResponse409 | dbtPausePipelineResponse500) & {
   headers: Headers;
 };
 
@@ -10588,7 +10558,7 @@ export const getDbtPausePipelineUrl = (workspace: string,
 }
 
 /**
- * Turns the triggers off without deleting anything. Run now and backfills still work. Idempotent. Send `{}` for no reason. P4.4 contract: 501 until its PR lands.
+ * Records that the pipeline's triggers are off in this environment, without deleting anything. Run now and backfills still work. Idempotent: pausing a paused pipeline keeps who and when. Send `{}` for no reason; a reason is cut at 200 characters. Audited as `dbt.pipeline.pause` when it changes the state.
  * @summary Pause a pipeline's triggers in an environment
  */
 export const dbtPausePipeline = async (workspace: string,
@@ -10684,15 +10654,10 @@ export type dbtResumePipelineResponse500 = {
   status: 500
 }
 
-export type dbtResumePipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtResumePipelineResponseSuccess = (dbtResumePipelineResponse200) & {
   headers: Headers;
 };
-export type dbtResumePipelineResponseError = (dbtResumePipelineResponse401 | dbtResumePipelineResponse403 | dbtResumePipelineResponse404 | dbtResumePipelineResponse409 | dbtResumePipelineResponse500 | dbtResumePipelineResponse501) & {
+export type dbtResumePipelineResponseError = (dbtResumePipelineResponse401 | dbtResumePipelineResponse403 | dbtResumePipelineResponse404 | dbtResumePipelineResponse409 | dbtResumePipelineResponse500) & {
   headers: Headers;
 };
 
@@ -10710,7 +10675,7 @@ export const getDbtResumePipelineUrl = (workspace: string,
 }
 
 /**
- * Idempotent. P4.4 contract: 501 until its PR lands.
+ * Idempotent. Audited as `dbt.pipeline.resume` when it changes the state.
  * @summary Resume a pipeline's triggers in an environment
  */
 export const dbtResumePipeline = async (workspace: string,
@@ -10780,6 +10745,11 @@ export const useDbtResumePipeline = <TError = ErrorBody,
   status: 202
 }
 
+export type dbtRunPipelineResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtRunPipelineResponse401 = {
   data: ErrorBody
   status: 401
@@ -10818,7 +10788,7 @@ export type dbtRunPipelineResponse501 = {
 export type dbtRunPipelineResponseSuccess = (dbtRunPipelineResponse202) & {
   headers: Headers;
 };
-export type dbtRunPipelineResponseError = (dbtRunPipelineResponse401 | dbtRunPipelineResponse403 | dbtRunPipelineResponse404 | dbtRunPipelineResponse409 | dbtRunPipelineResponse422 | dbtRunPipelineResponse500 | dbtRunPipelineResponse501) & {
+export type dbtRunPipelineResponseError = (dbtRunPipelineResponse400 | dbtRunPipelineResponse401 | dbtRunPipelineResponse403 | dbtRunPipelineResponse404 | dbtRunPipelineResponse409 | dbtRunPipelineResponse422 | dbtRunPipelineResponse500 | dbtRunPipelineResponse501) & {
   headers: Headers;
 };
 
@@ -13485,15 +13455,10 @@ export type dbtListPipelinesResponse500 = {
   status: 500
 }
 
-export type dbtListPipelinesResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListPipelinesResponseSuccess = (dbtListPipelinesResponse200) & {
   headers: Headers;
 };
-export type dbtListPipelinesResponseError = (dbtListPipelinesResponse401 | dbtListPipelinesResponse403 | dbtListPipelinesResponse404 | dbtListPipelinesResponse500 | dbtListPipelinesResponse501) & {
+export type dbtListPipelinesResponseError = (dbtListPipelinesResponse401 | dbtListPipelinesResponse403 | dbtListPipelinesResponse404 | dbtListPipelinesResponse500) & {
   headers: Headers;
 };
 
@@ -13525,7 +13490,7 @@ export const getDbtListPipelinesUrl = (workspace: string,
 }
 
 /**
- * Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. P4.4. P4.4 contract: 501 until its PR lands.
+ * Pipelines are the `pipelines/*.yml` files of the dbt repository at `ref`. `summary` counts what needs attention in `env`. P4.4.
  * @summary List pipelines of a project
  */
 export const dbtListPipelines = async (workspace: string,
@@ -13666,15 +13631,10 @@ export type dbtConvertPipelineResponse500 = {
   status: 500
 }
 
-export type dbtConvertPipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtConvertPipelineResponseSuccess = (dbtConvertPipelineResponse200) & {
   headers: Headers;
 };
-export type dbtConvertPipelineResponseError = (dbtConvertPipelineResponse400 | dbtConvertPipelineResponse401 | dbtConvertPipelineResponse403 | dbtConvertPipelineResponse404 | dbtConvertPipelineResponse422 | dbtConvertPipelineResponse500 | dbtConvertPipelineResponse501) & {
+export type dbtConvertPipelineResponseError = (dbtConvertPipelineResponse400 | dbtConvertPipelineResponse401 | dbtConvertPipelineResponse403 | dbtConvertPipelineResponse404 | dbtConvertPipelineResponse422 | dbtConvertPipelineResponse500) & {
   headers: Headers;
 };
 
@@ -13690,7 +13650,7 @@ export const getDbtConvertPipelineUrl = (workspace: string,
 }
 
 /**
- * Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`. P4.4 contract: 501 until its PR lands.
+ * Spec to yaml prints the canonical form and keeps no comments. Yaml to spec reports `has_comments`: the form editor then goes read-only. Send exactly one of `spec` and `yaml`.
  * @summary Convert a pipeline between spec and yaml
  */
 export const dbtConvertPipeline = async (workspace: string,
@@ -13952,15 +13912,10 @@ export type dbtListStepTypesResponse500 = {
   status: 500
 }
 
-export type dbtListStepTypesResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListStepTypesResponseSuccess = (dbtListStepTypesResponse200) & {
   headers: Headers;
 };
-export type dbtListStepTypesResponseError = (dbtListStepTypesResponse401 | dbtListStepTypesResponse403 | dbtListStepTypesResponse404 | dbtListStepTypesResponse500 | dbtListStepTypesResponse501) & {
+export type dbtListStepTypesResponseError = (dbtListStepTypesResponse401 | dbtListStepTypesResponse403 | dbtListStepTypesResponse404 | dbtListStepTypesResponse500) & {
   headers: Headers;
 };
 
@@ -13976,7 +13931,7 @@ export const getDbtListStepTypesUrl = (workspace: string,
 }
 
 /**
- * Static, generated from the same schema as validation. P4.4 contract: 501 until its PR lands.
+ * Static, generated from the same schema as validation.
  * @summary List pipeline step types
  */
 export const dbtListStepTypes = async (workspace: string,
@@ -14105,15 +14060,10 @@ export type dbtValidatePipelineResponse500 = {
   status: 500
 }
 
-export type dbtValidatePipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtValidatePipelineResponseSuccess = (dbtValidatePipelineResponse200) & {
   headers: Headers;
 };
-export type dbtValidatePipelineResponseError = (dbtValidatePipelineResponse400 | dbtValidatePipelineResponse401 | dbtValidatePipelineResponse403 | dbtValidatePipelineResponse404 | dbtValidatePipelineResponse500 | dbtValidatePipelineResponse501) & {
+export type dbtValidatePipelineResponseError = (dbtValidatePipelineResponse400 | dbtValidatePipelineResponse401 | dbtValidatePipelineResponse403 | dbtValidatePipelineResponse404 | dbtValidatePipelineResponse500) & {
   headers: Headers;
 };
 
@@ -14129,7 +14079,7 @@ export const getDbtValidatePipelineUrl = (workspace: string,
 }
 
 /**
- * Pure: nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`). P4.4 contract: 501 until its PR lands.
+ * Nothing is stored. Send exactly one of `spec` and `yaml`. `errors` and `warnings` carry stable `code`s (`egret-dbt-api::pipeline::issue_codes`).
  * @summary Validate a pipeline
  */
 export const dbtValidatePipeline = async (workspace: string,
@@ -14218,15 +14168,10 @@ export type dbtGetPipelineResponse500 = {
   status: 500
 }
 
-export type dbtGetPipelineResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetPipelineResponseSuccess = (dbtGetPipelineResponse200) & {
   headers: Headers;
 };
-export type dbtGetPipelineResponseError = (dbtGetPipelineResponse401 | dbtGetPipelineResponse403 | dbtGetPipelineResponse404 | dbtGetPipelineResponse500 | dbtGetPipelineResponse501) & {
+export type dbtGetPipelineResponseError = (dbtGetPipelineResponse401 | dbtGetPipelineResponse403 | dbtGetPipelineResponse404 | dbtGetPipelineResponse500) & {
   headers: Headers;
 };
 
@@ -14251,7 +14196,7 @@ export const getDbtGetPipelineUrl = (workspace: string,
 }
 
 /**
- * The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment. P4.4 contract: 501 until its PR lands.
+ * The file as `spec` and `source_yaml`, what the release compiled from it, and its state in each environment.
  * @summary Get a pipeline
  */
 export const dbtGetPipeline = async (workspace: string,
@@ -14364,9 +14309,14 @@ export function useDbtGetPipeline<TData = Awaited<ReturnType<typeof dbtGetPipeli
 
 
 
-export type dbtCreateBackfillResponse202 = {
+export type dbtCreateBackfillResponse201 = {
   data: DbtBackfillDto
-  status: 202
+  status: 201
+}
+
+export type dbtCreateBackfillResponse400 = {
+  data: ErrorBody
+  status: 400
 }
 
 export type dbtCreateBackfillResponse401 = {
@@ -14404,10 +14354,10 @@ export type dbtCreateBackfillResponse501 = {
   status: 501
 }
 
-export type dbtCreateBackfillResponseSuccess = (dbtCreateBackfillResponse202) & {
+export type dbtCreateBackfillResponseSuccess = (dbtCreateBackfillResponse201) & {
   headers: Headers;
 };
-export type dbtCreateBackfillResponseError = (dbtCreateBackfillResponse401 | dbtCreateBackfillResponse403 | dbtCreateBackfillResponse404 | dbtCreateBackfillResponse409 | dbtCreateBackfillResponse422 | dbtCreateBackfillResponse500 | dbtCreateBackfillResponse501) & {
+export type dbtCreateBackfillResponseError = (dbtCreateBackfillResponse400 | dbtCreateBackfillResponse401 | dbtCreateBackfillResponse403 | dbtCreateBackfillResponse404 | dbtCreateBackfillResponse409 | dbtCreateBackfillResponse422 | dbtCreateBackfillResponse500 | dbtCreateBackfillResponse501) & {
   headers: Headers;
 };
 
@@ -14424,7 +14374,7 @@ export const getDbtCreateBackfillUrl = (workspace: string,
 }
 
 /**
- * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). Audited. P4.4 contract: 501 until its PR lands.
+ * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.
  * @summary Start a backfill
  */
 export const dbtCreateBackfill = async (workspace: string,
@@ -14524,15 +14474,10 @@ export type dbtPlanBackfillResponse500 = {
   status: 500
 }
 
-export type dbtPlanBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPlanBackfillResponseSuccess = (dbtPlanBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtPlanBackfillResponseError = (dbtPlanBackfillResponse401 | dbtPlanBackfillResponse403 | dbtPlanBackfillResponse404 | dbtPlanBackfillResponse409 | dbtPlanBackfillResponse422 | dbtPlanBackfillResponse500 | dbtPlanBackfillResponse501) & {
+export type dbtPlanBackfillResponseError = (dbtPlanBackfillResponse401 | dbtPlanBackfillResponse403 | dbtPlanBackfillResponse404 | dbtPlanBackfillResponse409 | dbtPlanBackfillResponse422 | dbtPlanBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -14549,7 +14494,7 @@ export const getDbtPlanBackfillUrl = (workspace: string,
 }
 
 /**
- * Nothing runs. Returns `plan_token`, an HMAC over the request and the state it was computed from, valid 15 minutes. P4.4 contract: 501 until its PR lands.
+ * Nothing runs. For each day of the range: `build`, `skip` (`already_built`, `mode=missing` only: the day succeeded on this release) or `blocked` (`asset_not_ready`, `mode=missing` only: a `wait_asset` upstream is not published, named in `blocked_by`). `mode` defaults to `all`. Returns `plan_token`, an HMAC over the request (with `mode` filled in) and the decisions, valid 15 minutes and only for the caller who asked. Model counts and the estimate need a manifest and are not filled yet (0, `estimate_basis: none`). Needs `pipeline:backfill`, `dbt:job:run` and the environment's access list; `select_override` also needs `pipeline:manage`.
  * @summary Preview a backfill
  */
 export const dbtPlanBackfill = async (workspace: string,
@@ -14619,6 +14564,11 @@ export const useDbtPlanBackfill = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtListPipelinePartitionsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtListPipelinePartitionsResponse401 = {
   data: ErrorBody
   status: 401
@@ -14644,15 +14594,10 @@ export type dbtListPipelinePartitionsResponse500 = {
   status: 500
 }
 
-export type dbtListPipelinePartitionsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListPipelinePartitionsResponseSuccess = (dbtListPipelinePartitionsResponse200) & {
   headers: Headers;
 };
-export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500 | dbtListPipelinePartitionsResponse501) & {
+export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse400 | dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500) & {
   headers: Headers;
 };
 
@@ -14677,7 +14622,7 @@ export const getDbtListPipelinePartitionsUrl = (workspace: string,
 }
 
 /**
- * Latest state per key in an environment. `missing` keys are generated. At most 400 keys. P4.4 contract: 501 until its PR lands.
+ * Latest state per key in an environment, kept from the runs. `missing` keys are generated, from the pipeline's `start`. At most 400 keys (`range_too_large`).
  * @summary Partition grid of a pipeline
  */
 export const dbtListPipelinePartitions = async (workspace: string,
@@ -16256,6 +16201,11 @@ export const useDbtCancelRun = <TError = ErrorBody,
   status: 202
 }
 
+export type dbtRerunRunResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtRerunRunResponse401 = {
   data: ErrorBody
   status: 401
@@ -16294,7 +16244,7 @@ export type dbtRerunRunResponse501 = {
 export type dbtRerunRunResponseSuccess = (dbtRerunRunResponse202) & {
   headers: Headers;
 };
-export type dbtRerunRunResponseError = (dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse422 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
+export type dbtRerunRunResponseError = (dbtRerunRunResponse400 | dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse422 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
   headers: Headers;
 };
 
@@ -16311,7 +16261,7 @@ export const getDbtRerunRunUrl = (workspace: string,
 }
 
 /**
- * Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`.
+ * Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). The request has no `confirm` field. `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`; to full-refresh a production pipeline use Run now (`confirm` = the pipeline name).
  * @summary Rerun a pipeline run
  */
 export const dbtRerunRun = async (workspace: string,
