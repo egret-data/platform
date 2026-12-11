@@ -57,6 +57,8 @@ export class FakeWorkspaceRuns {
     const projects = query.getAll("project");
     const since = query.get("since");
     let items = this.rows.filter((r) => wantKinds.includes(r.kind) && (r.kind !== "ci" || perms.includes("dbt:cr:read")));
+    const envs = query.getAll("env");
+    if (envs.length) items = items.filter((r) => !!r.env && envs.includes(r.env.name));
     if (projects.length) items = items.filter((r) => projects.includes(r.project_id));
     if (statuses.length) items = items.filter((r) => statuses.includes(r.status));
     const pipeline = query.get("pipeline");
