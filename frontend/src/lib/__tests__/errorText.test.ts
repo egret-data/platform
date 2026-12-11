@@ -14,3 +14,12 @@ test("unknown values fall back", () => {
   expect(errorText(undefined)).toBe("Something went wrong. Try again.");
   expect(errorText({}, "x")).toBe("x");
 });
+
+test("a 403 keeps a specific reason from the server", () => {
+  expect(errorText(new ApiError(403, "requires ws_admin"))).toBe("requires ws_admin");
+});
+test("a 403 with an empty or bare 'forbidden' message gets the plain sentence", () => {
+  for (const m of ["", "  ", "forbidden", "Forbidden", "FORBIDDEN"]) {
+    expect(errorText(new ApiError(403, m))).toMatch(/permission/);
+  }
+});
