@@ -44151,7 +44151,7 @@
           "dbt"
         ],
         "summary": "Check freshness now",
-        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.",
+        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. A source named without a rule is 409 `freshness_not_configured`; one check at a time per environment.",
         "operationId": "check_freshness",
         "parameters": [
           {
@@ -45273,7 +45273,7 @@
           "dbt"
         ],
         "summary": "YAML snippet for a freshness rule",
-        "description": "Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.",
+        "description": "Returns where and what to write so Studio can insert it. Writes no file. Sources only (`loaded_at_field`); `action` is `replace` when the source already has a rule. `path` is the file of the source and `line` is not known.",
         "operationId": "freshness_snippet",
         "parameters": [
           {

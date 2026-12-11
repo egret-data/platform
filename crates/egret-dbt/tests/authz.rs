@@ -148,8 +148,7 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
 }
 
 /// P4.5: a user with no session is refused (401). The admin passes authorisation: Health and
-/// Catalog are real and answer 404 for a project that does not exist; freshness (list, check,
-/// snippet) and data diff are still stubs and answer 501 (a POST with the empty probe body may
+/// Catalog are real and answer 404 for a project that does not exist; data diff is still a stub and answer 501 (a POST with the empty probe body may
 /// meet a 400 first).
 #[tokio::test]
 async fn p45_routes_authorise_then_answer() {
@@ -209,6 +208,9 @@ async fn p45_routes_authorise_then_answer() {
         } else if rest == "/health/summary" {
             // Workspace-level: no project to miss, so an admin gets an (empty) summary.
             assert_eq!(s, StatusCode::OK, "admin {m} {rest}: {s} {b}");
+        } else if m == "POST" && rest.ends_with("/freshness/snippet") {
+            // The probe body is empty: the body is read before the project is looked up.
+            assert_eq!(s, StatusCode::BAD_REQUEST, "admin {m} {rest}: {s} {b}");
         } else {
             assert_eq!(s, StatusCode::NOT_FOUND, "admin {m} {rest}: {s} {b}");
         }
@@ -236,10 +238,9 @@ fn is_p44_stub(path: &str) -> bool {
         || path.ends_with("/rerun")
 }
 
-/// P4.5 routes that are still stubs: freshness check and snippet, and data diff. Health, Catalog
-/// and the freshness list are real.
+/// P4.5 routes that are still stubs: data diff. Health, Catalog and freshness are real.
 fn is_p45_stub(path: &str) -> bool {
-    path.contains("/freshness/") || path.ends_with("/data-diff")
+    path.ends_with("/data-diff")
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
