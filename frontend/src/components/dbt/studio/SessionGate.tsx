@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Check, Loader2, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Forbidden } from "@/routes/Forbidden";
@@ -43,9 +43,9 @@ export function SessionGate({
     // A start that was refused ends the wait: no spinner, the reason, and a button only where trying again can help.
     if (startError) {
       return (
-        <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="The Studio could not be opened" testId="dbt-session-start-failed">
+        <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="The Studio could not be opened" testId="dbt-session-start-failed" alert>
           <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p>
-          {isDbtNotConfigured(startError) ? null : (
+          {!canRetryStart(startError) ? null : (
             <Button onClick={onStart} disabled={starting}>
               {dbtErrorKind(startError) === "session_tls_failed" ? "Reopen session" : "Try again"}
             </Button>
@@ -146,11 +146,22 @@ export function SessionGate({
   );
 }
 
-function Screen({ icon, title, testId, children }: { icon: ReactNode; title: string; testId?: string; children: ReactNode }) {
+/** A refused start can be tried again unless the server said it never will work (not set up, no right, not found). */
+function canRetryStart(error: unknown): boolean {
+  if (isDbtNotConfigured(error)) return false;
+  const kind = dbtErrorKind(error);
+  return kind !== "forbidden" && kind !== "not_found" && kind !== "feature_disabled" && kind !== "not_implemented";
+}
+
+function Screen({ icon, title, testId, alert, children }: { icon: ReactNode; title: string; testId?: string; alert?: boolean; children: ReactNode }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (alert) heading.current?.focus();
+  }, [alert]);
   return (
-    <div data-testid={testId} role="status" className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 p-8 text-center text-sm">
+    <div data-testid={testId} role={alert ? "alert" : "status"} className="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 p-8 text-center text-sm">
       {icon}
-      <h1 className="text-lg font-semibold">{title}</h1>
+      <h1 ref={heading} tabIndex={alert ? -1 : undefined} className="text-lg font-semibold outline-none">{title}</h1>
       <div className="flex flex-col items-center gap-3 text-muted-foreground">{children}</div>
     </div>
   );
