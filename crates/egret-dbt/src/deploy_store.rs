@@ -84,6 +84,7 @@ macro_rules! env_select {
      LEFT JOIN LATERAL (SELECT r.id, COALESCE(r.finished_at, r.queued_at) AS at \
        FROM dbt.job_runs r JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
        WHERE r.environment_id = e.id AND e.deployment_type = 'production' AND r.status = 'success' \
+         AND r.purpose <> 'freshness' \
        ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1) st ON true"
     };
 }
@@ -433,7 +434,7 @@ impl DeployRepo {
             job_select!(),
             " WHERE p.workspace_id = $1 AND p.id = $2 \
              AND ($3::uuid IS NULL OR j.environment_id = $3) \
-             AND j.name NOT LIKE '\\_\\_freshness-%' ORDER BY j.name"
+             ORDER BY j.name"
         ))
         .bind(ws)
         .bind(project)

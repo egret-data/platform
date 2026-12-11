@@ -476,7 +476,7 @@ impl HistoryRepo {
     ) -> DbtResult<(i64, i64)> {
         sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE status IN ('error','timed_out')) \
-             FROM dbt.job_runs WHERE project_id = $1 AND environment_id = $2 \
+             FROM dbt.job_runs WHERE project_id = $1 AND environment_id = $2 AND purpose <> 'freshness' \
                AND finished_at >= $3 AND finished_at < $4 AND status IN ('success','error','timed_out')",
         )
         .bind(project)

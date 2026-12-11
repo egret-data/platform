@@ -707,6 +707,9 @@ impl JobRunner {
         };
         // A pipeline run has no job notifications; its `notify` steps tell whoever they name.
         let Some(job_id) = plan.job_id else {
+            if plan.freshness {
+                return;
+            }
             self.notify_steps(notifier, plan, status, error).await;
             return;
         };
@@ -878,7 +881,7 @@ impl JobRunner {
         let (status, error) = self.drive(&exec, &plan).await;
         heart.abort();
         self.end(&plan, status, error.as_deref()).await;
-        if status == DbtRunStatus::Success && plan.job_id.is_none() {
+        if status == DbtRunStatus::Success && plan.job_id.is_none() && !plan.freshness {
             if let Err(e) = crate::pipeline_assets::published(self, run).await {
                 tracing::warn!(%run, error = %e, "dbt pipeline: publishing assets failed");
             }
@@ -887,6 +890,10 @@ impl JobRunner {
         self.driven.lock().expect("driven").remove(&run);
         if let Some(job) = plan.job_id {
             if let Err(e) = self.repo.retain(job, self.keep).await {
+                tracing::warn!(error = %e, "dbt run retention failed");
+            }
+        } else if plan.freshness {
+            if let Err(e) = self.repo.retain_freshness(plan.environment_id, self.keep).await {
                 tracing::warn!(error = %e, "dbt run retention failed");
             }
         }

@@ -1357,7 +1357,9 @@ async fn check_now_queues_a_source_freshness_run_and_one_at_a_time() {
         steps,
         ["source freshness --select source:shop.raw.payments"]
     );
-    // The environment's hidden job is not listed with the jobs.
+    // The run is of its own kind and belongs to no job.
+    assert_eq!(r["kind"], "freshness", "{r}");
+    assert!(r["job_id"].is_null(), "{r}");
     let jobs = e.ok("/jobs").await;
     assert!(jobs.to_string().find("__freshness").is_none(), "{jobs}");
     // Everything with a rule.
@@ -1386,6 +1388,129 @@ async fn check_now_queues_a_source_freshness_run_and_one_at_a_time() {
         let (s, b) = e.post(&e.admin, &url, body.clone()).await;
         assert_eq!(s, code, "{body}: {b}");
     }
+}
+
+#[tokio::test]
+async fn a_freshness_check_is_no_job_and_leaves_environment_health_and_state_alone() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let env_url = format!("/environments/{}", e.env);
+    let jobs_before = e.ok("/jobs").await;
+    let env_before = e.ok(&env_url).await;
+    let health_before = e.ok(&format!("/health?env={}", e.env)).await;
+    let url = format!("{env_url}/freshness/check");
+    e.fx.drain_audit().await;
+    let (s, b) = e.post(&e.admin, &url, json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let run = b["run_id"].as_str().unwrap().to_string();
+    e.wait_run(&run).await;
+    let run_id: Uuid = run.parse().unwrap();
+    // A successful check that kept a manifest must not become the state of the environment.
+    sqlx::query(
+        "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) \
+         VALUES ($1, 'manifest.json', 2, '{}') ON CONFLICT DO NOTHING",
+    )
+    .bind(run_id)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    let (kind, job, purpose): (String, Option<Uuid>, String) =
+        sqlx::query_as("SELECT triggered_kind, job_id, purpose FROM dbt.job_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&e.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (kind.as_str(), job, purpose.as_str()),
+        ("user", None, "freshness")
+    );
+    // The run is listed in Runs with its kind, and counts as no job.
+    let runs = e.ok("/runs").await;
+    let listed = runs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run.as_str())
+        .unwrap_or_else(|| panic!("{runs}"));
+    assert_eq!(listed["kind"], "freshness");
+    assert!(listed["job_id"].is_null());
+    assert_eq!(e.ok("/jobs").await, jobs_before);
+    let env_after = e.ok(&env_url).await;
+    assert_eq!(
+        env_after["job_count"], env_before["job_count"],
+        "{env_after}"
+    );
+    assert_eq!(env_after["state"], env_before["state"], "{env_after}");
+    let health_after = e.ok(&format!("/health?env={}", e.env)).await;
+    assert_eq!(
+        health_after["totals"], health_before["totals"],
+        "{health_after}"
+    );
+    // The check is audited.
+    let events = e.fx.drain_audit().await;
+    assert!(
+        events.iter().any(|ev| matches!(ev, egret_audit::AuditEvent::Mutation {
+            action, resource_id, ..
+        } if action == "dbt_freshness:check" && resource_id.as_deref() == Some(&e.env.to_string()))),
+        "no dbt_freshness:check audit event"
+    );
+    // Nothing holds the environment back: deleting it succeeds and takes the check with it.
+    let (s, b) =
+        e.fx.send_json(
+            "DELETE",
+            &format!("/projects/{}{env_url}", e.project),
+            Some(&e.admin),
+            true,
+            "",
+        )
+        .await;
+    assert!(s.is_success(), "{s}: {b}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn eight_checks_at_once_are_refused_while_one_is_active() {
+    let e = Env::new().await;
+    e.set_manifest(&manifest_with_rules()).await;
+    let url = format!("/environments/{}/freshness/check", e.env);
+    // One check is running: all eight at once are refused and none queues a run.
+    sqlx::query(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, started_at) VALUES ($1, NULL, $2, 'running', 'user', 'freshness', now())",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .execute(&e.fx.db.pool)
+    .await
+    .unwrap();
+    let all = (0..8).map(|_| e.post(&e.admin, &url, json!({})));
+    for (s, b) in futures_util::future::join_all(all).await {
+        assert_eq!(s, StatusCode::CONFLICT, "{b}");
+        assert_eq!(b["code"], "freshness_check_running", "{b}");
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.job_runs WHERE environment_id = $1 AND purpose = 'freshness'",
+    )
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    // The database itself refuses a second active check of the environment.
+    let second = sqlx::query(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose) VALUES ($1, NULL, $2, 'queued', 'user', 'freshness')",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .execute(&e.fx.db.pool)
+    .await;
+    assert!(second.is_err());
 }
 
 #[tokio::test]
