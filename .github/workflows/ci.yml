@@ -285,6 +285,24 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
+      # Maven Central answers bursts from shared GitHub runner IPs with 429 Too Many
+      # Requests, which failed `ranger-differential` on 2026-12-11 more than once. Resolve
+      # through Google's public mirror of Central instead (same artifacts, same checksums).
+      # Written after setup-java, which rewrites ~/.m2/settings.xml.
+      - name: Maven Central mirror
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <mirrorOf>central</mirrorOf>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
       - uses: Swatinem/rust-cache@v2
       # The differential corpus (~4000 cases at two plugin versions) plus the
       # enforcement gate. Both assert the per-class surefire summary BY NAME, so a
@@ -333,6 +351,24 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
+      # Maven Central answers bursts from shared GitHub runner IPs with 429 Too Many
+      # Requests, which failed `ranger-differential` on 2026-12-11 more than once. Resolve
+      # through Google's public mirror of Central instead (same artifacts, same checksums).
+      # Written after setup-java, which rewrites ~/.m2/settings.xml.
+      - name: Maven Central mirror
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <mirrorOf>central</mirrorOf>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
       - uses: Swatinem/rust-cache@v2
       # The operation table must still equal what the 483 jar sends.
       - name: Operation table covers the 483 plugin
