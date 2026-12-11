@@ -457,7 +457,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
             <SheetDescription id="sqllab-data-desc" className="sr-only">Browse databases, schemas and tables.</SheetDescription>
             <DataPanel ws={ws} dbId={tab.dbId} onDb={(id) => patch({ dbId: id })} onInsert={(t) => { insert(t); setDataOpen(false); }} onWords={setWords} onSchema={setSchema}
               onPreview={(fqn) => { setDataOpen(false); onOpenPreview?.({ title: fqn.split(".").pop() ?? fqn, sql: `SELECT * FROM ${fqn} LIMIT 100`, dbId: tab.dbId }); }}
-              onCollapse={() => setDataOpen(false)} />
+              />
           </SheetContent>
         </Sheet>
         {dialogs}
