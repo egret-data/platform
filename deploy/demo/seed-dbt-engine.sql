@@ -5,10 +5,10 @@ INSERT INTO policy.authz_services (name, type, mechanism)
 VALUES ('dbt-demo-trino', 'trino', 'ranger')
 ON CONFLICT (name) DO NOTHING;
 
-INSERT INTO engine_mgmt.engines (name, type, namespace, warehouse_id, spec, status, authz_service_id)
-SELECT 'dbt-demo-trino', 'trino', 'demo', w.id, '{}'::jsonb, 'running', s.id
-FROM warehouses w, policy.authz_services s
-WHERE w.name = 'demo-warehouse' AND s.name = 'dbt-demo-trino'
+INSERT INTO engine_mgmt.engines (name, type, namespace, spec, status, authz_service_id)
+SELECT 'dbt-demo-trino', 'trino', 'demo', '{}'::jsonb, 'running', s.id
+FROM policy.authz_services s
+WHERE s.name = 'dbt-demo-trino'
 ON CONFLICT (name) DO NOTHING;
 
 UPDATE query.databases d SET engine_id = e.id

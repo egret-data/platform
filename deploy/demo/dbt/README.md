@@ -5,6 +5,7 @@ DEMO / TEST ONLY. Runs the demo stack with dbt switched on, so the dbt screens a
 
 ```bash
 just demo-dbt-up        # build (the first Rust build takes 20-40 min), start, seed
+just demo-dbt-up-ghcr   # no Rust build: egret, frontend and renderer come from GHCR (tag edge, or `just demo-dbt-up-ghcr 1.2.0`); only the dbt layer is built
 just demo-dbt-reset     # stop and delete the volumes
 ```
 
@@ -12,6 +13,7 @@ just demo-dbt-reset     # stop and delete the volumes
 | --- | --- |
 | `deploy/docker-compose.demo-dbt.yml` | Override: egret from the `demo-dbt` image stage, `dbt.launcher=subprocess`, `allow_dev_launcher`, `allow_dev_provisioner`, `job_executor=process`, webhooks on, `idle_minutes=10`, egress to `githost-stub`; the `githost-stub` service. |
 | `deploy/docker/backend.Dockerfile` | Extra stages `demo-ca`, `demo-dbt` (demo image + git + dbt venv + session server + the stub's CA) and `githost-stub`. The default last stage is unchanged. |
+| `deploy/demo/dbt/trino-tls.conf` | nginx with a self-signed certificate in front of the demo Trino (service `trino-tls`, port 8443). dbt-trino forces https when it sends the JWT, and the demo Trino is plain http. The engine row points at it with `verify=false`. |
 | `deploy/demo/githost-stub/` | Python stub of the GitHub API egret calls (repo check, PRs, reviews, files, contents, merge, statuses, GraphQL draft) and git smart HTTP. Seed repos live in `seed/<owner>__<name>/`. |
 | `deploy/seed-dbt-demo.sql`, `deploy/demo/seed-dbt-engine.sql`, `deploy/demo/seed-dbt.sh` | Workspace `default`: feature `dbt` on; `reviewer@egret.local` / `Reviewer12345!` (`ws_editor`); group `data-team` -> `ws_editor`; a Ranger-profile engine row for the demo Trino; secret `githost-stub`; project `jaffle-shop`; the git host row. |
 

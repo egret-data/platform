@@ -27,7 +27,7 @@ jq_()  { python3 -c 'import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[
 # (the real provisioner is replaced by dbt.allow_dev_provisioner in the override).
 DB=$(get "/api/ws/$WS/databases" | jq_ 'next((x["id"] for x in (d.get("items",d) if isinstance(d,dict) else d) if x["name"]=="dbt-demo-trino"),"")')
 if [ -z "$DB" ]; then
-  call POST "/api/ws/$WS/databases" '{"name":"dbt-demo-trino","engine":"trino","host":"trino-demo","port":8080,"options":{"user":"egret","http_scheme":"http","catalog":"tpch"}}' >/dev/null
+  call POST "/api/ws/$WS/databases" '{"name":"dbt-demo-trino","engine":"trino","host":"trino-tls","port":8443,"options":{"user":"egret","http_scheme":"https","verify":false,"catalog":"tpch"}}' >/dev/null
 fi
 psql_ -v ws="$WS" < deploy/demo/seed-dbt-engine.sql
 

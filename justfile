@@ -56,10 +56,18 @@ demo-logs service="":
 
 # ---- Demo stack + dbt Studio and a GitHub-compatible git host stub (deploy/demo/dbt/README.md) ----
 demo_dbt_compose := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo-dbt.yml"
+demo_dbt_compose_ghcr := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo.ghcr.yml -f deploy/docker-compose.demo-dbt.yml"
 
 # Start the demo with dbt on: builds the dbt image, seeds the demo, then the dbt project, reviewer and git host
 demo-dbt-up:
     {{demo_dbt_compose}} up -d --build
+    ./deploy/demo/wait.sh
+    ./deploy/demo/seed.sh
+    ./deploy/demo/seed-dbt.sh
+
+# Same, without a Rust build: egret, frontend and renderer come from GHCR (tag edge or a version), only the dbt layer is built here
+demo-dbt-up-ghcr tag="edge":
+    EGRET_TAG={{tag}} DEMO_DBT_BASE=ghcr.io/egret-data/egret-backend-demo:{{tag}} {{demo_dbt_compose_ghcr}} up -d --build
     ./deploy/demo/wait.sh
     ./deploy/demo/seed.sh
     ./deploy/demo/seed-dbt.sh

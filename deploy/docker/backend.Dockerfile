@@ -1,4 +1,7 @@
 # syntax=docker/dockerfile:1
+# Base of the demo-dbt stage: the local `demo` stage, or a published demo image (no Rust build), see deploy/demo/dbt/README.md.
+ARG DEMO_BASE=demo
+
 # ---- Stage 1: build the egret binary ----
 # BuildKit cache mounts keep the cargo registry + the workspace `target/` warm
 # across builds, so a source change recompiles only the changed crates instead of
@@ -69,10 +72,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
  && mkdir /certs \
  && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=githost-stub" \
       -addext "subjectAltName=DNS:githost-stub,DNS:localhost" \
-      -keyout /certs/stub.key -out /certs/stub.crt
+      -keyout /certs/stub.key -out /certs/stub.crt \
+ && chmod 644 /certs/stub.key
 
 # The `demo` image plus git and the dbt session server, run as a subprocess by egret.
-FROM demo AS demo-dbt
+FROM ${DEMO_BASE} AS demo-dbt
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
@@ -88,6 +92,11 @@ RUN update-ca-certificates \
  && chown 10001:10001 /var/lib/egret-dbt /var/lib/egret-dbt-jobs
 ENV PATH=/opt/egret-dbt/venv/bin:$PATH
 USER 10001
+
+# TLS in front of the demo Trino (DEMO/TEST ONLY): dbt-trino forces https when it sends a JWT, and the demo Trino is plain http.
+FROM nginx:1.27-alpine AS trino-tls
+COPY --from=demo-ca /certs /etc/nginx/certs
+COPY deploy/demo/dbt/trino-tls.conf /etc/nginx/conf.d/default.conf
 
 # GitHub-compatible git host stub for tests (deploy/demo/githost-stub).
 FROM python:3.12.15-slim-bookworm AS githost-stub
