@@ -196,7 +196,7 @@ function CheckNow({ ws, projectId, envId, f }: { ws: string; projectId: string; 
       toast.success(`Checking ${f.name}. The run shows in Runs.`);
       void qc.invalidateQueries({ queryKey: ["dbt", ws, projectId] });
     },
-    onError: (e) => toast.error(e instanceof ApiError && e.code === "freshness_check_running" ? "A freshness check is already running here." : (e as Error).message),
+    onError: (e) => toast.error(e instanceof ApiError && e.code === "freshness_check_running" ? "A freshness check is already running here." : e instanceof ApiError && e.status === 501 ? "Check now is not available on this server yet." : (e as Error).message),
   });
   return (
     <Button size="sm" variant="outline" disabled={m.isPending} onClick={() => m.mutate()} aria-label={`Check ${f.name} now`}>
