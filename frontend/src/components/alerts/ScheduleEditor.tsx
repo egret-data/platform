@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPE_KIND_LABEL, conditionLine, conditionProblem, dbtAlertError, savedWarnings } from "@/components/dbt/alerts/dbtAlert";
+import { ALERT_KINDS, ALERT_KIND_LABEL, SCOPES_ALLOWED, SCOPE_KIND_LABEL, conditionLine, conditionProblem, dbtAlertError, savedWarnings } from "@/components/dbt/alerts/dbtAlert";
 import type { DbtAlertCondition, DbtAlertKind, DbtAlertScopeKind } from "@/api/generated/model";
 import {
   useSchedule,
@@ -830,7 +830,7 @@ export function ScheduleEditor({
           {existing?.dbt_condition ? (
             <ConfigTable valueClassName="w-52 lg:w-80">
               <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">
-                <Select value={dbtKind} onValueChange={(v) => setDbtKind(v as DbtAlertKind)}>
+                <Select value={dbtKind} onValueChange={(v) => { const k = v as DbtAlertKind; setDbtKind(k); if (!SCOPES_ALLOWED[k].includes(dbtScopeKind)) { setDbtScopeKind("project"); setDbtScopeValue(""); } }}>
                   <SelectTrigger id="sched-dbt-kind" className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>{ALERT_KINDS.map((k) => <SelectItem key={k} value={k}>{ALERT_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
                 </Select>
@@ -839,7 +839,7 @@ export function ScheduleEditor({
                 <div className="space-y-2">
                   <Select value={dbtScopeKind} onValueChange={(v) => { if (v !== dbtScopeKind) setDbtScopeValue(""); setDbtScopeKind(v as DbtAlertScopeKind); }}>
                     <SelectTrigger id="sched-dbt-scope" className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>{(Object.keys(SCOPE_KIND_LABEL) as DbtAlertScopeKind[]).map((k) => <SelectItem key={k} value={k}>{SCOPE_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                    <SelectContent>{SCOPES_ALLOWED[dbtKind].map((k) => <SelectItem key={k} value={k}>{SCOPE_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
                   </Select>
                   {dbtScopeKind !== "project" ? (
                     <Input aria-label={dbtScopeKind === "node" ? "Model id" : dbtScopeKind === "tag" ? "Tag" : "Pipeline"} value={dbtScopeValue} onChange={(e) => setDbtScopeValue(e.target.value)} placeholder={dbtScopeKind === "node" ? "model.shop.orders" : dbtScopeKind === "tag" ? "finance" : "daily_sales"} />

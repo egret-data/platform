@@ -1335,27 +1335,44 @@ describe("dbt alert in the editor (P4.5)", () => {
     saved();
     const user = userEvent.setup();
     renderDbtEditor();
-    await user.click(await screen.findByLabelText("When"));
-    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
-    await user.click(screen.getByLabelText("Where"));
+    await user.click(await screen.findByLabelText("Where"));
     await user.click(await screen.findByRole("option", { name: "A tag" }));
     await user.type(screen.getByLabelText("Tag"), "finance");
-    const pct = screen.getByLabelText("Limit (%)");
-    await user.clear(pct);
-    await user.type(pct, "200");
     await user.click(screen.getByLabelText("Tell me when it is fixed"));
     await user.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => expect(updateMutate).toHaveBeenCalled());
     expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
-      kind: "build_time_above", project_id: "p1", environment_id: "e1", scope: { kind: "tag", value: "finance" }, threshold_pct: 200, send_resolved: false,
+      kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "tag", value: "finance" }, threshold_pct: null, send_resolved: false,
+    });
+  });
+
+  it("offers only the places the server lets a kind watch, and falls back to the project", async () => {
+    saved();
+    updateMutate.mockClear();
+    const user = userEvent.setup();
+    renderDbtEditor();
+    await user.click(await screen.findByLabelText("When"));
+    await user.click(await screen.findByRole("option", { name: "Build time is above a limit" }));
+    // build time can only watch the project: the saved model scope is dropped, not sent
+    expect(screen.queryByLabelText("Model id")).toBeNull();
+    await user.click(screen.getByLabelText("Where"));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["The whole project"]);
+    await user.keyboard("{Escape}");
+    const pct = screen.getByLabelText("Limit (%)");
+    await user.clear(pct);
+    await user.type(pct, "200");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+    expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+      kind: "build_time_above", project_id: "p1", environment_id: "e1", scope: { kind: "project", value: null }, threshold_pct: 200, send_resolved: true,
     });
   });
 
   it.each([
-    [new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"), "The server did not accept this condition.", "dbt-condition-error"],
-    [new ApiError(422, "threshold_pct must be 10..1000", "dbt_condition_invalid"), "threshold_pct must be 10..1000.", "dbt-condition-error"],
-    [new ApiError(422, "a dbt alert needs dbt_condition", "dbt_condition_required"), "Choose what this alert watches before saving.", "dbt-condition-error"],
-  ])("says a refused condition next to the condition (%#)", async (err, text, testid) => {
+    [new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"), "The server did not accept this condition."],
+    [new ApiError(422, "threshold_pct must be between 10 and 1000", "dbt_condition_invalid"), "threshold_pct must be between 10 and 1000."],
+    [new ApiError(422, "a dbt alert needs dbt_condition", "dbt_condition_required"), "Choose what this alert watches before saving."],
+  ])("says a refused condition next to the condition (%#)", async (err, text) => {
     saved();
     updateMutate.mockReset();
     updateMutate.mockRejectedValueOnce(err);
@@ -1363,7 +1380,7 @@ describe("dbt alert in the editor (P4.5)", () => {
     renderDbtEditor();
     await screen.findByTestId("dbt-condition");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
-    expect((await screen.findByTestId(testid)).textContent).toContain(text);
+    expect((await screen.findByTestId("dbt-condition-error")).textContent).toContain(text);
     updateMutate.mockResolvedValue({ id: "s1" });
   });
 
@@ -1385,7 +1402,7 @@ describe("dbt alert in the editor (P4.5)", () => {
   it("shows the warnings of a save without blocking it", async () => {
     saved();
     updateMutate.mockReset();
-    updateMutate.mockResolvedValue({ id: "s1", warnings: ["pipeline nightly is not in the pinned release"] });
+    updateMutate.mockResolvedValue({ data: { id: "s1", warnings: ["pipeline nightly is not in the pinned release"] } });
     toastWarning.mockClear();
     const user = userEvent.setup();
     renderDbtEditor();
@@ -1393,6 +1410,7 @@ describe("dbt alert in the editor (P4.5)", () => {
     await user.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => expect(toastWarning).toHaveBeenCalledWith("pipeline nightly is not in the pinned release"));
     expect(toastSuccess).toHaveBeenCalled();
+    updateMutate.mockResolvedValue({ id: "s1" });
   });
 
   it("refuses a limit outside 10 to 1000 and says so", async () => {
