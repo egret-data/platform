@@ -135,6 +135,8 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
   const onCellKeyDown = (e: KeyboardEvent<HTMLTableSectionElement>) => {
     const td = (e.target as HTMLElement).closest<HTMLElement>("td[data-r]");
     if (!td || e.target !== td) return;
+    // Leave Alt+←/→ (browser back/forward), Ctrl/Cmd+Enter (run query) and the like to their owners.
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const r = Number(td.dataset.r), c = Number(td.dataset.c);
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -150,7 +152,8 @@ export const ResultsGrid = memo(function ResultsGrid({ page, csvHref, truncated,
     const to = next[e.key];
     if (!to) return;
     e.preventDefault();
-    bodyRef.current?.querySelector<HTMLElement>(`td[data-r="${to[0]}"][data-c="${Math.min(Math.max(to[1], 0), last)}"]`)?.focus();
+    // cells[0] is the row-number cell, so data column c is cells[c + 1].
+    bodyRef.current?.rows[to[0]]?.cells[Math.min(Math.max(to[1], 0), last) + 1]?.focus();
   };
 
   if (error) {

@@ -157,3 +157,37 @@ test("only one cell is a tab stop and arrow keys move focus", async () => {
   await user.keyboard("{ArrowUp}{ArrowUp}");
   expect(cells[0]).toHaveFocus();
 });
+
+/** QA S3: modifier chords belong to the browser / the query runner, not to the grid. */
+test("modified keys are left alone: Alt+Arrow keeps focus and is not prevented, Ctrl/Meta+Enter do not open the dialog", async () => {
+  const user = userEvent.setup();
+  render(<ResultsGrid page={mk([[1, "a"], [2, "b"]])} csvHref={null} truncated={false} />);
+  const cells = Array.from(document.querySelectorAll<HTMLElement>("td[data-r]"));
+  cells[1].focus();
+  const alt = new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true });
+  cells[1].dispatchEvent(alt);
+  expect(alt.defaultPrevented).toBe(false);
+  expect(cells[1]).toHaveFocus();
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await user.keyboard("{Meta>}{Enter}{/Meta}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+});
+
+/** QA S3: the roving tab stop survives a changed row set (the [rows] effect). */
+test("the grid keeps exactly one tab stop after the focused row is filtered away or rows are re-sorted", async () => {
+  const user = userEvent.setup();
+  render(<ResultsGrid page={mk([[1, "a"], [2, "b"], [3, "c"]])} csvHref={null} truncated={false} />);
+  const stops = () => Array.from(document.querySelectorAll<HTMLElement>("td[data-r]")).filter((c) => c.tabIndex === 0);
+  Array.from(document.querySelectorAll<HTMLElement>("td[data-r]"))[4].focus(); // row 2, col 0
+  expect(stops()).toHaveLength(1);
+  await user.type(screen.getByLabelText("Filter result rows"), "a");
+  expect(document.querySelectorAll("td[data-r]")).toHaveLength(2); // only the row with "a" is left
+  expect(stops()).toHaveLength(1);
+  await user.clear(screen.getByLabelText("Filter result rows"));
+  expect(stops()).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: /^n/ })); // sort by n
+  await user.click(screen.getByRole("button", { name: /^n/ })); // descending
+  expect(stops()).toHaveLength(1);
+});
