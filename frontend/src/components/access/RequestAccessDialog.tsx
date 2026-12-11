@@ -36,6 +36,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { errorStatus } from "@/lib/httpStatus";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { errorText } from "@/lib/errorText";
 
 const ROLES = ["ws_viewer", "ws_editor"];
 const DEFAULT_ROLE = "ws_viewer";
@@ -91,7 +92,7 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
           if (errorStatus(e) === 409) {
             toast.error("You already requested or are a member.");
           } else {
-            toast.error(String(e));
+            toast.error(errorText(e));
           }
         },
       },
@@ -101,7 +102,7 @@ export default function RequestAccessDialog({ open, onOpenChange }: RequestAcces
   function cancel(id: string) {
     cancelMut.mutate(id, {
       onSuccess: () => toast.success("Request cancelled"),
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     });
   }
 

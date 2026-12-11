@@ -64,6 +64,7 @@ import {
 } from "@/components/ui/select";
 import { Forbidden } from "@/routes/Forbidden";
 import { errorStatus } from "@/lib/httpStatus";
+import { errorText } from "@/lib/errorText";
 
 /** Small dot colour for a role, using semantic design tokens. */
 function roleDotColor(role: string): string {
@@ -163,7 +164,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       { principal_type: m.principal_type, principal_id: m.principal_id, role },
       {
         onSuccess: () => toast.success("Role updated"),
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
   };
@@ -175,7 +176,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
       { principal_type: m.principal_type, principal_id: m.principal_id },
       {
         onSuccess: () => toast.success("Removed from workspace"),
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
     setRemoveTarget(null);
@@ -451,7 +452,7 @@ export function MembersPanel({ workspaceId }: { workspaceId: string }) {
                 if (!withdrawTarget) return;
                 deleteInviteMut.mutate(withdrawTarget.id, {
                   onSuccess: () => toast.success("Invitation withdrawn"),
-                  onError: (e) => toast.error(String(e)),
+                  onError: (e) => toast.error(errorText(e)),
                 });
                 setWithdrawTarget(null);
               }}
@@ -761,7 +762,7 @@ function AddMemberDialog({
       );
       onOpenChange(false);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(errorText(e));
     }
   };
 

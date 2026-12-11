@@ -25,6 +25,7 @@ import { useFoldersFoldersList } from "@/api/generated/folders/folders";
 import { useFolderMutations } from "@/api/folders";
 import { useDatabases } from "@/api/databases";
 import { useDataApiListEndpoints } from "@/api/generated/data-api/data-api";
+import { errorText } from "@/lib/errorText";
 // Mutations come from the hand-written wrapper, never from the generated hooks:
 // the wrapper is what owns the cache invalidation (see `src/api/dataApi.ts`).
 // Wired to the generated hook directly, "Endpoint disabled" toasts over a row
@@ -388,7 +389,7 @@ export default function Endpoints() {
         await trashMutation.mutateAsync({ workspace: ws, id });
       } catch (err) {
         failed += 1;
-        toast.error(String(err));
+        toast.error(errorText(err));
       }
     }
     if (failed === 0) toast.success(`Moved ${ids.length} endpoint${ids.length === 1 ? "" : "s"} to Trash`);
@@ -418,7 +419,7 @@ export default function Endpoints() {
         delete rest[e.id];
         return rest;
       });
-      toast.error(String(err));
+      toast.error(errorText(err));
     }
   }
 
@@ -446,7 +447,7 @@ export default function Endpoints() {
         toast.success("Folder created");
       }
     } catch (err) {
-      toast.error(String(err));
+      toast.error(errorText(err));
     }
   }
 
@@ -787,7 +788,7 @@ export default function Endpoints() {
             await deleteMutation.mutateAsync({ workspace: ws, id: pendingDelete.id });
             toast.success("Endpoint deleted");
           } catch (err) {
-            toast.error(String(err));
+            toast.error(errorText(err));
           }
           setPendingDelete(null);
         }}

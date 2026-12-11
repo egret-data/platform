@@ -27,6 +27,7 @@ import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNC
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { errorText } from "@/lib/errorText";
 
 type SortKey = "name" | "viz_type" | "updated_at";
 const CHART_NOUN = { singular: "chart", plural: "charts" };
@@ -123,10 +124,10 @@ export default function Charts() {
   function onSort(key: SortKey) {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   }
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   async function doBulkTrash() {
-    for (const id of bulk.selectedIds) { try { await trash.mutateAsync(id); } catch (e) { toast.error(String(e)); } }
+    for (const id of bulk.selectedIds) { try { await trash.mutateAsync(id); } catch (e) { toast.error(errorText(e)); } }
     toast.success("Moved to Trash"); bulk.clear();
   }
   /**
@@ -137,7 +138,7 @@ export default function Charts() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(String(e)),
+      (e) => toast.error(errorText(e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "chart" : "charts"}`);
     bulk.clear();
@@ -150,7 +151,7 @@ export default function Charts() {
     try {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
-    } catch (e) { toast.error(String(e)); return; }
+    } catch (e) { toast.error(errorText(e)); return; }
     await doBulkMoveTo(folderId);
   }
 
@@ -181,11 +182,11 @@ export default function Charts() {
         <td className="text-muted-foreground"><RelativeTime iso={c.updated_at} /></td>
         <td>
           <ChartActionsMenu ws={ws} chart={c} trashed={showTrash} folders={folders}
-            onDuplicate={(x) => duplicate.mutateAsync(x.id).then(() => toast.success("Duplicated")).catch((e) => toast.error(String(e)))}
-            onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(String(e)))}
+            onDuplicate={(x) => duplicate.mutateAsync(x.id).then(() => toast.success("Duplicated")).catch((e) => toast.error(errorText(e)))}
+            onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
             onNewFolder={(c) => setFolderDialog({ mode: "move", chart: c })}
             onTrash={setPendingTrash}
-            onRestore={(x) => restore.mutateAsync(x.id).catch((e) => toast.error(String(e)))}
+            onRestore={(x) => restore.mutateAsync(x.id).catch((e) => toast.error(errorText(e)))}
             onDeletePermanent={(x) => setPendingDelete(x)}
             onShare={(x) => setShareTarget(x)} />
         </td>
@@ -340,7 +341,7 @@ export default function Charts() {
                         onShare={group.folder ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
                         onRename={group.folder ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
                         onDelete={group.folder ? () => setPendingFolderDelete(group.folder!) : undefined}
-                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(String(e)))}
+                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e)))}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>
@@ -362,10 +363,10 @@ export default function Charts() {
         onOpenChange={(o) => { if (!o) setFolderDialog(null); }}
         onSubmit={(name) => {
           const d = folderDialog!;
-          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(String(e)));
-          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.chart!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(String(e)));
+          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(errorText(e)));
+          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.chart!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(errorText(e)));
           else if (d.mode === "bulkmove") doBulkMoveToNew(name);
-          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(String(e)));
+          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(errorText(e)));
         }}
       />
 
@@ -377,7 +378,7 @@ export default function Charts() {
           const target = pendingTrash;
           setPendingTrash(null);
           if (target === "bulk") void doBulkTrash();
-          else if (target) trash.mutateAsync(target.id).then(() => toast.success("Moved to Trash")).catch((e) => toast.error(String(e)));
+          else if (target) trash.mutateAsync(target.id).then(() => toast.success("Moved to Trash")).catch((e) => toast.error(errorText(e)));
         }}
       />
 
@@ -389,7 +390,7 @@ export default function Charts() {
         onConfirm={() => {
           const target = pendingFolderDelete;
           setPendingFolderDelete(null);
-          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(String(e)));
+          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e)));
         }}
       />
 

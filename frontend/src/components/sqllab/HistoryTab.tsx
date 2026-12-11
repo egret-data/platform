@@ -11,6 +11,7 @@ import { ListLoadState } from "@/components/sqllab/ListLoadState";
 import { QueryStatusBadge } from "@/components/sqllab/QueryStatusBadge";
 import { rowsLabel } from "@/components/sqllab/rowsLabel";
 import { timeAgo, fullTimestamp } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 
 function dbName(databases: DatabaseListItem[] | undefined, id: string): string {
   return databases?.find((d) => d.id === id)?.name ?? `${id.slice(0, 8)}…`;
@@ -87,7 +88,7 @@ export function HistoryTab({ ws, databases, onLoad, onRun }: {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90"
-              onClick={() => clear.mutateAsync().then(() => toast.success("History cleared"), (e) => toast.error(String(e)))}>
+              onClick={() => clear.mutateAsync().then(() => toast.success("History cleared"), (e) => toast.error(errorText(e)))}>
               Clear history
             </AlertDialogAction>
           </AlertDialogFooter>

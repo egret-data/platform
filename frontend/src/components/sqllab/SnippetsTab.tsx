@@ -13,6 +13,7 @@ import {
   useCreateSnippet, useDeleteSnippet, useSnippets, useUpdateSnippet, type SqlSnippet,
 } from "@/api/sqllab";
 import { ListLoadState } from "@/components/sqllab/ListLoadState";
+import { errorText } from "@/lib/errorText";
 
 type Editing = { id?: string; name: string; body: string; description: string } | null;
 
@@ -27,7 +28,7 @@ export function SnippetsTab({ ws, onInsert, currentSql }: {
   const [deleting, setDeleting] = useState<SqlSnippet | null>(null);
 
   const items = data ?? [];
-  const guard = (p: Promise<unknown>, ok: string) => p.then(() => toast.success(ok), (e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>, ok: string) => p.then(() => toast.success(ok), (e) => toast.error(errorText(e)));
 
   async function save() {
     if (!editing) return;

@@ -31,6 +31,7 @@ import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNC
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { errorText } from "@/lib/errorText";
 
 type SortKey = "name" | "column_count" | "updated_at";
 
@@ -136,7 +137,7 @@ export default function Datasets() {
   const bulk = useBulkSelect(visibleRows);
 
   const hasData = !!data && data.length > 0;
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   function setSortKey(key: SortKey) {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
@@ -144,7 +145,7 @@ export default function Datasets() {
   // The ids the confirm dialog was opened for: the selection can change under an open dialog.
   const [bulkTrashIds, setBulkTrashIds] = useState<string[] | null>(null);
   async function doBulkTrash(ids: string[], chartCount: number) {
-    for (const id of ids) { try { await trash.mutateAsync(id); } catch (e) { toast.error(String(e)); } }
+    for (const id of ids) { try { await trash.mutateAsync(id); } catch (e) { toast.error(errorText(e)); } }
     // KI-252: the single dialog's notice about the charts, carried into the toast.
     toast.success("Moved to Trash", { description: bulkChartsNotice(chartCount) });
     bulk.clear();
@@ -157,7 +158,7 @@ export default function Datasets() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(String(e)),
+      (e) => toast.error(errorText(e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "dataset" : "datasets"}`);
     bulk.clear();
@@ -170,7 +171,7 @@ export default function Datasets() {
     try {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
-    } catch (e) { toast.error(String(e)); return; }
+    } catch (e) { toast.error(errorText(e)); return; }
     await doBulkMoveTo(folderId);
   }
 
@@ -197,10 +198,10 @@ export default function Datasets() {
       <td className="text-muted-foreground"><RelativeTime iso={d.updated_at} /></td>
       <td><DatasetActionsMenu ws={ws} ds={d} trashed={showTrash} folders={folders}
         onDuplicate={(x) => setDupTarget(x)}
-        onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(String(e)))}
+        onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
         onNewFolder={(x) => setFolderDialog({ mode: "move", ds: x })}
         onTrash={(x) => setTrashTarget(x)}
-        onRestore={(x) => restore.mutateAsync(x.id).catch((e) => toast.error(String(e)))}
+        onRestore={(x) => restore.mutateAsync(x.id).catch((e) => toast.error(errorText(e)))}
         onDeletePermanent={(x) => setPendingDelete(x)}
         onShare={(x) => setShareTarget(x)}
         onTags={(x) => setTagsTarget(x)} /></td>
@@ -362,8 +363,8 @@ export default function Datasets() {
                         onToggle={() => collapse.toggle(key)}
                         onShare={group.folder ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
                         onRename={group.folder ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
-                        onDelete={group.folder ? () => removeFolder.mutateAsync(group.folder!.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(String(e))) : undefined}
-                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(String(e)))}
+                        onDelete={group.folder ? () => removeFolder.mutateAsync(group.folder!.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e))) : undefined}
+                        onDropItem={(id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e)))}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>
@@ -385,10 +386,10 @@ export default function Datasets() {
         onOpenChange={(o) => { if (!o) setFolderDialog(null); }}
         onSubmit={(name) => {
           const d = folderDialog!;
-          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(String(e)));
-          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.ds!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(String(e)));
+          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(errorText(e)));
+          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.ds!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(errorText(e)));
           else if (d.mode === "bulkmove") doBulkMoveToNew(name);
-          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(String(e)));
+          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(errorText(e)));
         }}
       />
 
@@ -402,7 +403,7 @@ export default function Datasets() {
         onOpenChange={(o) => { if (!o) setTrashTarget(null); }}
         onConfirm={() => {
           if (!trashTarget) return;
-          trash.mutateAsync(trashTarget.id).then(() => toast.success("Moved to Trash")).catch((e) => toast.error(String(e)));
+          trash.mutateAsync(trashTarget.id).then(() => toast.success("Moved to Trash")).catch((e) => toast.error(errorText(e)));
         }}
       />
 

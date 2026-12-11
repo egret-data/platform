@@ -22,6 +22,7 @@ import {
 import { usePublishEndpoint, useRollbackEndpoint } from "@/api/dataApi";
 import type { ContractChange, DataApiEndpointVersionDto } from "@/api/generated/model";
 import { useEndpointDetail } from "../EndpointDetail";
+import { errorText } from "@/lib/errorText";
 
 /**
  * `Versions` — the publish lifecycle (spec §6.3). Serving reads ONLY the
@@ -432,7 +433,7 @@ export default function VersionsSection() {
             refetch();
             toast.success(`Rolled back to v${res.data.version}`);
           } catch (e) {
-            toast.error(String(e));
+            toast.error(errorText(e));
           }
         }}
       />

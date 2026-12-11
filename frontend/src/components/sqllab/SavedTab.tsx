@@ -22,6 +22,7 @@ import { ShareDialog } from "@/components/sharing/ShareDialog";
 import { SaveQueryDialog } from "@/components/sqllab/SaveQueryDialog";
 import { ListLoadState } from "@/components/sqllab/ListLoadState";
 import { timeAgo, fullTimestamp } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 
 function dbName(databases: DatabaseListItem[] | undefined, id: string | null): string {
   if (!id) return "—";
@@ -96,7 +97,7 @@ export function SavedTab({ ws, databases, onOpen }: {
   const items = data ?? [];
   const groups = useMemo(() => groupByFolder(items, folders, false), [items, folders]);
 
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   const renderRow = (q: SavedQuery) => (
     <div

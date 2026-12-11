@@ -5,6 +5,7 @@ import { useSetWorkspaceFeatures, useWorkspaceFeaturesList } from "@/api/feature
 import { ConfigTable, ConfigTableRow } from "@/components/config/ConfigTable";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Control Plane → Workspaces → detail → Features tab.
@@ -71,7 +72,7 @@ export function WorkspaceFeaturesTab({ workspaceId }: { workspaceId: string }) {
       { id: workspaceId, data: { features: draft } },
       {
         onSuccess: () => toast.success("Workspace features updated"),
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
   }

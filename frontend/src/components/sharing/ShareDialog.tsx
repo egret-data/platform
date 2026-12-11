@@ -29,6 +29,7 @@ import {
   useSharesGrantPut,
 } from "@/api/generated/shares/shares";
 import type { ObjectGrantDto } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
 
 /** Object kinds that support object-scoped sharing. */
 export type ShareKind = "dashboard" | "chart" | "dataset" | "folder" | "saved_query" | "app" | "workflow" | "alert";
@@ -157,7 +158,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
       },
       {
         onSuccess: invalidate,
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
   };
@@ -170,7 +171,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
           toast.success("Access removed");
           invalidate();
         },
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
   };
@@ -208,7 +209,7 @@ export function ShareDialog({ ws, kind, id, folderId, name, open, onOpenChange }
                       toast.success("Access granted");
                       invalidate();
                     },
-                    onError: (e) => toast.error(String(e)),
+                    onError: (e) => toast.error(errorText(e)),
                   },
                 )
               }

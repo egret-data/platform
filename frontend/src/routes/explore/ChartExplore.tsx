@@ -51,6 +51,7 @@ import { VizSwitcher } from "@/components/chart/VizSwitcher";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { BackLink, DetailHeader } from "@/components/layout/DetailHeader";
+import { errorText } from "@/lib/errorText";
 
 
 const isValidViz = (v: string | null): v is VizType => CHART_TYPES.some((t) => t.key === v);
@@ -470,7 +471,7 @@ export default function ChartExplore() {
         toast.success("Saved");
         navigate(`/explore/${ws}/charts/${created.id}`);
       }
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   function changeViz(v: VizType) {

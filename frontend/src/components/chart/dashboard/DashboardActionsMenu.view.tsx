@@ -9,6 +9,7 @@ import { useDashboardMutations, useDashboards } from "@/api/dashboards";
 import { useFolders, useFolderMutations, useSetFolder } from "@/api/folders";
 import { FolderNameDialog } from "@/components/explore/FolderNameDialog";
 import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
+import { errorText } from "@/lib/errorText";
 
 /** Metabase's fixed canvas measure. Measured live at an 1800px viewport on localhost:3033: the
  *  dashboard grid stayed 1048px wide, centred. egret's previous 1200px was not a Metabase
@@ -144,7 +145,7 @@ export function DashboardViewActionRows({ ws, dashboardId, canResetFilters, onRe
 
   /** Close the menu, then let the mutation run; surface its failure the way every other dashboard
    *  action does (`guard` in Dashboards.tsx:76). */
-  const run = (p: Promise<unknown>) => { setOpen(false); p.catch((e) => toast.error(String(e))); };
+  const run = (p: Promise<unknown>) => { setOpen(false); p.catch((e) => toast.error(errorText(e))); };
 
   return (
     <>
@@ -218,7 +219,7 @@ export function DashboardViewActionRows({ ws, dashboardId, canResetFilters, onRe
             .mutateAsync(name)
             .then((f) => setFolder.mutateAsync({ id: dashboardId, folder_id: f.id }))
             .then(() => toast.success("Moved"))
-            .catch((e) => toast.error(String(e)))
+            .catch((e) => toast.error(errorText(e)))
         }
       />
     </>

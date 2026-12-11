@@ -34,6 +34,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { tabsListClass, tabsTriggerClass } from "@/components/ui/tabs";
+import { errorText } from "@/lib/errorText";
 
 /**
  * The subset of `DataApiEndpointDto` an author edits. Deliberately every
@@ -399,7 +400,7 @@ function EndpointDetailInner({ ws, id }: { ws: string; id: string }) {
       setBaselineForm(seeded);
       toast.success("Saved");
     } catch (e) {
-      toast.error(String(e));
+      toast.error(errorText(e));
     }
   }, [form, baselineForm, trashed, updateMutation, ws, id]);
 
@@ -426,7 +427,7 @@ function EndpointDetailInner({ ws, id }: { ws: string; id: string }) {
       setBaselineForm(seeded);
       toast.success("Endpoint restored as disabled");
     } catch (e) {
-      toast.error(String(e));
+      toast.error(errorText(e));
     }
   }, [restoreMutation, ws, id]);
 

@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { FormatPicker } from "@/components/dataset/FormatPicker";
 import { useDatasetMutations, type ColumnUpdate, type DatasetColumn } from "@/api/datasets";
+import { errorText } from "@/lib/errorText";
 
 interface Props {
   ws: string;
@@ -59,7 +60,7 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   const save = (name: string, body: ColumnUpdate) =>
-    updateColumn.mutateAsync({ name, body }).catch((e) => toast.error(String(e)));
+    updateColumn.mutateAsync({ name, body }).catch((e) => toast.error(errorText(e)));
 
   const calcCount = columns.filter((c) => c.is_calculated).length;
   const sourceCols = columns.filter((c) => !c.is_calculated).map((c) => c.column_name);
@@ -73,7 +74,7 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
     try {
       await addColumn.mutateAsync({ column_name: newName.trim(), expression: newExpr.trim(), verbose_name: newVerbose.trim() || undefined, description: newDesc.trim() || undefined });
       setAddOpen(false); setNewName(""); setNewExpr(""); setNewVerbose(""); setNewDesc("");
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   return (
@@ -250,7 +251,7 @@ export function ColumnsTab({ ws, datasetId, columns }: Props) {
         onConfirm={() => {
           const name = pendingDelete;
           if (name === null) return;
-          deleteColumn.mutateAsync(name).then(() => toast.success(`Deleted column ${name}`)).catch((e) => toast.error(String(e)));
+          deleteColumn.mutateAsync(name).then(() => toast.success(`Deleted column ${name}`)).catch((e) => toast.error(errorText(e)));
         }}
       />
 
