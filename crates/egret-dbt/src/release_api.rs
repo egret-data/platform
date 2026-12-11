@@ -324,6 +324,7 @@ async fn create_release(
         image_digest: None,
         change_requests,
         changelog,
+        pipelines: crate::pipeline_store::prepare(&report.pipelines),
     };
     let (dto, ev) = releases
         .create_release(ws, id, ctx.principal.user_id.0, &new)
