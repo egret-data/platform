@@ -156,11 +156,12 @@ just demo-dbt-up-ghcr 1.2.0   # the same on a release tag
 just demo-dbt-reset        # stop and DELETE the data volumes
 ```
 
+- **Stop it with `demo-dbt-reset`, not `demo-down`.** `demo-down` does not know the dbt override, so it leaves the `githost-stub` and `trino-tls` containers behind, and the network can then report that it is still in use.
 - **Reset before you seed again.** `just demo-dbt-reset` deletes the volumes (the dbt one included); run it before a second `demo-dbt-up` when you want the seed to start from zero. `just demo-down` and `just demo-reset` do not know the dbt override.
 - **What the seed adds** (workspace `default`): the `dbt` feature on, project `jaffle-shop`, a Trino engine row for the demo Trino, group `data-team` mapped to `ws_editor`, and the git host row.
 - **Logins**: `member-sso@egret.local` / `Member12345!` stays `ws_editor` (develop, open a change request, review, merge, CI) and gets nothing extra; `reviewer@egret.local` / `Reviewer12345!` is a second `ws_editor` for reviews; `admin@egret.local` / `Admin12345!` does release, deploy and backfill.
 - **Git host stub** (`githost-stub`): a stand-in for the GitHub API and for git over https. It accepts any credential and has no user database. Reviews as another login go to `POST /__stub/review`, signed webhooks to `POST /__stub/webhook`, and `GET /__stub/state` shows its state. Details: `deploy/demo/dbt/README.md`.
-- **`trino-tls` is demo-only.** dbt-trino insists on https when it sends the JWT, and the demo Trino speaks plain http, so an nginx container (`trino-tls`, port 8443) sits in front of it. Its certificate is self-signed and generated when the image is built (the same one the git host stub uses), and the engine row is saved with `verify=false`, so the certificate is never checked. Do not reuse this setup for a real engine, and do not expose the stack to a network.
+- **`trino-tls` is demo-only.** dbt-trino insists on https when it sends the JWT, and the demo Trino speaks plain http, so an nginx container (`trino-tls`, port 8443) sits in front of it. Its certificate is self-signed and generated when the image is built (the same one the git host stub uses), and the seed writes `verify=false` into the engine row's options in the database (the connection API does not keep that option), so the certificate is never checked. Do not reuse this setup for a real engine, and do not expose the stack to a network.
 - The dbt sessions run as subprocesses of Egret with no isolation between them.
 
 ## What is not in this stack yet

@@ -15,3 +15,10 @@ UPDATE query.databases d SET engine_id = e.id
 FROM engine_mgmt.engines e, workspaces ws
 WHERE e.name = 'dbt-demo-trino' AND d.name = 'dbt-demo-trino'
   AND ws.slug = :'ws' AND d.workspace_id = ws.id AND d.engine_id IS NULL;
+
+-- The connection API drops `options.verify` (ConnOptions has no such field), so it is set straight in the table.
+-- dbt reads it from query.databases.options (default true); the trino-tls certificate is self-signed and its
+-- names are `githost-stub` and `localhost`, not `trino-tls`, so with verify on the dbt connection would fail.
+UPDATE query.databases d SET options = COALESCE(d.options, '{}'::jsonb) || '{"verify":false}'::jsonb
+FROM workspaces ws
+WHERE d.name = 'dbt-demo-trino' AND ws.slug = :'ws' AND d.workspace_id = ws.id;
