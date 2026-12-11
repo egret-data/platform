@@ -209,7 +209,13 @@ impl AutomationRunner {
                 } else {
                     None
                 },
-                delivered.detail(),
+                if delivered.reached_someone() {
+                    delivered.detail()
+                } else {
+                    delivered
+                        .detail()
+                        .map(|d| format!("{}{d}", crate::scheduler::RESOLVED_NOT_SENT))
+                },
                 false,
             ),
             Ok(Outcome::NotFired { value }) => ("noop", value, None, false),
@@ -504,6 +510,14 @@ impl AutomationRunner {
                     .await
                     .map_err(|e| EvalError::Query(e.to_string()))?;
                 if should_fire(ValidatorType::Operator, &s.validator_config, before)? {
+                    // Nobody could take the last try: wait out the quiet period before the next
+                    // one. The run keeps no value, so the incidents of the run before still show.
+                    if crate::scheduler::resolved_retry_waits(&self.db, s.id, s.grace_period_s)
+                        .await
+                        .map_err(|e| EvalError::Query(e.to_string()))?
+                    {
+                        return Ok(Outcome::Suppressed { value: None });
+                    }
                     let msg = self.dbt_message(s, &cond, &measure, true).await;
                     let eval = dbt_evaluation(value, &measure);
                     let delivered = self.deliver_with(s, &eval, Some(&msg)).await;
