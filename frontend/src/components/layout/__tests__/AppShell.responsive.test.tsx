@@ -1,9 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "../AppShell";
+
+// `useMyWorkspaces` decides "outside the workspace" (no nav at all). Real by default; a test sets
+// `membership.slugs` to make the reader a member of other workspaces only.
+const membership = vi.hoisted(() => ({ slugs: undefined as string[] | undefined }));
+vi.mock("@/api/hooks", async (orig) => ({
+  ...(await orig<typeof import("@/api/hooks")>()),
+  useMyWorkspaces: () => ({ data: membership.slugs?.map((slug) => ({ slug })) }),
+}));
 
 // AppShell mounts Header and Sidebar, and both reach for TanStack Query (workspace
 // entitlements, notification counts). The shell cannot render without a client.
@@ -34,6 +42,7 @@ function stubWidth(width: number) {
 }
 
 beforeEach(() => {
+  membership.slugs = undefined;
   localStorage.clear();
 });
 
@@ -90,5 +99,35 @@ describe("AppShell on a phone (< 640px): the navigation is a drawer", () => {
     const main = container.querySelector("main")!;
     expect(main.className).toContain("p-0");
     expect(main.className).toContain("sm:p-6");
+  });
+
+  it("has no menu button when the reader has no navigation here (a workspace they are not in)", () => {
+    stubWidth(390);
+    membership.slugs = ["other"];
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/explore/acme/charts"]}>
+          <Routes>
+            <Route path="/explore/:workspace/*" element={<AppShell><div /></AppShell>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Open navigation" })).toBeNull();
+  });
+
+  it("keeps the menu button when the reader is a member", () => {
+    stubWidth(390);
+    membership.slugs = ["acme"];
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/explore/acme/charts"]}>
+          <Routes>
+            <Route path="/explore/:workspace/*" element={<AppShell><div /></AppShell>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Open navigation" })).toBeInTheDocument();
   });
 });

@@ -244,7 +244,9 @@ interface SidebarProps {
   drawer?: boolean;
 }
 
-export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
+/** The nav groups this reader sees here. Shared with `AppShell`, which hides the phone menu
+ *  button when there is nothing to open (a refusal page: `Sidebar` renders no rail either). */
+export function useNavGroups() {
   const pathname = useLocation().pathname;
   const app = appForPath(pathname);
   const { workspace } = useParams();
@@ -284,6 +286,12 @@ export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
               (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm),
           ),
         })).filter((group) => group.items.length > 0);
+  return { groups, app, workspace };
+}
+
+export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
+  const pathname = useLocation().pathname;
+  const { groups, app, workspace } = useNavGroups();
   const base =
     app === "governance" ? "/governance" : app === "control-plane" ? "/control-plane" : `/explore/${workspace ?? ""}`;
 

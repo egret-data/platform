@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { Header } from "./Header";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, useNavGroups } from "./Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { PHONE_VIEWPORT_PX, SIDEBAR_RAIL_BELOW_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
@@ -26,6 +26,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // menu button, so the page keeps the whole width (the rail plus two nested paddings left a
   // 390px phone 246px of content).
   const phone = useIsNarrowViewport(PHONE_VIEWPORT_PX);
+  // No nav items (a refusal page): `Sidebar` renders nothing, so the menu button would open an empty drawer.
+  const hasNav = useNavGroups().groups.length > 0;
   const [navOpen, setNavOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const pathname = useLocation().pathname;
@@ -46,7 +48,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-full flex-col bg-background">
-        <Header onOpenNav={phone ? () => setNavOpen(true) : undefined} menuRef={menuRef} />
+        <Header onOpenNav={phone && hasNav ? () => setNavOpen(true) : undefined} menuRef={menuRef} />
         <div className="flex min-h-0 flex-1">
           {phone ? (
             <Sheet open={navOpen} onOpenChange={setNavOpen}>
