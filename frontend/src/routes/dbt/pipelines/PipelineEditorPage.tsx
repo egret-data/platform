@@ -65,7 +65,7 @@ function useDebounced<T>(value: T, ms = DEBOUNCE_MS): T {
  * The pipeline editor (`dbt:develop` to change, `dbt:read` to look): Design (steps, one form per step)
  * and Code (the YAML). Every change is checked by `validate` after a short pause; the problems list
  * names the step or the line. It does not save yet: the write path (branch + change request) is the
- * next step, so the buttons here are Copy YAML only. The P4.4 routes are 501 stubs; this runs on the mock.
+ * next step, so the buttons here are Copy YAML only. It reads the pipeline and the step types from the real API.
  */
 export default function PipelineEditorPage() {
   const { workspace: ws = "", projectId = "", name = "" } = useParams();
