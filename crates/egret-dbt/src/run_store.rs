@@ -1066,7 +1066,8 @@ impl RunRepo {
              AND id IS DISTINCT FROM (SELECT r.id FROM dbt.job_runs r \
              JOIN dbt.job_run_artifacts a ON a.run_id = r.id AND a.name = 'manifest.json' \
              WHERE r.environment_id = (SELECT environment_id FROM dbt.jobs WHERE id = $1) \
-             AND r.status = 'success' ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1)",
+             AND r.status = 'success' AND r.purpose <> 'freshness' \
+             ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 1)",
         )
         .bind(job)
         .bind(keep)
