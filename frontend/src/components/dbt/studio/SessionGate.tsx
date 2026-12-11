@@ -40,13 +40,22 @@ export function SessionGate({
     );
   }
   if (phase.kind === "loading" || phase.kind === "none") {
+    // A start that was refused ends the wait: no spinner, the reason, and a button only where trying again can help.
+    if (startError) {
+      return (
+        <Screen icon={<TriangleAlert className="h-6 w-6 text-destructive" />} title="The Studio could not be opened" testId="dbt-session-start-failed">
+          <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p>
+          {isDbtNotConfigured(startError) ? null : (
+            <Button onClick={onStart} disabled={starting}>
+              {dbtErrorKind(startError) === "session_tls_failed" ? "Reopen session" : "Try again"}
+            </Button>
+          )}
+        </Screen>
+      );
+    }
     return (
       <Screen icon={<Loader2 className="h-6 w-6 animate-spin" />} title="Opening the Studio" testId="dbt-session-wait">
         <p>{phase.kind === "none" ? "Requesting a session…" : "Checking your session…"}</p>
-        {startError ? <p className="text-destructive">{dbtErrorMessage(startError, "The session could not be started.")}</p> : null}
-        {dbtErrorKind(startError) === "session_tls_failed" ? (
-          <Button onClick={onStart} disabled={starting}>Reopen session</Button>
-        ) : null}
       </Screen>
     );
   }
