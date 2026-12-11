@@ -61,6 +61,45 @@ EXPOSE 8080
 ENTRYPOINT ["egret"]
 CMD ["serve"]
 
+# ---- Demo + dbt (DEMO/TEST ONLY, see deploy/demo/dbt/README.md): not the default stage ----
+# One self-signed certificate for the git host stub; the dbt image trusts it, so git over https works.
+FROM debian:bookworm-slim AS demo-ca
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir /certs \
+ && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=githost-stub" \
+      -addext "subjectAltName=DNS:githost-stub,DNS:localhost" \
+      -keyout /certs/stub.key -out /certs/stub.crt
+
+# The `demo` image plus git and the dbt session server, run as a subprocess by egret.
+FROM demo AS demo-dbt
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
+COPY dbt-image/requirements.txt /opt/egret-dbt/requirements.txt
+RUN python -m venv /opt/egret-dbt/venv \
+ && /opt/egret-dbt/venv/bin/pip install --no-cache-dir -r /opt/egret-dbt/requirements.txt
+COPY dbt-image/egret_dbt_server /opt/egret-dbt/egret_dbt_server
+COPY dbt-image/packages /opt/egret-dbt/packages
+COPY --from=demo-ca /certs/stub.crt /usr/local/share/ca-certificates/githost-stub.crt
+RUN update-ca-certificates \
+ && mkdir -p /var/lib/egret-dbt /var/lib/egret-dbt-jobs \
+ && chown 10001:10001 /var/lib/egret-dbt /var/lib/egret-dbt-jobs
+ENV PATH=/opt/egret-dbt/venv/bin:$PATH
+USER 10001
+
+# GitHub-compatible git host stub for tests (deploy/demo/githost-stub).
+FROM python:3.12.15-slim-bookworm AS githost-stub
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -r -u 10001 stub && mkdir /data && chown 10001:10001 /data
+COPY deploy/demo/githost-stub/stub.py /stub/stub.py
+COPY --from=demo-ca /certs /certs
+USER 10001
+EXPOSE 8099 8443
+CMD ["python", "/stub/stub.py"]
+
 # ---- Stage 2: slim runtime ----
 FROM debian:bookworm-slim
 RUN apt-get update \

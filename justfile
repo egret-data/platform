@@ -54,6 +54,22 @@ demo-seed:
 demo-logs service="":
     {{demo_compose}} logs -f {{service}}
 
+# ---- Demo stack + dbt Studio and a GitHub-compatible git host stub (deploy/demo/dbt/README.md) ----
+demo_dbt_compose := "docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml -f deploy/docker-compose.demo-dbt.yml"
+
+# Start the demo with dbt on: builds the dbt image, seeds the demo, then the dbt project, reviewer and git host
+demo-dbt-up:
+    {{demo_dbt_compose}} up -d --build
+    ./deploy/demo/wait.sh
+    ./deploy/demo/seed.sh
+    ./deploy/demo/seed-dbt.sh
+
+# Stop the dbt demo and DELETE its data volumes
+demo-dbt-reset:
+    -{{demo_dbt_compose}} stop egret
+    -EGRET_DEMO_PROJECT=${COMPOSE_PROJECT_NAME:-egret-demo} ./deploy/demo/remove-engines.sh
+    {{demo_dbt_compose}} down -v
+
 # Browser check of the Data Apps lifecycle (needs Node and Playwright; see deploy/demo/verify-apps.mjs)
 demo-verify-apps:
     #!/usr/bin/env bash
