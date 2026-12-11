@@ -16276,6 +16276,11 @@ export type dbtRerunRunResponse409 = {
   status: 409
 }
 
+export type dbtRerunRunResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
 export type dbtRerunRunResponse500 = {
   data: ErrorBody
   status: 500
@@ -16289,7 +16294,7 @@ export type dbtRerunRunResponse501 = {
 export type dbtRerunRunResponseSuccess = (dbtRerunRunResponse202) & {
   headers: Headers;
 };
-export type dbtRerunRunResponseError = (dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
+export type dbtRerunRunResponseError = (dbtRerunRunResponse401 | dbtRerunRunResponse403 | dbtRerunRunResponse404 | dbtRerunRunResponse409 | dbtRerunRunResponse422 | dbtRerunRunResponse500 | dbtRerunRunResponse501) & {
   headers: Headers;
 };
 
@@ -16306,7 +16311,7 @@ export const getDbtRerunRunUrl = (workspace: string,
 }
 
 /**
- * `from=failed` uses `dbt retry` when the run is on the release the environment still pins and `run_results.json` is kept; otherwise 409 `retry_unavailable` and the client may ask again with `from=start`. P4.4 contract: 501 until its PR lands.
+ * Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`.
  * @summary Rerun a pipeline run
  */
 export const dbtRerunRun = async (workspace: string,

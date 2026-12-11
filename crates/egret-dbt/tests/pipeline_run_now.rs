@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use common::{engine, set_pipelines, Fixture, User};
 use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -15,6 +16,8 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Exec {
     commands: Mutex<Vec<String>>,
+    /// Once set, a command containing `boom` no longer fails.
+    heal: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -35,6 +38,9 @@ impl JobExecutor for Exec {
         _logs: mpsc::UnboundedSender<LogLine>,
     ) -> StepEnd {
         self.commands.lock().unwrap().push(command.to_string());
+        if command.contains("boom") && !self.heal.load(Ordering::SeqCst) {
+            return StepEnd::Failed("boom".into());
+        }
         if command.contains("slow") {
             tokio::time::sleep(timeout.min(Duration::from_secs(30))).await;
             return StepEnd::TimedOut;
@@ -57,6 +63,7 @@ const SLOW_SKIP: &str = "name: slow\non_overlap: skip\nsteps:\n  - id: a\n    ty
 const SLOW_QUEUE: &str = "name: slowq\non_overlap: queue\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const PART: &str = "name: part\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:slow\n";
 const WITH_VARS: &str = "name: withvars\ninputs:\n  - name: region\n    type: string\n  - name: days\n    type: int\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const FLAKY: &str = "name: flaky\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: tag:ok\n  - id: b\n    type: dbt.build\n    after: [a]\n    params:\n      select: tag:boom\n  - id: c\n    type: dbt.test\n    after: [b]\n";
 const NOTIFY: &str = "name: ping\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: ops\n";
 
 struct W {
@@ -97,6 +104,7 @@ async fn world() -> W {
             ("slowq.yml", SLOW_QUEUE),
             ("part.yml", PART),
             ("ping.yml", NOTIFY),
+            ("flaky.yml", FLAKY),
             ("withvars.yml", WITH_VARS),
         ],
     );
@@ -498,4 +506,163 @@ async fn run_detail_shows_var_values_only_to_who_may_run_pipelines() {
 
 async fn get(w: &W, who: &User, rest: &str) -> (StatusCode, Value) {
     w.fx.send_json("GET", rest, Some(who), false, "").await
+}
+
+impl W {
+    async fn rerun(&self, who: &User, run: &str, body: Value) -> (StatusCode, Value) {
+        self.fx
+            .send_json(
+                "POST",
+                &format!("/projects/{}/runs/{run}/rerun", self.project),
+                Some(who),
+                true,
+                &body.to_string(),
+            )
+            .await
+    }
+
+    /// A `flaky` run that has failed at its second step.
+    async fn failed_run(&self) -> String {
+        let (s, b) = self
+            .run(&self.admin, self.staging, "flaky", json!({}))
+            .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+        let id = b["id"].as_str().unwrap().to_string();
+        until(self, &id, "error").await;
+        id
+    }
+}
+
+#[tokio::test]
+async fn rerun_from_start_runs_every_step_again_and_names_the_run_it_retries() {
+    let w = world().await;
+    let old = w.failed_run().await;
+    w.exec.heal.store(true, Ordering::SeqCst);
+    w.exec.commands.lock().unwrap().clear();
+    let (s, b) = w.rerun(&w.admin, &old, json!({"from": "start"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["retry_of"], old);
+    assert_eq!(b["pipeline"], "flaky");
+    assert_eq!(b["env"]["id"], w.staging.to_string());
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands,
+        ["build --select tag:ok", "build --select tag:boom", "test"]
+    );
+}
+
+#[tokio::test]
+async fn rerun_from_failed_runs_only_the_steps_that_did_not_succeed() {
+    let w = world().await;
+    let old = w.failed_run().await;
+    w.exec.heal.store(true, Ordering::SeqCst);
+    w.exec.commands.lock().unwrap().clear();
+    let (s, b) = w.rerun(&w.admin, &old, json!({"from": "failed"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["retry_of"], old);
+    until(&w, b["id"].as_str().unwrap(), "success").await;
+    let commands = w.exec.commands.lock().unwrap().clone();
+    assert_eq!(commands, ["build --select tag:boom", "test"]);
+}
+
+#[tokio::test]
+async fn a_rerun_keeps_the_partition_and_the_vars_of_the_run() {
+    let w = world().await;
+    let (s, b) = w
+        .run(
+            &w.admin,
+            w.staging,
+            "withvars",
+            json!({"partition": "2026-02-01", "vars": {"region": "eu"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let old = b["id"].as_str().unwrap().to_string();
+    until(&w, &old, "success").await;
+    let (s, b) = w.rerun(&w.admin, &old, json!({"from": "start"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["partition"], "2026-02-01");
+    let (vars,): (Value,) = sqlx::query_as("SELECT vars FROM dbt.job_runs WHERE id = $1")
+        .bind(b["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(vars, json!({"region": "eu"}));
+}
+
+#[tokio::test]
+async fn a_rerun_says_why_it_will_not_run() {
+    let w = world().await;
+    let code = |b: &Value| b["code"].as_str().unwrap_or_default().to_string();
+    // Still running.
+    let (s, b) = w.run(&w.admin, w.staging, "slow", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let (s, b) = w
+        .rerun(
+            &w.admin,
+            b["id"].as_str().unwrap(),
+            json!({"from": "start"}),
+        )
+        .await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::CONFLICT, "run_not_finished"),
+        "{b}"
+    );
+    // A successful run has nothing failed to retry.
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let ok = b["id"].as_str().unwrap().to_string();
+    until(&w, &ok, "success").await;
+    let (s, b) = w.rerun(&w.admin, &ok, json!({"from": "failed"})).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::CONFLICT, "run_not_rerunnable"),
+        "{b}"
+    );
+    // A run of another release than the one the environment pins cannot be retried, only redone.
+    let old = w.failed_run().await;
+    sqlx::query("UPDATE dbt.job_runs SET release_id = NULL WHERE id = $1")
+        .bind(old.parse::<Uuid>().unwrap())
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = w.rerun(&w.admin, &old, json!({"from": "failed"})).await;
+    assert_eq!(
+        (s, code(&b).as_str()),
+        (StatusCode::CONFLICT, "retry_unavailable"),
+        "{b}"
+    );
+    // A run that is not there.
+    let (s, b) = w
+        .rerun(
+            &w.admin,
+            &Uuid::new_v4().to_string(),
+            json!({"from": "start"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+}
+
+#[tokio::test]
+async fn a_rerun_needs_the_rights_of_run_now_and_cannot_slip_in_a_production_full_refresh() {
+    let w = world().await;
+    let old = w.failed_run().await;
+    let editor = w.fx.member("ws_editor").await;
+    let (s, b) = w.rerun(&editor, &old, json!({"from": "start"})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = w.run(&w.admin, w.production, "flaky", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let prod = b["id"].as_str().unwrap().to_string();
+    until(&w, &prod, "error").await;
+    let (s, b) = w
+        .rerun(
+            &w.admin,
+            &prod,
+            json!({"from": "start", "full_refresh": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(b["code"], "confirmation_required");
 }

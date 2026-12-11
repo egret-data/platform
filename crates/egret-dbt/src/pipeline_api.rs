@@ -464,7 +464,7 @@ async fn resume_pipeline(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/rerun",
     summary = "Rerun a pipeline run",
-    description = "`from=failed` uses `dbt retry` when the run is on the release the environment still pins and `run_results.json` is kept; otherwise 409 `retry_unavailable` and the client may ask again with `from=start`. P4.4 contract: 501 until its PR lands.",
+    description = "Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -477,21 +477,122 @@ async fn resume_pipeline(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and pipeline:manage and dbt:job:run, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`", body = ErrorBody),
-        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 404, description = "Project, run or pipeline not found", body = ErrorBody),
+        (status = 422, description = "`confirmation_required`, `partition_invalid` or `invalid_vars`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 501, description = "The job runner is not part of this process (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn rerun_run(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _run)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, run)): Path<(String, Uuid, Uuid)>,
     body: Result<Json<DbtRerunRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtRunDto>)> {
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "rerun runs").await?;
     need_to(&st, &ctx, DBT_JOB_RUN, "rerun runs").await?;
-    let Json(_req) = body.map_err(body_error)?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    // 404 when the project has no such run.
+    st.jobs.repo.get(ws, id, run).await?;
+    let runs = crate::pipeline_run::PipelineRunRepo::new(st.projects.db());
+    let old = runs
+        .source(id, run)
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::RunNotRerunnable))?;
+    // A job run, a CI run or a backfill's own run is not repeated here.
+    let Some(name) = old.pipeline.clone().filter(|_| old.backfill_id.is_none()) else {
+        return Err(ApiError::Domain(DbtHttpError::RunNotRerunnable));
+    };
+    if matches!(old.status.as_str(), "queued" | "running") {
+        return Err(ApiError::Domain(DbtHttpError::RunNotFinished));
+    }
+    let from_failed = req.from == DbtRerunFrom::Failed;
+    if from_failed && old.status == "success" {
+        return Err(ApiError::Domain(DbtHttpError::RunNotRerunnable));
+    }
+    let repo = PipelineRepo::new(st.projects.db());
+    let env = old.environment;
+    let pin = repo
+        .envs(ws, id)
+        .await?
+        .into_iter()
+        .find(|p| p.env.id == env)
+        .ok_or(ApiError::Domain(DbtHttpError::PipelineNotFound))?;
+    let stored = match pin.release_id {
+        Some(r) => repo.get(r, &name).await?,
+        None => None,
+    };
+    let Some(stored) = stored else {
+        return Err(ApiError::Domain(DbtHttpError::PipelineNotDeployed));
+    };
+    // The failed steps are repeated only on the release that ran them.
+    if from_failed && old.release_id != pin.release_id {
+        return Err(ApiError::Domain(DbtHttpError::RetryUnavailable));
+    }
+    let spec = match (&stored.spec, stored.invalid()) {
+        (Some(s), false) => s,
+        _ => return Err(ApiError::Domain(DbtHttpError::PipelineInvalid)),
+    };
+    let request = DbtRunPipelineRequest {
+        partition: old.partition.clone(),
+        full_refresh: Some(req.full_refresh.unwrap_or(false)),
+        vars: old.vars.clone().filter(|v| !v.is_null()),
+        confirm: None,
+    };
+    let mut plan =
+        crate::pipeline_run::plan(spec, &request, pin.env.deployment_type, chrono::Utc::now())?;
+    if from_failed {
+        let done = runs.succeeded_steps(run).await?;
+        plan.steps.retain(|s| !done.contains(&s.step_id));
+        if plan.steps.is_empty() {
+            return Err(ApiError::Domain(DbtHttpError::RunNotRerunnable));
+        }
+    }
+    if !st.jobs.enabled() {
+        return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+    }
+    let created = runs
+        .create(
+            id,
+            env,
+            &name,
+            spec.on_overlap,
+            &plan,
+            ctx.principal.user_id.0,
+        )
+        .await?;
+    let new = match created {
+        Ok(new) => new,
+        Err(crate::pipeline_run::Refused::Overlap) => {
+            return Err(ApiError::Domain(DbtHttpError::PipelineOverlapSkipped))
+        }
+        Err(crate::pipeline_run::Refused::PartitionRunning) => {
+            return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
+        }
+    };
+    runs.set_retry_of(new, run).await?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt.pipeline.rerun",
+        "dbt_run",
+        Some(new.to_string()),
+        serde_json::json!({
+            "pipeline": name,
+            "environment_id": env,
+            "retry_of": run,
+            "from": if from_failed { "failed" } else { "start" },
+            "partition": plan.partition,
+            "full_refresh": plan.full_refresh,
+        }),
+    ));
+    let _ = st.jobs.tick().await;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(st.jobs.repo.get(ws, id, new).await?),
+    ))
 }
 
 #[utoipa::path(

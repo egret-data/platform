@@ -49839,7 +49839,7 @@
           "dbt"
         ],
         "summary": "Rerun a pipeline run",
-        "description": "`from=failed` uses `dbt retry` when the run is on the release the environment still pins and `run_results.json` is kept; otherwise 409 `retry_unavailable` and the client may ask again with `from=start`. P4.4 contract: 501 until its PR lands.",
+        "description": "Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`.",
         "operationId": "rerun_run",
         "parameters": [
           {
@@ -49922,7 +49922,7 @@
             }
           },
           "404": {
-            "description": "Project or object not found",
+            "description": "Project, run or pipeline not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49933,6 +49933,16 @@
           },
           "409": {
             "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_required`, `partition_invalid` or `invalid_vars`",
             "content": {
               "application/json": {
                 "schema": {
@@ -49952,7 +49962,7 @@
             }
           },
           "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+            "description": "The job runner is not part of this process (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
