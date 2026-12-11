@@ -111,3 +111,13 @@ export function conditionLine(c: DbtAlertCondition): string {
   const scope = c.scope.kind === "project" ? "in the whole project" : c.scope.kind === "node" ? `on ${c.scope.value?.split(".").pop() ?? "a model"}` : `on ${c.scope.kind} ${c.scope.value ?? ""}`.trim();
   return `${base} ${scope}`;
 }
+
+/** What to fix before a dbt alert can be saved; `null` when the condition is complete. */
+export function conditionProblem(c: DbtAlertCondition): string | null {
+  if (c.scope.kind !== "project" && (c.scope.value ?? "").trim() === "") return c.scope.kind === "tag" ? "Enter the tag to watch." : c.scope.kind === "pipeline" ? "Enter the pipeline to watch." : "Enter the model to watch.";
+  if (c.kind === "build_time_above") {
+    const n = c.threshold_pct;
+    if (n == null || !Number.isInteger(n) || n < 10 || n > 1000) return "The limit is a whole number from 10 to 1000.";
+  }
+  return null;
+}
