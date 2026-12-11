@@ -320,7 +320,7 @@ describe("Data diff on the Checks tab", () => {
     setup(checks(), ALL, (s) => s.seedDataDiff("off"));
     const hint = await screen.findByTestId("data-diff-off", undefined, LONG);
     expect(hint.textContent).toContain("checks.data_diff.enabled: true");
-    expect(hint.textContent).toContain("does not block a merge");
+    expect(hint.textContent).toContain("By default it does not block a merge, unless an admin lists data-diff in required_checks");
     expect(screen.queryByTestId("data-diff-summary")).toBeNull();
   });
 
