@@ -1,0 +1,161 @@
+import { ApiError } from "@/api/client";
+import type { DbtPipelineIssue, DbtPipelineSpec, DbtPipelineStepDto, DbtStepType } from "@/api/generated/model";
+
+/** Pure helpers of the pipeline editor: no React, no network. */
+
+export const STEP_LABEL: Record<string, string> = {
+  "dbt.build": "dbt build",
+  "dbt.run": "dbt run",
+  "dbt.test": "dbt test",
+  "dbt.seed": "dbt seed",
+  "dbt.snapshot": "dbt snapshot",
+  "dbt.source_freshness": "Source freshness",
+  wait_asset: "Wait for asset",
+  notify: "Notify",
+};
+
+export const isDbtStep = (t: string) => t.startsWith("dbt.");
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** The one line under a step's name in the list. */
+export function stepSummary(step: DbtPipelineStepDto): string {
+  const p = step.params ?? {};
+  if (step.type === "wait_asset") {
+    const h = typeof p.timeout_s === "number" ? ` up to ${p.timeout_s % 3600 === 0 ? `${p.timeout_s / 3600} h` : `${Math.round(p.timeout_s / 60)} min`}` : "";
+    return `${str(p.asset) || "no asset yet"}${h}`;
+  }
+  if (step.type === "notify") return str(p.channel) ? `Channel ${str(p.channel)}` : "No channel yet";
+  const sel = str(p.select);
+  const ex = str(p.exclude);
+  return `${sel ? `select ${sel}` : "all models"}${ex ? `, exclude ${ex}` : ""}`;
+}
+
+/** A free step id like `build_2`, so a new step never collides with a name in use. */
+export function uniqueStepId(type: DbtStepType | string, steps: DbtPipelineStepDto[]): string {
+  const base = type.startsWith("dbt.") ? type.slice(4).replace("source_freshness", "freshness") : type.replace("_asset", "");
+  const used = new Set(steps.map((s) => s.id));
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) if (!used.has(`${base}_${n}`)) return `${base}_${n}`;
+}
+
+/** A new step that runs after the last one, with the params its type needs to be valid. */
+export function newStep(type: DbtStepType, steps: DbtPipelineStepDto[]): DbtPipelineStepDto {
+  const last = steps[steps.length - 1];
+  const params = type === "wait_asset" ? { asset: "", timeout_s: 3600 } : type === "notify" ? { channel: "" } : {};
+  return { id: uniqueStepId(type, steps), type, params, ...(last ? { after: [last.id] } : {}) };
+}
+
+export function setStep(spec: DbtPipelineSpec, index: number, patch: Partial<DbtPipelineStepDto>): DbtPipelineSpec {
+  const old = spec.steps[index];
+  if (!old) return spec;
+  const next = { ...old, ...patch };
+  const steps = spec.steps.map((s, i) => {
+    if (i === index) return next;
+    // Renaming a step keeps the steps that wait for it pointing at it.
+    return patch.id && patch.id !== old.id && s.after?.includes(old.id) ? { ...s, after: s.after.map((a) => (a === old.id ? patch.id! : a)) } : s;
+  });
+  return { ...spec, steps };
+}
+
+export function setParam(spec: DbtPipelineSpec, index: number, key: string, value: unknown): DbtPipelineSpec {
+  const params = { ...(spec.steps[index]?.params ?? {}) };
+  if (value === "" || value === undefined) delete params[key];
+  else params[key] = value;
+  return setStep(spec, index, { params });
+}
+
+/** Removing a step also drops it from the `after` of the others, so no step waits for a ghost. */
+export function removeStep(spec: DbtPipelineSpec, index: number): DbtPipelineSpec {
+  const gone = spec.steps[index];
+  if (!gone) return spec;
+  return {
+    ...spec,
+    steps: spec.steps
+      .filter((_, i) => i !== index)
+      .map((s) => (s.after?.includes(gone.id) ? { ...s, after: s.after.filter((a) => a !== gone.id) } : s)),
+  };
+}
+
+/** The step an issue points at: its `step_id`, else the index in a path like `steps[2].params.select`. */
+export function issueStepIndex(issue: DbtPipelineIssue, spec: DbtPipelineSpec): number {
+  if (issue.step_id) {
+    const i = spec.steps.findIndex((s) => s.id === issue.step_id);
+    if (i >= 0) return i;
+  }
+  const m = /^steps\[(\d+)\]/.exec(issue.path);
+  const n = m ? Number(m[1]) : -1;
+  return n >= 0 && n < spec.steps.length ? n : -1;
+}
+
+export const problemsText = (n: number) => (n === 0 ? "Valid" : n === 1 ? "1 problem" : `${n} problems`);
+
+/** Where an issue is, for a person: the line in the code, else the step. */
+export function issueWhere(issue: DbtPipelineIssue, spec: DbtPipelineSpec | null): string {
+  if (issue.line) return `Line ${issue.line}`;
+  const i = spec ? issueStepIndex(issue, spec) : -1;
+  return i >= 0 && spec ? `Step ${spec.steps[i].id}` : "";
+}
+
+/**
+ * The Design list: one row per "level". A step with no `after` is level 0; any other is one level below its
+ * deepest `after`. Steps in a row do not wait for each other (today they still run one at a time). Rows are
+ * in the order the pipeline runs; inside a row, in file order. An unknown or circular `after` is ignored here:
+ * `validate` reports it.
+ */
+export function stepRows(steps: DbtPipelineStepDto[]): number[][] {
+  const byId = new Map(steps.map((s, i) => [s.id, i]));
+  const level: number[] = [];
+  const depth = (i: number, seen: Set<number>): number => {
+    if (level[i] !== undefined) return level[i];
+    if (seen.has(i)) return 0;
+    seen.add(i);
+    let d = 0;
+    for (const a of steps[i].after ?? []) {
+      const j = byId.get(a);
+      if (j !== undefined && j !== i) d = Math.max(d, depth(j, seen) + 1);
+    }
+    seen.delete(i);
+    return (level[i] = d);
+  };
+  steps.forEach((_, i) => depth(i, new Set()));
+  const rows: number[][] = [];
+  steps.forEach((_, i) => (rows[level[i]] ??= []).push(i));
+  return rows.filter(Boolean);
+}
+
+export const MAX_STEPS = 30;
+export const MIN_WAIT_MIN = 1;
+export const MAX_WAIT_MIN = 2880;
+/** `timeout_s` as whole minutes for the box (never rounds a short wait down to 0). */
+export const timeoutMinutes = (seconds: number) => Math.max(MIN_WAIT_MIN, Math.ceil((Number.isFinite(seconds) ? seconds : 3600) / 60));
+
+/** The params that survive a change of command: select and exclude stay between dbt commands, the rest go. */
+export function keptParams(from: string, to: string, params: Record<string, unknown>): Record<string, unknown> {
+  if (isDbtStep(from) && isDbtStep(to)) return { ...params };
+  return from === to ? { ...params } : {};
+}
+
+/** One plain sentence for a call that did not work: not "syntax error" for everything. `doing` is e.g. "check the pipeline". */
+export function callProblem(err: unknown, doing: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 501 || err.code === "not_implemented") return `The server cannot ${doing} yet.`;
+    if (err.status === 401 || err.status === 403) return `You are not allowed to ${doing}.`;
+    if ((err.status === 400 || err.status === 422) && err.message) return err.message;
+    if (err.status >= 500) return `The server could not ${doing}. Try again in a moment.`;
+  }
+  return `Could not ${doing}. Check your connection and try again.`;
+}
+
+/** A short line for the Triggers card. */
+export function triggersText(spec: DbtPipelineSpec): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = [];
+  for (const t of spec.triggers ?? []) {
+    if (t.kind === "schedule") out.push({ label: "Schedule", value: `${t.cron}, ${t.timezone}` });
+    else out.push({ label: "Asset trigger", value: `${t.asset}, same partition` });
+  }
+  if (!(spec.triggers ?? []).length) out.push({ label: "Trigger", value: "Manual only" });
+  out.push({ label: "Partition", value: spec.partition ? `Daily from ${spec.partition.start}, ${spec.partition.timezone}` : "Not partitioned" });
+  out.push({ label: "Pool", value: spec.pool ?? "None" });
+  return out;
+}

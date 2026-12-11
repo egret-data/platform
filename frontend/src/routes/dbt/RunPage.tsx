@@ -111,11 +111,18 @@ export default function RunPage() {
         description={pipelineRun || jobName ? <span className="font-mono text-xs">Run {run.id}</span> : undefined}
         status={<StatusBadge tone={RUN_STATUS_TONE[run.status]}>{RUN_STATUS_LABEL[run.status]}</StatusBadge>}
         actions={
-          active && can("dbt:job:run") ? (
-            <Button variant="outline" size="sm" onClick={() => void onCancel(run)} disabled={cancel.isPending}>
-              <XCircle className="mr-1 h-4 w-4" /> Cancel run
-            </Button>
-          ) : null
+          <>
+            {pipelineRun && run.pipeline && can("dbt:read") ? (
+              <Button asChild variant="outline" size="sm">
+                <Link to={`/explore/${ws}/dbt/${projectId}/pipelines/${encodeURIComponent(run.pipeline)}/edit`}>Open pipeline</Link>
+              </Button>
+            ) : null}
+            {active && can("dbt:job:run") ? (
+              <Button variant="outline" size="sm" onClick={() => void onCancel(run)} disabled={cancel.isPending}>
+                <XCircle className="mr-1 h-4 w-4" /> Cancel run
+              </Button>
+            ) : null}
+          </>
         }
         meta={
           <>
