@@ -126,7 +126,7 @@ export function DataDiffPanel({ ws, projectId, n, run }: { ws: string; projectId
       </h3>
       {off ? (
         <p className="text-sm text-muted-foreground" data-testid="data-diff-off">
-          Data diff is off. To compare row and key counts with the baseline in every CI run, set <code className="font-mono">checks.data_diff.enabled: true</code> in <code className="font-mono">egret.yml</code>. It does not block a merge.
+          Data diff is off. To compare row and key counts with the baseline in every CI run, set <code className="font-mono">checks.data_diff.enabled: true</code> in <code className="font-mono">egret.yml</code>. By default it does not block a merge, unless an admin lists <code className="font-mono">data-diff</code> in <code className="font-mono">required_checks</code>.
         </p>
       ) : active ? (
         <p className="text-sm text-muted-foreground">The data diff is still running.</p>
