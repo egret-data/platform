@@ -141,6 +141,20 @@ describe("Studio: Defer to", () => {
     expect(now().disabled).toBe(true);
   });
 
+  it("a 503 dbt_not_configured locks the control and says why in words", async () => {
+    renderStudio([...DEV, "dbt:environment:read"], () => {
+      server.environments.push(env());
+      server.failNext.set("POST /session/defer", { status: 503, body: { error: "dbt is not configured", code: "dbt_not_configured" } });
+    });
+    const b = await button();
+    await waitFor(() => expect(b.disabled).toBe(false), LONG);
+    await pick("prod (production)");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/not switched on for this server/)), LONG);
+    expect(toast.error.mock.calls[0]![0]).not.toMatch(/dbt_not_configured/);
+    await waitFor(() => expect(now().textContent).toContain("not available yet"), LONG);
+    expect(now().disabled).toBe(true);
+  });
+
   it("explains no_deferral_state when the server refuses", async () => {
     renderStudio([...DEV, "dbt:environment:read"], () => {
       server.environments.push(env());
