@@ -62,6 +62,13 @@ export function ConfigTable({
     // `Setting | Value` table is 496px of fixed columns, which a 390px phone can only show by
     // scrolling the Value (the control) out of sight. The `max-sm:` rules turn the table parts
     // into blocks; from `sm` up the table is untouched.
+    //
+    // Why `max-sm:block` and not a second, stacked markup: one set of cells keeps the rows,
+    // ids and `aria-describedby` wiring identical at every width. The trade-off is semantics:
+    // `display: block` on table parts makes some browsers/screen readers drop the table/row/
+    // cell roles below `sm`, so a phone reader hears a list of label + control pairs, not a
+    // grid. That is acceptable here (each row is one setting, the column header is hidden
+    // anyway) but do not reuse this for data tables.
     <Table
       className={
         "w-full table-fixed max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block " +
