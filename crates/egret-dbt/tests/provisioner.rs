@@ -632,6 +632,71 @@ async fn provision_takes_the_profile_lock_before_it_writes_the_grant() {
     assert_eq!(grants(&w, "dbt_order").await, 1);
 }
 
+/// Same order, `withdraw` (what `revoke` runs): the delete of the grant comes after the profile
+/// lock. Without the lock call in `withdraw` the delete is done while the lock is still waited for.
+#[tokio::test]
+async fn revoke_takes_the_profile_lock_before_it_deletes_the_grant() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_rv_order"))
+        .await
+        .unwrap();
+    let mut holder = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM policy.authz_services WHERE id = $1 FOR UPDATE")
+        .bind(w.service)
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    let (prv, rq) = (prov(&w, 5000), req(&w, "dbt_rv_order"));
+    let task = tokio::spawn(async move { prv.revoke(&rq).await });
+    let held = blocked_backend_holds_perm_grants(&w).await;
+    holder.commit().await.unwrap();
+    assert!(task.await.unwrap().unwrap(), "the grant was taken back");
+    p.abort();
+    assert!(
+        !held,
+        "revoke deleted from perm.grants before it took the profile lock"
+    );
+    assert_eq!(grants(&w, "dbt_rv_order").await, 0);
+}
+
+/// Same order for the removed-user path (the other flaky test of #1107).
+#[tokio::test]
+async fn removed_user_revoke_takes_the_profile_lock_before_it_deletes_the_grant() {
+    let w = world("ranger", true).await;
+    let p = plugin(&w);
+    prov(&w, 5000)
+        .provision(&req(&w, "dbt_ru_order"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(w.user)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let mut holder = w.fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM policy.authz_services WHERE id = $1 FOR UPDATE")
+        .bind(w.service)
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    let (prv, user, catalog) = (prov(&w, 5000), w.user, w.catalog.clone());
+    let task = tokio::spawn(async move {
+        prv.revoke_for_removed_user(user, &catalog, "dbt_ru_order")
+            .await
+    });
+    let held = blocked_backend_holds_perm_grants(&w).await;
+    holder.commit().await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap(), Some(1));
+    p.abort();
+    assert!(
+        !held,
+        "the removed-user revoke deleted from perm.grants before it took the profile lock"
+    );
+    assert_eq!(grants(&w, "dbt_ru_order").await, 0);
+}
+
 #[tokio::test]
 async fn revoke_skips_a_user_who_has_a_live_session_on_the_same_engine_and_catalog() {
     let w = world("ranger", true).await;
