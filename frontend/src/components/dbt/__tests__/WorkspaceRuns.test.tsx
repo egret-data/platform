@@ -143,7 +143,7 @@ describe("Runs page", () => {
     setup("runs", READ, (s) => {
       s.wsRuns.pageSize = 2;
       const rows = s.wsRuns.rows;
-      for (let i = 0; i < 30; i++) rows.push({ ...rows[5], id: `extra${i}`, queued_at: rows[5].queued_at });
+      for (let i = 0; i < 30; i++) rows.push({ ...rows[3], id: `extra${i}`, queued_at: rows[3].queued_at });
     });
     await screen.findByTestId("run-row-r-running", undefined, LONG);
     expect(screen.getByText("25 runs loaded")).toBeTruthy();

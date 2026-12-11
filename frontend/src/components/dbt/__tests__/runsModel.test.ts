@@ -14,9 +14,9 @@ describe("filters", () => {
   });
 
   it("asks for CI by adding it to the default kinds, and sends the window as `since`", () => {
-    const f = filtersFromParams(new URLSearchParams("ci=1&status=error&by=asset&since=7d&pipeline=daily&model=fct_revenue&project=p1"));
+    const f = filtersFromParams(new URLSearchParams("ci=1&status=error&by=asset&since=7d&pipeline=daily&model=fct_revenue&project=p1&env=prod"));
     expect(toParams(f, NOW, 25)).toEqual({
-      limit: 25, project: ["p1"], kind: ["pipeline", "job", "backfill", "ci"], pipeline: "daily", model: "fct_revenue",
+      limit: 25, project: ["p1"], env: ["prod"], kind: ["pipeline", "job", "backfill", "ci"], pipeline: "daily", model: "fct_revenue",
       status: ["error"], triggered_by: "asset", since: "2026-12-03T10:00:00.000Z",
     });
   });
