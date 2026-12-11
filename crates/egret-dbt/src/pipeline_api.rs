@@ -273,13 +273,14 @@ async fn selector_preview(
     request_body = DbtRunPipelineRequest,
     responses(
         (status = 202, description = "Accepted", body = DbtRunDto),
+        (status = 400, description = "`kind_not_supported`: the pipeline file has a step the job runner cannot run yet", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and pipeline:manage and dbt:job:run, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
         (status = 409, description = "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`", body = ErrorBody),
         (status = 422, description = "`partition_required`, `partition_not_supported`, `partition_invalid`, `confirmation_required` or `invalid_vars`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "The job runner is not part of this process (`not_implemented`), or the file has a step the runner cannot run yet (`kind_not_supported` is 400)", body = ErrorBody),
+        (status = 501, description = "The job runner is not part of this process (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn run_pipeline(
@@ -464,7 +465,7 @@ async fn resume_pipeline(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/rerun",
     summary = "Rerun a pipeline run",
-    description = "Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`.",
+    description = "Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). The request has no `confirm` field. `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`; to full-refresh a production pipeline use Run now (`confirm` = the pipeline name).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -475,6 +476,7 @@ async fn resume_pipeline(
     responses(
         (status = 202, description = "Accepted", body = DbtRunDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 400, description = "`kind_not_supported`: the pipeline in the release the environment pins now has a step the job runner cannot run yet", body = ErrorBody),
         (status = 403, description = "Missing dbt:read and pipeline:manage and dbt:job:run, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`", body = ErrorBody),
         (status = 404, description = "Project, run or pipeline not found", body = ErrorBody),

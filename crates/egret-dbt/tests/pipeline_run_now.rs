@@ -666,3 +666,32 @@ async fn a_rerun_needs_the_rights_of_run_now_and_cannot_slip_in_a_production_ful
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
     assert_eq!(b["code"], "confirmation_required");
 }
+
+/// A rerun plans again from the release the environment pins now: a step the runner cannot run
+/// yet (`notify`) is 400 `kind_not_supported`, and the operation says so.
+#[tokio::test]
+async fn a_rerun_of_a_pipeline_with_a_step_the_runner_cannot_run_is_400_and_declared() {
+    let w = world().await;
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    let old = b["id"].as_str().unwrap().to_string();
+    until(&w, &old, "success").await;
+    // The run was of a pipeline the environment now pins with a `notify` step.
+    sqlx::query("UPDATE dbt.job_runs SET pipeline_name = 'ping' WHERE id = $1")
+        .bind(old.parse::<Uuid>().unwrap())
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = w.rerun(&w.admin, &old, json!({"from": "start"})).await;
+    assert_eq!(
+        (s, b["code"].as_str().unwrap_or_default()),
+        (StatusCode::BAD_REQUEST, "kind_not_supported"),
+        "{b}"
+    );
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    let op = &doc["paths"]["/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/rerun"]["post"];
+    assert!(
+        op["responses"].get("400").is_some(),
+        "rerun answers 400 kind_not_supported but does not declare it"
+    );
+}
