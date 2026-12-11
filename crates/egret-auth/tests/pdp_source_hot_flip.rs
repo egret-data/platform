@@ -99,6 +99,7 @@ async fn pdp_hot_flips_between_sources_and_rolls_back() {
 
     let pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

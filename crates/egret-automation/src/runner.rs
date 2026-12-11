@@ -1273,6 +1273,7 @@ async fn owner_can_read_dataapi_endpoint(
     endpoint_id: Option<uuid::Uuid>,
 ) -> Result<bool, EvalError> {
     let subject = egret_core::authz::Subject {
+        impersonator: None,
         user_id: egret_core::UserId(owner),
         group_ids: Vec::new(),
     };

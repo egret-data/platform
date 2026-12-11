@@ -136,6 +136,7 @@ async fn classification_forbid_gates_tagged_object() {
     let u = seed_user(&db).await;
     grant_ws(&db, u, ws_editor_id, w).await;
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };
@@ -198,6 +199,7 @@ async fn classification_forbid_gates_tagged_object() {
     .await
     .unwrap();
     let admin_subject = Subject {
+        impersonator: None,
         user_id: admin,
         group_ids: vec![],
     };
@@ -281,6 +283,7 @@ async fn classification_forbid_gates_tagged_object_by_group() {
 
     // (deny) NOT in the group, no cleared role → forbid wins.
     let not_in_group = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![GroupId(Uuid::new_v4())], // some unrelated group
     };
@@ -295,6 +298,7 @@ async fn classification_forbid_gates_tagged_object_by_group() {
 
     // (allow) IN the required group → cleared.
     let in_group = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![GroupId(g_cleared)],
     };
@@ -325,6 +329,7 @@ async fn classification_forbid_gates_tagged_object_by_group() {
     .await
     .unwrap();
     let admin_subject = Subject {
+        impersonator: None,
         user_id: admin,
         group_ids: vec![],
     };
@@ -428,6 +433,7 @@ async fn poisoned_classification_row_is_skipped_not_fatal() {
     let u = seed_user(&db).await;
     grant_ws(&db, u, ws_editor_id, w).await;
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

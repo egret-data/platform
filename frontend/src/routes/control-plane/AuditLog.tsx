@@ -28,6 +28,7 @@ import {
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { ImpersonatedBy } from "@/components/control-plane/ImpersonatedBy";
 
 const COLUMNS = ["Time", "Actor", "Action", "Resource", "Decision", "Detail"];
 
@@ -262,10 +263,21 @@ function AuditRow({ entry }: { entry: AuditEntryDto }) {
       </TableCell>
       <TableCell>
         {entry.actorUserId ? (
-          <span className="truncate" title={entry.actorUserId}>
+          <span
+            className="truncate"
+            title={
+              entry.impersonatorUserId
+                ? `${entry.actorUserId} (by ${entry.impersonatorUserId})`
+                : entry.actorUserId
+            }
+          >
             {actorEmail ?? (
               <span className="font-mono text-xs">{entry.actorUserId.slice(0, 8)}</span>
             )}
+            <ImpersonatedBy
+              userId={entry.impersonatorUserId}
+              email={entry.impersonatorEmail}
+            />
           </span>
         ) : (
           <span className="text-muted-foreground">system</span>

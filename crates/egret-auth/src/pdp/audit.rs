@@ -27,6 +27,7 @@ impl Pdp for AuditingPdp {
         let decision = self.inner.authorize(subject, action, resource).await?;
         self.sink.emit(AuditEvent::Decision {
             actor: Some(subject.user_id.0),
+            impersonator: subject.impersonator.map(|i| i.0),
             workspace_id: resource.workspace_id().map(|w| w.0),
             action: action.to_string(),
             resource_type: resource.type_str().to_string(),

@@ -75945,6 +75945,21 @@
             ],
             "description": "The actor's email, when the actor is a user who still exists."
           },
+          "impersonatorUserId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set when `actorUserId` was being impersonated: the real admin who\nacted. The row keeps the impersonated user as the actor and the UI\nshows this admin beside them as \"(by <admin>)\"."
+          },
+          "impersonatorEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin's email, when that user still exists."
+          },
           "workspaceId": {
             "type": [
               "string",

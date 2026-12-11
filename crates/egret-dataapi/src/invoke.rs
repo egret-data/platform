@@ -58,6 +58,7 @@ pub(crate) async fn can_invoke(
         .pdp
         .authorize(
             &egret_core::authz::Subject {
+                impersonator: None,
                 user_id,
                 group_ids: Vec::new(),
             },
@@ -98,6 +99,7 @@ pub(crate) async fn inherits_invoke(
         .pdp
         .authorize(
             &egret_core::authz::Subject {
+                impersonator: None,
                 user_id,
                 group_ids: Vec::new(),
             },

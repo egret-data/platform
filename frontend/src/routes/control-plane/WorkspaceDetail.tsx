@@ -79,6 +79,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { BackLink, DetailHeader } from "@/components/layout/DetailHeader";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { ImpersonatedBy } from "@/components/control-plane/ImpersonatedBy";
 
 const TABS = ["overview", "members", "resources", "features", "requests", "activity"] as const;
 type TabKey = (typeof TABS)[number];
@@ -763,10 +764,17 @@ function ActivityTab({ workspaceId }: { workspaceId: string }) {
                 </TableCell>
                 <TableCell>
                   {e.actorUserId ? (
-                    <span title={e.actorUserId}>
+                    <span
+                      title={
+                        e.impersonatorUserId
+                          ? `${e.actorUserId} (by ${e.impersonatorUserId})`
+                          : e.actorUserId
+                      }
+                    >
                       {actorEmail ?? (
                         <span className="font-mono text-xs">{e.actorUserId.slice(0, 8)}</span>
                       )}
+                      <ImpersonatedBy userId={e.impersonatorUserId} email={e.impersonatorEmail} />
                     </span>
                   ) : (
                     <span className="text-muted-foreground">system</span>

@@ -358,6 +358,7 @@ async fn draw_state(
                 };
                 cases.push(Case {
                     subject: Subject {
+                        impersonator: None,
                         user_id: *u,
                         group_ids: if ui == 1 {
                             vec![GroupId(group)]
@@ -406,6 +407,7 @@ async fn anchors(db: &Db) -> Vec<Case> {
         for a in ADMIN_GRAPH_ACTIONS {
             out.push(Case {
                 subject: Subject {
+                    impersonator: None,
                     user_id: u,
                     group_ids: vec![],
                 },
@@ -422,6 +424,7 @@ async fn anchors(db: &Db) -> Vec<Case> {
             for a in ["dashboard:read", "engine:create", "workspace:read"] {
                 out.push(Case {
                     subject: Subject {
+                        impersonator: None,
                         user_id: u,
                         group_ids: vec![],
                     },
@@ -488,6 +491,7 @@ async fn clearance_anchors(db: &Db) -> Vec<Case> {
         ] {
             out.push(Case {
                 subject: Subject {
+                    impersonator: None,
                     user_id: u,
                     group_ids: groups.clone(),
                 },
@@ -643,6 +647,7 @@ async fn differential_catches_a_dropped_admin_forbid() {
         .unwrap();
     grant(&db, u, role, "workspace", Some(w.0)).await;
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

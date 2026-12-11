@@ -41,6 +41,7 @@ async fn deny_on_item_overrides_folder_allow() {
         .bind(user.0).bind(editor).bind(d1).execute(&db.pool).await.unwrap();
 
     let subject = Subject {
+        impersonator: None,
         user_id: user,
         group_ids: vec![],
     };

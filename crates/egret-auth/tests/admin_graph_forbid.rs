@@ -121,10 +121,12 @@ async fn admin_graph_actions_are_non_escalatable() {
     let pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
 
     let admin_subject = Subject {
+        impersonator: None,
         user_id: admin,
         group_ids: groups_of(&db, admin).await,
     };
     let user_subject = Subject {
+        impersonator: None,
         user_id: user,
         group_ids: groups_of(&db, user).await,
     };

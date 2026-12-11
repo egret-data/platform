@@ -87,6 +87,7 @@ async fn cedar_pdp_end_to_end() {
     let bus = egret_events::EventBus::new();
     let pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
     let u1_subject = Subject {
+        impersonator: None,
         user_id: u1,
         group_ids: vec![],
     };
@@ -140,6 +141,7 @@ async fn cedar_pdp_end_to_end() {
     let bus = egret_events::EventBus::new();
     let admin_pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
     let u2_subject = Subject {
+        impersonator: None,
         user_id: u2,
         group_ids: vec![],
     };

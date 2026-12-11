@@ -264,8 +264,14 @@ impl AuthTarget for SessionTarget {
     }
 }
 
-/// The caller as the PDP sees them: the user and every group they belong to.
-pub(crate) async fn subject_for(db: &Db, user: UserId) -> Result<Subject> {
+/// The caller as the PDP sees them: the user and every group they belong to, plus the real
+/// admin when the session is impersonated (audit-only; authorization never reads it, KI-205),
+/// so the decision row names who actually acted.
+pub(crate) async fn subject_for(
+    db: &Db,
+    user: UserId,
+    impersonator: Option<UserId>,
+) -> Result<Subject> {
     let group_ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT group_id FROM user_groups WHERE user_id = $1")
             .bind(user.0)
@@ -273,6 +279,7 @@ pub(crate) async fn subject_for(db: &Db, user: UserId) -> Result<Subject> {
             .await
             .map_err(anyhow::Error::from)?;
     Ok(Subject {
+        impersonator,
         user_id: user,
         group_ids: group_ids.into_iter().map(GroupId).collect(),
     })
@@ -294,7 +301,7 @@ pub(crate) async fn require_on_app(
 }
 
 async fn authorize(st: &AppsState, sess: &AppSession, folder_id: Option<Uuid>) -> Result<()> {
-    let subject = subject_for(&st.db, sess.user_id).await?;
+    let subject = subject_for(&st.db, sess.user_id, sess.impersonator).await?;
     let app = ObjectRef {
         kind: "app".into(),
         id: sess.app_id,

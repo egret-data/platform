@@ -103,6 +103,7 @@ async fn pdp_hot_reloads_permission_grant_and_revoke() {
     .unwrap();
 
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };

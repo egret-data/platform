@@ -1694,6 +1694,57 @@ async fn create_role_with_parent_exposes_inherited_permissions() {
     );
 }
 
+/// KI-205: an audit row written while an admin impersonated the actor carries
+/// the admin in `impersonatorUserId` / `impersonatorEmail` and in
+/// `detail.impersonated_by`; an ordinary row has none of them.
+#[tokio::test]
+async fn audit_query_exposes_the_impersonating_admin() {
+    let Some(mut f) = setup().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    attach_real_pdp(&mut f).await;
+    let admin = session_for(&f, "audit_imp_admin", true).await;
+    let actor = Uuid::new_v4();
+    let real_admin = Uuid::new_v4();
+    let store = egret_audit::AuditStore::new(f.db.clone());
+    let mk = |impersonator| egret_audit::AuditEvent::Decision {
+        impersonator,
+        actor: Some(actor),
+        workspace_id: None,
+        action: "dashboard:read".into(),
+        resource_type: "workspace".into(),
+        resource_id: None,
+        allow: false,
+        reasons: vec![],
+    };
+    store
+        .insert_batch(&[mk(Some(real_admin)), mk(None)])
+        .await
+        .unwrap();
+    let resp = f
+        .app
+        .clone()
+        .oneshot(req("GET", &format!("/audit?actor={actor}"), &admin, None))
+        .await
+        .unwrap();
+    let (status, j) = into_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "body={j}");
+    let entries = j["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "body={j}");
+    let imp = entries
+        .iter()
+        .find(|e| !e["impersonatorUserId"].is_null())
+        .expect("one impersonated row");
+    assert_eq!(imp["impersonatorUserId"], real_admin.to_string());
+    assert_eq!(imp["detail"]["impersonated_by"], real_admin.to_string());
+    let plain = entries
+        .iter()
+        .find(|e| e["impersonatorUserId"].is_null())
+        .expect("one ordinary row");
+    assert!(plain["detail"].get("impersonated_by").is_none());
+}
+
 /// `GET /control-plane/audit` is platform-admin-gated and keyset-paginates the
 /// append-only audit trail (B4). A platform_admin sees the seeded rows newest
 /// first with a `nextCursor` when the page is full, the cursor fetches the older
@@ -1715,6 +1766,7 @@ async fn audit_query_paginates_and_gates() {
     let actor = Uuid::new_v4();
     let store = egret_audit::AuditStore::new(f.db.clone());
     let mk = || egret_audit::AuditEvent::Decision {
+        impersonator: None,
         actor: Some(actor),
         workspace_id: None,
         action: "dashboard:read".into(),
@@ -3356,6 +3408,7 @@ async fn audit_hides_allowed_decisions_and_names_the_actor() {
         .0;
     let store = egret_audit::AuditStore::new(f.db.clone());
     let decision = |allow: bool| egret_audit::AuditEvent::Decision {
+        impersonator: None,
         actor: Some(actor),
         workspace_id: None,
         action: "dashboard:read".into(),

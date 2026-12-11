@@ -145,6 +145,7 @@ async fn object_scope_end_to_end() {
     let bus = egret_events::EventBus::new();
     let pdp = CedarPdp::build(db.clone(), &bus).await.unwrap();
     let subject = Subject {
+        impersonator: None,
         user_id: u,
         group_ids: vec![],
     };
@@ -225,6 +226,7 @@ async fn object_scope_end_to_end() {
     .await
     .unwrap();
     let plat_subject = Subject {
+        impersonator: None,
         user_id: u_plat,
         group_ids: vec![],
     };

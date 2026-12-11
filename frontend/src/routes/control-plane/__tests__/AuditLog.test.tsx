@@ -108,6 +108,30 @@ describe("AuditLog", () => {
     expect(await screen.findByText("alice@egret.local")).toBeInTheDocument();
   });
 
+  test("names the real admin on a row written while impersonating (KI-205)", async () => {
+    mockHook({
+      entries: [
+        {
+          ...ENTRIES[0],
+          impersonatorUserId: "admin-id-0001",
+          impersonatorEmail: "ops.admin@egret.local",
+        },
+        { ...ENTRIES[0], id: 3, impersonatorUserId: "admin-id-0002", impersonatorEmail: null },
+        { ...ENTRIES[0], id: 4 },
+      ],
+      nextCursor: null,
+    });
+    renderPage();
+    const by = await screen.findAllByTestId("impersonator");
+    expect(by).toHaveLength(2); // none on the row without an admin
+    expect(by[0]).toHaveTextContent("(by ops.admin@egret.local)");
+    expect(by[1]).toHaveTextContent("(by admin-id)"); // short id when the email is gone
+    expect(by[1].querySelector(".font-mono")).not.toBeNull();
+    expect(by[1]).toHaveAttribute("title", "admin-id-0002");
+    // The actor's cell title carries both ids, so the admin id can be copied.
+    expect(screen.getAllByTitle("user-abc-12345 (by admin-id-0001)")).toHaveLength(1);
+  });
+
   // KI-017: page views write an allowed decision each; the log opens on what
   // changed and what was refused.
   test("opens on changes and denials, and All shows everything", async () => {

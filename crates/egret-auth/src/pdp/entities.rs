@@ -232,6 +232,7 @@ mod tests {
         let uid = UserId::new();
         let ws = WorkspaceId::new();
         let subject = Subject {
+            impersonator: None,
             user_id: uid,
             group_ids: vec![],
         };
@@ -318,6 +319,7 @@ mod tests {
         use crate::pdp::templates::classification_forbid;
 
         let subject = Subject {
+            impersonator: None,
             user_id: UserId::new(),
             group_ids: vec![],
         };
@@ -439,6 +441,7 @@ mod tests {
         use crate::pdp::templates::classification_forbid;
 
         let subject = Subject {
+            impersonator: None,
             user_id: UserId::new(),
             group_ids: vec![],
         };
@@ -545,6 +548,7 @@ mod tests {
     #[test]
     fn classification_both_empty_is_no_gate() {
         let subject = Subject {
+            impersonator: None,
             user_id: UserId::new(),
             group_ids: vec![],
         };
@@ -579,6 +583,7 @@ mod tests {
     #[test]
     fn folder_grant_reaches_items_in_that_folder_only() {
         let subject = Subject {
+            impersonator: None,
             user_id: UserId::new(),
             group_ids: vec![],
         };
@@ -616,6 +621,7 @@ mod tests {
     #[test]
     fn item_grant_isolates_a_single_object() {
         let subject = Subject {
+            impersonator: None,
             user_id: UserId::new(),
             group_ids: vec![],
         };

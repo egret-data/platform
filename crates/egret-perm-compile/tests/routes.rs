@@ -2459,6 +2459,11 @@ fn written_ids(services: &Value) -> Vec<i64> {
 #[tokio::test]
 async fn a_preview_of_a_grant_reports_its_profile_and_stores_nothing() {
     let Some(f) = setup().await else { return };
+    // `policy_version` is read before and after, so no other test may recompile
+    // this profile in between: a tag-rule write elsewhere fans out over every
+    // compiler-targeted profile and bumps it (flaky 3 != 2 in CI). Held for the
+    // whole body, see `TAG_FANOUT_LOCK`.
+    let _lock = exclusive(&f).await;
     let token = admin_session(&f).await;
     let grants_before = f.grant_count().await;
     let version_before = f.policy_version().await;
