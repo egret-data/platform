@@ -423,26 +423,58 @@ impl Resolver for DownDns {
     }
 }
 
+/// Make the failed "resolved" tries older than the quiet period.
+async fn age_runs(fx: &Fx) {
+    sqlx::query(
+        "UPDATE automation.schedule_runs SET started_at = started_at - interval '2 hours' \
+         WHERE schedule_id = $1",
+    )
+    .bind(fx.schedule)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+}
+
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_resolved_message_that_could_not_be_sent_is_sent_again(pool: sqlx::PgPool) {
+async fn a_resolved_message_that_could_not_be_sent_is_sent_again_after_the_quiet_period(
+    pool: sqlx::PgPool,
+) {
     let mut fx = setup(pool, 2, true, 3600).await;
     tick(&fx).await;
     *fx.dbt.open.lock().unwrap() = 0;
     let up = fx.runner.resolver.clone();
     fx.runner.resolver = Arc::new(DownDns);
     tick(&fx).await;
+    // The first try failed and says so; the runs right after wait instead of failing again.
     tick(&fx).await;
-    // Both runs failed to say "resolved" (the second tried again); the log says so.
+    tick(&fx).await;
     let l = log(&fx).await;
     assert_eq!(l[0].0, "success");
     assert_eq!(
-        (l[1].0.as_str(), l[2].0.as_str()),
-        ("error", "error"),
+        l[1..].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["error", "grace", "grace"],
         "{l:?}"
     );
+    assert!(l[1]
+        .2
+        .as_deref()
+        .unwrap()
+        .starts_with("resolved not sent: "));
     assert_eq!(fx.hooks.lock().unwrap().len(), 1, "only the alert got out");
-    // The webhook is back: the next run says it, once.
+    // Still down after the quiet period: one more error, not one per run.
+    age_runs(&fx).await;
+    tick(&fx).await;
+    tick(&fx).await;
+    let states: Vec<String> = log(&fx).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(
+        states,
+        ["success", "error", "grace", "grace", "error", "grace"]
+    );
+    // The webhook is back: after the next quiet period the all-clear arrives, once.
     fx.runner.resolver = up;
+    tick(&fx).await;
+    assert_eq!(fx.hooks.lock().unwrap().len(), 1, "still waiting");
+    age_runs(&fx).await;
     tick(&fx).await;
     tick(&fx).await;
     {
@@ -450,8 +482,29 @@ async fn a_resolved_message_that_could_not_be_sent_is_sent_again(pool: sqlx::PgP
         assert_eq!(hooks.len(), 2, "the all-clear arrived once");
         assert!(hooks[1].contains("\"state\":\"resolved\""), "{}", hooks[1]);
     }
-    let states: Vec<String> = log(&fx).await.into_iter().map(|r| r.0).collect();
-    assert_eq!(states, vec!["success", "error", "error", "success", "noop"]);
+    let l = log(&fx).await;
+    let last: Vec<&str> = l[l.len() - 2..].iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(last, ["success", "noop"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn incidents_that_come_back_do_not_wait_for_a_failed_resolved_try(pool: sqlx::PgPool) {
+    let mut fx = setup(pool, 2, true, 3600).await;
+    tick(&fx).await;
+    *fx.dbt.open.lock().unwrap() = 0;
+    let up = fx.runner.resolver.clone();
+    fx.runner.resolver = Arc::new(DownDns);
+    tick(&fx).await; // the all-clear fails
+                     // Incidents again, then gone again, with the webhook up: this all-clear is a new one.
+    fx.runner.resolver = up;
+    age_runs(&fx).await;
+    *fx.dbt.open.lock().unwrap() = 1;
+    tick(&fx).await; // fires again (the first firing is older than the quiet period)
+    *fx.dbt.open.lock().unwrap() = 0;
+    tick(&fx).await;
+    let hooks = fx.hooks.lock().unwrap();
+    assert_eq!(hooks.len(), 3, "alert, alert, all-clear: {hooks:?}");
+    assert!(hooks[2].contains("\"state\":\"resolved\""), "{}", hooks[2]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -105,6 +105,38 @@ pub async fn in_grace(db: &Db, id: Uuid, grace_period_s: i32) -> Result<bool, Au
     .map_err(AutomationError::from_db)
 }
 
+/// Prefix of the run-log error of a "resolved" message that nobody could take.
+pub const RESOLVED_NOT_SENT: &str = "resolved not sent: ";
+
+/// Whether a "resolved" message that nobody could take was tried less than `grace_period_s` ago
+/// and the incidents have not come back since. The message is then not tried again yet, so an
+/// alert whose destinations are down for good logs one error per quiet period, not one per run.
+pub async fn resolved_retry_waits(
+    db: &Db,
+    id: Uuid,
+    grace_period_s: i32,
+) -> Result<bool, AutomationError> {
+    if grace_period_s <= 0 {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS( \
+           SELECT 1 FROM automation.schedule_runs f \
+            WHERE f.schedule_id = $1 AND f.state = 'error' AND f.error LIKE $3 \
+              AND f.started_at > now() - make_interval(secs => $2) \
+              AND NOT EXISTS (SELECT 1 FROM automation.schedule_runs v \
+                               WHERE v.schedule_id = $1 AND v.value IS NOT NULL \
+                                 AND (v.started_at, v.id) > (f.started_at, f.id)) \
+         )",
+    )
+    .bind(id)
+    .bind(grace_period_s)
+    .bind(format!("{RESOLVED_NOT_SENT}%"))
+    .fetch_one(&db.pool)
+    .await
+    .map_err(AutomationError::from_db)
+}
+
 /// Append a run-log row.
 ///
 /// Called on EVERY terminal path — success, error, noop, grace — because the
