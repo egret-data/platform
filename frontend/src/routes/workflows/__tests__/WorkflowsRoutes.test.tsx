@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,6 +10,26 @@ vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 
 import * as api from "@/api/generated/workflow/workflow";
 import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
+
+/**
+ * `WorkflowsRoutes` reaches these pages through `lazy()`, and vitest transforms a module the first
+ * time it is imported. On a loaded machine that took longer than any wait here, so a test failed on
+ * time alone. Importing them once up front puts them in the module cache: when a test renders, each
+ * `lazy()` resolves from the cache and no wait depends on transform time. The timeouts below are only
+ * a safety net.
+ */
+const LAZY = { timeout: 10_000 };
+// Explicit hook timeout: vitest's default is 10 s, and a cold, loaded machine can need longer (ExecutionDetail pulls in @xyflow and the metrics tab).
+beforeAll(async () => {
+  await Promise.all([
+    import("@/routes/workflows/FlowDetail"),
+    import("@/routes/workflows/FlowNew"),
+    import("@/routes/workflows/ExecutionDetail"),
+    import("@/routes/workflows/NamespaceDetail"),
+    import("@/components/workflows/executions/topology/ExecutionTopologyTab"),
+    import("@/components/workflows/executions/metrics/ExecutionMetricsTab"),
+  ]);
+}, 120_000);
 
 function Where() {
   return <output data-testid="path">{useLocation().pathname}</output>;
@@ -70,11 +90,7 @@ describe("WorkflowsRoutes", () => {
 
   it("keeps a known tab, and opens the flow page there", async () => {
     renderAt("/explore/eng/workflows/flows/f-1/revisions");
-    // The flow page is a lazy chunk that vitest transforms on first import, cold: measured at
-    // 1.0–1.7 s on a loaded machine, at this commit and the one before it, so the default 1 s
-    // wait failed on time alone. 4 s stays inside vitest's 5 s test timeout, which would
-    // otherwise be the real bound.
-    await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), { timeout: 4000 });
+    await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);
     expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/revisions");
   });
 
@@ -102,26 +118,23 @@ describe("WorkflowsRoutes", () => {
   it("sends a bare execution to its overview tab", async () => {
     renderAt("/explore/eng/workflows/executions/e-1");
     expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview");
-    // The execution page is a lazy chunk, cold on first import (see "keeps a known tab" above).
-    await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
+    await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), LAZY);
   });
 
   it.each(["gantt", "logs", "outputs", "metrics"])("keeps the execution's %s tab", async (tab) => {
     renderAt(`/explore/eng/workflows/executions/e-1/${tab}`);
-    await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), { timeout: 4000 });
+    await waitFor(() => expect(api.useWorkflowGetExecution).toHaveBeenCalledWith("eng", "e-1", expect.anything()), LAZY);
     expect(screen.getByTestId("path")).toHaveTextContent(`/explore/eng/workflows/executions/e-1/${tab}`);
   });
 
   it("sends an unknown execution tab to overview", async () => {
     renderAt("/explore/eng/workflows/executions/e-1/nonsense");
-    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview"), {
-      timeout: 4000,
-    });
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/executions/e-1/overview"), LAZY);
   });
 
   it("keeps the flow's Executions tab", async () => {
     renderAt("/explore/eng/workflows/flows/f-1/executions");
-    await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), { timeout: 4000 });
+    await waitFor(() => expect(api.useWorkflowGetFlow).toHaveBeenCalledWith("eng", "f-1", expect.anything()), LAZY);
     expect(screen.getByTestId("path")).toHaveTextContent("/explore/eng/workflows/flows/f-1/executions");
   });
 
