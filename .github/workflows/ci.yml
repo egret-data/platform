@@ -260,6 +260,15 @@ jobs:
       # binaries one after the other on ~1 core). Profile `ci` is in `.config/nextest.toml`; it
       # keeps `--no-fail-fast` (`fail-fast = false`) and caps the Docker/Keycloak suites.
       - uses: taiki-e/install-action@51dd6d26e8f51767a1ba7d243eef3818e5bba5f1 # nextest
+      # Every nextest process migrates its own databases at once; at 16 threads Postgres's
+      # default lock table (64 x 100 slots) runs out ("out of shared memory"). Raise it.
+      - name: Give Postgres room for parallel tests
+        run: |
+          pg=${{ job.services.postgres.id }}
+          docker exec "$pg" psql -U egret -d egret_test -c "ALTER SYSTEM SET max_locks_per_transaction = 512" -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$pg"
+          for _ in $(seq 60); do docker exec "$pg" pg_isready -U egret && break; sleep 1; done
+          docker exec "$pg" psql -U egret -d egret_test -Atc "SHOW max_locks_per_transaction"
       - name: Test
         run: EGRET_ALLOW_ENGINE_SKIP=1 EGRET_ALLOW_DOCKER_SKIP=1 cargo nextest run --workspace --profile ci
       # nextest does not run doctests.
