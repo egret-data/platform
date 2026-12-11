@@ -176,6 +176,11 @@ impl RunRepo {
         crate::history_store::HistoryRepo::new(self.db.clone())
     }
 
+    /// What `sources.json` said about each source, and the lateness alerts.
+    pub fn freshness(&self) -> crate::freshness::FreshnessRepo {
+        crate::freshness::FreshnessRepo::new(self.db.clone())
+    }
+
     pub fn db(&self) -> Db {
         self.db.clone()
     }

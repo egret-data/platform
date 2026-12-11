@@ -11278,20 +11278,20 @@ export type dbtListFreshnessResponse403 = {
   status: 403
 }
 
+export type dbtListFreshnessResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
 export type dbtListFreshnessResponse500 = {
   data: ErrorBody
   status: 500
 }
 
-export type dbtListFreshnessResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListFreshnessResponseSuccess = (dbtListFreshnessResponse200) & {
   headers: Headers;
 };
-export type dbtListFreshnessResponseError = (dbtListFreshnessResponse400 | dbtListFreshnessResponse401 | dbtListFreshnessResponse403 | dbtListFreshnessResponse500 | dbtListFreshnessResponse501) & {
+export type dbtListFreshnessResponseError = (dbtListFreshnessResponse400 | dbtListFreshnessResponse401 | dbtListFreshnessResponse403 | dbtListFreshnessResponse404 | dbtListFreshnessResponse500) & {
   headers: Headers;
 };
 
@@ -11323,7 +11323,7 @@ export const getDbtListFreshnessUrl = (workspace: string,
 }
 
 /**
- * Not-fresh first. P4.5 contract: 501 until its PR lands.
+ * Sources with a freshness rule in the environment's release, worst first (error, warn, unknown, fresh). A rule nobody has checked yet is `unknown`; the state comes from the `sources.json` of runs.
  * @summary Freshness of every source and model with a policy
  */
 export const dbtListFreshness = async (workspace: string,

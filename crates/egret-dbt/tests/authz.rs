@@ -236,10 +236,10 @@ fn is_p44_stub(path: &str) -> bool {
         || path.ends_with("/rerun")
 }
 
-/// P4.5 routes that are still stubs: the freshness list, check and snippet, and data diff.
-/// Health and Catalog (with a node's freshness) are real.
+/// P4.5 routes that are still stubs: freshness check and snippet, and data diff. Health, Catalog
+/// and the freshness list are real.
 fn is_p45_stub(path: &str) -> bool {
-    (path.contains("/freshness") && !path.contains("/catalog/")) || path.ends_with("/data-diff")
+    path.contains("/freshness/") || path.ends_with("/data-diff")
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
