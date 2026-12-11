@@ -317,6 +317,16 @@ fn cases() -> Vec<(&'static str, Case)> {
 }
 
 fn main() {
+    // nextest lists the tests and runs each in its own process. These cases share ONE engine and
+    // run in order (a failed case fails the ones after it), so they are one nextest test that
+    // runs them all, whatever name it is given.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("all_cases_in_order: test");
+        }
+        return;
+    }
     let started = Instant::now();
     let cases = cases();
     println!("\nrunning {} tests", cases.len());

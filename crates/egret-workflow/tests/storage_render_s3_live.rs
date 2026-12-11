@@ -203,6 +203,19 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filter = args.iter().find(|a| !a.starts_with('-')).cloned();
     let all = cases();
+    // nextest asks a test binary for its tests (`--list --format terse`, then once more with
+    // `--ignored`) and runs each in its own process (`<name> --exact`); this hand-rolled `main`
+    // has to answer in libtest's format. Cases here are never `#[ignore]`d: they report
+    // themselves ignored at run time.
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            for (n, _) in &all {
+                println!("{n}: test");
+            }
+        }
+        return;
+    }
+
     let selected: Vec<_> = all
         .iter()
         .filter(|(n, _)| filter.as_ref().is_none_or(|f| n.contains(f.as_str())))

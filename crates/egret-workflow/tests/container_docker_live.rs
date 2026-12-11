@@ -3154,6 +3154,20 @@ fn main() {
 
     let gate_name = "the_docker_gate_fails_rather_than_skipping_and_the_opt_out_must_be_typed";
     let cases = daemon_cases();
+    // nextest asks a test binary for its tests (`--list --format terse`, then once more with
+    // `--ignored`) and runs each in its own process (`<name> --exact`); this hand-rolled `main`
+    // has to answer in libtest's format. Cases here are never `#[ignore]`d: they report
+    // themselves ignored at run time.
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            for (n, _) in &cases {
+                println!("{n}: test");
+            }
+            println!("{gate_name}: test");
+        }
+        return;
+    }
+
     let total = cases.len() + 1;
     let selected: Vec<&(&str, Case)> = cases.iter().filter(|(n, _)| matches(n)).collect();
     let run_gate = matches(gate_name);

@@ -27,12 +27,6 @@ env:
   # optional in CI.
   EGRET_TEST_SHARED_STORE_URL: redis://localhost:6379
 
-# A newer push to the same pull request makes the older run useless: cancel it so the shared runner
-# pool works on current heads only. Pushes to main are never cancelled (each one is a merge to verify).
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   # Which jobs a pull request needs. A change that touches only docs, top-level Markdown or a workflow
   # other than this one cannot change what rust, ranger-differential or frontend test: no Rust test
@@ -246,8 +240,15 @@ jobs:
       # scope of the change that added this comment; inverting them to
       # `EGRET_ALLOW_RANGER_E2E_SKIP` is open item 0b and would let this step
       # carry the flag like the other two axes.
+      # nextest runs one process per test and every binary at once (`cargo test` ran the ~115
+      # binaries one after the other on ~1 core). Profile `ci` is in `.config/nextest.toml`; it
+      # keeps `--no-fail-fast` (`fail-fast = false`) and caps the Docker/Keycloak suites.
+      - uses: taiki-e/install-action@51dd6d26e8f51767a1ba7d243eef3818e5bba5f1 # nextest
       - name: Test
-        run: EGRET_ALLOW_ENGINE_SKIP=1 EGRET_ALLOW_DOCKER_SKIP=1 cargo test --workspace --no-fail-fast
+        run: EGRET_ALLOW_ENGINE_SKIP=1 EGRET_ALLOW_DOCKER_SKIP=1 cargo nextest run --workspace --profile ci
+      # nextest does not run doctests.
+      - name: Doctests
+        run: EGRET_ALLOW_ENGINE_SKIP=1 EGRET_ALLOW_DOCKER_SKIP=1 cargo test --workspace --doc --no-fail-fast
       - name: Golden compile corpus
         run: cargo test -p egret-perm-compile --features harness --test golden_compile
       # Prints on failure too, so a future disk exhaustion is a number in the log rather than a
