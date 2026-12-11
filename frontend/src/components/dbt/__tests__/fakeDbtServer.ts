@@ -10,6 +10,7 @@
 import { handleReviewGate, newReviewGateState, seedReviewGate } from "./fakeReviewGate";
 import { handleObsWorkspace, handleObservability, newObsState, seedObservability } from "./fakeObservability";
 import { FakeWorkspaceRuns } from "./fakeWorkspaceRuns";
+import { pipelineRunDtos } from "./fakePipelineRuns";
 
 export interface Reply {
   status: number;
@@ -114,6 +115,20 @@ interface Inv {
 export class FakeDbtServer {
   /** P4.4: `GET /dbt/runs`, the runs of every project. */
   wsRuns = new FakeWorkspaceRuns();
+  /** Makes `rerun from failed` answer 409 `retry_unavailable`. */
+  retryUnavailable = false;
+  /** P4.4: puts pipeline runs (ids of `wsRuns.seed()`) behind `GET .../runs/{run}`. */
+  seedPipelineRuns() {
+    this.runs.unshift(...pipelineRunDtos());
+    // The logs say what the banner says: the first step passed, the second broke on fct_revenue.
+    this.runLogs.set("r-failed/0", ["Running with dbt=1.9", "Found 6 models", "1 of 6 OK created view model stg_orders", "6 of 6 OK created view model stg_customers", "Done. PASS=6 WARN=0 ERROR=0 SKIP=0"]);
+    this.runLogs.set("r-failed/1", [
+      "Running with dbt=1.9", "Found 14 models", "1 of 3 OK created table model marts.dim_customers",
+      "2 of 3 ERROR creating table model marts.fct_revenue [ERROR in 1.1s]",
+      'Database Error in model fct_revenue (models/marts/fct_revenue.sql)', '  Column "currency" not found in table "stg_payments"',
+      "3 of 3 SKIP relation marts.mart_daily_sales", "Done. PASS=1 WARN=0 ERROR=1 SKIP=1",
+    ]);
+  }
   files = new Map<string, string>(Object.entries(SEED));
   /** What the working tree held at the last commit: the base of the change list. */
   committed = new Map<string, string>(Object.entries(SEED));
@@ -831,6 +846,18 @@ export class FakeDbtServer {
       const from = Number(query.get("cursor") ?? 0);
       const items = rows.slice(from, from + limit);
       return { status: 200, body: { items, next_cursor: from + limit < rows.length ? String(from + limit) : null } };
+    }
+    const rr = /^\/runs\/([^/]+)\/rerun$/.exec(rel);
+    if (rr && method === "POST") {
+      const d = need("pipeline:manage");
+      if (d) return d;
+      const r = this.runs.find((x) => x.id === rr[1]);
+      if (!r) return err(404, "not_found", "run not found");
+      const from = b?.from;
+      if (from === "failed" && this.retryUnavailable) return err(409, "retry_unavailable", "The run cannot continue from the failed model.");
+      const created = { ...r, id: `${r.id}-again`, status: "queued", started_at: null, finished_at: null, failed: null, error: null, rerun: null, failing_since: null, models: null, retry_of: r.id, queued_at: now, steps: r.steps.map((st: Record<string, unknown>) => ({ ...st, status: "queued" })) };
+      this.runs.unshift(created);
+      return { status: 202, body: created };
     }
     const rm = /^\/runs\/([^/]+)(?:\/(cancel)|\/steps\/(\d+)\/logs|\/artifacts\/([^/]+))?$/.exec(rel);
     if (rm) {
