@@ -1084,11 +1084,13 @@ async fn an_admin_made_after_the_fence_is_excepted_from_the_deny() {
         svcs.contains(&w.service),
         "the profile is recompiled on a role change"
     );
-    for s in svcs {
-        egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, s)
-            .await
-            .unwrap();
-    }
+    // Only this test's own profile is recompiled. The role names every test's engine, so the
+    // installation-wide fan-out would take the other tests' service locks on the shared database
+    // and deadlock them against their own recompiles (the flake this replaces). The assertion
+    // above still proves this profile is among the services a role change recompiles.
+    egret_perm_compile::trigger::recompile_service_in_tx(&mut tx, w.service)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert!(
         denied_for(&w).await,
