@@ -238,7 +238,7 @@ describe("Clients", () => {
     mockClients({
       data: {
         status: 200,
-        data: [makeClient({ expires_at: "2027-01-01T00:00:00Z", last_used_at: "2026-08-15T00:00:00Z" })],
+        data: [makeClient({ expires_at: new Date(Date.now() + 90 * 86_400_000).toISOString(), last_used_at: new Date(Date.now() - 30 * 86_400_000).toISOString() })],
       },
     });
     renderClients();
