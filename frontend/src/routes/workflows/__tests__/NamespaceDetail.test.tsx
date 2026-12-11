@@ -15,6 +15,7 @@ import { NS_WS, nsExecution, nsFlow, nsRow, serveNamespaces, type NamespaceWorld
  * is a safety net.
  */
 const LAZY = { timeout: 10_000 };
+// Explicit hook timeout: vitest's default is 10 s, and a cold, loaded machine can need longer (the detail page and its three tabs).
 beforeAll(async () => {
   await Promise.all([
     import("@/routes/workflows/NamespaceDetail"),

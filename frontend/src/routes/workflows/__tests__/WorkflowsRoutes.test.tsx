@@ -19,6 +19,7 @@ import WorkflowsRoutes from "@/routes/workflows/WorkflowsRoutes";
  * a safety net.
  */
 const LAZY = { timeout: 10_000 };
+// Explicit hook timeout: vitest's default is 10 s, and a cold, loaded machine can need longer (ExecutionDetail pulls in @xyflow and the metrics tab).
 beforeAll(async () => {
   await Promise.all([
     import("@/routes/workflows/FlowDetail"),
