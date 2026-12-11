@@ -1513,6 +1513,103 @@ async fn eight_checks_at_once_are_refused_while_one_is_active() {
     assert!(second.is_err());
 }
 
+/// One finished run of `env`; `purpose` `job` needs a `job`, `freshness` has none.
+async fn finished_run(e: &Env, job: Option<Uuid>, ago_min: i64, with_manifest: bool) -> Uuid {
+    let purpose = if job.is_some() { "job" } else { "freshness" };
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, queued_at, finished_at) \
+         VALUES ($1, $2, $3, 'success', 'user', $4, now() - make_interval(mins => $5::int), \
+                 now() - make_interval(mins => $5::int)) RETURNING id",
+    )
+    .bind(e.project)
+    .bind(job)
+    .bind(e.env)
+    .bind(purpose)
+    .bind(ago_min as i32)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    if with_manifest {
+        sqlx::query(
+            "INSERT INTO dbt.job_run_artifacts (run_id, name, size, content) \
+             VALUES ($1, 'manifest.json', 2, '{}')",
+        )
+        .bind(id)
+        .execute(&e.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+async fn exists(e: &Env, run: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM dbt.job_runs WHERE id = $1)")
+        .bind(run)
+        .fetch_one(&e.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn retain_freshness_keeps_the_newest_checks_of_each_environment_and_the_active_ones() {
+    let e = Env::new().await;
+    let repo = &e.fx.state.jobs.repo;
+    let mut ids = Vec::new();
+    for i in 0..35 {
+        // Oldest first: 35 minutes ago, down to 1 minute ago.
+        ids.push(finished_run(&e, None, 35 - i, false).await);
+    }
+    let active: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, job_id, environment_id, status, triggered_kind, \
+         purpose, queued_at) VALUES ($1, NULL, $2, 'running', 'user', 'freshness', \
+         now() - interval '2 days') RETURNING id",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(repo.retain_freshness(e.env, 30).await.unwrap(), 5);
+    for old in &ids[..5] {
+        assert!(!exists(&e, *old).await, "the 5 oldest are gone");
+    }
+    for kept in &ids[5..] {
+        assert!(exists(&e, *kept).await, "the newest 30 stay");
+    }
+    assert!(exists(&e, active).await, "a running check is never deleted");
+    // Another environment's checks are not counted.
+    assert_eq!(repo.retain_freshness(Uuid::new_v4(), 30).await.unwrap(), 0);
+    assert_eq!(repo.retain_freshness(e.env, 30).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_freshness_check_never_holds_a_job_run_back_from_retention() {
+    let e = Env::new().await;
+    let job: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.jobs (project_id, environment_id, name, steps) \
+         VALUES ($1, $2, 'nightly', ARRAY['build']) RETURNING id",
+    )
+    .bind(e.project)
+    .bind(e.env)
+    .fetch_one(&e.fx.db.pool)
+    .await
+    .unwrap();
+    // The job's oldest run kept the environment's newest manifest; a newer check also kept one
+    // (dbt writes a manifest when it checks sources), and the job's newest success has none.
+    let state_run = finished_run(&e, Some(job), 30, true).await;
+    let newest_success = finished_run(&e, Some(job), 10, false).await;
+    let check = finished_run(&e, None, 5, true).await;
+    let (n,) = (e.fx.state.jobs.repo.retain(job, 0).await.unwrap(),);
+    assert_eq!(n, 0, "the newest success and the state run both stay");
+    assert!(exists(&e, newest_success).await);
+    assert!(
+        exists(&e, state_run).await,
+        "the check's manifest must not be what is kept"
+    );
+    assert!(exists(&e, check).await, "a check is not a run of the job");
+}
+
 #[tokio::test]
 async fn check_now_says_when_nothing_is_configured_or_the_environment_is_not_pinned() {
     let e = Env::new().await;
