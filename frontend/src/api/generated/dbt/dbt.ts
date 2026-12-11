@@ -14583,10 +14583,15 @@ export type dbtStartSessionResponse501 = {
   status: 501
 }
 
+export type dbtStartSessionResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtStartSessionResponseSuccess = (dbtStartSessionResponse200) & {
   headers: Headers;
 };
-export type dbtStartSessionResponseError = (dbtStartSessionResponse401 | dbtStartSessionResponse403 | dbtStartSessionResponse404 | dbtStartSessionResponse422 | dbtStartSessionResponse500 | dbtStartSessionResponse501) & {
+export type dbtStartSessionResponseError = (dbtStartSessionResponse401 | dbtStartSessionResponse403 | dbtStartSessionResponse404 | dbtStartSessionResponse422 | dbtStartSessionResponse500 | dbtStartSessionResponse501 | dbtStartSessionResponse503) & {
   headers: Headers;
 };
 

@@ -57,6 +57,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from .errors import ApiError
+from .tls import TlsServerMixin, context_from_env as tls_context_from_env
 
 TIMEOUT_REMOTE = 180
 GRANT_TTL = 600
@@ -560,15 +561,20 @@ class _UnixServer(socketserver.ThreadingMixIn, HTTPServer):
         return req, ("unix", 0)
 
 
+class _TcpServer(TlsServerMixin, ThreadingHTTPServer):
+    pass
+
+
 def serve(workspace, token, port, socket_path, host="0.0.0.0", protocols=None, mirror_root=None,
-          ops=None, extra_routes=None):
+          ops=None, extra_routes=None, tls=None):
     """Returns (tcp_server, unix_server, app); the caller runs serve_forever on both.
 
     `extra_routes` are more token-protected TCP routes (the job pod's engine proxy)."""
     app = Gitd(workspace, token, protocols, mirror_root, ops)
     # Egret registers grants (token required); the dbt server runs operations (handle required).
     routes = {("POST", "/grants"): app.register, **(extra_routes or {})}
-    tcp = ThreadingHTTPServer((host, port), _handler(app, routes, token))
+    tcp = _TcpServer((host, port), _handler(app, routes, token))
+    tcp.tls_context = tls  # the unix socket stays plain: it never leaves the pod
     tcp.daemon_threads = True
     old = os.umask(0o007)  # the socket is reachable by the group (1000) only
     try:
@@ -596,6 +602,7 @@ def main():
         os.environ.get("EGRET_GITD_SOCKET", "/run/egret-gitd/gitd.sock"),
         os.environ.get("EGRET_GITD_HOST", "0.0.0.0"),
         mirror_root=os.environ.get("EGRET_GITD_MIRROR") or None,
+        tls=tls_context_from_env(),
     )
     port_file = os.environ.get("EGRET_GITD_PORT_FILE")
     if port_file:

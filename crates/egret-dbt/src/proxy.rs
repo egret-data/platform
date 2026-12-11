@@ -34,14 +34,45 @@ pub struct Target {
     mgr: std::sync::Arc<SessionManager>,
 }
 
-pub fn http_client() -> reqwest::Client {
+/// The settings every session client shares (plain, or mTLS with its own TLS config on top).
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         // Session traffic goes straight to the pod, whatever HTTP(S)_PROXY says.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(CALL_TIMEOUT)
-        .build()
-        .expect("static client config")
+}
+
+pub fn http_client() -> reqwest::Client {
+    client_builder().build().expect("static client config")
+}
+
+/// Whether a failed call to a pod is a TLS failure (no or bad certificate, expired, alert from
+/// the peer) rather than a pod that is gone. Only meaningful for an `https` endpoint.
+pub(crate) fn is_tls_failure(e: &reqwest::Error) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(err) = cur {
+        if err.downcast_ref::<rustls::Error>().is_some() {
+            return true;
+        }
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            if let Some(inner) = io.get_ref() {
+                if inner.downcast_ref::<rustls::Error>().is_some() {
+                    return true;
+                }
+            }
+        }
+        let m = err.to_string().to_ascii_lowercase();
+        if m.contains("alert") || m.contains("certificate") || m.contains("handshake") {
+            return true;
+        }
+        cur = err.source();
+    }
+    false
+}
+
+fn tls_failed() -> ApiError<DbtHttpError> {
+    ApiError::Domain(DbtHttpError::SessionTlsFailed)
 }
 
 fn not_ready() -> ApiError<DbtHttpError> {
@@ -89,11 +120,12 @@ pub(crate) async fn resolve(
     if touch {
         let _ = mgr.touch(session.id).await;
     }
+    let client = mgr.client_for(&rt);
     let t = Target {
         session,
         project: p,
         rt,
-        client: mgr.client(),
+        client,
         ws,
         user_email: ctx.principal.email.clone(),
         mgr: mgr.clone(),
@@ -181,6 +213,10 @@ async fn remote_spec(st: &DbtState, t: &Target) -> DbtResult<Value> {
             ))
             .into());
         }
+        Err(e) if t.rt.git_endpoint.starts_with("https") && is_tls_failure(&e) => {
+            tracing::warn!(session = %t.session.id, error = %e.without_url(), "dbt: TLS to the git sidecar failed");
+            return Err(tls_failed());
+        }
         Err(e) if e.is_connect() => {
             let _ = t.mgr.mark_unreachable(t.session.id).await;
             return Err(not_ready());
@@ -254,6 +290,12 @@ impl Target {
         }
         let resp = match rb.send().await {
             Ok(r) => r,
+            Err(e) if self.rt.endpoint.starts_with("https") && is_tls_failure(&e) => {
+                // The pod answers, but not to us (certificate expired, wrong CA, alert): it is
+                // not gone, so the session is left alone. The details are in the log only.
+                tracing::warn!(session = %self.session.id, error = %e.without_url(), "dbt: TLS to the session pod failed");
+                return Err(tls_failed());
+            }
             Err(e) if e.is_connect() => {
                 // Nothing listens any more: the pod died. Fail the session so the UI offers a
                 // restart instead of a ready session that never answers.

@@ -732,6 +732,25 @@ pub struct DbtConfig {
     pub instance_id: String,
     /// `launcher = "kubernetes"`: the session pods (`EGRET_DBT__POD__<KEY>`).
     pub pod: DbtPodConfig,
+    /// `launcher = "kubernetes"`: how egret talks to the session pods (`EGRET_DBT__K8S__<KEY>`).
+    pub k8s: DbtK8sConfig,
+}
+
+/// `[dbt.k8s]`: the transport to the session pods.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DbtK8sConfig {
+    /// Mutual TLS between egret and each session pod (`EGRET_DBT__K8S__TLS`, default `true`).
+    /// egret keeps an internal CA, gives each pod a server certificate and calls the pod with a
+    /// client certificate; the pod accepts only that. `false` is for debugging only: egret then
+    /// calls the pods over plain HTTP and logs a warning at start.
+    pub tls: bool,
+}
+
+impl Default for DbtK8sConfig {
+    fn default() -> Self {
+        Self { tls: true }
+    }
 }
 
 /// `[dbt.pod]` — the Kubernetes session pods. One hardened Pod per session; the working copy
@@ -1037,6 +1056,7 @@ impl Default for DbtConfig {
             job_service_account: "egret-dbt-job".into(),
             instance_id: "default".into(),
             pod: DbtPodConfig::default(),
+            k8s: DbtK8sConfig::default(),
         }
     }
 }
@@ -4941,6 +4961,17 @@ values = { allowed-images = [] }
             },
             ..DbtConfig::default()
         }
+    }
+
+    #[test]
+    fn dbt_k8s_tls_is_on_by_default_and_can_be_switched_off() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            assert!(Config::load()?.dbt.k8s.tls);
+            jail.set_env("EGRET_DBT__K8S__TLS", "false");
+            assert!(!Config::load()?.dbt.k8s.tls);
+            Ok(())
+        });
     }
 
     #[test]

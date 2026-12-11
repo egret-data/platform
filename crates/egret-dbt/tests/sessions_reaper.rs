@@ -128,3 +128,43 @@ async fn reaper_and_double_stop_are_audited_as_they_really_happened() {
         .collect();
     assert_eq!(sys, vec![(true, serde_json::json!("system"))]);
 }
+
+#[tokio::test]
+async fn a_session_older_than_the_launchers_credentials_allow_is_stopped_even_when_active() {
+    let _g = ONE_AT_A_TIME.lock().await;
+    let launcher = FakeLauncher::default();
+    *launcher.max_age.lock().unwrap() = Some(std::time::Duration::from_secs(23 * 3600));
+    let r = rig_with(launcher, false, "ranger").await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    let mgr = r.fx.studio.clone().unwrap();
+    assert_eq!(
+        mgr.reap_idle().await.unwrap(),
+        0,
+        "a young active session stays"
+    );
+
+    sqlx::query("UPDATE dbt.sessions SET started_at = now() - interval '24 hours', last_activity_at = now() WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(mgr.reap_idle().await.unwrap(), 1);
+    let (_, v) = r.get(&r.dev).await;
+    assert_eq!(v["state"], "stopped");
+}
+
+#[tokio::test]
+async fn without_a_credential_lifetime_an_old_active_session_stays() {
+    let _g = ONE_AT_A_TIME.lock().await;
+    let r = rig().await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    let mgr = r.fx.studio.clone().unwrap();
+    sqlx::query("UPDATE dbt.sessions SET started_at = now() - interval '48 hours', last_activity_at = now() WHERE project_id = $1")
+        .bind(r.project)
+        .execute(&r.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(mgr.reap_idle().await.unwrap(), 0);
+}

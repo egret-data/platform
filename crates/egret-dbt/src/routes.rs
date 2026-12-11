@@ -559,6 +559,7 @@ async fn test_project_connection(
         (status = 422, description = "`personal_schema_unsupported`: the project's engine cannot enforce a personal schema", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`session_tls_failed`: egret cannot start a session because its internal CA for the secure (mTLS) connection to the pod is unusable; ask an administrator to run `egret dbt rotate-ca`", body = ErrorBody),
     ),
 )]
 async fn start_session(

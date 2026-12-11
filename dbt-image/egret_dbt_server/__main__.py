@@ -25,7 +25,9 @@ def main():
     os.environ.pop("EGRET_DBT_TOKEN", None)
     # The working copy is shared with the git sidecar (another uid, same group).
     os.umask(0o002)
-    srv = serve(os.environ.get("EGRET_DBT_HOST", "0.0.0.0"), port, ws, token)
+    from .tls import context_from_env
+
+    srv = serve(os.environ.get("EGRET_DBT_HOST", "0.0.0.0"), port, ws, token, tls=context_from_env())
     # `EGRET_DBT_PORT=0` + `EGRET_DBT_PORT_FILE`: the server binds a free port itself and reports
     # it (atomically), so egret never sends the bearer to a process that grabbed a reserved port.
     port_file = os.environ.get("EGRET_DBT_PORT_FILE")

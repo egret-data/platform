@@ -272,6 +272,45 @@ verify() {
     k -n "$ns" delete pod probe --now >/dev/null
   done
 
+  say "3b. mTLS to the session pod (#961)"
+  local sec; sec="$(k -n "$DBT_NS" get secret "$pod" -o json)"
+  check "the session Secret holds tls.crt, tls.key, ca.crt and names the CA" \
+    jqe '(.data|has("tls.crt") and has("tls.key") and has("ca.crt")) and (.metadata.annotations["egret.io/dbt-ca"]|length>0)' <<<"$sec"
+  check "both containers read the certificate from /etc/egret-tls and the kubelet probes only the port" \
+    jqe '[.spec.containers[]|(.env|map(select(.name=="EGRET_DBT_TLS_DIR"))|length==1) and (.readinessProbe.tcpSocket.port|type=="number")]|all' <<<"$json"
+  # From INSIDE the pod (NetworkPolicy does not apply to its own address): a peer with no client
+  # certificate must be refused at the handshake, on the session server and on the git sidecar.
+  local tlsout
+  tlsout="$(k -n "$DBT_NS" exec -i "$pod" -c dbt -- python - "$ip" <<'PY'
+import socket, ssl, sys
+ip = sys.argv[1]
+for port in (8080, 8081):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # we are the intruder: we trust anything, but have no certificate
+    try:
+        with socket.create_connection((ip, port), timeout=5) as s, ctx.wrap_socket(s) as t:
+            t.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+            print("ANSWERED", port, t.recv(64))
+    except Exception as e:
+        print("REFUSED", port, type(e).__name__)
+    try:
+        with socket.create_connection((ip, port), timeout=5) as s:
+            s.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+            data = s.recv(64)
+            print("ANSWERED-PLAIN" if data.startswith(b"HTTP") else "REFUSED-PLAIN", port)
+    except Exception as e:
+        print("REFUSED-PLAIN", port, type(e).__name__)
+PY
+)"
+  echo "$tlsout" | sed 's/^/      /'
+  for port in 8080 8081; do
+    check "no certificate on :$port is refused at the handshake" grep -q "^REFUSED $port" <<<"$tlsout"
+    check "plain HTTP on :$port gets no answer" grep -q "^REFUSED-PLAIN $port" <<<"$tlsout"
+  done
+  check "egret never fell back to plain HTTP (no session_tls_failed above: files/compile/preview were 200)" \
+    test "$(code 18081 GET "$S/files")" = 200
+
   say "4. lazy adopt: the session was created through :18081; :18082 never launched it"
   check "replica B proxies (already shown above) and answers with the same working copy" \
     test "$(curl -s -b "$WORK/jar" "http://127.0.0.1:18082$S/files" | jq '.entries|length>0')" = true

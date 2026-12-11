@@ -51,6 +51,16 @@ pub async fn start(
     }
     let user = ctx.principal.user_id.0;
     let before = mgr.current(project, user).await?;
+    // A live session is returned as it is; only a NEW one needs the launcher to be able to start.
+    if !before
+        .as_ref()
+        .is_some_and(|b| crate::session_store::is_live(b.state))
+    {
+        if let Err(why) = mgr.preflight().await {
+            tracing::error!(error = %why, "dbt: cannot start a session: mTLS is unavailable");
+            return Err(ApiError::Domain(DbtHttpError::SessionTlsFailed));
+        }
+    }
     let s = mgr.start(ws, &p, user, &ctx.principal.email).await?;
     if before.map(|b| b.id) != Some(s.id) {
         audit(st, ctx, "dbt_session:start", &s);

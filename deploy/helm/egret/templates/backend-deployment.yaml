@@ -93,6 +93,7 @@ spec:
             {{- end }}
             {{- if eq .Values.dbt.launcher "kubernetes" }}
             - { name: EGRET_DBT__LAUNCHER, value: "kubernetes" }
+            - { name: EGRET_DBT__K8S__TLS, value: "{{ .Values.dbt.k8s.tls }}" }
             - { name: EGRET_DBT__IDLE_MINUTES, value: "{{ .Values.dbt.pod.idleMinutes }}" }
             - { name: EGRET_DBT__REMOVED_USER_SWEEP_MINUTES, value: "{{ .Values.dbt.pod.removedUserSweepMinutes }}" }
             - { name: EGRET_DBT__POD__PVC_SIZE, value: "{{ .Values.dbt.pod.pvcSize }}" }

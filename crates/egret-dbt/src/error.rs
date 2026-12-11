@@ -148,6 +148,9 @@ pub enum DbtHttpError {
     SessionNotReady,
     /// 409: another dbt command is already running in this session.
     SessionBusy,
+    /// 503: egret cannot open a secure connection to the session pod (mTLS), or cannot start a
+    /// session because the internal CA is unusable.
+    SessionTlsFailed,
     /// 409: the file changed since the caller read it.
     FileChanged,
     /// 403: the caller lacks the bind right to attach a git credential.
@@ -283,6 +286,7 @@ impl DbtHttpError {
             }
             Self::PreviewForbidden => StatusCode::FORBIDDEN,
             Self::PreviewTimeout => StatusCode::GATEWAY_TIMEOUT,
+            Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
             Self::GitHostNotConnected
             | Self::ChangeRequestExists
             | Self::ChangeRequestMerged
@@ -397,6 +401,7 @@ impl DbtHttpError {
             Self::NoBaselineRelease => codes::NO_BASELINE_RELEASE,
             Self::SessionNotReady => codes::SESSION_NOT_READY,
             Self::SessionBusy => codes::SESSION_BUSY,
+            Self::SessionTlsFailed => codes::SESSION_TLS_FAILED,
             Self::FileChanged => codes::FILE_CHANGED,
             Self::SecretInUse => codes::SECRET_IN_USE,
             Self::SecretNameTaken => codes::SECRET_NAME_TAKEN,
@@ -533,6 +538,10 @@ impl DbtHttpError {
             Self::NoBaselineRelease => "the defer environment has no release yet",
             Self::SessionNotReady => "the dbt session is not ready yet",
             Self::SessionBusy => "another dbt command is running in this session",
+            Self::SessionTlsFailed => {
+                "cannot open a secure connection to the dbt session; try opening Studio again, \
+                 and if it still fails ask an administrator to check the internal CA"
+            }
             Self::FileChanged => "the file changed since it was read",
             Self::SecretInUse => "the credential is attached to a project; detach it first",
             Self::SecretNameTaken => "a secret with this name already exists",
@@ -759,6 +768,7 @@ mod tests {
             (DbtHttpError::NoBaselineRelease, 409, "no_baseline_release"),
             (DbtHttpError::SessionNotReady, 409, "session_not_ready"),
             (DbtHttpError::SessionBusy, 409, "session_busy"),
+            (DbtHttpError::SessionTlsFailed, 503, "session_tls_failed"),
             (
                 DbtHttpError::GitSecretBindForbidden,
                 403,

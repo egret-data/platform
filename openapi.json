@@ -48409,6 +48409,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`session_tls_failed`: egret cannot start a session because its internal CA for the secure (mTLS) connection to the pod is unusable; ask an administrator to run `egret dbt rotate-ca`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [

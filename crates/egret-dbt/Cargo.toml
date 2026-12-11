@@ -43,8 +43,15 @@ reqwest.workspace = true
 bytes.workspace = true
 croner.workspace = true
 chrono-tz.workspace = true
+# The internal CA behind mTLS to the session pods (#961). `ring`, like the rest of the tree:
+# the rustls client built here names its provider rather than relying on a process default.
+rcgen.workspace = true
+time = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-parser = { version = "0.18", features = ["verify"] }
 tower.workspace = true
 egret-test-db.workspace = true
 egret-events.workspace = true

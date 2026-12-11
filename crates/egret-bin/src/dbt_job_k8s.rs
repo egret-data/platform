@@ -1050,6 +1050,7 @@ mod tests {
             instance_id: "egret-a".into(),
             start_timeout: Duration::from_secs(2),
             service_account: Some("egret-dbt-job".into()),
+            tls: false,
         }
     }
 

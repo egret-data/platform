@@ -3526,18 +3526,23 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "rand 0.8.7",
+ "rcgen",
  "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2 0.10.9",
  "sqlx",
+ "time",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
  "url",
  "utoipa",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

@@ -18,6 +18,7 @@ from . import fsops, lint, manifest, runner
 from .invocations import Invocations, defer_state_dir
 from .errors import ApiError
 from .gitops import Git, Remote, check_branch
+from .tls import TlsServerMixin
 
 MAX_BODY = 12 * 1024 * 1024
 
@@ -315,9 +316,15 @@ def make_handler(app):
     return H
 
 
-def serve(host, port, workspace, token):
+class _Server(TlsServerMixin, ThreadingHTTPServer):
+    pass
+
+
+def serve(host, port, workspace, token, tls=None):
+    """`tls`: an `ssl.SSLContext` (see `tls.py`) to require mTLS; None serves plain HTTP."""
     app = App(workspace, token)
-    srv = ThreadingHTTPServer((host, port), make_handler(app))
+    srv = _Server((host, port), make_handler(app))
+    srv.tls_context = tls
     srv.daemon_threads = True
     srv.app = app
     return srv

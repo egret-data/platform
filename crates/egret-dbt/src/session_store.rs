@@ -402,16 +402,19 @@ impl SessionRepo {
         &self,
         idle_before: DateTime<Utc>,
         retry_before: DateTime<Utc>,
+        started_before: Option<DateTime<Utc>>,
     ) -> Result<Vec<SessionRecord>> {
         let rows: Vec<Row> = sqlx::query_as(concat!(
             "SELECT ",
             cols!(),
             " FROM dbt.sessions WHERE \
              (state IN ('starting','provisioning','ready') AND last_activity_at < $1) \
-             OR (state = 'stopping' AND coalesce(stopping_at, started_at) < $2)"
+             OR (state = 'stopping' AND coalesce(stopping_at, started_at) < $2) \
+             OR (state IN ('starting','provisioning','ready') AND started_at < $3)"
         ))
         .bind(idle_before)
         .bind(retry_before)
+        .bind(started_before)
         .fetch_all(&self.db.pool)
         .await
         .map_err(internal)?;

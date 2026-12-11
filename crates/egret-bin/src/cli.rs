@@ -34,6 +34,22 @@ pub enum Command {
         #[command(subcommand)]
         action: BackfillAction,
     },
+    /// dbt Studio administration.
+    Dbt {
+        #[command(subcommand)]
+        action: DbtAction,
+    },
+}
+
+/// dbt Studio operations.
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum DbtAction {
+    /// Create a new internal CA for the mTLS to the dbt session pods and retire the current one.
+    /// Use it to rotate the CA, or after `secrets.master_key` changed and the CA key can no
+    /// longer be decrypted (new sessions fail with `session_tls_failed` until then). Open
+    /// sessions are not affected by a rotation when the old key still decrypts, and must be
+    /// opened again when it does not.
+    RotateCa,
 }
 
 /// Backfill operations.
@@ -87,6 +103,16 @@ mod tests {
             Cli::parse_from(["egret", "backfill", "catalog-client-sa"]).command,
             Command::Backfill {
                 action: BackfillAction::CatalogClientSa
+            }
+        );
+    }
+
+    #[test]
+    fn parses_dbt_rotate_ca() {
+        assert_eq!(
+            Cli::parse_from(["egret", "dbt", "rotate-ca"]).command,
+            Command::Dbt {
+                action: DbtAction::RotateCa
             }
         );
     }

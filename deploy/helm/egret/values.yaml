@@ -239,6 +239,11 @@ dbt:
     namespace: egret-dbt-jobs
     # Empty-permission ServiceAccount the job pod runs as (created by the chart, token not mounted).
     serviceAccount: egret-dbt-job
+  k8s:
+    # Mutual TLS between egret and each session pod (dbt.k8s.tls). egret keeps an internal CA (in
+    # its database, the key sealed with secrets.master_key), gives each pod a certificate and calls
+    # it with a client certificate; the pod accepts nothing else. false = plain HTTP, debugging only.
+    tls: true
   pod:
     # MUST be a namespace used only by this egret install's dbt sessions: the Role lets egret list
     # and delete PersistentVolumeClaims across the whole namespace, and the orphan reaper deletes

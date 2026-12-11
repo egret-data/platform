@@ -39,6 +39,9 @@ pub struct Launched {
     pub git_endpoint: String,
     pub pod_ref: String,
     pub volume_ref: String,
+    /// The HTTP client for this pod when it needs its own (mTLS: trusts one CA, carries egret's
+    /// client certificate, resolves the pod's host name). `None`: the shared plain client.
+    pub client: Option<reqwest::Client>,
 }
 
 /// A pod found again after an egret restart: how to reach it again.
@@ -48,10 +51,23 @@ pub struct Adopted {
     pub bearer: String,
     pub git_endpoint: String,
     pub git_bearer: String,
+    /// As in [`Launched::client`].
+    pub client: Option<reqwest::Client>,
 }
 
 #[async_trait]
 pub trait DbtSessionLauncher: Send + Sync {
+    /// Checked before a session row is made: `Err` when this launcher cannot start sessions at
+    /// all right now (mTLS without a usable internal CA), so the caller can answer
+    /// `session_tls_failed` instead of starting a session that is bound to fail.
+    async fn preflight(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// How long a session may run before the launcher's per-session credentials expire; the
+    /// reaper stops older sessions ("session expired, open Studio again"). `None`: no limit.
+    fn max_session_age(&self) -> Option<Duration> {
+        None
+    }
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String>;
     /// Stop the pod; the working copy stays. Idempotent.
     async fn stop(&self, pod_ref: &str) -> Result<(), String>;
@@ -304,6 +320,7 @@ impl DbtSessionLauncher for SubprocessDbtLauncher {
                         git_endpoint: format!("http://127.0.0.1:{git_port}"),
                         pod_ref,
                         volume_ref: dir.display().to_string(),
+                        client: None,
                     });
                 }
             }

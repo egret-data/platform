@@ -24,6 +24,10 @@ pub use types::*;
 pub mod codes {
     /// 409: the session pod is starting, or the personal-schema grant is being applied.
     pub const SESSION_NOT_READY: &str = "session_not_ready";
+    /// 503: egret cannot open a secure (mTLS) connection to the session pod. Opening Studio again
+    /// helps when the cause was transient; when it persists the internal CA needs an
+    /// administrator (`egret dbt rotate-ca`).
+    pub const SESSION_TLS_FAILED: &str = "session_tls_failed";
     /// 422: the action would commit or push on the protected default branch.
     pub const PROTECTED_BRANCH: &str = "protected_branch";
     /// 422: the project's engine cannot enforce a personal schema (not a Ranger-compiled profile).

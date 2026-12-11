@@ -49,6 +49,8 @@ mod invocation_store;
 mod job_flows;
 mod job_runner;
 mod launcher;
+pub mod pki;
+mod pki_store;
 mod plan;
 mod preview;
 mod process_exec;
@@ -116,6 +118,8 @@ pub use launcher::{
     parse_volume_key, Adopted, DbtSessionLauncher, LaunchSpec, Launched, PersonalSchemaProvisioner,
     ProvisionRequest, SubprocessDbtLauncher, VolumeCleanup,
 };
+pub use pki::Pki;
+pub use pki_store::CaStore;
 pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;
 pub use replica::{Replica, BEAT_EVERY};

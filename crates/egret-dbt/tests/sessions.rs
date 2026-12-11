@@ -463,3 +463,35 @@ async fn changing_the_default_branch_stops_the_session_and_audits_it() {
     assert_eq!(stops[0]["session_id"], ready["id"]);
     assert_eq!(stops[0]["changed"], serde_json::json!(["default_branch"]));
 }
+
+#[tokio::test]
+async fn without_a_usable_internal_ca_a_new_session_is_503_session_tls_failed_and_makes_no_row() {
+    let r = rig().await;
+    *r.launcher.preflight_error.lock().unwrap() =
+        Some("the internal CA key cannot be decrypted".into());
+    let (s, body) = r.start(&r.dev).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["code"], "session_tls_failed");
+    assert!(
+        !body["error"].as_str().unwrap_or("").contains("decrypted"),
+        "the cause is for the log, not the user: {body}"
+    );
+    assert_eq!(r.launcher.launches.load(Ordering::SeqCst), 0);
+    let (s, _) = r.get(&r.dev).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "no session row was made");
+
+    // Fixed (rotate-ca): the same call now starts a session.
+    *r.launcher.preflight_error.lock().unwrap() = None;
+    let (s, v) = r.start(&r.dev).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_live_session_is_still_returned_when_the_ca_became_unusable() {
+    let r = rig().await;
+    r.start(&r.dev).await;
+    let ready = r.settle(&r.dev).await;
+    *r.launcher.preflight_error.lock().unwrap() = Some("no CA".into());
+    let (s, again) = r.start(&r.dev).await;
+    assert_eq!((s, &again["id"]), (StatusCode::OK, &ready["id"]));
+}

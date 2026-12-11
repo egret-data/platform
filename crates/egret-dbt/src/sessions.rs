@@ -26,6 +26,8 @@ pub struct Runtime {
     /// session server container never holds this token.
     pub git_endpoint: String,
     pub git_bearer: String,
+    /// The launcher's own client for this pod (mTLS), or `None` for the shared plain one.
+    pub client: Option<reqwest::Client>,
     /// The pod these belong to. A row that now names another pod (the session was started
     /// again) makes a cached runtime stale.
     pub pod_ref: String,
@@ -179,6 +181,16 @@ impl SessionManager {
         self.client.clone()
     }
 
+    /// The client for calls to one session's pod: the launcher's own (mTLS) when it gave one.
+    pub fn client_for(&self, rt: &Runtime) -> reqwest::Client {
+        rt.client.clone().unwrap_or_else(|| self.client())
+    }
+
+    /// Whether this launcher can start sessions right now (see `DbtSessionLauncher::preflight`).
+    pub async fn preflight(&self) -> std::result::Result<(), String> {
+        self.launcher.preflight().await
+    }
+
     pub fn runtime(&self, session: Uuid) -> Option<Runtime> {
         self.runtimes.lock().unwrap().get(&session).cloned()
     }
@@ -246,6 +258,7 @@ impl SessionManager {
                     bearer: a.bearer,
                     git_endpoint: a.git_endpoint,
                     git_bearer: a.git_bearer,
+                    client: a.client,
                     pod_ref: pod_ref.unwrap_or_default().to_string(),
                     // Not known to be cloned: the first call re-runs /init, a no-op on an
                     // existing working copy.
@@ -418,6 +431,7 @@ impl SessionManager {
                 bearer: bearer.clone(),
                 git_endpoint: launched.git_endpoint.clone(),
                 git_bearer: git_bearer.clone(),
+                client: launched.client.clone(),
                 pod_ref: launched.pod_ref.clone(),
                 init: Arc::new(tokio::sync::Mutex::new(false)),
                 warning: Arc::new(std::sync::Mutex::new(None)),
@@ -710,9 +724,21 @@ impl SessionManager {
             now - chrono::Duration::from_std(self.idle).unwrap_or(chrono::Duration::hours(1));
         let retry_before =
             now - chrono::Duration::from_std(STOP_RETRY).unwrap_or(chrono::Duration::minutes(5));
+        // A session older than the launcher's credentials allow (mTLS certificates) is stopped
+        // like an idle one: it would otherwise meet an expired certificate mid-command.
+        let started_before = self
+            .launcher
+            .max_session_age()
+            .and_then(|a| chrono::Duration::from_std(a).ok())
+            .map(|a| now - a);
         let mut n = 0;
-        for rec in self.repo.reapable(idle_before, retry_before).await? {
+        for rec in self
+            .repo
+            .reapable(idle_before, retry_before, started_before)
+            .await?
+        {
             let stuck = rec.dto.state == S::Stopping;
+            let expired = !stuck && started_before.is_some_and(|b| rec.dto.started_at < b);
             if stuck && rec.pod_ref.is_none() {
                 // Nothing to stop and no start path is alive to settle it.
                 let why = Some("stop did not complete (no pod recorded)");
@@ -727,10 +753,16 @@ impl SessionManager {
                 }
                 continue;
             }
-            let cutoff = (!stuck).then_some(idle_before);
+            let cutoff = (!stuck && !expired).then_some(idle_before);
             match self.stop_record(&rec, cutoff).await {
                 Ok(true) => {
-                    let reason = if stuck { "stop retry" } else { "idle" };
+                    let reason = if stuck {
+                        "stop retry"
+                    } else if expired {
+                        "session expired"
+                    } else {
+                        "idle"
+                    };
                     self.audit_system(&rec, "dbt_session:reaper_stop", reason)
                         .await;
                     n += 1;
@@ -780,6 +812,7 @@ impl SessionManager {
                                     bearer: a.bearer,
                                     git_endpoint: a.git_endpoint,
                                     git_bearer: a.git_bearer,
+                                    client: a.client,
                                     pod_ref: p.clone(),
                                     // Not known to be cloned: the first call re-runs /init,
                                     // which is a no-op on an existing working copy.

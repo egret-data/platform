@@ -9,7 +9,7 @@ mod dbt_pod_k8s;
 use anyhow::Context;
 use chrono::Duration;
 use clap::Parser;
-use cli::{BackfillAction, Cli, Command, WorkspaceAction};
+use cli::{BackfillAction, Cli, Command, DbtAction, WorkspaceAction};
 use egret_auth::groups::GroupRepo;
 use egret_auth::password::hash_password;
 use egret_auth::routes::AuthState;
@@ -225,6 +225,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Init { force } => init(config, force).await,
         Command::Workspace { action } => workspace_cmd(config, action).await,
         Command::Backfill { action } => backfill_cmd(config, action).await,
+        Command::Dbt { action } => dbt_cmd(config, action).await,
     }
 }
 
@@ -369,6 +370,36 @@ async fn connect_db(config: &Config) -> anyhow::Result<Db> {
 // ---------------------------------------------------------------------------
 // Workspace membership management
 // ---------------------------------------------------------------------------
+
+/// `egret dbt rotate-ca`: a new active internal CA; the old one stays trusted (when its key can
+/// still be read) for the sessions that are open under it.
+async fn dbt_cmd(config: Config, action: DbtAction) -> anyhow::Result<()> {
+    match action {
+        DbtAction::RotateCa => {
+            use base64::Engine as _;
+            if config.secrets.master_key.is_empty() {
+                anyhow::bail!("secrets.master_key is not set: the CA key cannot be sealed");
+            }
+            let key = base64::engine::general_purpose::STANDARD
+                .decode(config.secrets.master_key.as_bytes())
+                .map_err(|e| anyhow::anyhow!("secrets.master_key base64: {e}"))?;
+            let crypto =
+                egret_secrets::Crypto::new(&key).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let db = connect_db(&config).await?;
+            let id = egret_dbt::CaStore::new(db, Some(crypto))
+                .rotate()
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("New internal CA {id} is active.");
+            println!(
+                "Running egret replicas pick it up within a minute. dbt sessions that were open \
+                 keep working while the previous CA's key can still be decrypted; if it could \
+                 not (secrets.master_key changed), open those sessions again."
+            );
+            Ok(())
+        }
+    }
+}
 
 async fn backfill_cmd(config: Config, action: BackfillAction) -> anyhow::Result<()> {
     let db = connect_db(&config).await?;
@@ -2632,7 +2663,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // render that opens them runs inside `settle`. Without a key a start that
     // would store a SECRET value is refused. Then the executions stored before
     // migration 0203 get their clear-text SECRET values masked (and sealed).
-    if let Some(crypto) = secrets_crypto {
+    if let Some(crypto) = secrets_crypto.clone() {
         if !egret_workflow::secret_inputs::install(crypto) {
             anyhow::bail!("the workflow SECRET-input cipher was installed twice");
         }
@@ -4090,9 +4121,26 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                         .await
                         .expect("dbt.launcher=kubernetes but no in-cluster kube config");
                     tracing::info!(namespace = %pod.namespace, "dbt session launcher: kubernetes");
+                    let pki = if config.dbt.k8s.tls {
+                        let pki = std::sync::Arc::new(egret_dbt::Pki::new(
+                            egret_dbt::CaStore::new(db.clone(), secrets_crypto.clone()),
+                        ));
+                        // Makes the CA once (advisory lock: one CA however many replicas), and
+                        // logs, without making another, when its key cannot be decrypted.
+                        pki.init().await;
+                        Some(pki)
+                    } else {
+                        tracing::warn!(
+                            "dbt.k8s.tls = false: egret calls the dbt session pods over plain \
+                             HTTP, so the session bearer and the git credentials cross the pod \
+                             network unencrypted; for debugging only"
+                        );
+                        None
+                    };
                     std::sync::Arc::new(crate::dbt_pod_k8s::KubernetesDbtLauncher::new(
                         client,
                         crate::dbt_pod_k8s::K8sDbtConfig::from_dbt(&config.dbt),
+                        pki,
                     ))
                 } else {
                     tracing::warn!(

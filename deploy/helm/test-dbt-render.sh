@@ -44,6 +44,9 @@ puts "dbt render OK"
 '
 # the install id defaults to <release>-<namespace>, and can be set
 helm template egret . -n egret "${on[@]}" | grep -A1 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "egret-egret"' || { echo "default instance id"; exit 1; }
+# mTLS to the session pods is on by default and can be switched off (#961)
+helm template egret . -n egret "${on[@]}" | grep 'EGRET_DBT__K8S__TLS' | grep -q 'value: "true"' || { echo "k8s tls default"; exit 1; }
+helm template egret . -n egret "${on[@]}" --set dbt.k8s.tls=false | grep 'EGRET_DBT__K8S__TLS' | grep -q 'value: "false"' || { echo "k8s tls off"; exit 1; }
 helm template egret . -n egret "${on[@]}" --set dbt.instanceId=prod-a | grep 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "prod-a"' || { echo "instance id override"; exit 1; }
 echo "instanceId OK"
 # engineCidrs opens TCP 8443 to exactly those CIDRs (a private engine outside the cluster)

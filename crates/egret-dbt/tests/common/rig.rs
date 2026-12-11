@@ -39,10 +39,23 @@ pub struct FakeLauncher {
     pub volume_delete_fails: std::sync::atomic::AtomicBool,
     /// While set for a pod, `adopt` of that pod waits for it (a slow cluster call).
     pub adopt_gate: Mutex<Option<(String, Arc<tokio::sync::Notify>)>>,
+    /// While set, `preflight` fails with it (mTLS without a usable internal CA).
+    pub preflight_error: Mutex<Option<String>>,
+    /// The launcher's `max_session_age` (its per-session credentials' lifetime).
+    pub max_age: Mutex<Option<Duration>>,
 }
 
 #[async_trait::async_trait]
 impl DbtSessionLauncher for FakeLauncher {
+    async fn preflight(&self) -> Result<(), String> {
+        match self.preflight_error.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+    fn max_session_age(&self) -> Option<Duration> {
+        *self.max_age.lock().unwrap()
+    }
     async fn launch(&self, spec: &LaunchSpec) -> Result<Launched, String> {
         self.launches.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.lock().unwrap().clone();
@@ -72,6 +85,7 @@ impl DbtSessionLauncher for FakeLauncher {
             endpoint,
             pod_ref: format!("pod-{}", spec.session_id),
             volume_ref: format!("vol-{}", spec.volume_key),
+            client: None,
         })
     }
     async fn stop(&self, pod_ref: &str) -> Result<(), String> {
@@ -127,6 +141,7 @@ impl DbtSessionLauncher for FakeLauncher {
             endpoint,
             bearer: "adopted-bearer".into(),
             git_bearer: "adopted-git-bearer".into(),
+            client: None,
         })
     }
 }
