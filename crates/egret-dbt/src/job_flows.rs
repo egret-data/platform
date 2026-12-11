@@ -141,16 +141,22 @@ impl DbtJobPort for ScheduledJobs {
         if !repo.is_job_flow_execution(ws, job, execution).await? {
             return Err(egret_core::Error::Forbidden);
         }
-        // With no executor (`dbt.job_executor = none`) a queued run would wait for ever and hold
-        // its slot against the overlap check and the workspace's cap: record nothing.
-        if !self.runner.enabled() {
-            return Ok(ScheduledStart::NotRunnable("no job executor".into()));
-        }
+        // A job that is gone or switched off has nothing to run: skipped quietly.
         let Some(project) = repo.runnable_job(ws, job).await? else {
             return Ok(ScheduledStart::NotRunnable(
                 "the job is gone or disabled".into(),
             ));
         };
+        // With no executor (`dbt.job_executor = none`) a queued run would wait for ever and hold
+        // its slot against the overlap check and the workspace's cap: record nothing. The fire
+        // fails (the same `dbt_not_configured` as Run now) so the task does not end green as if
+        // the job had run.
+        if !self.runner.enabled() {
+            return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                "{}: no job executor is configured on this server",
+                egret_dbt_api::codes::DBT_NOT_CONFIGURED
+            )));
+        }
         let start = match repo
             .create(ws, project, job, Trigger::Schedule, None, None)
             .await?

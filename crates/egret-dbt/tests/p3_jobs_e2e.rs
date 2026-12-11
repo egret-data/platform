@@ -2880,40 +2880,68 @@ async fn poc_a_staging_environment_does_not_report_a_state() {
     );
 }
 
-/// QA PoC: with `dbt.job_executor = none` a scheduled start must not queue a run nobody can
-/// ever execute (Run now answers 501 in that case).
-#[tokio::test]
-async fn poc_a_scheduled_start_without_an_executor_queues_nothing() {
-    let c = setup().await;
-    let env = c.prod_env().await;
-    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
-    let none = JobRunner::new(
+/// A runner with no launcher (`dbt.job_executor = none`).
+fn runner_without_executor(c: &E2e) -> JobRunner {
+    JobRunner::new(
         RunRepo::new(c.fx.db.clone()),
         None,
         Arc::new(common::FakeTokens),
         egret_dbt::EngineDirectory::new(c.fx.db.clone()),
         egret_audit::AuditSink::new(64).0,
-    );
-    let port = egret_dbt::ScheduledJobs::new(none);
-    let hidden = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
-    let res = egret_dbt_api_start(&port, c.fx.ws.0, job.parse().unwrap(), hidden).await;
-    assert!(
-        !res,
-        "a scheduled start queued a run that no executor will ever pick up"
-    );
+    )
 }
 
-async fn egret_dbt_api_start(
-    port: &egret_dbt::ScheduledJobs,
-    ws: Uuid,
-    job: Uuid,
-    execution: Uuid,
-) -> bool {
+/// With `dbt.job_executor = none` a scheduled start queues nothing (no run would ever be picked
+/// up) and says so as a failure, `dbt_not_configured`: the task must not end green as if the job
+/// had run (Run now answers 503 with the same code).
+#[tokio::test]
+async fn poc_a_scheduled_start_without_an_executor_fails_with_dbt_not_configured() {
+    use egret_dbt_api::ports::DbtJobPort;
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let port = egret_dbt::ScheduledJobs::new(runner_without_executor(&c));
+    let hidden = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    let e = port
+        .start_scheduled(c.fx.ws.0, job.parse().unwrap(), hidden)
+        .await
+        .expect_err("a start nobody can run is not a success");
+    assert!(e.to_string().contains("dbt_not_configured"), "{e}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt.job_runs WHERE job_id = $1")
+        .bind(job.parse::<Uuid>().unwrap())
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "a run was queued that no executor will pick up");
+}
+
+/// A job that is switched off is skipped quietly, executor or not: nothing was going to run, so
+/// there is nothing to complain about.
+#[tokio::test]
+async fn a_disabled_job_is_still_skipped_quietly_without_an_executor() {
     use egret_dbt_api::ports::{DbtJobPort, ScheduledStart};
-    matches!(
-        port.start_scheduled(ws, job, execution).await.unwrap(),
-        ScheduledStart::Queued(_)
-    )
+    let c = setup().await;
+    let env = c.prod_env().await;
+    let job = c.job(&env, "nightly", json!(["build"]), "queue").await;
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{job}"),
+            &c.admin,
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let port = egret_dbt::ScheduledJobs::new(runner_without_executor(&c));
+    let hidden = flow_execution(&c, "egret.dbt", &format!("job-{job}"), Some("dbt")).await;
+    let got = port
+        .start_scheduled(c.fx.ws.0, job.parse().unwrap(), hidden)
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        ScheduledStart::NotRunnable("the job is gone or disabled".into())
+    );
 }
 
 /// Records what the runner would send.

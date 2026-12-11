@@ -41,6 +41,9 @@ pub trait DbtJobPort: Send + Sync {
     ///
     /// Only the hidden flow of `job` (`egret.dbt` / `job-<job>`, managed by dbt) may start it:
     /// any other execution is refused, so no flow of anyone's own can run a job.
+    ///
+    /// A job that is gone or disabled is `NotRunnable`, quietly. With no job executor on this
+    /// server the call fails with `dbt_not_configured`: nothing could ever run it.
     async fn start_scheduled(
         &self,
         workspace: Uuid,
