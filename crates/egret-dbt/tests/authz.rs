@@ -239,6 +239,47 @@ async fn every_session_route_without_a_launcher_is_503_dbt_not_configured() {
         ("POST", format!("{s}/compile")),
         ("POST", format!("{s}/invocations")),
     ];
+    // `session/defer` looks the project up (404) before it asks for a runner, so it needs a real one.
+    let admin = fx.member("dbt_secret_manager").await;
+    let eng = common::engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let new = serde_json::json!({
+        "name": "Shop",
+        "repo_url": "https://git.example.test:1/acme/shop.git",
+        "engine_database_id": eng,
+        "dev_catalog": "dbt_dev",
+    });
+    let (st, p) = fx
+        .send_json("POST", "/projects", Some(&admin), true, &new.to_string())
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{p}");
+    let real = p["id"].as_str().unwrap();
+    let routes: Vec<(&str, String)> = routes
+        .into_iter()
+        .chain([("POST", format!("/projects/{real}/session/defer"))])
+        .collect();
+    // The runtime answer is half of the contract: the operation must also declare the 503.
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    let ops = doc["paths"].as_object().unwrap();
+    for (m, rest) in &routes {
+        let path = rest.split('?').next().unwrap();
+        let segs: Vec<&str> = path.split('/').collect();
+        let hit = ops.iter().find(|(doc_path, item)| {
+            let tail = doc_path
+                .strip_prefix("/api/ws/{workspace}/dbt")
+                .unwrap_or("");
+            let d: Vec<&str> = tail.split('/').collect();
+            d.len() == segs.len()
+                && d.iter()
+                    .zip(&segs)
+                    .all(|(a, b)| a == b || a.starts_with('{'))
+                && item.get(m.to_lowercase()).is_some()
+        });
+        let (doc_path, item) = hit.unwrap_or_else(|| panic!("{m} {rest} is not documented"));
+        assert!(
+            item[m.to_lowercase()]["responses"].get("503").is_some(),
+            "{m} {doc_path} answers 503 dbt_not_configured but does not declare it"
+        );
+    }
     for (m, rest) in routes {
         let body = if rest.ends_with("/file") && m == "PUT" {
             r#"{"content":"select 1"}"#
@@ -246,6 +287,8 @@ async fn every_session_route_without_a_launcher_is_503_dbt_not_configured() {
             r#"{"from":"models/a.sql","to":"models/b.sql"}"#
         } else if rest.ends_with("/invocations") && m == "POST" {
             r#"{"command":"build"}"#
+        } else if rest.ends_with("/session/defer") {
+            r#"{"environment":null}"#
         } else {
             r#"{"path":"models/a.sql"}"#
         };

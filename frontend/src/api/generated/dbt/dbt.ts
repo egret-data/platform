@@ -17039,10 +17039,15 @@ export type dbtSessionDeferResponse500 = {
   status: 500
 }
 
+export type dbtSessionDeferResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtSessionDeferResponseSuccess = (dbtSessionDeferResponse200) & {
   headers: Headers;
 };
-export type dbtSessionDeferResponseError = (dbtSessionDeferResponse401 | dbtSessionDeferResponse403 | dbtSessionDeferResponse404 | dbtSessionDeferResponse409 | dbtSessionDeferResponse500) & {
+export type dbtSessionDeferResponseError = (dbtSessionDeferResponse401 | dbtSessionDeferResponse403 | dbtSessionDeferResponse404 | dbtSessionDeferResponse409 | dbtSessionDeferResponse500 | dbtSessionDeferResponse503) & {
   headers: Headers;
 };
 
