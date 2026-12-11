@@ -18,10 +18,19 @@ export const SCOPE_KIND_LABEL: Record<DbtAlertScopeKind, string> = {
   pipeline: "A pipeline",
 };
 
-/** The scopes that make sense for a kind: a pipeline alert watches a pipeline, the others watch nodes. */
+/** What each kind may watch: the server's table (`validate_dbt_condition`), anything else is a 422. */
+export const SCOPES_ALLOWED: Record<DbtAlertKind, DbtAlertScopeKind[]> = {
+  node_failed: ["project", "node", "tag", "pipeline"],
+  freshness_error: ["project", "node", "tag"],
+  freshness_warn: ["project", "node", "tag"],
+  pipeline_failed: ["project", "pipeline"],
+  build_time_above: ["project"],
+};
+
+/** The scopes offered for a kind in the dialog: what the server allows, the model only when the row came from one. */
 export function scopeKindsFor(kind: DbtAlertKind, hasNode: boolean): DbtAlertScopeKind[] {
-  if (kind === "pipeline_failed") return ["project", "pipeline"];
-  return hasNode ? ["node", "tag", "project"] : ["tag", "project"];
+  const order: DbtAlertScopeKind[] = kind === "pipeline_failed" ? ["project", "pipeline"] : hasNode ? ["node", "tag", "project"] : ["tag", "project"];
+  return order.filter((k) => SCOPES_ALLOWED[kind].includes(k));
 }
 
 /** "Check every": how often the alert looks, as the cron the Alerts engine runs. */
@@ -114,6 +123,7 @@ export function conditionLine(c: DbtAlertCondition): string {
 
 /** What to fix before a dbt alert can be saved; `null` when the condition is complete. */
 export function conditionProblem(c: DbtAlertCondition): string | null {
+  if (!SCOPES_ALLOWED[c.kind].includes(c.scope.kind)) return `${ALERT_KIND_LABEL[c.kind]} cannot watch ${SCOPE_KIND_LABEL[c.scope.kind].toLowerCase()}; pick another place to watch.`;
   if (c.scope.kind !== "project" && (c.scope.value ?? "").trim() === "") return c.scope.kind === "tag" ? "Enter the tag to watch." : c.scope.kind === "pipeline" ? "Enter the pipeline to watch." : "Enter the model to watch.";
   if (c.kind === "build_time_above") {
     const n = c.threshold_pct;
