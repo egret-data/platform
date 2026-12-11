@@ -205,6 +205,18 @@ describe("Catalog node", () => {
     expect(within(dialog).getByText(/Nothing was saved/)).toBeTruthy();
   });
 
+  it("says a freshness policy cannot be built yet when the server answers 501", async () => {
+    const user = userEvent.setup();
+    open(nodePath("seed.shop.country_codes", "?tab=freshness"), undefined, (s) => {
+      s.obs.catalog.snippetReply = { status: 501, body: { error: "not implemented yet", code: "not_implemented" } };
+    });
+    await user.click(await screen.findByRole("button", { name: "Add freshness policy" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Show the YAML" }));
+    expect(await within(dialog).findByText("Freshness policies cannot be built on this server yet.", undefined, LONG)).toBeTruthy();
+    expect(within(dialog).queryByText("not implemented yet")).toBeNull();
+  });
+
   it("refuses a warn limit that is not shorter than the error limit", async () => {
     const user = userEvent.setup();
     open(nodePath("seed.shop.country_codes", "?tab=freshness"));

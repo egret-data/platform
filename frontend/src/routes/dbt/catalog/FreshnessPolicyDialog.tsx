@@ -151,7 +151,7 @@ export function FreshnessPolicyDialog({ ws, projectId, node, open, onOpenChange 
             ) : null}
             {m.isError ? (
               <Alert variant="destructive">
-                <AlertDescription>{(m.error as Error).message}</AlertDescription>
+                <AlertDescription>{m.error instanceof ApiError && m.error.status === 501 ? "Freshness policies cannot be built on this server yet." : (m.error as Error).message}</AlertDescription>
               </Alert>
             ) : null}
           </div>
