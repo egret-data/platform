@@ -667,6 +667,73 @@ async fn a_rerun_needs_the_rights_of_run_now_and_cannot_slip_in_a_production_ful
     assert_eq!(b["code"], "confirmation_required");
 }
 
+/// What `create` needs for a plain one-step plan.
+fn one_step() -> egret_dbt::pipeline_run::Plan {
+    egret_dbt::pipeline_run::Plan {
+        partition: None,
+        full_refresh: false,
+        vars: None,
+        steps: vec![egret_dbt::pipeline_run::PlannedStep {
+            step_id: "a".into(),
+            step_type: "dbt.build".into(),
+            label: None,
+            command: "build".into(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_is_born_with_retry_of_and_one_the_database_refuses_leaves_no_run() {
+    let w = world().await;
+    let old = w.failed_run().await;
+    let old: Uuid = old.parse().unwrap();
+    let repo = egret_dbt::pipeline_run::PipelineRunRepo::new(w.fx.db.clone());
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dbt.job_runs WHERE project_id = $1")
+            .bind(w.project)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let made = repo
+        .create(
+            w.project,
+            w.staging,
+            "daily",
+            egret_dbt_api::DbtPipelineOverlap::Queue,
+            &one_step(),
+            w.admin.id,
+            Some(old),
+        )
+        .await
+        .ok()
+        .unwrap()
+        .ok()
+        .unwrap();
+    let of: Option<Uuid> = sqlx::query_scalar("SELECT retry_of FROM dbt.job_runs WHERE id = $1")
+        .bind(made)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(of, Some(old));
+    assert_eq!(count().await, before + 1);
+    // A run it cannot name: the whole insert fails, no run without its retry_of is left.
+    let refused = repo
+        .create(
+            w.project,
+            w.staging,
+            "daily",
+            egret_dbt_api::DbtPipelineOverlap::Queue,
+            &one_step(),
+            w.admin.id,
+            Some(Uuid::new_v4()),
+        )
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(count().await, before + 1);
+}
+
 /// A rerun plans again from the release the environment pins now: a step the runner cannot run
 /// yet (`notify`) is 400 `kind_not_supported`, and the operation says so.
 #[tokio::test]

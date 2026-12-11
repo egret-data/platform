@@ -323,7 +323,15 @@ async fn run_pipeline(
     }
     let on_overlap = spec.on_overlap;
     let created = runs
-        .create(id, env, &name, on_overlap, &plan, ctx.principal.user_id.0)
+        .create(
+            id,
+            env,
+            &name,
+            on_overlap,
+            &plan,
+            ctx.principal.user_id.0,
+            None,
+        )
         .await?;
     let run = match created {
         Ok(run) => run,
@@ -563,6 +571,7 @@ async fn rerun_run(
             spec.on_overlap,
             &plan,
             ctx.principal.user_id.0,
+            Some(run),
         )
         .await?;
     let new = match created {
@@ -574,7 +583,6 @@ async fn rerun_run(
             return Err(ApiError::Domain(DbtHttpError::PartitionRunning))
         }
     };
-    runs.set_retry_of(new, run).await?;
     st.audit.emit(egret_audit::mutation_for(
         &ctx.principal,
         Some(ws),

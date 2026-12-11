@@ -279,19 +279,10 @@ impl PipelineRunRepo {
         .map_err(internal)
     }
 
-    /// Records that `run` repeats `of`.
-    pub async fn set_retry_of(&self, run: Uuid, of: Uuid) -> DbtResult<()> {
-        sqlx::query("UPDATE dbt.job_runs SET retry_of = $2 WHERE id = $1")
-            .bind(run)
-            .bind(of)
-            .execute(&self.db.pool)
-            .await
-            .map_err(internal)?;
-        Ok(())
-    }
-
     /// Creates the queued run and its steps. One transaction under a lock per environment and
-    /// pipeline, so two requests that race are told apart, not both let through.
+    /// pipeline, so two requests that race are told apart, not both let through. `retry_of` is
+    /// written by the same insert: a rerun never exists without it, and a refused one leaves
+    /// nothing behind.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
@@ -301,6 +292,7 @@ impl PipelineRunRepo {
         on_overlap: DbtPipelineOverlap,
         plan: &Plan,
         user: Uuid,
+        retry_of: Option<Uuid>,
     ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -334,9 +326,9 @@ impl PipelineRunRepo {
         }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
-             triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh) \
+             triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of) \
              SELECT $1, $2, $3, $4, 'user', $5, e.release_id, \
-               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7 \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8 \
              FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
         )
         .bind(project)
@@ -346,6 +338,7 @@ impl PipelineRunRepo {
         .bind(user)
         .bind(&plan.vars)
         .bind(plan.full_refresh)
+        .bind(retry_of)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
