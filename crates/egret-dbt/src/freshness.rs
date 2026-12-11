@@ -110,6 +110,16 @@ pub fn manifest_sources(manifest: &Value) -> Vec<(&str, &Value, DbtFreshnessPoli
         .collect()
 }
 
+/// Most results one `sources.json` may contribute, the longest id and the longest name kept. The
+/// file comes from the repository's own run: a malicious one must not fill the Inbox or the table.
+pub const MAX_RESULTS: usize = 5000;
+const MAX_ID: usize = 200;
+const MAX_NAME: usize = 200;
+
+fn bounded(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
 /// A `sources.json` as results. `manifest` names the sources. A source dbt could not read
 /// (`runtime error`) is `unknown` with one line of why; a result without a status is skipped.
 pub fn parse(sources: &[u8], manifest: Option<&Value>) -> Vec<SourceResult> {
@@ -121,9 +131,27 @@ pub fn parse(sources: &[u8], manifest: Option<&Value>) -> Vec<SourceResult> {
     };
     let mut out = vec![];
     for r in results {
+        if out.len() >= MAX_RESULTS {
+            tracing::warn!(
+                "sources.json holds more than {MAX_RESULTS} results; the rest is ignored"
+            );
+            break;
+        }
         let Some(id) = r.get("unique_id").and_then(Value::as_str) else {
             continue;
         };
+        // Only a source of this release counts (and, with no manifest, only an id shaped like one).
+        let known = manifest
+            .and_then(|m| m.get("sources"))
+            .and_then(Value::as_object)
+            .map(|s| s.contains_key(id));
+        if id.len() > MAX_ID
+            || !id.starts_with("source.")
+            || id.chars().any(char::is_control)
+            || known == Some(false)
+        {
+            continue;
+        }
         let status = match r.get("status").and_then(Value::as_str) {
             Some("pass") => DbtFreshnessStatus::Fresh,
             Some("warn") => DbtFreshnessStatus::Warn,
@@ -141,7 +169,7 @@ pub fn parse(sources: &[u8], manifest: Option<&Value>) -> Vec<SourceResult> {
             .map(|s| s.round() as i64);
         out.push(SourceResult {
             unique_id: id.to_string(),
-            name: source_name(id, node),
+            name: bounded(&source_name(id, node), MAX_NAME),
             status,
             last_loaded_at: time(r.get("max_loaded_at")),
             lag_s: lag,
@@ -481,7 +509,8 @@ mod tests {
             "source.p.raw.users": {"name": "users", "source_name": "raw",
                 "freshness": {"warn_after": {"count": null, "period": null},
                               "error_after": {"count": null, "period": null}}},
-            "source.p.raw.plain": {"name": "plain", "source_name": "raw", "freshness": null}
+            "source.p.raw.plain": {"name": "plain", "source_name": "raw", "freshness": null},
+            "source.p.raw.x": {"name": "x", "source_name": "raw", "freshness": null}
         }})
     }
 
@@ -519,5 +548,45 @@ mod tests {
         assert!(!r[2].error.as_deref().unwrap().contains('/'));
         assert!(generated_at(j.as_bytes()).is_some());
         assert!(parse(b"not json", None).is_empty());
+    }
+
+    #[test]
+    fn a_hostile_sources_json_is_bounded() {
+        let long = "n".repeat(5000);
+        let mut results = vec![
+            json!({"unique_id": "source.p.raw.orders", "status": "pass"}),
+            // Not a source of this release.
+            json!({"unique_id": "source.p.raw.injected", "status": "error"}),
+            // Not shaped like a source at all.
+            json!({"unique_id": "model.p.orders", "status": "error"}),
+            json!({"unique_id": long, "status": "error"}),
+            json!({"unique_id": "source.p.raw.\u{7}bell", "status": "error"}),
+        ];
+        for i in 0..(MAX_RESULTS + 50) {
+            results.push(json!({"unique_id": format!("source.p.raw.s{i}"), "status": "error"}));
+        }
+        let j = json!({ "results": results }).to_string();
+        let r = parse(j.as_bytes(), Some(&manifest()));
+        assert_eq!(
+            r.len(),
+            1,
+            "{:?}",
+            r.iter().map(|x| &x.unique_id).collect::<Vec<_>>()
+        );
+        assert_eq!(r[0].unique_id, "source.p.raw.orders");
+
+        // Without a manifest: shaped ids only, the count is capped and a name is cut.
+        let mut m = json!({"sources": {}});
+        m["sources"]["source.p.raw.big"] = json!({"name": long, "source_name": "raw"});
+        let mut results = vec![json!({"unique_id": "source.p.raw.big", "status": "pass"})];
+        for i in 0..(MAX_RESULTS + 50) {
+            results.push(json!({"unique_id": format!("source.p.raw.s{i}"), "status": "error"}));
+        }
+        let j = json!({ "results": results }).to_string();
+        let r = parse(j.as_bytes(), None);
+        assert_eq!(r.len(), MAX_RESULTS);
+        let r = parse(j.as_bytes(), Some(&m));
+        assert_eq!(r.len(), 1);
+        assert!(r[0].name.chars().count() <= 200);
     }
 }
