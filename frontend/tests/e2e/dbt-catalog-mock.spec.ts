@@ -73,12 +73,12 @@ test.describe("dbt Catalog on the mock API", () => {
     expect(server.obs.catalog.snippetAsked).toHaveLength(1);
   });
 
-  test("a model is told a freshness rule is for sources only", async ({ page }) => {
+  test("a model has no freshness button and is told the rule goes on a source", async ({ page }) => {
     const server = fresh();
     await mockApi(page, server);
     await go(page, `catalog/p1/${encodeURIComponent("seed.shop.country_codes")}?tab=freshness`);
-    await page.getByRole("button", { name: "Add freshness policy" }).click();
-    await expect(page.getByTestId("freshness-source-only")).toBeVisible();
+    await expect(page.getByTestId("freshness-empty")).toContainText("written for a source, not for a model");
+    await expect(page.getByRole("button", { name: /freshness policy/ })).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/catalog-freshness-model.png` });
     expect(server.obs.catalog.snippetAsked).toHaveLength(0);
   });
