@@ -57,7 +57,18 @@ export function ConfigTable({
   return (
     // table-fixed so the (often long) Details help text wraps instead of
     // blowing the table past the viewport and pushing Value off-screen.
-    <Table className="w-full table-fixed">
+    //
+    // Below `sm` it stacks: the label on top, the control under it, each at full width. A
+    // `Setting | Value` table is 496px of fixed columns, which a 390px phone can only show by
+    // scrolling the Value (the control) out of sight. The `max-sm:` rules turn the table parts
+    // into blocks; from `sm` up the table is untouched.
+    <Table
+      className={
+        "w-full table-fixed max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block " +
+        "max-sm:[&_tr]:block max-sm:[&_td]:block max-sm:[&_td]:w-full max-sm:[&_td]:max-w-none " +
+        "max-sm:[&_td]:px-1 max-sm:[&_td:first-child]:pb-1 max-sm:[&_td:last-child]:pt-1"
+      }
+    >
       <TableHeader>
         <TableRow>
           <TableHead className="w-72">{settingLabel}</TableHead>
