@@ -14614,6 +14614,11 @@ export const useDbtPlanBackfill = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtListPipelinePartitionsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtListPipelinePartitionsResponse401 = {
   data: ErrorBody
   status: 401
@@ -14642,7 +14647,7 @@ export type dbtListPipelinePartitionsResponse500 = {
 export type dbtListPipelinePartitionsResponseSuccess = (dbtListPipelinePartitionsResponse200) & {
   headers: Headers;
 };
-export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500) & {
+export type dbtListPipelinePartitionsResponseError = (dbtListPipelinePartitionsResponse400 | dbtListPipelinePartitionsResponse401 | dbtListPipelinePartitionsResponse403 | dbtListPipelinePartitionsResponse404 | dbtListPipelinePartitionsResponse422 | dbtListPipelinePartitionsResponse500) & {
   headers: Headers;
 };
 
