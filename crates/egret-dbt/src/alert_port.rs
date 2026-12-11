@@ -421,3 +421,18 @@ fn path_segment(s: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::path_segment;
+
+    #[test]
+    fn a_unique_id_is_one_escaped_path_segment() {
+        assert_eq!(path_segment("model.shop.orders"), "model.shop.orders");
+        assert_eq!(path_segment("a/b"), "a%2Fb");
+        assert_eq!(path_segment("a b?c#d%e"), "a%20b%3Fc%23d%25e");
+        assert_eq!(path_segment("a-b_c~d"), "a-b_c~d");
+        // Non-ASCII goes byte by byte, as `encodeURIComponent` does.
+        assert_eq!(path_segment("é"), "%C3%A9");
+    }
+}
