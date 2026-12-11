@@ -1205,7 +1205,7 @@ async fn git_prune(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn preview(
@@ -1237,7 +1237,7 @@ async fn preview(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn compile(
@@ -1270,7 +1270,7 @@ async fn compile(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn start_invocation(
@@ -1305,7 +1305,6 @@ async fn start_invocation(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_invocations(
@@ -1348,7 +1347,6 @@ async fn list_invocations(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_invocation(
@@ -1384,7 +1382,6 @@ async fn get_invocation(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn invocation_logs(
@@ -1423,7 +1420,7 @@ async fn invocation_logs(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn cancel_invocation(

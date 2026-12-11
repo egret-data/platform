@@ -235,12 +235,17 @@ async fn every_session_route_without_a_launcher_is_503_dbt_not_configured() {
         ("POST", format!("{s}/format")),
         ("GET", format!("{s}/manifest/lineage")),
         ("GET", format!("{s}/manifest/index")),
+        ("POST", format!("{s}/preview")),
+        ("POST", format!("{s}/compile")),
+        ("POST", format!("{s}/invocations")),
     ];
     for (m, rest) in routes {
         let body = if rest.ends_with("/file") && m == "PUT" {
             r#"{"content":"select 1"}"#
         } else if rest.ends_with("/file/move") {
             r#"{"from":"models/a.sql","to":"models/b.sql"}"#
+        } else if rest.ends_with("/invocations") && m == "POST" {
+            r#"{"command":"build"}"#
         } else {
             r#"{"path":"models/a.sql"}"#
         };
