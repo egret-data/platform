@@ -545,6 +545,7 @@ test.describe("dbt Studio on the mock API", () => {
         await open768(page, theme);
         await page.locator(".monaco-editor").first().click();
         await page.keyboard.type("x");
+        await expect(page.getByLabel("Unsaved changes")).toBeVisible();
         await page.getByRole("button", { name: /^Format$/ }).click();
         const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Formatted" });
         await expect(toast).toBeVisible();
