@@ -710,7 +710,10 @@ impl Ctx {
             &guard,
             Some(&sink),
             Duration::from_secs(24 * 3600),
-            None,
+            // Only this test's workspace: with `None` the sweep also takes the aged red
+            // deployments of the tests running beside it in the same database, and the exact
+            // counts below flake.
+            Some(self.fx.ws.0),
         )
         .await
         .unwrap()

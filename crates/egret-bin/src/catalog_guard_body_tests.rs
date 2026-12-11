@@ -43,6 +43,13 @@ static LAKEKEEPER: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new(
 /// Held across a warehouse's create and its profile write ([`env_with_profile`]).
 static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// How many `Env`s live at once. Every one holds a metastore pool plus lakekeeper's two
+/// (`build_state`), each up to 10 connections, so one test per core (32 on a big machine) goes
+/// past Postgres' default `max_connections = 100` and the rest fail with `PoolTimedOut` /
+/// "Error starting transaction". CI's few-core runners never got there. Four at a time stays
+/// under 100 on any machine and costs little: the tests mostly wait on the `CREATING` lock.
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// The view hold's EXPLAIN never runs here: no view in these tests carries
 /// lineage or a classification.
 struct NoExplain;
@@ -55,6 +62,8 @@ impl egret_perm_compile::lineage::ExplainRunner for NoExplain {
 }
 
 struct Env {
+    /// Holds one of the [`SLOTS`] until the test ends.
+    _slot: tokio::sync::SemaphorePermit<'static>,
     /// The guard, the view hold and the table hook in front of lakekeeper.
     app: axum::Router,
     /// Lakekeeper with nothing in front.
@@ -77,7 +86,8 @@ async fn env() -> Option<Env> {
 /// lakekeeper's warehouse cache never holds the in-memory one.
 async fn env_with_profile(profile: Option<Value>) -> Option<Env> {
     let dsn = egret_test_db::url().await?;
-    let db = egret_metastore::Db::connect(&dsn, 10)
+    let slot = SLOTS.acquire().await.expect("slots");
+    let db = egret_metastore::Db::connect(&dsn, 3)
         .await
         .expect("connect");
     db.migrate().await.expect("migrate");
@@ -150,6 +160,7 @@ async fn env_with_profile(profile: Option<Value>) -> Option<Env> {
     let hold = Arc::new(ViewHold::new(db.clone(), Arc::new(NoExplain)));
     let hook = Arc::new(TableHook::new(db.clone()));
     let env = Env {
+        _slot: slot,
         app: mount_catalog_engine(state.clone(), Some(guard), Some(hold), Some(hook)),
         raw: front_catalog_router(catalog_engine_router(state), None, None),
         keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
