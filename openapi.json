@@ -35197,6 +35197,124 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/health/summary": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Health cards for the dbt Home",
+        "description": "Pipelines, tests, freshness and build time over every project the caller can read, for one environment kind and one day. P4.5 contract: 501 until its PR lands.",
+        "operationId": "health_summary",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env_kind",
+            "in": "query",
+            "description": "`production` (default) or `staging`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "description": "`YYYY-MM-DD` in the workspace time zone; default today",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtHealthSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`day_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/host-identities": {
       "get": {
         "tags": [
@@ -38021,6 +38139,980 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List the nodes of the catalog",
+        "description": "Nodes of the release pinned in `env`, with their health. Keyset order is `(name, unique_id)`. P4.5 contract: 501 until its PR lands.",
+        "operationId": "list_catalog",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Name contains",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Repeat",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtResourceType"
+              }
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtNodeHealth"
+              }
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "description": "Owner text equals",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "layer",
+            "in": "query",
+            "description": "First folder under `models/`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCatalogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`manifest_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog/lineage": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Lineage of a release around a node",
+        "description": "Same shape as the session lineage, taken from the release pinned in `env`, with the health of each node. P4.5 contract: 501 until its PR lands.",
+        "operationId": "catalog_lineage",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "description": "dbt `unique_id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "up",
+            "in": "query",
+            "description": "Levels upstream (default 2)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "down",
+            "in": "query",
+            "description": "Levels downstream (default 2)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCatalogLineage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`manifest_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "One node of the catalog",
+        "description": "Metadata and current state. `{node}` is the dbt `unique_id`, URL-encoded. A node outside the release but with history answers 200 with `in_release=false`. P4.5 contract: 501 until its PR lands.",
+        "operationId": "get_catalog_node",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "node",
+            "in": "path",
+            "description": "dbt `unique_id`, URL-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "description": "Look at this release instead of the pinned one",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCatalogNode"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`manifest_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/freshness": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Freshness of a node",
+        "description": "The current freshness and the lag over the last `days`. P4.5 contract: 501 until its PR lands.",
+        "operationId": "get_catalog_node_freshness",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "node",
+            "in": "path",
+            "description": "dbt `unique_id`, URL-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "1 to 180 (default 7)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtNodeFreshness"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`days_out_of_range`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/history": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Runs and cost of a node",
+        "description": "Per-day points for the Cost chart (cost is build time) and the runs of the node, newest first. History is kept 180 days. P4.5 contract: 501 until its PR lands.",
+        "operationId": "get_catalog_node_history",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "node",
+            "in": "path",
+            "description": "dbt `unique_id`, URL-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "1 to 180 (default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtNodeHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`days_out_of_range`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/catalog/nodes/{node}/tests": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Tests of a node",
+        "description": "The tests attached to the node with their last result and history. P4.5 contract: 501 until its PR lands.",
+        "operationId": "get_catalog_node_tests",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "node",
+            "in": "path",
+            "description": "dbt `unique_id`, URL-encoded",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "1 to 180 (default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtNodeTests"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`days_out_of_range`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/change-requests": {
       "get": {
         "tags": [
@@ -39467,6 +40559,145 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/data-diff": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Data diff of a change request",
+        "description": "Counts only, never values. The latest CI run on the head, or `run`. P4.5 contract: 501 until its PR lands.",
+        "operationId": "get_data_diff",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Change request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "run",
+            "in": "query",
+            "description": "CI run id; default the latest on the head",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDataDiff"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`change_request_not_found` or `data_diff_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`data_diff_running`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -42984,6 +44215,147 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/freshness/check": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Check freshness now",
+        "description": "Starts a run of `kind=freshness` in the environment; it shows in Runs and takes a workspace slot, not a pool. Audited as `dbt_freshness:check`. P4.5 contract: 501 until its PR lands.",
+        "operationId": "check_freshness",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtFreshnessCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtFreshnessCheckResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:job:run, and a place in the environment access list, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`freshness_not_configured`, `freshness_check_running` or `not_pinned`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/pause": {
       "post": {
         "tags": [
@@ -43825,6 +45197,267 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/freshness": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Freshness of every source and model with a policy",
+        "description": "Not-fresh first. P4.5 contract: 501 until its PR lands.",
+        "operationId": "list_freshness",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Repeat",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/DbtFreshnessStatus"
+              }
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtFreshnessPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/freshness/snippet": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "YAML snippet for a freshness rule",
+        "description": "Returns where and what to write so Studio can insert it. Writes no file. P4.5 contract: 501 until its PR lands.",
+        "operationId": "freshness_snippet",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtFreshnessSnippetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtFreshnessSnippet"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:develop, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`node_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/git-host": {
       "get": {
         "tags": [
@@ -44291,6 +45924,283 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/health": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Health of a project in an environment",
+        "description": "Failures, freshness, partitions and the slowest models of one day. An environment with no release answers 200 with empty lists. P4.5 contract: 501 until its PR lands.",
+        "operationId": "project_health",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id; default the production environment",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "description": "`YYYY-MM-DD` in the workspace time zone; default today",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtProjectHealth"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`day_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/health/failures": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Failing nodes of a day",
+        "description": "Every failing build, test failure and test warning of the day, one keyset page. P4.5 contract: 501 until its PR lands.",
+        "operationId": "health_failures",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "query",
+            "description": "Environment id; default the production environment",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "day",
+            "in": "query",
+            "description": "`YYYY-MM-DD` in the workspace time zone; default today",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtHealthFailurePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`day_invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Declared but not implemented yet (`not_implemented`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -77092,6 +79002,17 @@
             ],
             "format": "int32"
           },
+          "dbt_condition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtAlertCondition",
+                "description": "Required when `type` is `dbt_alert` (P4.5), refused otherwise."
+              }
+            ]
+          },
           "grace_period_s": {
             "type": [
               "integer",
@@ -78927,6 +80848,83 @@
           "group"
         ]
       },
+      "DbtAlertCondition": {
+        "type": "object",
+        "description": "The condition of a `dbt_alert` (P4.5). Required when `type` is `dbt_alert`, refused\notherwise.",
+        "required": [
+          "kind",
+          "project_id",
+          "environment_id",
+          "scope"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtAlertKind"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DbtAlertScope"
+          },
+          "threshold_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only for `build_time_above`: 10 to 1000."
+          },
+          "send_resolved": {
+            "type": "boolean",
+            "description": "Send one \"resolved\" message when the open incidents drop to zero (default true)."
+          }
+        }
+      },
+      "DbtAlertKind": {
+        "type": "string",
+        "description": "What a `dbt_alert` measures (P4.5). Each kind counts open incidents; the validator\n(`operator`, default `> 0`) decides when that count fires.",
+        "enum": [
+          "node_failed",
+          "freshness_error",
+          "freshness_warn",
+          "pipeline_failed",
+          "build_time_above"
+        ]
+      },
+      "DbtAlertScope": {
+        "type": "object",
+        "description": "Which nodes a `dbt_alert` looks at.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DbtAlertScopeKind"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node `unique_id`, tag or pipeline name; `null` for the whole project."
+          }
+        }
+      },
+      "DbtAlertScopeKind": {
+        "type": "string",
+        "enum": [
+          "project",
+          "node",
+          "tag",
+          "pipeline"
+        ]
+      },
       "DbtApprovalDecision": {
         "type": "string",
         "enum": [
@@ -79488,6 +81486,375 @@
               "null"
             ],
             "description": "Also cancel the runs that are running now (default: let them finish)."
+          }
+        }
+      },
+      "DbtCatalogColumn": {
+        "type": "object",
+        "required": [
+          "name",
+          "tests"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the tests on the column."
+          }
+        }
+      },
+      "DbtCatalogItem": {
+        "type": "object",
+        "description": "One node of the catalog, from the manifest of the pinned release and the latest results.",
+        "required": [
+          "unique_id",
+          "name",
+          "resource_type",
+          "package",
+          "tags",
+          "has_contract",
+          "health",
+          "tests",
+          "freshness",
+          "trend_7d"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resource_type": {
+            "$ref": "#/components/schemas/DbtResourceType"
+          },
+          "package": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The published schema, never `__r<n>`."
+          },
+          "materialized": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`meta.owner` or `group.owner.email`, as text."
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "layer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first folder under `models/`."
+          },
+          "has_contract": {
+            "type": "boolean"
+          },
+          "access": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "health": {
+            "$ref": "#/components/schemas/DbtNodeHealth"
+          },
+          "last_build": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCatalogLastBuild"
+              }
+            ]
+          },
+          "tests": {
+            "$ref": "#/components/schemas/DbtCatalogTestCounts"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/DbtFreshnessStatus"
+          },
+          "trend_7d": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Duration per day, the last 7 days; `null` for a day without a build."
+          }
+        }
+      },
+      "DbtCatalogLast7d": {
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "success_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "median_duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "last_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbtCatalogLastBuild": {
+        "type": "object",
+        "required": [
+          "status",
+          "at",
+          "run_id"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/DbtModelRunStatus"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbtCatalogLineage": {
+        "type": "object",
+        "description": "The lineage of a release around one node, with the health of each node in it.",
+        "required": [
+          "lineage",
+          "health"
+        ],
+        "properties": {
+          "lineage": {
+            "$ref": "#/components/schemas/DbtLineageDto"
+          },
+          "health": {
+            "type": "object",
+            "description": "By `unique_id`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DbtNodeHealth"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "DbtCatalogNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtCatalogItem"
+          },
+          {
+            "type": "object",
+            "required": [
+              "columns",
+              "last_7d",
+              "in_release"
+            ],
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "grain": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unique_key": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "partition": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "original_file_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "raw_sql_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtCatalogColumn"
+                }
+              },
+              "published_table": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPublishedTable"
+                  }
+                ]
+              },
+              "last_7d": {
+                "$ref": "#/components/schemas/DbtCatalogLast7d"
+              },
+              "in_release": {
+                "type": "boolean",
+                "description": "`false`: the node is not in the release being looked at; only its history is left."
+              }
+            }
+          }
+        ],
+        "description": "One node with its columns and the last 7 days."
+      },
+      "DbtCatalogPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "env"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtCatalogItem"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "env": {
+            "$ref": "#/components/schemas/DbtEnvRef"
+          }
+        }
+      },
+      "DbtCatalogTestCounts": {
+        "type": "object",
+        "required": [
+          "total",
+          "failing",
+          "warn"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failing": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "warn": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -81133,6 +83500,321 @@
           }
         }
       },
+      "DbtDataDiff": {
+        "type": "object",
+        "description": "What the data diff check of a CI run found. Only counts are stored, never row values. The\nstatus is `passed`, `skipped` or `errored`: never `failed` (it does not block merge unless\n`data-diff` is in `required_checks`).",
+        "required": [
+          "ci_run_id",
+          "head_sha",
+          "status",
+          "compared",
+          "changed",
+          "skipped",
+          "models"
+        ],
+        "properties": {
+          "ci_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtCheckStatus"
+          },
+          "baseline": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCiBaseline"
+              }
+            ]
+          },
+          "compared": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDataDiffModel"
+            }
+          }
+        }
+      },
+      "DbtDataDiffColumn": {
+        "type": "object",
+        "description": "Counts for one column. `masked`: a mask or row filter applies to the caller, so the numbers\nare `null`.",
+        "required": [
+          "name",
+          "masked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "changed_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "changed_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "masked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtDataDiffKeys": {
+        "type": "object",
+        "required": [
+          "added",
+          "removed",
+          "changed",
+          "unchanged",
+          "duplicate_after"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "removed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duplicate_after": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "DbtDataDiffModel": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "result",
+          "rows",
+          "columns_added",
+          "columns_removed",
+          "type_changes",
+          "columns",
+          "warnings",
+          "elapsed_ms"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/DbtDataDiffResult"
+          },
+          "skip_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDataDiffSkipReason"
+              }
+            ]
+          },
+          "rows": {
+            "$ref": "#/components/schemas/DbtDataDiffRows"
+          },
+          "primary_key": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`unique_key`, or `meta.egret.diff.primary_key`."
+          },
+          "keys": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDataDiffKeys",
+                "description": "`null` when the model has no key."
+              }
+            ]
+          },
+          "columns_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "columns_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDataDiffTypeChange"
+            }
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDataDiffColumn"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDataDiffWarning"
+            }
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`meta.egret.diff.filter` that was applied."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "DbtDataDiffResult": {
+        "type": "string",
+        "enum": [
+          "changed",
+          "unchanged",
+          "skipped"
+        ]
+      },
+      "DbtDataDiffRows": {
+        "type": "object",
+        "properties": {
+          "before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbtDataDiffSkipReason": {
+        "type": "string",
+        "enum": [
+          "no_baseline_table",
+          "view",
+          "new_model",
+          "too_large",
+          "timed_out",
+          "error"
+        ]
+      },
+      "DbtDataDiffSummary": {
+        "type": "object",
+        "description": "The `data_diff_summary` block of the change request plan, for the merge box.",
+        "required": [
+          "ci_run_id",
+          "status",
+          "compared",
+          "changed",
+          "skipped"
+        ],
+        "properties": {
+          "ci_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtCheckStatus"
+          },
+          "compared": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtDataDiffTypeChange": {
+        "type": "object",
+        "required": [
+          "column",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtDataDiffWarning": {
+        "type": "string",
+        "enum": [
+          "rows_removed",
+          "column_removed",
+          "type_changed",
+          "duplicate_keys",
+          "filtered"
+        ]
+      },
       "DbtDateRange": {
         "type": "object",
         "required": [
@@ -82256,6 +84938,277 @@
           }
         }
       },
+      "DbtFreshnessCheckRequest": {
+        "type": "object",
+        "description": "Body of `POST .../environments/{env}/freshness/check`.",
+        "properties": {
+          "select": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`unique_id`s to check; `null` is every source that has a policy."
+          }
+        }
+      },
+      "DbtFreshnessCheckResponse": {
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A run of `kind=freshness`; it shows in Runs."
+          }
+        }
+      },
+      "DbtFreshnessDto": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "resource_type",
+          "status"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resource_type": {
+            "$ref": "#/components/schemas/DbtFreshnessResourceType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtFreshnessStatus"
+          },
+          "policy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtFreshnessPolicy"
+              }
+            ]
+          },
+          "last_loaded_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the newest data arrived."
+          },
+          "lag_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "check_run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One line, no paths: why `status` is `unknown`."
+          }
+        }
+      },
+      "DbtFreshnessMeasure": {
+        "type": "string",
+        "description": "How the last load of a node is measured.",
+        "enum": [
+          "loaded_at_field",
+          "last_success",
+          "max_column"
+        ]
+      },
+      "DbtFreshnessPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtFreshnessDto"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtFreshnessPoint": {
+        "type": "object",
+        "required": [
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lag_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbtFreshnessPolicy": {
+        "type": "object",
+        "description": "The freshness rule of a node and where it is written, for `[Edit in Studio]`.",
+        "required": [
+          "measure",
+          "file"
+        ],
+        "properties": {
+          "warn_after_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error_after_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "measure": {
+            "$ref": "#/components/schemas/DbtFreshnessMeasure"
+          },
+          "column": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`loaded_at_field`, or the column of `max_column`."
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "DbtFreshnessResourceType": {
+        "type": "string",
+        "description": "What has a freshness policy: a source, or a model (`config.meta.egret.freshness`).",
+        "enum": [
+          "source",
+          "model"
+        ]
+      },
+      "DbtFreshnessSnippet": {
+        "type": "object",
+        "required": [
+          "path",
+          "yaml",
+          "action"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "yaml": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/DbtSnippetAction"
+          }
+        }
+      },
+      "DbtFreshnessSnippetRequest": {
+        "type": "object",
+        "description": "Body of `POST .../freshness/snippet`. Nothing is written.",
+        "required": [
+          "node",
+          "measure"
+        ],
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "warn_after_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds, like `DbtFreshnessPolicy`; `null` for none. The generated YAML\nuses dbt's `{count, period}` (whole days, else whole hours, minutes, seconds)."
+          },
+          "error_after_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "measure": {
+            "$ref": "#/components/schemas/DbtFreshnessMeasure"
+          },
+          "column": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtFreshnessStatus": {
+        "type": "string",
+        "enum": [
+          "fresh",
+          "warn",
+          "error",
+          "unknown",
+          "not_configured"
+        ]
+      },
       "DbtGateAction": {
         "type": "object",
         "required": [
@@ -82999,6 +85952,351 @@
           }
         }
       },
+      "DbtHealthBuildTime": {
+        "type": "object",
+        "required": [
+          "today_s"
+        ],
+        "properties": {
+          "today_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "median_14d_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "change_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "DbtHealthFailingSince": {
+        "type": "object",
+        "description": "The run and release a node started failing in.",
+        "required": [
+          "run_id",
+          "at"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "DbtHealthFailure": {
+        "type": "object",
+        "description": "One failing node (one row per test: `attached_node` groups them under their model in the UI).",
+        "required": [
+          "unique_id",
+          "name",
+          "resource_type",
+          "kind",
+          "count_today",
+          "last_run_id",
+          "rerun"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "resource_type": {
+            "$ref": "#/components/schemas/DbtResourceType"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtHealthFailureKind"
+          },
+          "attached_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model or source a test checks."
+          },
+          "count_today": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "last_error_short": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "failing_since": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtHealthFailingSince"
+              }
+            ]
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rerun": {
+            "$ref": "#/components/schemas/DbtRerunState"
+          }
+        }
+      },
+      "DbtHealthFailureKind": {
+        "type": "string",
+        "enum": [
+          "build_error",
+          "test_fail",
+          "test_warn"
+        ]
+      },
+      "DbtHealthFailurePage": {
+        "type": "object",
+        "required": [
+          "items",
+          "truncated_by_retention"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHealthFailure"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated_by_retention": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtHealthFreshnessCounts": {
+        "type": "object",
+        "required": [
+          "error",
+          "warn",
+          "configured"
+        ],
+        "properties": {
+          "error": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "warn": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "configured": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtHealthPartitionRow": {
+        "type": "object",
+        "required": [
+          "pipeline",
+          "cells"
+        ],
+        "properties": {
+          "pipeline": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPartitionCell"
+            },
+            "description": "The last 7 days."
+          }
+        }
+      },
+      "DbtHealthPipelines": {
+        "type": "object",
+        "required": [
+          "failing",
+          "total"
+        ],
+        "properties": {
+          "failing": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtHealthProjectRow": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "name",
+          "env",
+          "health"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "env": {
+            "$ref": "#/components/schemas/DbtEnvRef"
+          },
+          "health": {
+            "$ref": "#/components/schemas/DbtHealthState"
+          }
+        }
+      },
+      "DbtHealthState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "degraded",
+          "failing"
+        ]
+      },
+      "DbtHealthSummary": {
+        "type": "object",
+        "description": "The four cards of the dbt Home, over every project the caller can read.",
+        "required": [
+          "env_kind",
+          "day",
+          "timezone",
+          "pipelines",
+          "tests",
+          "freshness",
+          "build_time",
+          "projects"
+        ],
+        "properties": {
+          "env_kind": {
+            "type": "string",
+            "description": "`production` or the `env_kind` that was asked for."
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "timezone": {
+            "type": "string",
+            "description": "The workspace time zone `day` is counted in."
+          },
+          "pipelines": {
+            "$ref": "#/components/schemas/DbtHealthPipelines"
+          },
+          "tests": {
+            "$ref": "#/components/schemas/DbtHealthTests"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/DbtHealthFreshnessCounts"
+          },
+          "build_time": {
+            "$ref": "#/components/schemas/DbtHealthBuildTime"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHealthProjectRow"
+            }
+          }
+        }
+      },
+      "DbtHealthTests": {
+        "type": "object",
+        "required": [
+          "failing",
+          "warn",
+          "total"
+        ],
+        "properties": {
+          "failing": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "warn": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtHealthTotals": {
+        "type": "object",
+        "required": [
+          "runs",
+          "failed_runs",
+          "models_built",
+          "tests_passed",
+          "tests_failed",
+          "tests_warn"
+        ],
+        "properties": {
+          "runs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed_runs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "models_built": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tests_passed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tests_failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tests_warn": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "DbtHiddenRuns": {
         "type": "object",
         "properties": {
@@ -83009,6 +86307,23 @@
             ],
             "format": "int32",
             "description": "CI runs that match the other filters but are not in `kind`; `null` when the CI source is\n`forbidden` or `error`."
+          }
+        }
+      },
+      "DbtHistoryRelease": {
+        "type": "object",
+        "required": [
+          "release_id",
+          "deployed_at"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deployed_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -83105,7 +86420,8 @@
           "change_request",
           "pipeline_failed",
           "backfill_failed",
-          "backfill_approval"
+          "backfill_approval",
+          "freshness_late"
         ]
       },
       "DbtInboxPage": {
@@ -84138,6 +87454,75 @@
           }
         }
       },
+      "DbtNodeFreshness": {
+        "type": "object",
+        "required": [
+          "current",
+          "points"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/DbtFreshnessDto"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtFreshnessPoint"
+            }
+          }
+        }
+      },
+      "DbtNodeHealth": {
+        "type": "string",
+        "description": "Where a node stands in an environment, from its latest build, its tests and its freshness.",
+        "enum": [
+          "ok",
+          "failing",
+          "tests_failing",
+          "tests_warn",
+          "late",
+          "unknown",
+          "not_run"
+        ]
+      },
+      "DbtNodeHistory": {
+        "type": "object",
+        "description": "Runs and Cost tab of a node.",
+        "required": [
+          "points",
+          "runs",
+          "releases"
+        ],
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtTrendPoint"
+            },
+            "description": "Per day, for the Cost chart (cost is build time)."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRunModel"
+            },
+            "description": "Per run, newest first."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHistoryRelease"
+            },
+            "description": "The vertical lines of the chart."
+          }
+        }
+      },
       "DbtNodeResultDto": {
         "type": "object",
         "required": [
@@ -84184,6 +87569,73 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DbtNodeTest": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "test_type",
+          "severity",
+          "history",
+          "compiled_sql_available"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "column_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "test_type": {
+            "type": "string",
+            "description": "`unique`, `not_null`, `relationships`, `accepted_values` or a custom test name."
+          },
+          "severity": {
+            "$ref": "#/components/schemas/DbtTestSeverity"
+          },
+          "last": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRunModel"
+              }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtTestHistoryPoint"
+            },
+            "description": "At most 30."
+          },
+          "compiled_sql_available": {
+            "type": "boolean",
+            "description": "The compiled SQL is in `GET .../runs/{run}/artifacts/manifest.json` of `last.run_id`."
+          }
+        }
+      },
+      "DbtNodeTests": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtNodeTest"
+            }
           }
         }
       },
@@ -85286,6 +88738,17 @@
                 "description": "`minor` or `model_extending`, from the manifest diff. `null` until P4.3 computes it."
               }
             ]
+          },
+          "data_diff_summary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDataDiffSummary",
+                "description": "The data diff check of the latest CI run on the head; `null` when it is off or has not\nrun (P4.5)."
+              }
+            ]
           }
         }
       },
@@ -85897,6 +89360,85 @@
           }
         }
       },
+      "DbtProjectHealth": {
+        "type": "object",
+        "description": "The Health page of one project in one environment on one day.",
+        "required": [
+          "env",
+          "day",
+          "timezone",
+          "truncated_by_retention",
+          "totals",
+          "failures_preview",
+          "failures_total",
+          "freshness",
+          "freshness_total",
+          "partitions",
+          "slowest"
+        ],
+        "properties": {
+          "env": {
+            "$ref": "#/components/schemas/DbtEnvRef"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null`, with empty lists, when the environment has no release yet."
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "truncated_by_retention": {
+            "type": "boolean",
+            "description": "`day` is older than the history kept: the lists are empty because of it."
+          },
+          "totals": {
+            "$ref": "#/components/schemas/DbtHealthTotals"
+          },
+          "failures_preview": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHealthFailure"
+            },
+            "description": "At most 5."
+          },
+          "failures_total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "freshness": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtFreshnessDto"
+            },
+            "description": "Not-fresh first, at most 20."
+          },
+          "freshness_total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "partitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtHealthPartitionRow"
+            }
+          },
+          "slowest": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtSlowModel"
+            },
+            "description": "At most 10."
+          }
+        }
+      },
       "DbtProjectPolicyDoc": {
         "type": "object",
         "description": "The review and merge part of `egret.yml`, as the server understands it.",
@@ -85995,6 +89537,26 @@
             "items": {
               "$ref": "#/components/schemas/DbtFreezeWindow"
             }
+          }
+        }
+      },
+      "DbtPublishedTable": {
+        "type": "object",
+        "description": "The table `[Open table]` opens.",
+        "required": [
+          "catalog",
+          "schema",
+          "table"
+        ],
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
           }
         }
       },
@@ -86330,7 +89892,8 @@
           "model",
           "test",
           "seed",
-          "snapshot"
+          "snapshot",
+          "source"
         ]
       },
       "DbtReviewNotCounted": {
@@ -86841,7 +90404,9 @@
           "unique_id",
           "name",
           "resource_type",
-          "status"
+          "status",
+          "run_id",
+          "environment_id"
         ],
         "properties": {
           "unique_id": {
@@ -86890,6 +90455,57 @@
               "string",
               "null"
             ]
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "attached_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A test: the model or source it checks."
+          },
+          "column_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A column test: the column."
+          },
+          "failures": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A test: how many rows failed."
+          },
+          "pipeline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pipeline the run belongs to, when it is a pipeline run."
+          },
+          "partition_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD` of the partition, when the run is for one."
           }
         }
       },
@@ -87628,6 +91244,59 @@
           }
         }
       },
+      "DbtSlowModel": {
+        "type": "object",
+        "required": [
+          "unique_id",
+          "name",
+          "duration_s",
+          "trend"
+        ],
+        "properties": {
+          "unique_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "duration_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "median_14d_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "change_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Duration per day, the last 14 days; `null` for a day without a build."
+          }
+        }
+      },
+      "DbtSnippetAction": {
+        "type": "string",
+        "enum": [
+          "insert",
+          "replace"
+        ]
+      },
       "DbtStartInvocationRequest": {
         "type": "object",
         "required": [
@@ -87782,6 +91451,71 @@
           "personal_schema_supported": {
             "type": "boolean",
             "description": "The engine profile can enforce a personal schema (`write, create, manage`); false on OPA,\nembedded-catalog and iceberg-rest profiles, where a session start answers 422\n`personal_schema_unsupported`."
+          }
+        }
+      },
+      "DbtTestHistoryPoint": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "at",
+          "status"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtModelRunStatus"
+          }
+        }
+      },
+      "DbtTestSeverity": {
+        "type": "string",
+        "enum": [
+          "error",
+          "warn"
+        ]
+      },
+      "DbtTrendPoint": {
+        "type": "object",
+        "description": "One day of a node's or a project's history.",
+        "required": [
+          "day",
+          "runs",
+          "failed"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "duration_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -99825,6 +103559,16 @@
             ],
             "format": "int32"
           },
+          "dbt_condition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtAlertCondition"
+              }
+            ]
+          },
           "grace_period_s": {
             "type": "integer",
             "format": "int32"
@@ -100071,7 +103815,8 @@
         "enum": [
           "alert",
           "report",
-          "dataapi_alert"
+          "dataapi_alert",
+          "dbt_alert"
         ]
       },
       "SchemaColumn": {
@@ -104169,6 +107914,17 @@
               "null"
             ],
             "format": "int32"
+          },
+          "dbt_condition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtAlertCondition",
+                "description": "Required when `type` is `dbt_alert` (P4.5), refused otherwise."
+              }
+            ]
           },
           "grace_period_s": {
             "type": [

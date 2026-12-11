@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DataapiMetric } from './dataapiMetric';
+import type { DbtAlertCondition } from './dbtAlertCondition';
 import type { OwnerDto } from './ownerDto';
 import type { RecipientDto } from './recipientDto';
 import type { ReportFormat } from './reportFormat';
@@ -55,6 +56,7 @@ export interface ScheduleDetailDto {
   dataapi_error_code?: string | null;
   /** @nullable */
   dataapi_window_s?: number | null;
+  dbt_condition?: null | DbtAlertCondition;
   grace_period_s: number;
   working_timeout_s: number;
   log_retention_days: number;

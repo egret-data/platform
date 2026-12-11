@@ -15,6 +15,9 @@ pub enum AutomationError {
     BadRequest(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// 501: declared in the contract, handler not landed yet (P4.5 `dbt_alert`).
+    #[error("not implemented: {0}")]
+    NotImplemented(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     /// An unexpected failure below the domain — a query-engine error, a
@@ -76,6 +79,16 @@ impl IntoResponse for AutomationError {
             AutomationError::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             AutomationError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             AutomationError::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
+            AutomationError::NotImplemented(_) => {
+                return (
+                    StatusCode::NOT_IMPLEMENTED,
+                    Json(serde_json::json!({
+                        "error": "not implemented yet",
+                        "code": "not_implemented",
+                    })),
+                )
+                    .into_response();
+            }
             AutomationError::Db(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error".to_string(),

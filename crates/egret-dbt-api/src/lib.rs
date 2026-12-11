@@ -6,6 +6,7 @@
 pub mod changes;
 pub mod deploy;
 pub mod deploy_gate;
+pub mod observability;
 pub mod pipeline;
 pub mod ports;
 pub mod release;
@@ -15,6 +16,7 @@ pub mod types;
 pub use changes::*;
 pub use deploy::*;
 pub use deploy_gate::*;
+pub use observability::*;
 pub use pipeline::*;
 pub use release::*;
 pub use review::*;
@@ -221,4 +223,19 @@ pub mod codes {
     pub const YAML_SYNTAX: &str = "yaml_syntax";
     /// 409: no manifest exists for this ref yet (CI `parse` has not run).
     pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
+    // P4.5 Health, Catalog, freshness and data diff.
+    /// 404: the node is not in the release and has no history.
+    pub const NODE_NOT_FOUND: &str = "node_not_found";
+    /// 422: `day` is in the future or not `YYYY-MM-DD`.
+    pub const DAY_INVALID: &str = "day_invalid";
+    /// 422: `days` is outside 1 to 180.
+    pub const DAYS_OUT_OF_RANGE: &str = "days_out_of_range";
+    /// 409: a node chosen for a freshness check has no policy.
+    pub const FRESHNESS_NOT_CONFIGURED: &str = "freshness_not_configured";
+    /// 409: a freshness check is already running in the environment.
+    pub const FRESHNESS_CHECK_RUNNING: &str = "freshness_check_running";
+    /// 404: the change request has no data diff result yet.
+    pub const DATA_DIFF_NOT_FOUND: &str = "data_diff_not_found";
+    /// 409: the data diff is still running.
+    pub const DATA_DIFF_RUNNING: &str = "data_diff_running";
 }

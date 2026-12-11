@@ -18,4 +18,5 @@ export const ScheduleType = {
   alert: 'alert',
   report: 'report',
   dataapi_alert: 'dataapi_alert',
+  dbt_alert: 'dbt_alert',
 } as const;
