@@ -29,4 +29,33 @@ export interface DbtRunModel {
   rows?: number | null;
   /** @nullable */
   error_short?: string | null;
+  run_id: string;
+  environment_id: string;
+  /** @nullable */
+  release_id?: string | null;
+  /**
+     * A test: the model or source it checks.
+     * @nullable
+     */
+  attached_node?: string | null;
+  /**
+     * A column test: the column.
+     * @nullable
+     */
+  column_name?: string | null;
+  /**
+     * A test: how many rows failed.
+     * @nullable
+     */
+  failures?: number | null;
+  /**
+     * The pipeline the run belongs to, when it is a pipeline run.
+     * @nullable
+     */
+  pipeline?: string | null;
+  /**
+     * `YYYY-MM-DD` of the partition, when the run is for one.
+     * @nullable
+     */
+  partition_key?: string | null;
 }

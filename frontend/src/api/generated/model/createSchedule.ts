@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DataapiMetric } from './dataapiMetric';
+import type { DbtAlertCondition } from './dbtAlertCondition';
 import type { RecipientInput } from './recipientInput';
 import type { ReportFormat } from './reportFormat';
 import type { ScheduleType } from './scheduleType';
@@ -54,6 +55,7 @@ export interface CreateSchedule {
   dataapi_error_code?: string | null;
   /** @nullable */
   dataapi_window_s?: number | null;
+  dbt_condition?: null | DbtAlertCondition;
   /** @nullable */
   grace_period_s?: number | null;
   /** @nullable */

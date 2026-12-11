@@ -110,6 +110,20 @@ pub enum DbtHttpError {
     ManifestUnavailable,
     /// 422: the YAML of a pipeline does not parse.
     YamlSyntax(String),
+    /// 404: the node is not in the release and has no history.
+    NodeNotFound,
+    /// 422: `day` is in the future or not `YYYY-MM-DD`.
+    DayInvalid,
+    /// 422: `days` is outside 1 to 180.
+    DaysOutOfRange,
+    /// 409: a node chosen for a freshness check has no policy.
+    FreshnessNotConfigured,
+    /// 409: a freshness check is already running in the environment.
+    FreshnessCheckRunning,
+    /// 404: the change request has no data diff result yet.
+    DataDiffNotFound,
+    /// 409: the data diff is still running.
+    DataDiffRunning,
     /// 409: the merge gate is not satisfied.
     GateNotSatisfied,
     /// 409: the change request has a newer commit than the one you saw; reload it.
@@ -233,7 +247,10 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::PipelineNotFound | Self::PoolNotFound => StatusCode::NOT_FOUND,
+            Self::PipelineNotFound
+            | Self::PoolNotFound
+            | Self::NodeNotFound
+            | Self::DataDiffNotFound => StatusCode::NOT_FOUND,
             Self::PipelineNotDeployed
             | Self::PipelineInvalid
             | Self::PipelineOverlapSkipped
@@ -249,7 +266,10 @@ impl DbtHttpError {
             | Self::BackfillNotAwaitingApproval
             | Self::PoolExists
             | Self::PoolInUse
-            | Self::ManifestUnavailable => StatusCode::CONFLICT,
+            | Self::ManifestUnavailable
+            | Self::FreshnessNotConfigured
+            | Self::FreshnessCheckRunning
+            | Self::DataDiffRunning => StatusCode::CONFLICT,
             Self::PartitionRequired
             | Self::PartitionNotSupported
             | Self::PartitionInvalid
@@ -261,7 +281,9 @@ impl DbtHttpError {
             | Self::MaxParallelExceedsPool
             | Self::PoolUnknown
             | Self::YamlSyntax(_)
-            | Self::SlotsInvalid => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::SlotsInvalid
+            | Self::DayInvalid
+            | Self::DaysOutOfRange => StatusCode::UNPROCESSABLE_ENTITY,
             Self::InvalidCursor | Self::KindNotSupported => StatusCode::BAD_REQUEST,
             Self::GateNotSatisfied
             | Self::MergeHeadChanged
@@ -360,6 +382,13 @@ impl DbtHttpError {
             Self::KindNotSupported => codes::KIND_NOT_SUPPORTED,
             Self::ManifestUnavailable => codes::MANIFEST_UNAVAILABLE,
             Self::YamlSyntax(_) => codes::YAML_SYNTAX,
+            Self::NodeNotFound => codes::NODE_NOT_FOUND,
+            Self::DayInvalid => codes::DAY_INVALID,
+            Self::DaysOutOfRange => codes::DAYS_OUT_OF_RANGE,
+            Self::FreshnessNotConfigured => codes::FRESHNESS_NOT_CONFIGURED,
+            Self::FreshnessCheckRunning => codes::FRESHNESS_CHECK_RUNNING,
+            Self::DataDiffNotFound => codes::DATA_DIFF_NOT_FOUND,
+            Self::DataDiffRunning => codes::DATA_DIFF_RUNNING,
             Self::GateNotSatisfied => codes::GATE_NOT_SATISFIED,
             Self::MergeHeadChanged => codes::MERGE_HEAD_CHANGED,
             Self::MergeConflict => codes::MERGE_CONFLICT,
@@ -494,6 +523,13 @@ impl DbtHttpError {
             Self::InvalidCursor => "invalid cursor",
             Self::KindNotSupported => "this kind of run is not available yet",
             Self::ManifestUnavailable => "no manifest exists for this ref yet",
+            Self::NodeNotFound => "there is no such node in this release or its history",
+            Self::DayInvalid => "day must be a date, today or earlier",
+            Self::DaysOutOfRange => "days must be between 1 and 180",
+            Self::FreshnessNotConfigured => "a chosen node has no freshness policy",
+            Self::FreshnessCheckRunning => "a freshness check is already running here",
+            Self::DataDiffNotFound => "the change request has no data diff result yet",
+            Self::DataDiffRunning => "the data diff is still running",
             Self::GateNotSatisfied => "the merge gate is not satisfied",
             Self::MergeHeadChanged => "the change request has a newer commit than the one you saw; reload it",
             Self::MergeConflict => "the host cannot merge this change request (conflicts)",
@@ -678,6 +714,21 @@ mod tests {
                 409,
                 "manifest_unavailable",
             ),
+            (DbtHttpError::NodeNotFound, 404, "node_not_found"),
+            (DbtHttpError::DayInvalid, 422, "day_invalid"),
+            (DbtHttpError::DaysOutOfRange, 422, "days_out_of_range"),
+            (
+                DbtHttpError::FreshnessNotConfigured,
+                409,
+                "freshness_not_configured",
+            ),
+            (
+                DbtHttpError::FreshnessCheckRunning,
+                409,
+                "freshness_check_running",
+            ),
+            (DbtHttpError::DataDiffNotFound, 404, "data_diff_not_found"),
+            (DbtHttpError::DataDiffRunning, 409, "data_diff_running"),
             (DbtHttpError::GateNotSatisfied, 409, "gate_not_satisfied"),
             (DbtHttpError::MergeHeadChanged, 409, "merge_head_changed"),
             (DbtHttpError::MergeConflict, 409, "merge_conflict"),

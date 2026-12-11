@@ -14,6 +14,8 @@ import { useDbtInbox } from "@/api/generated/dbt/dbt";
 import type { DbtInboxItem, DbtInboxKind } from "@/api/generated/model";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { HealthCards, useHealthSummary } from "@/routes/dbt/observability/HealthCards";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { INBOX_KIND_LABEL, statusLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const ALL = "all";
@@ -37,6 +39,9 @@ export default function DbtHome() {
   const kind = KINDS.find((k) => k === kindParam) ?? ALL;
   const { data: envelope, isLoading, isError, error } = useDbtInbox(ws, { query: { retry: false } });
   const items = useMemo(() => (envelope?.status === 200 ? envelope.data.items : []), [envelope]);
+  const can = useWorkspacePermission();
+  const showHealth = can("dbt:run:read");
+  const healthSummary = useHealthSummary(ws);
   const shown = kind === ALL ? items : items.filter((i) => i.kind === kind);
 
   if (isError && isForbidden(error)) {
@@ -81,6 +86,16 @@ export default function DbtHome() {
         ) : undefined
       }
     >
+      {showHealth ? (
+        <div className="mb-4" data-testid="home-health-strip">
+          <HealthCards
+            summary={healthSummary.data}
+            isLoading={healthSummary.isLoading}
+            isError={healthSummary.isError}
+            errorText={dbtErrorKind(healthSummary.error) === "not_implemented" ? "Health is not available on this server yet." : "Health could not be loaded."}
+          />
+        </div>
+      ) : null}
       <ListStates
         isLoading={isLoading}
         isError={isError}

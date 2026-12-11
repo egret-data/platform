@@ -207,6 +207,10 @@ pub fn to_new(body: &WriteBody<'_>, creator: Option<Uuid>) -> Result<NewSchedule
         // query, so it takes none of an engine alert's or a report's fields —
         // rejected by name here rather than silently dropped, so a client that
         // sent `sql` by mistake is told, not ignored.
+        // P4.5: the routes answer 501 before this runs; kept exhaustive and safe.
+        ScheduleType::DbtAlert => {
+            return Err(AutomationError::NotImplemented("dbt_alert".into()));
+        }
         ScheduleType::DataapiAlert => {
             if body
                 .sql
@@ -605,6 +609,8 @@ pub fn detail_dto(
         dataapi_metric: s.dataapi_metric.as_deref().and_then(DataapiMetric::parse),
         dataapi_error_code: s.dataapi_error_code.clone(),
         dataapi_window_s: s.dataapi_window_s,
+        // No column yet (P4.5 contract stage): `dbt_alert` rows cannot exist.
+        dbt_condition: None,
         grace_period_s: s.grace_period_s,
         working_timeout_s: s.working_timeout_s,
         log_retention_days: s.log_retention_days,
