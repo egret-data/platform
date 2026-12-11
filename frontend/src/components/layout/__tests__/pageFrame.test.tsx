@@ -47,9 +47,9 @@ describe("PageContainer — one left edge, two widths", () => {
       </>,
     );
     const [full, narrow] = [...container.children];
-    expect(classes(full!)).toContain("p-4");
+    expect(classes(full!)).toContain("sm:p-4");
     expect(classes(full!)).not.toContain("max-w-page");
-    expect(classes(narrow!)).toEqual(expect.arrayContaining(["p-4", "max-w-page", "box-content"]));
+    expect(classes(narrow!)).toEqual(expect.arrayContaining(["sm:p-4", "max-w-page", "box-content"]));
     expect(classes(narrow!)).not.toContain("mx-auto");
   });
 

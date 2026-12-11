@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppShell } from "../AppShell";
@@ -17,9 +18,11 @@ const renderShell = () =>
     </QueryClientProvider>,
   );
 
-function stubMatchMedia(matches: boolean) {
+/** `width`: the stubbed window width. A query `(max-width: Npx)` matches when `width <= N`,
+ *  so the rail breakpoint (1023px) and the phone breakpoint (639px) answer separately. */
+function stubWidth(width: number) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches,
+    matches: width <= Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? -1),
     media: query,
     onchange: null,
     addEventListener: () => {},
@@ -39,14 +42,14 @@ describe("AppShell sidebar on a narrow viewport", () => {
     // The stored preference is a DESKTOP preference. Honouring it at 390px is what leaves the
     // dashboard canvas 86px wide.
     localStorage.setItem("egret:sidebar-collapsed", "0");
-    stubMatchMedia(true);
+    stubWidth(768);
     renderShell();
     expect(screen.getByTestId("app-sidebar").getAttribute("data-collapsed")).toBe("true");
   });
 
   it("honours the stored preference above the breakpoint", () => {
     localStorage.setItem("egret:sidebar-collapsed", "0");
-    stubMatchMedia(false);
+    stubWidth(1280);
     renderShell();
     expect(screen.getByTestId("app-sidebar").getAttribute("data-collapsed")).toBe("false");
   });
@@ -55,8 +58,37 @@ describe("AppShell sidebar on a narrow viewport", () => {
     // `collapsed` is what drives the rail's width class. A narrow viewport must land on the
     // 64px rail — the same state the toggle produces — rather than some third rendering.
     localStorage.setItem("egret:sidebar-collapsed", "0");
-    stubMatchMedia(true);
+    stubWidth(768);
     renderShell();
     expect(screen.getByTestId("app-sidebar").className).toContain("w-16");
+  });
+});
+
+describe("AppShell on a phone (< 640px): the navigation is a drawer", () => {
+  it("has no rail; a menu button in the header opens the navigation, Esc closes it, focus returns", async () => {
+    stubWidth(390);
+    renderShell();
+    expect(screen.queryByTestId("app-sidebar")).toBeNull();
+    const menu = screen.getByRole("button", { name: "Open navigation" });
+    await userEvent.click(menu);
+    expect(screen.getByRole("dialog", { name: "Navigation" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(menu).toHaveFocus();
+  });
+
+  it("shows the rail and no menu button from 640px up", () => {
+    stubWidth(768);
+    renderShell();
+    expect(screen.queryByRole("button", { name: "Open navigation" })).toBeNull();
+    expect(screen.getByTestId("app-sidebar")).toBeInTheDocument();
+  });
+
+  it("does not nest paddings: main has none below sm, p-6 from sm", () => {
+    stubWidth(390);
+    const { container } = renderShell();
+    const main = container.querySelector("main")!;
+    expect(main.className).toContain("p-0");
+    expect(main.className).toContain("sm:p-6");
   });
 });

@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, type Ref } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Compass, LogOut, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
+import { Compass, LogOut, Menu, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -28,7 +28,8 @@ function initials(email?: string) {
   return chars.toUpperCase();
 }
 
-export function Header() {
+/** `onOpenNav` is given on a phone, where the navigation is a drawer: the menu button opens it. */
+export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef?: Ref<HTMLButtonElement> } = {}) {
   const { me } = useAuth();
   const logout = useLogout();
   const { theme, setTheme } = useTheme();
@@ -76,6 +77,11 @@ export function Header() {
         narrow ? "gap-2 px-2" : "gap-3 px-4"
       }`}
     >
+      {onOpenNav && (
+        <Button ref={menuRef} variant="ghost" size="icon" aria-label="Open navigation" aria-haspopup="dialog" onClick={onOpenNav}>
+          <Menu className="h-5 w-5" />
+        </Button>
+      )}
       <Link to="/" className="flex shrink-0 items-center gap-2">
         <img src="/favicon.svg" alt={narrow ? "Egret" : ""} className="h-8 w-8 rounded-lg shadow-sm" />
         {/* The mark alone still identifies the app; the wordmark is the cheapest 55px to give

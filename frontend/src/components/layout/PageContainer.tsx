@@ -29,7 +29,7 @@ export function PageContainer({
   return (
     <div
       data-page-width={width}
-      className={cn("p-4", width === "narrow" && "box-content max-w-page", className)}
+      className={cn("p-3 sm:p-4", width === "narrow" && "box-content max-w-page", className)}
     >
       {children}
     </div>

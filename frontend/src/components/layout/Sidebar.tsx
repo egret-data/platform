@@ -240,9 +240,11 @@ interface SidebarProps {
   collapsed: boolean;
   /** Absent when the rail is forced (a narrow window): there is nothing to toggle. */
   onToggle?: () => void;
+  /** Rendered inside the phone drawer: no frame of its own (the sheet has one) and full width. */
+  drawer?: boolean;
 }
 
-export function Sidebar({ collapsed, onToggle }: SidebarProps) {
+export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
   const pathname = useLocation().pathname;
   const app = appForPath(pathname);
   const { workspace } = useParams();
@@ -369,9 +371,13 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     <nav
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
-      className={`flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
-        collapsed ? "w-16" : "w-56"
-      }`}
+      className={
+        drawer
+          ? "flex flex-col gap-1"
+          : `flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
+              collapsed ? "w-16" : "w-56"
+            }`
+      }
     >
       {groups.map(({ heading, items }, groupIndex) => {
         // Icon-rail mode: no headings / no per-group collapse, just separated icons.

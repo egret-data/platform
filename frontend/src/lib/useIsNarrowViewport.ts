@@ -11,6 +11,11 @@ export const NARROW_VIEWPORT_PX = 768;
  *  `lg`, so the Workspace settings nav changes form at the same width. */
 export const SIDEBAR_RAIL_BELOW_PX = 1024;
 
+/** Window width below which the navigation is a drawer opened from a header
+ *  button, not a rail: at 390px the 64px rail plus page padding left 246px of
+ *  content. Tailwind's `sm`, where the page padding also steps up. */
+export const PHONE_VIEWPORT_PX = 640;
+
 /** Whether the window is narrower than `px` (default `NARROW_VIEWPORT_PX`). */
 export function useIsNarrowViewport(px: number = NARROW_VIEWPORT_PX): boolean {
   const query = `(max-width: ${px - 1}px)`;
