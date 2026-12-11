@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { FakeDbtServer } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { CAT_ORDERS } from "../../src/components/dbt/__tests__/fakeCatalog";
 import { go, mockApi, noHScroll } from "./dbtMock";
+import { OBS_NOW } from "../../src/components/dbt/__tests__/fakeObservability";
+import { WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 
 /**
  * Inbox `freshness_late`, the data diff of a change request and the dbt alert dialog, in a real browser against the
@@ -88,4 +90,43 @@ test.describe("dbt P4.5 part 3 on the mock API", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     expect(await noHScroll(page)).toBe(true);
   });
+});
+
+test.describe("dbt alert in Alerts & Reports on the mock API", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server)");
+  test.setTimeout(60_000);
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`the list shows the dbt alert and the editor edits its condition: ${theme}`, async ({ page }) => {
+      const server = new FakeDbtServer({ permissions: PERMS });
+      server.seedObservability();
+      server.schedules.push({
+        id: "sch1", type: "dbt_alert", name: "Orders: build time above normal", description: "", active: true,
+        crontab: "*/15 * * * *", timezone: "UTC", next_run_at: "2026-12-10T13:15:00Z", last_state: "success",
+        last_eval_at: "2026-12-10T13:00:00Z", owners: [{ user_id: "u1", email: "alice@example.com" }],
+        updated_at: "2026-12-10T12:00:00Z", can_manage: true,
+        dbt_condition: { kind: "build_time_above", scope: { kind: "project", value: null }, project_id: "p1", environment_id: null, threshold_pct: 50, send_resolved: true },
+        validator_type: "operator", validator_config: { op: ">", threshold: 0 },
+        recipients: [{ kind: "email", address: "data-team@example.com" }], targets: [],
+      });
+      await mockApi(page, server);
+      await page.route((u) => u.pathname === `/api/ws/${WS}/folders/alerts`, (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+      await page.route((u) => u.pathname === `/api/ws/${WS}/alerts/sch1`, (route) => {
+        const s = server.schedules[0];
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(s) });
+      });
+      await page.clock.install({ time: new Date(OBS_NOW) });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+      await page.goto(`/explore/${WS}/alerts`);
+      await expect(page.getByText("Orders: build time above normal")).toBeVisible({ timeout: 45_000 });
+      await page.screenshot({ path: `${SHOTS}/alerts-list-dbt-${theme}.png` });
+      await page.goto(`/explore/${WS}/alerts/sch1`);
+      await page.getByRole("tab", { name: "Condition" }).click();
+      await expect(page.getByTestId("dbt-condition")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText("dbt alert", { exact: true })).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/alert-dbt-editor-${theme}.png`, clip: { x: 224, y: 80, width: 1216, height: 540 } });
+    });
+  }
 });
