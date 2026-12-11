@@ -85,13 +85,15 @@ test("Cancel in the overwrite box changes nothing", async () => {
   expect(updateMock).not.toHaveBeenCalled();
 });
 
-test("someone who is not the owner cannot overwrite, only save a copy", async () => {
+test("someone who is not the owner can overwrite too, after the confirmation: the server only checks saved_query:manage", async () => {
   owner = "someone-else";
   renderTab("q1");
   const save = screen.getByRole("button", { name: "Save" });
-  expect(save).toBeDisabled();
-  expect(save).toHaveAttribute("title", expect.stringContaining("Only the owner"));
-  expect(screen.getByRole("button", { name: "Save as new" })).not.toBeDisabled();
+  expect(save).not.toBeDisabled();
+  expect(save).not.toHaveAttribute("title", expect.stringContaining("owner"));
+  fireEvent.click(save);
+  expect(await screen.findByText(/replaced with the SQL in this editor/)).toBeInTheDocument();
+  expect(updateMock).not.toHaveBeenCalled();
 });
 
 test("the owner can overwrite (after the confirmation)", async () => {

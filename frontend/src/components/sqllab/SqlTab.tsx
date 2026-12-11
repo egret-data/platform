@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { useMe } from "@/api/hooks";
 import { format as formatSql } from "sql-formatter";
 // `Separator` is aliased: `@/components/ui/separator` already exports that name for the
 // visual divider used in the toolbars below, and v4 renamed `PanelResizeHandle` into a
@@ -95,10 +94,6 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
   // since been deleted the tab falls back to Save as new (KI-080).
   const savedList = useSavedQueries(ws);
   const current = tab.savedId ? savedList.data?.find((q) => q.id === tab.savedId) : undefined;
-  // Overwriting is for the query's owner: someone else saves a copy instead. An unknown owner is left to the server.
-  const me = useMe();
-  const notOwner = !!current?.created_by && !!me.data?.user_id && current.created_by !== me.data.user_id;
-  const NOT_OWNER = "Only the owner can overwrite this saved query. Use Save as new to keep a copy.";
   async function overwrite() {
     if (!current) return;
     try {
@@ -193,7 +188,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
       { id: "run", label: hasSelection ? "Run selection" : "Run query", hint: "⌘↵", run: () => run(hasSelection ? selectedSql : undefined) },
       { id: "explain", label: "Explain query", run: explain },
       { id: "format", label: "Format SQL", run: doFormat },
-      ...(current && !notOwner ? [{ id: "overwrite", label: `Save “${current.name}”`, run: () => setOverwriteOpen(true) }] : []),
+      ...(current ? [{ id: "overwrite", label: `Save “${current.name}”`, run: () => setOverwriteOpen(true) }] : []),
       { id: "save", label: current ? "Save as new query…" : "Save query…", run: () => setSaveOpen(true) },
       { id: "dataset", label: "Save as dataset…", run: () => setDatasetOpen(true) },
       { id: "panel", label: panelCollapsed ? "Show explorer" : "Hide explorer", run: () => setPanelCollapsed((v) => !v) },
@@ -204,7 +199,7 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
     ];
     if (csvHref) list.push({ id: "csv", label: "Download results as CSV", run: () => { window.location.href = csvHref; } });
     return list;
-  }, [hasSelection, selectedSql, panelCollapsed, csvHref, tab.sql, tab.dbId, tab.limit, engine, current, notOwner]);
+  }, [hasSelection, selectedSql, panelCollapsed, csvHref, tab.sql, tab.dbId, tab.limit, engine, current]);
 
   const statusChip = running ? (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -274,8 +269,8 @@ export function SqlTab({ ws, tab, active = true, patch, onOpenSaved, onOpenPrevi
 
             <div className="ml-auto flex items-center gap-1.5">
               {current && (
-                <Button size="sm" variant="outline" className="h-8 gap-1.5" disabled={update.isPending || notOwner}
-                  title={notOwner ? NOT_OWNER : `Overwrite “${current.name}” with this SQL`} onClick={() => setOverwriteOpen(true)}>
+                <Button size="sm" variant="outline" className="h-8 gap-1.5" disabled={update.isPending}
+                  title={`Overwrite “${current.name}” with this SQL`} onClick={() => setOverwriteOpen(true)}>
                   <SaveIcon className="h-3.5 w-3.5" /> Save
                 </Button>
               )}
