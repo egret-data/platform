@@ -169,7 +169,11 @@ jobs:
       # outlives the checkout is a warm build; the hosted cache round-trip would only cost download time.
       - name: Keep the build directory between jobs (self-hosted)
         if: runner.environment == 'self-hosted'
-        run: echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../_target" >> "$GITHUB_ENV"
+        run: |
+          dir="$RUNNER_WORKSPACE/../_target"
+          # Start over when the kept build directory grows past 60 GB.
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
       # For `egret-server`'s chart render tests (`tests/helm_opa_listener.rs`), which
@@ -294,7 +298,11 @@ jobs:
       # outlives the checkout is a warm build; the hosted cache round-trip would only cost download time.
       - name: Keep the build directory between jobs (self-hosted)
         if: runner.environment == 'self-hosted'
-        run: echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../_target" >> "$GITHUB_ENV"
+        run: |
+          dir="$RUNNER_WORKSPACE/../_target"
+          # Start over when the kept build directory grows past 60 GB.
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
       # The differential corpus (~4000 cases at two plugin versions) plus the
@@ -349,7 +357,11 @@ jobs:
       # outlives the checkout is a warm build; the hosted cache round-trip would only cost download time.
       - name: Keep the build directory between jobs (self-hosted)
         if: runner.environment == 'self-hosted'
-        run: echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../_target" >> "$GITHUB_ENV"
+        run: |
+          dir="$RUNNER_WORKSPACE/../_target"
+          # Start over when the kept build directory grows past 60 GB.
+          if [ -d "$dir" ] && [ "$(du -s --block-size=1G "$dir" | cut -f1)" -gt 60 ]; then rm -rf "$dir"; fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
       # The operation table must still equal what the 483 jar sends.
