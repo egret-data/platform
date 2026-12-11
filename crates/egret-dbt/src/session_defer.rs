@@ -101,7 +101,7 @@ pub async fn set(
     let mgr = st
         .studio
         .as_ref()
-        .ok_or(ApiError::Domain(DbtHttpError::NotImplemented))?;
+        .ok_or(ApiError::Domain(DbtHttpError::NotConfigured))?;
     let mut s = mgr
         .current(project, ctx.principal.user_id.0)
         .await?

@@ -545,6 +545,7 @@ async fn list_job_runs(
         (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
     ),
 )]
 async fn run_job(
@@ -1545,7 +1546,7 @@ mod run_ops {
         let ws = ctx.workspace_id.0;
         st.projects.get(ws, project).await?;
         if !st.jobs.enabled() {
-            return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+            return Err(ApiError::Domain(DbtHttpError::NotConfigured));
         }
         let git_ref = req.git_ref.as_deref().map(v::git_ref).transpose()?;
         let steps = req.steps.as_deref().map(v::steps).transpose()?;

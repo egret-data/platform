@@ -14,7 +14,7 @@ use std::sync::Arc;
 fn manager(st: &DbtState) -> DbtResult<&Arc<SessionManager>> {
     st.studio
         .as_ref()
-        .ok_or(ApiError::Domain(DbtHttpError::NotImplemented))
+        .ok_or(ApiError::Domain(DbtHttpError::NotConfigured))
 }
 
 fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, s: &DbtSessionDto) {

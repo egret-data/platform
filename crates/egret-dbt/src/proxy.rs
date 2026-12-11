@@ -51,7 +51,7 @@ fn not_ready() -> ApiError<DbtHttpError> {
 fn manager(st: &DbtState) -> DbtResult<&std::sync::Arc<SessionManager>> {
     st.studio
         .as_ref()
-        .ok_or(ApiError::Domain(DbtHttpError::NotImplemented))
+        .ok_or(ApiError::Domain(DbtHttpError::NotConfigured))
 }
 
 /// Resolve and (once per session) clone the working copy.

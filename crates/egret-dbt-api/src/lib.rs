@@ -51,6 +51,8 @@ pub mod codes {
     pub const DEPLOY_NOT_ALLOWED_IN_ENV: &str = "deploy_not_allowed_in_env";
     /// 501: the route is declared but not implemented yet.
     pub const NOT_IMPLEMENTED: &str = "not_implemented";
+    /// 503: dbt Studio is not enabled on this server (`dbt.launcher` / `dbt.job_executor` = none).
+    pub const DBT_NOT_CONFIGURED: &str = "dbt_not_configured";
     /// 409: deleting an environment that jobs still run in or defer to.
     pub const ENVIRONMENT_HAS_JOBS: &str = "environment_has_jobs";
     /// 409: the project already has a production environment.
