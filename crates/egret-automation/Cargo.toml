@@ -22,6 +22,9 @@ egret-analytics-api.workspace = true
 # needs at save time and run time. A pure leaf (only egret-core) like
 # egret-analytics-api above, so this creates no cycle — verified.
 egret-dataapi-api.workspace = true
+# The `DbtAlertPort` a `dbt_alert` measures through (P4.5). A leaf (egret-core, egret-automation-api),
+# so egret-automation and egret-dbt still do not depend on each other.
+egret-dbt-api.workspace = true
 # The render-payload endpoint (P4 Task 3) compiles a chart's saved spec with
 # egret-bi's own `compile_chart_sql`, so a report can never diverge from what
 # the interactive chart/dashboard endpoints would show. No cycle: egret-bi

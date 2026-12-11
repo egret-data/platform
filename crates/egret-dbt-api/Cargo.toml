@@ -10,6 +10,8 @@ license.workspace = true
 # so the future session-server and launcher crates can speak the same vocabulary.
 [dependencies]
 egret-core.workspace = true
+# The alert condition type of the `dbt_alert` port (`alert_port`). Another leaf: no cycle.
+egret-automation-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 utoipa.workspace = true

@@ -3123,6 +3123,7 @@ dependencies = [
  "egret-core",
  "egret-dataapi",
  "egret-dataapi-api",
+ "egret-dbt-api",
  "egret-egress",
  "egret-events",
  "egret-metastore",
@@ -3510,6 +3511,7 @@ dependencies = [
  "croner",
  "egret-audit",
  "egret-auth",
+ "egret-automation-api",
  "egret-core",
  "egret-dbt-api",
  "egret-egress",
@@ -3546,6 +3548,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "egret-automation-api",
  "egret-core",
  "serde",
  "serde_json",

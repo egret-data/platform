@@ -6,6 +6,7 @@
 //! 3. the handler's permission: `dbt:read` (see projects), `dbt:develop` (own session, edit,
 //!    preview, run in the personal schema) or `dbt:manage` (create, edit and delete projects).
 
+pub mod alert_port;
 mod argv;
 mod change_api;
 mod change_inbox;
@@ -80,6 +81,7 @@ mod wap_build;
 pub mod wap_deploy;
 mod wap_gc;
 
+pub use alert_port::DbtAlerts;
 pub use change_api::dbt_webhook_router;
 pub use change_store::ChangeRepo;
 pub use ci::CiRunner;
