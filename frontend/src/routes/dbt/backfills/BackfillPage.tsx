@@ -101,7 +101,7 @@ export default function BackfillPage() {
   const failed = b.progress.failed;
   const canDecide = can("dbt:deploy");
   const mine = !!me && b.created_by.id === me;
-  const decideWhy = !canDecide ? "You need the dbt:deploy permission." : mine ? "You requested this backfill, so someone else has to approve it." : undefined;
+  const decideWhy = !canDecide ? "You need the dbt:deploy permission." : mine ? "You requested this backfill, so someone else has to approve or reject it." : undefined;
   const reasonOk = reason.trim().length >= 1 && reason.trim().length <= 1000;
 
   return (
@@ -132,7 +132,7 @@ export default function BackfillPage() {
             {waitingApproval ? (
               <>
                 <span title={decideWhy}><Button size="sm" disabled={!!decideWhy || busy} onClick={() => act.mutate({ kind: "approve" })} data-testid="bf-approve">Approve</Button></span>
-                <span title={!canDecide ? decideWhy : undefined}><Button variant="outline" size="sm" disabled={!canDecide || busy} onClick={() => setRejecting(true)} data-testid="bf-reject">Reject</Button></span>
+                <span title={decideWhy}><Button variant="outline" size="sm" disabled={!!decideWhy || busy} onClick={() => setRejecting(true)} data-testid="bf-reject">Reject</Button></span>
               </>
             ) : null}
             {canCancel(b.status) ? (

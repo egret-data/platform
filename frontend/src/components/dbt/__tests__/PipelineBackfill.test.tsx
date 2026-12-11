@@ -180,7 +180,10 @@ describe("Backfill approval and cancel", () => {
     setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval(true));
     const approve = (await screen.findByTestId("bf-approve", undefined, LONG)) as HTMLButtonElement;
     await waitFor(() => expect(approve.disabled).toBe(true), LONG);
-    expect(approve.parentElement?.getAttribute("title")).toContain("someone else has to approve");
+    expect(approve.parentElement?.getAttribute("title")).toContain("someone else has to approve or reject it");
+    const reject = screen.getByTestId("bf-reject") as HTMLButtonElement;
+    expect(reject.disabled).toBe(true);
+    expect(reject.parentElement?.getAttribute("title")).toContain("someone else has to approve or reject it");
   });
 
   it("says so when the server refuses a self-approval", async () => {
@@ -250,6 +253,25 @@ describe("Backfill detail", () => {
     await user().click(screen.getByTestId("bf-rerun-failed"));
     await waitFor(() => expect(posts("/rerun-failed")).toHaveLength(1), LONG);
     await waitFor(() => expect(screen.queryByTestId("bf-rerun-failed")).toBeNull(), LONG);
+  });
+
+  it.each([
+    ["POST /backfills/bf-1/pause", 409, "backfill_not_active", "bf-pause", "This backfill has finished."],
+    ["POST /backfills/bf-1/rerun-failed", 409, "backfill_awaiting_approval", "bf-rerun-failed", "waiting for an approval"],
+  ])("says in words when the server refuses %s (%s)", async (route, status, code, button, words) => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    server.failNext.set(route, { status, body: { error: "x", code } });
+    await user().click(await screen.findByTestId(button, undefined, LONG));
+    expect((await screen.findByTestId("action-error", undefined, LONG)).textContent).toContain(words);
+  });
+
+  it("says a day is already running when a rerun of it is refused", async () => {
+    setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
+    await screen.findByTestId("progress-text", undefined, LONG);
+    await user().click(within(screen.getByTestId("cell-2026-11-21")).getByRole("button"));
+    server.failNext.set(`POST /backfills/bf-1/partitions/2026-11-21/rerun`, { status: 409, body: { error: "x", code: "partition_running" } });
+    await user().click(await screen.findByTestId("bf-rerun-one", undefined, LONG));
+    expect((await screen.findByTestId("action-error", undefined, LONG)).textContent).toContain("already running");
   });
 
   it("asks before cancelling the rest, and cancels only what is queued", async () => {
