@@ -550,6 +550,7 @@ pub fn build_plan(
         sources_changed,
         cost_estimate: None,
         classification: None,
+        data_diff_summary: None,
     }
 }
 

@@ -546,6 +546,13 @@ async fn the_migration_backfills_existing_environments() {
     let from = file.find("-- Existing environments").unwrap();
     let to = file.find("-- The release a run executed").unwrap();
     let mut tx = c.fx.db.pool.begin().await.unwrap();
+    // The backfill updates every environment row of the database while the other tests of this
+    // binary insert and update their own, in another row order: that deadlocks (40P01). Taking
+    // the table lock first queues the writers behind this transaction instead.
+    sqlx::query("LOCK TABLE dbt.environments IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(file[from..to].to_string()))
         .execute(&mut *tx)
         .await

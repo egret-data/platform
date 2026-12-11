@@ -65,7 +65,7 @@ test("clicking the row opens the query", () => {
   renderTab(onOpen);
   fireEvent.click(screen.getByText("Monthly revenue"));
   // KI-083: the query's name travels with it, so the new tab is titled after it.
-  expect(onOpen).toHaveBeenCalledWith("SELECT 1", "db1", "Monthly revenue");
+  expect(onOpen).toHaveBeenCalledWith("SELECT 1", "db1", "Monthly revenue", "q1");
 });
 
 test("edit opens the dialog prefilled and saving calls update with the full body", async () => {

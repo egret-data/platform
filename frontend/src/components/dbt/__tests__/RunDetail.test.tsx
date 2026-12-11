@@ -109,6 +109,12 @@ describe("Pipeline run detail", () => {
     expect(rerunCalls().map((c) => (c.body as { from: string }).from)).toEqual(["failed", "start"]);
   });
 
+  it("a pipeline run links to its pipeline editor", async () => {
+    setup(`${PROJECT}/runs/r-failed`, MANAGE);
+    const link = await screen.findByRole("link", { name: "Open pipeline" }, LONG);
+    expect(link.getAttribute("href")).toBe(`/explore/${WS}/dbt/${PROJECT}/pipelines/marts_hourly/edit`);
+  });
+
   it("shows any other rerun failure on the page too", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => s.failAlways.set("POST /runs/r-failed/rerun", { status: 500, body: { error: "Boom" } }));
     await userEvent.click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
