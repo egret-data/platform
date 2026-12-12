@@ -39,6 +39,10 @@ export class FakeBackfills {
   selectorBroken = false;
   /** Makes the next create answer 409 `plan_stale`. */
   stale = false;
+  /** Makes the plan answer as if the manifest was not read: `models_count` 0, no models, no estimate. */
+  noManifest = false;
+  /** Makes the plan skip every partition, as a range that is all built already does (200, nothing to build). */
+  allSkipped = false;
   /** Makes `run now` answer 409 `pipeline_overlap_skipped` while on. */
   overlap = false;
   paused: Record<string, boolean> = {};
@@ -199,12 +203,14 @@ export class FakeBackfills {
     const keys = range(b.from, b.to);
     const parts = keys.map((key) => {
       const st = this.cell(key).status;
+      if (this.allSkipped) return { key, action: "skip", reason: "already_built", blocked_by: null, skip_models: MODELS.map((_, i) => i) };
       if (st === "waiting_asset") return { key, action: "blocked", reason: "asset_not_ready", blocked_by: { asset: "raw_orders", partition: key }, skip_models: [] };
       if (b.mode === "missing" && st === "ready") return { key, action: "skip", reason: "already_built", blocked_by: null, skip_models: MODELS.map((_, i) => i) };
       return { key, action: "build", reason: null, blocked_by: null, skip_models: [] };
     });
     const build = parts.filter((p) => p.action === "build").length, skip = parts.filter((p) => p.action === "skip").length, blocked = parts.filter((p) => p.action === "blocked").length;
     const mp = Math.max(1, b.max_parallel ?? 1);
+    const nMod = this.noManifest ? 0 : MODELS.length;
     this.token = `plan-${keys.length}-${b.from}-${b.to}-${b.mode}-${Date.now()}`;
     const warnings = [
       ...(prod ? [{ code: "prod_write", message: "This writes to production." }] : []),
@@ -213,8 +219,8 @@ export class FakeBackfills {
     ];
     return { status: 200, body: {
       plan_token: this.token, expires_at: new Date(FIXED_NOW + 15 * 60_000).toISOString(), release_id: "rel-12",
-      summary: { partitions_total: keys.length, partitions_build: build, partitions_skip: skip, partitions_blocked: blocked, models_count: MODELS.length, model_runs_total: keys.length * MODELS.length, model_runs_build: build * MODELS.length, model_runs_skipped: skip * MODELS.length, model_runs_blocked: blocked * MODELS.length, estimate_s: build ? 312 * Math.ceil(build / mp) : null, estimate_runs: build ? 5 : 0, max_parallel: mp, estimate_basis: build ? "last_runs" : "none" },
-      models: MODELS, partitions: parts, pool: { name: "lake_write", free: 0, total: 1, waiting: 1 }, needs_approval: prod && build > 1, confirm_required: prod, warnings,
+      summary: { partitions_total: keys.length, partitions_build: build, partitions_skip: skip, partitions_blocked: blocked, models_count: nMod, model_runs_total: keys.length * nMod, model_runs_build: build * nMod, model_runs_skipped: skip * nMod, model_runs_blocked: blocked * nMod, estimate_s: build && !this.noManifest ? 312 * Math.ceil(build / mp) : null, estimate_runs: build && !this.noManifest ? 5 : 0, max_parallel: mp, estimate_basis: build && !this.noManifest ? "last_runs" : "none" },
+      models: this.noManifest ? [] : MODELS, partitions: parts, pool: { name: "lake_write", free: 0, total: 1, waiting: 1 }, needs_approval: prod && build > 1, confirm_required: prod, warnings,
     } };
   }
 

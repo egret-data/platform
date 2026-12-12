@@ -17,6 +17,7 @@ export type DbtErrorKind =
   | "default_branch_not_found"
   | "not_implemented"
   | "dbt_not_configured"
+  | "kind_not_supported"
   | "session_tls_failed"
   | "retry_unavailable"
   | "secret_name_taken"
@@ -94,6 +95,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "default_branch_not_found":
     case "not_implemented":
     case "dbt_not_configured":
+    case "kind_not_supported":
     case "session_tls_failed":
     case "retry_unavailable":
     case "secret_name_taken":
@@ -163,6 +165,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
   return "other";
 }
 
+/** One sentence for a rerun the run kind does not allow, shared by the run pages and the pipeline pages. */
+export const KIND_NOT_SUPPORTED_TEXT = "This kind of run cannot be rerun from here.";
 export const DBT_NOT_CONFIGURED_MESSAGE = "dbt Studio is not switched on for this server. An administrator needs to configure the part that runs dbt sessions.";
 export const SESSION_TLS_FAILED_MESSAGE = "Could not make a secure connection to the dbt session. Reopen the session; if it still fails, ask an administrator to check the secure connection between Egret and the dbt session.";
 
@@ -222,6 +226,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "This part of dbt Studio is not available on this server yet.";
     case "dbt_not_configured":
       return DBT_NOT_CONFIGURED_MESSAGE;
+    case "kind_not_supported":
+      return KIND_NOT_SUPPORTED_TEXT;
     case "session_tls_failed":
       return SESSION_TLS_FAILED_MESSAGE;
     case "subdirectory_not_found":

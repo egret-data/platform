@@ -174,8 +174,9 @@ export function BackfillWizard(p: Props) {
           <div className="space-y-4">
             <p className="text-sm" data-testid="plan-summary">
               {s.partitions_total} partitions: {s.partitions_build} to build, {s.partitions_skip} skipped, {s.partitions_blocked} blocked.{" "}
-              {s.model_runs_build} model runs
-              {estimateText(s.estimate_s) ? `, about ${estimateText(s.estimate_s)} at ${s.max_parallel} at a time (from the last runs)` : ", no estimate yet (no earlier runs)"}.
+              {s.models_count === 0
+                ? "The number of models and the time are not known yet."
+                : `${s.model_runs_build} model runs${estimateText(s.estimate_s) ? `, about ${estimateText(s.estimate_s)} at ${s.max_parallel} at a time (from the last runs)` : ", no estimate yet (no earlier runs)"}.`}
             </p>
             {nothing ? <Alert><AlertDescription data-testid="plan-nothing">Nothing to run in this range.</AlertDescription></Alert> : null}
             <PartitionGrid cells={cells} testId="plan-grid" label="Dry run by day" />

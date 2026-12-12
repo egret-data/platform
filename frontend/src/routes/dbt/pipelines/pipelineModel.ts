@@ -1,6 +1,7 @@
 import type { StatusTone } from "@/components/ui/status-badge";
 import type { DbtBackfillDto, DbtBackfillPartitionStatus, DbtBackfillStatus, DbtPartitionStatus } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { DBT_NOT_CONFIGURED_MESSAGE, KIND_NOT_SUPPORTED_TEXT } from "@/components/dbt/dbtErrors";
 
 /** The words and tones of the partition grid; the word always comes with the colour (FE-A11Y-4). */
 export const PARTITION_LABEL: Record<DbtPartitionStatus, string> = {
@@ -95,6 +96,8 @@ const CODE_TEXT: Record<string, string> = {
   backfill_awaiting_approval: "This backfill is waiting for an approval; only Cancel is possible.",
   backfill_not_awaiting_approval: "This backfill is not waiting for an approval any more.",
   nothing_to_build: "Every day in this range is already built or blocked, so no backfill was made.",
+  kind_not_supported: KIND_NOT_SUPPORTED_TEXT,
+  dbt_not_configured: DBT_NOT_CONFIGURED_MESSAGE,
   self_approval: "You cannot approve a backfill you requested, or one with a commit of yours in its release.",
 };
 

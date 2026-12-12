@@ -166,7 +166,7 @@ export default function PipelineDetailPage() {
         <section className="space-y-3 lg:col-span-2" aria-labelledby="part-h">
           <h2 id="part-h" className="text-base font-semibold">Partitions, last {GRID_DAYS} days</h2>
           {!partitioned ? <p className="text-sm text-muted-foreground" data-testid="not-partitioned">Not partitioned.</p> : gridQ.isLoading ? <Skeleton className="h-24 w-full" /> : gridQ.isError ? (
-            <Alert variant="destructive"><AlertDescription data-testid="grid-error">{pipelineErrorText(gridQ.error, "Could not load the partitions.")} <Button variant="link" className="h-auto p-0" onClick={() => void gridQ.refetch()}>Retry</Button></AlertDescription></Alert>
+            <Alert variant="destructive"><AlertDescription data-testid="grid-error">{pipelineErrorText(gridQ.error, "Could not load the partitions.", { partition_invalid: "The first day is after the last day, so there are no partitions to show." })} <Button variant="link" className="h-auto p-0" onClick={() => void gridQ.refetch()}>Retry</Button></AlertDescription></Alert>
           ) : cells.every((c) => c.status === "missing") ? (
             <div className="text-sm"><p className="text-muted-foreground" data-testid="no-runs">No runs yet.</p></div>
           ) : (

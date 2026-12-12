@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
+import { DBT_NOT_CONFIGURED_MESSAGE, KIND_NOT_SUPPORTED_TEXT, dbtErrorMessage } from "../dbtErrors";
 import { pipelineErrorText } from "@/routes/dbt/pipelines/pipelineModel";
 
 const FALLBACK = "Could not do that.";
@@ -25,5 +26,11 @@ describe("pipelineErrorText", () => {
   it("uses the words of a known code, and a route's own words when it gives them", () => {
     expect(pipelineErrorText(new ApiError(422, "x", "partition_invalid"), FALLBACK)).toBe("That day is outside the range this pipeline can run.");
     expect(pipelineErrorText(new ApiError(422, "x", "partition_invalid"), FALLBACK, { partition_invalid: "Mine." })).toBe("Mine.");
+  });
+  it("uses one sentence for the codes the run pages and the pipeline pages share", () => {
+    expect(pipelineErrorText(new ApiError(400, "x", "kind_not_supported"), FALLBACK)).toBe(KIND_NOT_SUPPORTED_TEXT);
+    expect(dbtErrorMessage(new ApiError(400, "x", "kind_not_supported"), FALLBACK)).toBe(KIND_NOT_SUPPORTED_TEXT);
+    expect(pipelineErrorText(new ApiError(503, "x", "dbt_not_configured"), FALLBACK)).toBe(DBT_NOT_CONFIGURED_MESSAGE);
+    expect(dbtErrorMessage(new ApiError(503, "x", "dbt_not_configured"), FALLBACK)).toBe(DBT_NOT_CONFIGURED_MESSAGE);
   });
 });

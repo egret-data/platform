@@ -203,6 +203,54 @@ describe("Backfill wizard", () => {
     expect((await screen.findByTestId("create-error", undefined, LONG)).textContent).toContain("already built or blocked");
   });
 
+  it("says nothing to run, and does not continue, when the plan skips every day", async () => {
+    setup(DETAIL, ALL, (s) => { s.backfills.allSkipped = true; });
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    expect(screen.getByTestId("plan-nothing").textContent).toBe("Nothing to run in this range.");
+    expect((screen.getByTestId("backfill-next") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId("plan-error")).toBeNull();
+  });
+
+  it("does not say 0 model runs when the manifest was not read", async () => {
+    setup(DETAIL, ALL, (s) => { s.backfills.noManifest = true; });
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    const sum = await screen.findByTestId("plan-summary", undefined, LONG);
+    expect(sum.textContent).toContain("The number of models and the time are not known yet.");
+    expect(sum.textContent).not.toMatch(/\b0 model/);
+  });
+
+  it("says the number of model runs and the time when the models are known", async () => {
+    setup(DETAIL, ALL);
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    const sum = await screen.findByTestId("plan-summary", undefined, LONG);
+    expect(sum.textContent).toMatch(/\d+ model runs/);
+    expect(sum.textContent).not.toContain("not known yet");
+  });
+
+  it.each([
+    [422, "plan_token_invalid", "The preview is no longer valid. Preview again."],
+    [422, "plan_mismatch", "The settings changed after the preview. Preview again."],
+    [409, "plan_expired", "The preview expired. Preview again."],
+    [409, "plan_stale", "Partitions changed since the preview. Preview again."],
+  ])("says %i %s in words and offers Back to preview", async (status, code, words) => {
+    setup(DETAIL);
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    await user().click(screen.getByTestId("backfill-next"));
+    await user().type(await screen.findByLabelText(/Type daily_sales to confirm/, undefined, LONG), "daily_sales");
+    server.failNext.set("POST /pipelines/daily_sales/backfills", { status, body: { error: code, code } });
+    await user().click(screen.getByTestId("backfill-run"));
+    const err = await screen.findByTestId("create-error", undefined, LONG);
+    expect(err.textContent).toContain(words);
+    expect(err.textContent).not.toContain(code);
+    expect(within(err).getByRole("button", { name: "Back to preview" })).toBeTruthy();
+  });
+
   it("names the pipeline:backfill permission the server wants", async () => {
     setup(DETAIL);
     await openWizard();
