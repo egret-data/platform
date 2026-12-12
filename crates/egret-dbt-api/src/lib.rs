@@ -199,12 +199,16 @@ pub mod codes {
     pub const PLAN_EXPIRED: &str = "plan_expired";
     /// 409: the release or a partition changed since the plan; preview again.
     pub const PLAN_STALE: &str = "plan_stale";
+    /// 409: the plan token already started a backfill (even one that has finished).
+    pub const PLAN_TOKEN_USED: &str = "plan_token_used";
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     pub const MAX_PARALLEL_EXCEEDS_POOL: &str = "max_parallel_exceeds_pool";
     /// 409: an active backfill of the same pipeline and environment covers part of this range.
     pub const BACKFILL_OVERLAP: &str = "backfill_overlap";
     /// 409: the backfill has finished or was cancelled.
     pub const BACKFILL_NOT_ACTIVE: &str = "backfill_not_active";
+    /// 409: the environment moved to another release since the backfill was planned.
+    pub const BACKFILL_RELEASE_CHANGED: &str = "backfill_release_changed";
     /// 409: the backfill waits for approval; only cancel or reject apply.
     pub const BACKFILL_AWAITING_APPROVAL: &str = "backfill_awaiting_approval";
     /// 409: approve or reject on a backfill that is not waiting for approval.

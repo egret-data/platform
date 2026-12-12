@@ -87,12 +87,17 @@ pub enum DbtHttpError {
     PlanExpired,
     /// 409: the release or a partition changed since the plan; preview again.
     PlanStale,
+    /// 409: this plan token already started a backfill; plan again.
+    PlanTokenUsed,
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     MaxParallelExceedsPool,
     /// 409: an active backfill of the same pipeline and environment covers part of this range.
     BackfillOverlap,
     /// 409: the backfill has finished or was cancelled.
     BackfillNotActive,
+    /// 409: the environment moved to another release since the backfill was planned: its days
+    /// are not rerun against a release nobody confirmed.
+    BackfillReleaseChanged,
     /// 409: the backfill waits for approval; only cancel or reject apply.
     BackfillAwaitingApproval,
     /// 409: approve or reject on a backfill that is not waiting for approval.
@@ -265,8 +270,10 @@ impl DbtHttpError {
             | Self::RunNotRerunnable
             | Self::PlanExpired
             | Self::PlanStale
+            | Self::PlanTokenUsed
             | Self::BackfillOverlap
             | Self::BackfillNotActive
+            | Self::BackfillReleaseChanged
             | Self::BackfillAwaitingApproval
             | Self::BackfillNotAwaitingApproval
             | Self::PoolExists
@@ -377,9 +384,11 @@ impl DbtHttpError {
             Self::PlanMismatch => codes::PLAN_MISMATCH,
             Self::PlanExpired => codes::PLAN_EXPIRED,
             Self::PlanStale => codes::PLAN_STALE,
+            Self::PlanTokenUsed => codes::PLAN_TOKEN_USED,
             Self::MaxParallelExceedsPool => codes::MAX_PARALLEL_EXCEEDS_POOL,
             Self::BackfillOverlap => codes::BACKFILL_OVERLAP,
             Self::BackfillNotActive => codes::BACKFILL_NOT_ACTIVE,
+            Self::BackfillReleaseChanged => codes::BACKFILL_RELEASE_CHANGED,
             Self::BackfillAwaitingApproval => codes::BACKFILL_AWAITING_APPROVAL,
             Self::BackfillNotAwaitingApproval => codes::BACKFILL_NOT_AWAITING_APPROVAL,
             Self::PoolUnknown => codes::POOL_UNKNOWN,
@@ -521,9 +530,11 @@ impl DbtHttpError {
             Self::PlanMismatch => "the request differs from the plan; preview again",
             Self::PlanExpired => "the plan has expired; preview again",
             Self::PlanStale => "something changed since the plan; preview again",
+            Self::PlanTokenUsed => "this plan already started a backfill; preview again",
             Self::MaxParallelExceedsPool => "max_parallel is above the slots of the pool",
             Self::BackfillOverlap => "an active backfill already covers part of this range",
             Self::BackfillNotActive => "the backfill is not active",
+            Self::BackfillReleaseChanged => "the environment moved to another release since this backfill was planned: plan a new one",
             Self::BackfillAwaitingApproval => "the backfill waits for approval",
             Self::BackfillNotAwaitingApproval => "the backfill is not waiting for approval",
             Self::PoolUnknown => "the pipeline names a pool that does not exist",
@@ -701,6 +712,7 @@ mod tests {
             (DbtHttpError::PlanMismatch, 422, "plan_mismatch"),
             (DbtHttpError::PlanExpired, 409, "plan_expired"),
             (DbtHttpError::PlanStale, 409, "plan_stale"),
+            (DbtHttpError::PlanTokenUsed, 409, "plan_token_used"),
             (
                 DbtHttpError::MaxParallelExceedsPool,
                 422,
@@ -708,6 +720,11 @@ mod tests {
             ),
             (DbtHttpError::BackfillOverlap, 409, "backfill_overlap"),
             (DbtHttpError::BackfillNotActive, 409, "backfill_not_active"),
+            (
+                DbtHttpError::BackfillReleaseChanged,
+                409,
+                "backfill_release_changed",
+            ),
             (
                 DbtHttpError::BackfillAwaitingApproval,
                 409,

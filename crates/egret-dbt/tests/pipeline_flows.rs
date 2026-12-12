@@ -1327,6 +1327,34 @@ fn part<'a>(b: &'a Value, key: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn a_plan_token_is_spent_even_after_its_backfill_has_finished() {
+    let w = built_world().await;
+    let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "mode": "all"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    body["env"] = json!(w.staging);
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(
+        &w,
+        &w.admin,
+        "POST",
+        "/pipelines/waiter/backfills",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let b = settled(&w, &id).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    // No overlap any more, and `all` plans do not go stale: only the spent token stops it.
+    let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "plan_token_used");
+    let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
+}
+
+#[tokio::test]
 async fn create_runs_only_what_the_plan_builds_and_says_why_it_did_not_run_the_rest() {
     let w = built_world().await;
     let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
@@ -1545,7 +1573,7 @@ async fn select_override_is_bounded_and_plain_at_the_plan_and_at_the_create() {
 }
 
 #[tokio::test]
-async fn a_plan_token_starts_one_backfill_the_second_use_overlaps() {
+async fn a_plan_token_starts_one_backfill_the_second_use_is_refused() {
     let w = built_world().await;
     raw_in_production(&w).await;
     let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "confirm": "waiter"});
@@ -1563,10 +1591,10 @@ async fn a_plan_token_starts_one_backfill_the_second_use_overlaps() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     // Nothing ran yet (it waits for approval), so the token still matches the state: only the
-    // overlap rule stops the replay.
+    // single-use rule stops the replay.
     let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", body).await;
     assert_eq!(s, StatusCode::CONFLICT, "{e}");
-    assert_eq!(e["code"], "backfill_overlap");
+    assert_eq!(e["code"], "plan_token_used");
     let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
     assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
 }
@@ -1842,6 +1870,16 @@ async fn days_not_started_are_cancelled_when_the_environment_moves_to_another_re
     assert_eq!(b["status"], "cancelled");
 }
 
+// ── Backfill control: max_parallel, pause, resume, rerun ────────────────────
+
+/// Three days with their raw asset, so `waiter` can be built for each of them.
+async fn three_days() -> W {
+    let w = built_world().await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-03").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    w
+}
+
 fn runs_of(b: &Value) -> Vec<Uuid> {
     b["partitions"]
         .as_array()
@@ -1849,4 +1887,527 @@ fn runs_of(b: &Value) -> Vec<Uuid> {
         .iter()
         .filter_map(|p| p["run_id"].as_str().map(|r| r.parse().unwrap()))
         .collect()
+}
+
+async fn stop(w: &W, id: &str) {
+    let (s, c) = api(
+        w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/cancel"),
+        json!({"include_running": true}),
+    )
+    .await;
+    assert!(s == StatusCode::OK || s == StatusCode::CONFLICT, "{c}");
+}
+
+#[tokio::test]
+async fn the_tick_starts_no_more_runs_than_max_parallel() {
+    let w = three_days().await;
+    for mp in [1, 2] {
+        let (s, b) = create(
+            &w,
+            &w.admin,
+            w.staging,
+            json!({"from": "2026-03-01", "to": "2026-03-03", "max_parallel": mp,
+                   "select_override": "slow"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        let id = b["id"].as_str().unwrap().to_string();
+        // Give the runner several ticks: the slots stay full while the runs are going.
+        for _ in 0..5 {
+            let _ =
+                w.fx.send_json(
+                    "GET",
+                    &format!("/projects/{}/backfills/{id}", w.project),
+                    Some(&w.admin),
+                    true,
+                    "null",
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let b = backfill(&w, &w.admin, &id).await;
+        assert_eq!(runs_of(&b).len(), mp as usize, "max_parallel {mp}: {b}");
+        assert_eq!(b["progress"]["queued"], 3 - mp);
+        assert_eq!(b["progress"]["running"], mp);
+        stop(&w, &id).await;
+        // The days that never started do not start after the cancel.
+        let b = backfill(&w, &w.admin, &id).await;
+        assert_eq!(b["status"], "cancelled");
+        assert_eq!(runs_of(&b).len(), mp as usize);
+        for run in runs_of(&b) {
+            assert_ne!(finished(&w, run).await, "running");
+        }
+    }
+}
+
+#[tokio::test]
+async fn pause_holds_the_next_day_and_resume_starts_it() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "max_parallel": 1,
+               "select_override": "slow"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let (s, p) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/pause"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["status"], "paused");
+    // Pausing twice changes nothing.
+    let (s, p) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/pause"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    // The day under way ends; the next one must not start while paused.
+    let first = runs_of(&backfill(&w, &w.admin, &id).await)[0];
+    let (s, c) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/runs/{first}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(finished(&w, first).await, "cancelled");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let b = backfill(&w, &w.admin, &id).await;
+    assert_eq!(b["status"], "paused");
+    assert_eq!(runs_of(&b).len(), 1, "{b}");
+    // A paused backfill still counts as open for the same range.
+    let (s, e) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-02"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "backfill_overlap");
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/resume"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    for _ in 0..50 {
+        if runs_of(&backfill(&w, &w.admin, &id).await).len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let b = backfill(&w, &w.admin, &id).await;
+    assert_eq!(runs_of(&b).len(), 2, "{b}");
+    assert_eq!(b["status"], "running");
+    // Resuming a backfill that is not paused changes nothing.
+    let (s, _) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/resume"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    // A paused backfill can be cancelled.
+    let (s, _) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/pause"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    stop(&w, &id).await;
+    assert_eq!(backfill(&w, &w.admin, &id).await["status"], "cancelled");
+    let (s, e) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/pause"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "backfill_not_active");
+}
+
+#[tokio::test]
+async fn rerun_queues_the_failed_days_again_and_refuses_what_has_no_run_to_repeat() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing",
+               "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    // 03-01 is built, so it is skipped; 03-02 and 03-03 fail one after the other.
+    let b = settled(&w, &id).await;
+    assert_eq!(b["status"], "failed", "{b}");
+    assert_eq!(b["progress"]["failed"], 2);
+    let old = runs_of(&b);
+    assert_eq!(old.len(), 2);
+    assert_eq!(part(&b, "2026-03-02")["status"], "error");
+    assert!(part(&b, "2026-03-02")["error_short"].is_string());
+    // A skipped day has nothing to repeat, an unknown one does not exist.
+    let (s, e) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-01/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
+    let (s, _) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-04-01/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // One day again: a new run, the other keeps its own.
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-02/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let b = settled(&w, &id).await;
+    let new = part(&b, "2026-03-02")["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old[0].to_string());
+    assert_eq!(part(&b, "2026-03-03")["run_id"], json!(old[1]));
+    assert_eq!(b["status"], "failed");
+    // Every failed day again.
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/rerun-failed"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["queued"], 2);
+    let b = settled(&w, &id).await;
+    assert_eq!(b["status"], "failed", "{b}");
+    assert_ne!(part(&b, "2026-03-03")["run_id"], json!(old[1]));
+    // Nothing failed any more is a count of zero, not an error.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success' WHERE backfill_id = $1")
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/rerun-failed"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["queued"], 0);
+}
+
+#[tokio::test]
+async fn a_rerun_after_the_environment_moved_to_another_release_is_refused_and_keeps_the_errors() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-03", "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let before = settled(&w, &id).await;
+    assert_eq!(before["status"], "failed", "{before}");
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(w.staging)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    for path in ["rerun-failed", "partitions/2026-03-02/rerun"] {
+        let (s, e) = api(
+            &w,
+            &w.admin,
+            "POST",
+            &format!("/backfills/{id}/{path}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{path} {e}");
+        assert_eq!(e["code"], "backfill_release_changed", "{path} {e}");
+    }
+    // Nothing was reopened: the days still say what went wrong, with the runs they had.
+    let after = backfill(&w, &w.admin, &id).await;
+    assert_eq!(after["status"], "failed", "{after}");
+    assert_eq!(part(&after, "2026-03-02")["status"], "error");
+    assert_eq!(runs_of(&after), runs_of(&before));
+}
+
+#[tokio::test]
+async fn a_rerun_is_run_by_who_pressed_it_and_the_audit_names_both() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-03", "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let b = settled(&w, &id).await;
+    let user_of = |run: Uuid| {
+        let db = w.fx.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT triggered_user FROM dbt.job_runs WHERE id = $1",
+            )
+            .bind(run)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    for r in runs_of(&b) {
+        assert_eq!(user_of(r).await, Some(w.admin.id));
+    }
+    let other = w.fx.member("ws_admin").await;
+    let _ = w.fx.drain_audit().await;
+    let (s, r) = api(
+        &w,
+        &other,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-02/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let b = settled(&w, &id).await;
+    let new: Uuid = part(&b, "2026-03-02")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The rerun day is the other person's; the day nobody reran is still the creator's.
+    assert_eq!(user_of(new).await, Some(other.id));
+    let kept: Uuid = part(&b, "2026-03-03")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(user_of(kept).await, Some(w.admin.id));
+    let (s, r) = api(
+        &w,
+        &other,
+        "POST",
+        &format!("/backfills/{id}/rerun-failed"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let b = settled(&w, &id).await;
+    let again: Uuid = part(&b, "2026-03-03")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(user_of(again).await, Some(other.id));
+    let mut seen = 0;
+    for ev in w.fx.drain_audit().await {
+        if let egret_audit::AuditEvent::Mutation {
+            actor,
+            action,
+            detail,
+            ..
+        } = ev
+        {
+            if action == "dbt.backfill.rerun" || action == "dbt.backfill.rerun_failed" {
+                seen += 1;
+                assert_eq!(actor, Some(other.id), "{action}");
+                assert_eq!(detail["run_as"], json!(other.id), "{detail}");
+                assert_eq!(detail["backfill_created_by"], json!(w.admin.id), "{detail}");
+            }
+        }
+    }
+    assert_eq!(seen, 2);
+}
+
+#[tokio::test]
+async fn a_running_day_is_not_rerun_and_a_waiting_backfill_is_not_touched() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-02", "select_override": "slow"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let (s, e) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-02/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "partition_running");
+    stop(&w, &id).await;
+    let (s, e) = api(
+        &w,
+        &w.admin,
+        "POST",
+        &format!("/backfills/{id}/rerun-failed"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "backfill_not_active");
+    // Production, waiting for somebody else.
+    raw_in_production(&w).await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.production,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "confirm": "waiter"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    for (path, what) in [
+        (format!("/backfills/{id}/pause"), "pause"),
+        (format!("/backfills/{id}/resume"), "resume"),
+        (format!("/backfills/{id}/rerun-failed"), "rerun-failed"),
+        (
+            format!("/backfills/{id}/partitions/2026-03-01/rerun"),
+            "rerun",
+        ),
+    ] {
+        let (s, e) = api(&w, &w.admin, "POST", &path, json!({})).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{what}: {e}");
+        assert_eq!(e["code"], "backfill_awaiting_approval", "{what}");
+    }
+}
+
+#[tokio::test]
+async fn control_needs_the_permission_and_a_place_in_the_environments_access_list() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-02", "select_override": "slow"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let editor = w.fx.member("ws_editor").await;
+    for p in [
+        "pause",
+        "resume",
+        "rerun-failed",
+        "partitions/2026-03-02/rerun",
+    ] {
+        let (s, _) = api(
+            &w,
+            &editor,
+            "POST",
+            &format!("/backfills/{id}/{p}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "editor {p}");
+    }
+    // A role that may run jobs and backfill, but is left out of the environment's list.
+    let runner = w.fx.member("dbt_backfiller").await;
+    let (s, _) = api(
+        &w,
+        &runner,
+        "POST",
+        &format!("/backfills/{id}/pause"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, r) = api(
+        &w,
+        &w.admin,
+        "PUT",
+        &format!("/environments/{}/access", w.staging),
+        json!({"items": [{"principal_kind": "user", "principal_id": w.admin.id.to_string(),
+                          "can_request": true, "can_approve": false, "can_rollback": false}]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    for p in ["resume", "rerun-failed", "partitions/2026-03-02/rerun"] {
+        let (s, e) = api(
+            &w,
+            &runner,
+            "POST",
+            &format!("/backfills/{id}/{p}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{p}: {e}");
+    }
+    // Planning in an environment the list leaves out says the same thing whether or not the
+    // pipeline is pinned there.
+    let (s, e) = plan(
+        &w,
+        &runner,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-02"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let (s, e) = plan(
+        &w,
+        &runner,
+        Uuid::new_v4(),
+        json!({"from": "2026-03-02", "to": "2026-03-02"}),
+    )
+    .await;
+    assert_ne!(s, StatusCode::OK, "{e}");
+    stop(&w, &id).await;
 }

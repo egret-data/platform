@@ -824,11 +824,11 @@ async fn prepare_backfill(
     need_to(st, ctx, DBT_JOB_RUN, what).await?;
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, id).await?;
-    let repo = PipelineRepo::new(st.projects.db());
-    // The access list first: who is left out of an environment learns nothing about whether
-    // this pipeline lives there.
+    // Before anything that says which environments pin the pipeline: somebody the access list
+    // leaves out learns nothing about it.
     crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
         .await?;
+    let repo = PipelineRepo::new(st.projects.db());
     let pin = repo
         .envs(ws, id)
         .await?
@@ -1005,7 +1005,7 @@ async fn plan_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills",
     summary = "Start a backfill",
-    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
+    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. A plan token starts one backfill: using it again, even after that backfill has finished, is 409 `plan_token_used`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1018,7 +1018,7 @@ async fn plan_backfill(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
-        (status = 409, description = "`plan_expired`, `plan_stale` or `backfill_overlap`", body = ErrorBody),
+        (status = 409, description = "`plan_expired`, `plan_stale`, `plan_token_used` or `backfill_overlap`", body = ErrorBody),
         (status = 422, description = "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large`, `max_parallel_exceeds_pool` or `nothing_to_build` (every partition of the range is skipped or blocked: no empty backfill is created)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
@@ -1087,6 +1087,9 @@ async fn create_backfill(
                 max_parallel: prep.request.max_parallel,
                 approvals_needed: needed,
                 by: ctx.principal.user_id.0,
+                // `verify` accepted the token above, so it has an id.
+                plan_token: crate::backfill::token_id(&req.plan_token)
+                    .ok_or(ApiError::Domain(DbtHttpError::PlanTokenInvalid))?,
                 partitions: prep.partitions.clone(),
             },
         )
@@ -1254,11 +1257,32 @@ async fn get_backfill(
     ))
 }
 
+/// What pause, resume and rerun share: the backfill permission, the right to start runs where it
+/// is meant to (rerun only), and the environment's access list.
+async fn backfill_control(
+    st: &DbtState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    backfill: Uuid,
+    what: &str,
+    runs: bool,
+) -> DbtResult<crate::backfill_store::BackfillRepo> {
+    need_to(st, ctx, DBT_PIPELINE_BACKFILL, what).await?;
+    if runs {
+        need_to(st, ctx, DBT_JOB_RUN, what).await?;
+    }
+    let repo = crate::backfill_store::BackfillRepo::new(st.projects.db());
+    let env = repo.env_of(ctx.workspace_id.0, id, backfill).await?;
+    crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
+        .await?;
+    Ok(repo)
+}
+
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/pause",
     summary = "Pause a backfill",
-    description = "Stops starting partitions; runs that are running finish. P4.4 contract: 501 until its PR lands.",
+    description = "Stops starting partitions; runs that are running finish. Pausing a paused backfill changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1268,27 +1292,36 @@ async fn get_backfill(
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`backfill_not_active` or `backfill_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn pause_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
-    need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "pause backfills").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let repo = backfill_control(&st, &ctx, id, backfill, "pause backfills", false).await?;
+    let ws = ctx.workspace_id.0;
+    repo.pause(ws, id, backfill).await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.pause",
+        backfill,
+        serde_json::json!({}),
+    );
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/resume",
     summary = "Resume a backfill",
-    description = "P4.4 contract: 501 until its PR lands.",
+    description = "Starts handing out partitions again. Resuming one that is not paused changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1298,20 +1331,30 @@ async fn pause_backfill(
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`backfill_not_active` or `backfill_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn resume_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
-    need_to(&st, &ctx, DBT_PIPELINE_BACKFILL, "resume backfills").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let repo = backfill_control(&st, &ctx, id, backfill, "resume backfills", false).await?;
+    let ws = ctx.workspace_id.0;
+    repo.resume(ws, id, backfill).await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.resume",
+        backfill,
+        serde_json::json!({}),
+    );
+    let _ = st.jobs.tick().await;
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(
@@ -1492,7 +1535,7 @@ async fn reject_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/partitions/{key}/rerun",
     summary = "Rerun one partition of a backfill",
-    description = "A finished backfill goes back to `running`. P4.4 contract: 501 until its PR lands.",
+    description = "Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. The new run is made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1502,34 +1545,42 @@ async fn reject_backfill(
     ),
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
+        (status = 400, description = "`validation`: a skipped or blocked partition has no run to repeat", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "`partition_running` or `backfill_awaiting_approval`", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "`partition_running`, `backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn rerun_backfill_partition(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill, _key)): Path<(String, Uuid, Uuid, String)>,
+    Path((_ws, id, backfill, key)): Path<(String, Uuid, Uuid, String)>,
 ) -> DbtResult<Json<DbtBackfillDto>> {
-    need_to(
+    let repo = backfill_control(&st, &ctx, id, backfill, "rerun backfill partitions", true).await?;
+    let ws = ctx.workspace_id.0;
+    let r = repo
+        .rerun(ws, id, backfill, Some(&key), ctx.principal.user_id.0)
+        .await?;
+    audit_backfill(
         &st,
         &ctx,
-        DBT_PIPELINE_BACKFILL,
-        "rerun backfill partitions",
-    )
-    .await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+        "dbt.backfill.rerun",
+        backfill,
+        serde_json::json!({"partition": key, "queued": r.queued,
+            "run_as": ctx.principal.user_id.0, "backfill_created_by": r.created_by}),
+    );
+    let _ = st.jobs.tick().await;
+    let show = crate::deploy_api::vars_visible(&st, &ctx).await;
+    Ok(Json(repo.get(ws, id, backfill, show).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/rerun-failed",
     summary = "Rerun every failed partition of a backfill",
-    description = "P4.4 contract: 501 until its PR lands.",
+    description = "Queues again every partition whose run failed and answers how many. The new runs are made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1539,26 +1590,45 @@ async fn rerun_backfill_partition(
     responses(
         (status = 200, description = "OK", body = DbtRerunFailedResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "`backfill_awaiting_approval`", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "`backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn rerun_backfill_failed(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _backfill)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, backfill)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtRerunFailedResponse>> {
-    need_to(
+    let repo = backfill_control(
         &st,
         &ctx,
-        DBT_PIPELINE_BACKFILL,
+        id,
+        backfill,
         "rerun failed backfill partitions",
+        true,
     )
     .await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let r = repo
+        .rerun(
+            ctx.workspace_id.0,
+            id,
+            backfill,
+            None,
+            ctx.principal.user_id.0,
+        )
+        .await?;
+    audit_backfill(
+        &st,
+        &ctx,
+        "dbt.backfill.rerun_failed",
+        backfill,
+        serde_json::json!({"queued": r.queued,
+            "run_as": ctx.principal.user_id.0, "backfill_created_by": r.created_by}),
+    );
+    let _ = st.jobs.tick().await;
+    Ok(Json(DbtRerunFailedResponse { queued: r.queued }))
 }
 
 #[utoipa::path(

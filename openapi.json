@@ -37421,7 +37421,7 @@
           "dbt"
         ],
         "summary": "Rerun one partition of a backfill",
-        "description": "A finished backfill goes back to `running`. P4.4 contract: 501 until its PR lands.",
+        "description": "Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. The new run is made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
         "operationId": "rerun_backfill_partition",
         "parameters": [
           {
@@ -37482,6 +37482,16 @@
               }
             }
           },
+          "400": {
+            "description": "`validation`: a skipped or blocked partition has no run to repeat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -37493,7 +37503,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -37513,7 +37523,7 @@
             }
           },
           "409": {
-            "description": "`partition_running` or `backfill_awaiting_approval`",
+            "description": "`partition_running`, `backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37524,16 +37534,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37561,7 +37561,7 @@
           "dbt"
         ],
         "summary": "Pause a backfill",
-        "description": "Stops starting partitions; runs that are running finish. P4.4 contract: 501 until its PR lands.",
+        "description": "Stops starting partitions; runs that are running finish. Pausing a paused backfill changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
         "operationId": "pause_backfill",
         "parameters": [
           {
@@ -37624,7 +37624,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -37655,16 +37655,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37833,7 +37823,7 @@
           "dbt"
         ],
         "summary": "Rerun every failed partition of a backfill",
-        "description": "P4.4 contract: 501 until its PR lands.",
+        "description": "Queues again every partition whose run failed and answers how many. The new runs are made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
         "operationId": "rerun_backfill_failed",
         "parameters": [
           {
@@ -37896,7 +37886,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -37916,7 +37906,7 @@
             }
           },
           "409": {
-            "description": "`backfill_awaiting_approval`",
+            "description": "`backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37927,16 +37917,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -37964,7 +37944,7 @@
           "dbt"
         ],
         "summary": "Resume a backfill",
-        "description": "P4.4 contract: 501 until its PR lands.",
+        "description": "Starts handing out partitions again. Resuming one that is not paused changes nothing. Needs `pipeline:backfill` and the right to request in the environment.",
         "operationId": "resume_backfill",
         "parameters": [
           {
@@ -38027,7 +38007,7 @@
             }
           },
           "403": {
-            "description": "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace",
+            "description": "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -38058,16 +38038,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -48012,7 +47982,7 @@
           "dbt"
         ],
         "summary": "Start a backfill",
-        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
+        "description": "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. A plan token starts one backfill: using it again, even after that backfill has finished, is 409 `plan_token_used`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
         "operationId": "create_backfill",
         "parameters": [
           {
@@ -48104,7 +48074,7 @@
             }
           },
           "409": {
-            "description": "`plan_expired`, `plan_stale` or `backfill_overlap`",
+            "description": "`plan_expired`, `plan_stale`, `plan_token_used` or `backfill_overlap`",
             "content": {
               "application/json": {
                 "schema": {

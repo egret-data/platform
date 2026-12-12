@@ -3254,6 +3254,11 @@ export const useDbtCancelBackfill = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtRerunBackfillPartitionResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtRerunBackfillPartitionResponse401 = {
   data: ErrorBody
   status: 401
@@ -3279,15 +3284,10 @@ export type dbtRerunBackfillPartitionResponse500 = {
   status: 500
 }
 
-export type dbtRerunBackfillPartitionResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRerunBackfillPartitionResponseSuccess = (dbtRerunBackfillPartitionResponse200) & {
   headers: Headers;
 };
-export type dbtRerunBackfillPartitionResponseError = (dbtRerunBackfillPartitionResponse401 | dbtRerunBackfillPartitionResponse403 | dbtRerunBackfillPartitionResponse404 | dbtRerunBackfillPartitionResponse409 | dbtRerunBackfillPartitionResponse500 | dbtRerunBackfillPartitionResponse501) & {
+export type dbtRerunBackfillPartitionResponseError = (dbtRerunBackfillPartitionResponse400 | dbtRerunBackfillPartitionResponse401 | dbtRerunBackfillPartitionResponse403 | dbtRerunBackfillPartitionResponse404 | dbtRerunBackfillPartitionResponse409 | dbtRerunBackfillPartitionResponse500) & {
   headers: Headers;
 };
 
@@ -3305,7 +3305,7 @@ export const getDbtRerunBackfillPartitionUrl = (workspace: string,
 }
 
 /**
- * A finished backfill goes back to `running`. P4.4 contract: 501 until its PR lands.
+ * Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. The new run is made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
  * @summary Rerun one partition of a backfill
  */
 export const dbtRerunBackfillPartition = async (workspace: string,
@@ -3400,15 +3400,10 @@ export type dbtPauseBackfillResponse500 = {
   status: 500
 }
 
-export type dbtPauseBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtPauseBackfillResponseSuccess = (dbtPauseBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtPauseBackfillResponseError = (dbtPauseBackfillResponse401 | dbtPauseBackfillResponse403 | dbtPauseBackfillResponse404 | dbtPauseBackfillResponse409 | dbtPauseBackfillResponse500 | dbtPauseBackfillResponse501) & {
+export type dbtPauseBackfillResponseError = (dbtPauseBackfillResponse401 | dbtPauseBackfillResponse403 | dbtPauseBackfillResponse404 | dbtPauseBackfillResponse409 | dbtPauseBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3425,7 +3420,7 @@ export const getDbtPauseBackfillUrl = (workspace: string,
 }
 
 /**
- * Stops starting partitions; runs that are running finish. P4.4 contract: 501 until its PR lands.
+ * Stops starting partitions; runs that are running finish. Pausing a paused backfill changes nothing. Needs `pipeline:backfill` and the right to request in the environment.
  * @summary Pause a backfill
  */
 export const dbtPauseBackfill = async (workspace: string,
@@ -3639,15 +3634,10 @@ export type dbtRerunBackfillFailedResponse500 = {
   status: 500
 }
 
-export type dbtRerunBackfillFailedResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtRerunBackfillFailedResponseSuccess = (dbtRerunBackfillFailedResponse200) & {
   headers: Headers;
 };
-export type dbtRerunBackfillFailedResponseError = (dbtRerunBackfillFailedResponse401 | dbtRerunBackfillFailedResponse403 | dbtRerunBackfillFailedResponse404 | dbtRerunBackfillFailedResponse409 | dbtRerunBackfillFailedResponse500 | dbtRerunBackfillFailedResponse501) & {
+export type dbtRerunBackfillFailedResponseError = (dbtRerunBackfillFailedResponse401 | dbtRerunBackfillFailedResponse403 | dbtRerunBackfillFailedResponse404 | dbtRerunBackfillFailedResponse409 | dbtRerunBackfillFailedResponse500) & {
   headers: Headers;
 };
 
@@ -3664,7 +3654,7 @@ export const getDbtRerunBackfillFailedUrl = (workspace: string,
 }
 
 /**
- * P4.4 contract: 501 until its PR lands.
+ * Queues again every partition whose run failed and answers how many. The new runs are made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
  * @summary Rerun every failed partition of a backfill
  */
 export const dbtRerunBackfillFailed = async (workspace: string,
@@ -3758,15 +3748,10 @@ export type dbtResumeBackfillResponse500 = {
   status: 500
 }
 
-export type dbtResumeBackfillResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtResumeBackfillResponseSuccess = (dbtResumeBackfillResponse200) & {
   headers: Headers;
 };
-export type dbtResumeBackfillResponseError = (dbtResumeBackfillResponse401 | dbtResumeBackfillResponse403 | dbtResumeBackfillResponse404 | dbtResumeBackfillResponse409 | dbtResumeBackfillResponse500 | dbtResumeBackfillResponse501) & {
+export type dbtResumeBackfillResponseError = (dbtResumeBackfillResponse401 | dbtResumeBackfillResponse403 | dbtResumeBackfillResponse404 | dbtResumeBackfillResponse409 | dbtResumeBackfillResponse500) & {
   headers: Headers;
 };
 
@@ -3783,7 +3768,7 @@ export const getDbtResumeBackfillUrl = (workspace: string,
 }
 
 /**
- * P4.4 contract: 501 until its PR lands.
+ * Starts handing out partitions again. Resuming one that is not paused changes nothing. Needs `pipeline:backfill` and the right to request in the environment.
  * @summary Resume a backfill
  */
 export const dbtResumeBackfill = async (workspace: string,
@@ -14394,7 +14379,7 @@ export const getDbtCreateBackfillUrl = (workspace: string,
 }
 
 /**
- * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.
+ * Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. A plan token starts one backfill: using it again, even after that backfill has finished, is 409 `plan_token_used`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.
  * @summary Start a backfill
  */
 export const dbtCreateBackfill = async (workspace: string,
