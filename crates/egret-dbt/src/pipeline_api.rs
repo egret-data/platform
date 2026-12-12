@@ -296,7 +296,7 @@ async fn selector_preview(
         (status = 409, description = "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`", body = ErrorBody),
         (status = 422, description = "`partition_required`, `partition_not_supported`, `partition_invalid`, `confirmation_required` or `invalid_vars`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "The job runner is not part of this process (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
     ),
 )]
 async fn run_pipeline(
@@ -335,7 +335,7 @@ async fn run_pipeline(
     };
     let plan = crate::pipeline_run::plan(spec, &req, pin.env.deployment_type, chrono::Utc::now())?;
     if !st.jobs.enabled() {
-        return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+        return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
     let on_overlap = spec.on_overlap;
     let created = runs
@@ -638,7 +638,7 @@ async fn resume_pipeline(
         (status = 404, description = "Project, run or pipeline not found", body = ErrorBody),
         (status = 422, description = "`confirmation_required`, `partition_invalid` or `invalid_vars`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "The job runner is not part of this process (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
     ),
 )]
 async fn rerun_run(
@@ -709,7 +709,7 @@ async fn rerun_run(
         }
     }
     if !st.jobs.enabled() {
-        return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+        return Err(ApiError::Domain(DbtHttpError::NotConfigured));
     }
     let created = runs
         .create(

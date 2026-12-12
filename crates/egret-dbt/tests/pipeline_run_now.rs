@@ -79,6 +79,16 @@ struct W {
 async fn world() -> W {
     let exec = Arc::new(Exec::default());
     let fx = Fixture::with_executor(exec.clone()).await;
+    world_on(fx, exec).await
+}
+
+/// The same world on a server with no job executor (`dbt.job_executor = none`); `exec` is
+/// never called.
+async fn world_without_executor() -> W {
+    world_on(Fixture::new().await, Arc::new(Exec::default())).await
+}
+
+async fn world_on(fx: Fixture, exec: Arc<Exec>) -> W {
     fx.set_feature(true).await;
     let admin = fx.member("ws_admin").await;
     let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
@@ -764,4 +774,45 @@ async fn a_rerun_of_a_pipeline_with_a_step_the_runner_cannot_run_is_400_and_decl
         op["responses"].get("400").is_some(),
         "rerun answers 400 kind_not_supported but does not declare it"
     );
+}
+
+/// `dbt.job_executor = none`: Run now and rerun say the server is not configured (503
+/// `dbt_not_configured`), not "not implemented" (501): the routes are built, the deployment is
+/// not. The plan is checked first, so a bad request is still refused with its own code.
+#[tokio::test]
+async fn run_now_and_rerun_without_a_job_executor_are_503_dbt_not_configured() {
+    let w = world_without_executor().await;
+
+    let (s, b) = w.run(&w.admin, w.staging, "daily", json!({})).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
+
+    // A finished run of the pipeline to rerun: there is no executor to have made one.
+    let old: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, release_id, \
+             status, triggered_kind, started_at, finished_at) \
+         VALUES ($1, $2, 'daily', $3, 'error', 'user', now(), now()) RETURNING id",
+    )
+    .bind(w.project)
+    .bind(w.staging)
+    .bind(w.release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, b) = w
+        .rerun(&w.admin, &old.to_string(), json!({"from": "start"}))
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
+
+    // Both routes declare it, and no longer declare 501.
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    for path in [
+        "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/pipelines/{name}/runs",
+        "/api/ws/{workspace}/dbt/projects/{id}/runs/{run}/rerun",
+    ] {
+        let r = &doc["paths"][path]["post"]["responses"];
+        assert!(r.get("503").is_some(), "{path} does not declare 503");
+        assert!(r.get("501").is_none(), "{path} still declares 501");
+    }
 }
