@@ -6,6 +6,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { StatePage } from "@/components/layout/StatePage";
+import { ApiError } from "@/api/client";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import { useDbtGetProject } from "@/api/generated/dbt/dbt";
@@ -35,6 +37,15 @@ export default function ProjectPage() {
   }
   if (isError && isForbidden(error)) {
     return <Forbidden reason={refusalReason(error, "You need the dbt:read permission to see this project.")} />;
+  }
+  // A bad or unknown id: say so in words, not the server's bare "Bad Request".
+  const status = error instanceof ApiError ? error.status : undefined;
+  if (isError && (status === 400 || status === 404)) {
+    return (
+      <StatePage title="Project not found" link={{ to: `/explore/${ws}/dbt`, label: "Back to dbt projects" }}>
+        <p>This project does not exist in this workspace, or the link is wrong.</p>
+      </StatePage>
+    );
   }
   if (isError || !project) {
     return (
