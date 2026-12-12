@@ -35,7 +35,8 @@ type DayRun = { first: string; last: string; count: number; reason: string | nul
 /** Consecutive days with the same action and the same reason as one line, so a year-long range is a few lines. */
 function dayRuns(parts: DbtBackfillPlan["partitions"], action: "blocked" | "skip"): DayRun[] {
   const out: DayRun[] = [];
-  for (const q of parts) {
+  // Days are ISO dates, so a string sort is a date sort; the merge below needs them in order.
+  for (const q of [...parts].sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0))) {
     if (q.action !== action) continue;
     const asset = q.blocked_by?.asset ?? null;
     const prev = out[out.length - 1];
@@ -181,12 +182,12 @@ export function BackfillWizard(p: Props) {
             <p className="text-xs text-muted-foreground">Models: {plan.models.map((m) => m.name).join(", ")}</p>
             {dayRuns(plan.partitions, "blocked").map((g) => (
               <p key={g.first} className="text-sm" data-testid={`blocked-${g.first}`}>
-                {g.count === 1 ? g.first : `${g.first} – ${g.last}`} {g.count === 1 ? "is" : "are"} blocked: {blockedWhy(g)}
+                {g.count === 1 ? g.first : `${g.first} to ${g.last}`} {g.count === 1 ? "is" : "are"} blocked: {blockedWhy(g)}
               </p>
             ))}
             {dayRuns(plan.partitions, "skip").map((g) => (
               <p key={g.first} className="text-sm text-muted-foreground" data-testid={`skipped-${g.first}`}>
-                {g.count === 1 ? g.first : `${g.first} – ${g.last}`} {g.count === 1 ? "is" : "are"} skipped: {g.reason === "asset_not_ready" ? "an input is not ready." : "already built on this release."}
+                {g.count === 1 ? g.first : `${g.first} to ${g.last}`} {g.count === 1 ? "is" : "are"} skipped: {g.reason === "asset_not_ready" ? "an input is not ready." : "already built on this release."}
               </p>
             ))}
             <div className="flex justify-between gap-2">

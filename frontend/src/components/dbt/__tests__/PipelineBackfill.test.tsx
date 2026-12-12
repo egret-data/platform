@@ -90,7 +90,7 @@ describe("Backfill wizard", () => {
     await screen.findByTestId("plan-summary", undefined, LONG);
     const lines = screen.getAllByTestId(/^skipped-/);
     expect(lines.length).toBeLessThanOrEqual(4);
-    expect(lines[0].textContent).toBe("2026-01-01 – 2026-12-01 are skipped: already built on this release.");
+    expect(lines[0].textContent).toBe("2026-01-01 to 2026-12-01 are skipped: already built on this release.");
     expect(screen.getByTestId("blocked-2026-12-02").textContent).toBe("2026-12-02 is blocked: raw_orders for 2026-12-02 is not ready.");
   });
 
