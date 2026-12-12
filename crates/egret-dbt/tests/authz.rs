@@ -218,7 +218,6 @@ async fn p45_routes_authorise_then_answer() {
             format!("/projects/{id}/environments/{env}/freshness/check"),
         ),
         ("POST", format!("/projects/{id}/freshness/snippet")),
-        ("GET", format!("/projects/{id}/change-requests/1/data-diff")),
     ] {
         let (s, b) = fx.send(m, &rest, None, true).await;
         // A POST without a session may meet the CSRF guard (403) before the session check.
@@ -354,9 +353,10 @@ fn is_p44_stub(path: &str) -> bool {
         || path.ends_with("/rerun")
 }
 
-/// P4.5 routes that are still stubs: data diff. Health, Catalog and freshness are real.
+/// P4.5 routes that are still stubs: none. Health, Catalog, freshness and data diff are real.
 fn is_p45_stub(path: &str) -> bool {
-    path.ends_with("/data-diff")
+    let _ = path;
+    false
 }
 
 /// The router and the OpenAPI fragment declare the same routes: every documented operation

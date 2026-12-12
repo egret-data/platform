@@ -8,7 +8,14 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 /// The checks `egret.yml` may require (and the custom checks it declares).
-pub const BUILTIN_CHECKS: [&str; 5] = ["parse", "lint", "impact", "slim-build", "tests"];
+pub const BUILTIN_CHECKS: [&str; 6] = [
+    "parse",
+    "lint",
+    "impact",
+    "slim-build",
+    "tests",
+    "data-diff",
+];
 
 /// A custom check name: lowercase, digits, `_` and `-`, at most 40 characters.
 pub fn valid_custom_name(n: &str) -> bool {
@@ -50,6 +57,7 @@ pub fn default_policy() -> DbtProjectPolicyDoc {
                 .map(String::from)
                 .into(),
             custom: vec![],
+            data_diff: DbtDataDiffPolicy::default(),
         },
         owners: vec![],
         project_owners: vec![],
@@ -116,6 +124,16 @@ struct RawMerge {
 struct RawChecks {
     required: Option<Vec<String>>,
     custom: Option<Vec<RawCustomCheck>>,
+    data_diff: Option<RawDataDiff>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDataDiff {
+    enabled: Option<bool>,
+    max_models: Option<i64>,
+    max_rows: Option<i64>,
+    timeout_s: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -314,6 +332,35 @@ pub fn parse_policy(text: &str) -> Result<DbtProjectPolicyDoc, Vec<DbtPolicyErro
             d.checks.required = req;
         }
         d.checks.custom = custom;
+        if let Some(x) = c.data_diff {
+            let dd = &mut d.checks.data_diff;
+            if let Some(b) = x.enabled {
+                dd.enabled = b;
+            }
+            if let Some(n) = x.max_models {
+                if (1..=200).contains(&n) {
+                    dd.max_models = n as i32;
+                } else {
+                    errs.push(err("checks.data_diff.max_models must be between 1 and 200"));
+                }
+            }
+            if let Some(n) = x.max_rows {
+                if (1..=10_000_000_000).contains(&n) {
+                    dd.max_rows = n;
+                } else {
+                    errs.push(err(
+                        "checks.data_diff.max_rows must be between 1 and 10000000000",
+                    ));
+                }
+            }
+            if let Some(n) = x.timeout_s {
+                if (1..=3600).contains(&n) {
+                    dd.timeout_s = n as i32;
+                } else {
+                    errs.push(err("checks.data_diff.timeout_s must be between 1 and 3600"));
+                }
+            }
+        }
     }
     if let Some(os) = raw.owners {
         for (i, o) in os.into_iter().enumerate() {
@@ -504,6 +551,32 @@ mod tests {
             ("**", "anything/at/all", true),
         ] {
             assert_eq!(glob_match(p, t), want, "{p} vs {t}");
+        }
+    }
+
+    #[test]
+    fn data_diff_is_off_by_default_and_its_limits_are_checked() {
+        let d = parse_policy("version: 1\n").unwrap();
+        assert!(!d.checks.data_diff.enabled);
+        assert_eq!(
+            (d.checks.data_diff.max_models, d.checks.data_diff.timeout_s),
+            (20, 600)
+        );
+        let on = parse_policy(
+            "version: 1\nchecks:\n  data_diff:\n    enabled: true\n    max_models: 5\n  required: [data-diff]\n",
+        )
+        .unwrap();
+        assert!(on.checks.data_diff.enabled);
+        assert_eq!(on.checks.data_diff.max_models, 5);
+        assert!(on.checks.required.contains(&"data-diff".to_string()));
+        for bad in [
+            "max_models: 0",
+            "max_models: 201",
+            "max_rows: 0",
+            "timeout_s: 3601",
+        ] {
+            let text = format!("version: 1\nchecks:\n  data_diff:\n    {bad}\n");
+            assert!(parse_policy(&text).is_err(), "{bad}");
         }
     }
 
