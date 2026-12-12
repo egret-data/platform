@@ -220,6 +220,8 @@ describe("Backfill wizard", () => {
     const sum = await screen.findByTestId("plan-summary", undefined, LONG);
     expect(sum.textContent).toContain("The number of models and the time are not known yet.");
     expect(sum.textContent).not.toMatch(/\b0 model/);
+    expect(screen.queryByTestId("plan-models")).toBeNull();
+    expect(screen.queryByText(/Models:/)).toBeNull();
   });
 
   it("says the number of model runs and the time when the models are known", async () => {
@@ -229,6 +231,7 @@ describe("Backfill wizard", () => {
     const sum = await screen.findByTestId("plan-summary", undefined, LONG);
     expect(sum.textContent).toMatch(/\d+ model runs/);
     expect(sum.textContent).not.toContain("not known yet");
+    expect(screen.getByTestId("plan-models").textContent).toMatch(/^Models: \S/);
   });
 
   it.each([
