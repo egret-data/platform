@@ -485,7 +485,11 @@ impl RunRepo {
     pub async fn runnable_job(&self, ws: Uuid, job: Uuid) -> Result<Option<Uuid>> {
         sqlx::query_scalar(
             "SELECT j.project_id FROM dbt.jobs j JOIN dbt.projects p ON p.id = j.project_id \
-             WHERE j.id = $1 AND p.workspace_id = $2 AND j.enabled",
+             WHERE j.id = $1 AND p.workspace_id = $2 AND j.enabled \
+               AND NOT EXISTS (SELECT 1 FROM dbt.environments e \
+                    JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id \
+                     AND rp.project_id = e.project_id AND rp.name = j.name AND rp.errors = '[]'::jsonb \
+                   WHERE e.id = j.environment_id)",
         )
         .bind(job)
         .bind(ws)
@@ -554,7 +558,11 @@ impl RunRepo {
         &self,
     ) -> Result<Vec<(Uuid, Uuid, String, String, bool, Option<Uuid>)>> {
         sqlx::query_as(
-            "SELECT p.workspace_id, j.id, j.schedule_cron, j.schedule_timezone, j.enabled, j.created_by \
+            "SELECT p.workspace_id, j.id, j.schedule_cron, j.schedule_timezone, \
+                    (j.enabled AND NOT EXISTS (SELECT 1 FROM dbt.environments e \
+                    JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id \
+                     AND rp.project_id = e.project_id AND rp.name = j.name AND rp.errors = '[]'::jsonb \
+                   WHERE e.id = j.environment_id)), j.created_by \
              FROM dbt.jobs j JOIN dbt.projects p ON p.id = j.project_id \
              WHERE j.schedule_cron IS NOT NULL AND j.schedule_timezone IS NOT NULL",
         )
@@ -685,6 +693,100 @@ impl RunRepo {
         .await
         .map_err(internal)?;
         Ok(row.map(|(name, n)| (name, serde_json::from_value(n).unwrap_or_default())))
+    }
+
+    /// `(step_type, params)` of each step of a run, in order. Both are `None` for a job's step.
+    pub async fn step_meta(
+        &self,
+        run: Uuid,
+    ) -> Result<Vec<(Option<String>, Option<serde_json::Value>)>> {
+        sqlx::query_as(
+            "SELECT step_type, params FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+        )
+        .bind(run)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// The pipeline a run is of (`None` for a job's run).
+    pub async fn pipeline_name(&self, run: Uuid) -> Result<Option<String>> {
+        let name: Option<Option<String>> =
+            sqlx::query_scalar("SELECT pipeline_name FROM dbt.job_runs WHERE id = $1")
+                .bind(run)
+                .fetch_optional(&self.db.pool)
+                .await
+                .map_err(internal)?;
+        Ok(name.flatten())
+    }
+
+    /// The address a `notify` step's `to` means in this workspace: the stored email of an active
+    /// user who holds a grant in it, named by id or by that email (any case). `None` when it is
+    /// nobody's there, so a step cannot reach into another workspace's users or mail an outsider.
+    pub async fn recipient_email(&self, workspace: Uuid, to: &str) -> Result<Option<String>> {
+        let to = to.trim();
+        let (id, email): (Option<Uuid>, Option<String>) = match Uuid::parse_str(to) {
+            Ok(u) => (Some(u), None),
+            Err(_) => (None, Some(to.to_lowercase())),
+        };
+        sqlx::query_scalar(
+            "SELECT u.email::text FROM users u JOIN access_grants g \
+               ON g.principal_type = 'user' AND g.principal_id = u.id \
+              WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND u.status = 'active' \
+                AND (u.id = $2 OR lower(u.email::text) = $3) LIMIT 1",
+        )
+        .bind(workspace)
+        .bind(id)
+        .bind(email)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// A `notify` step was tried at the end of its run.
+    pub async fn step_notified(&self, run: Uuid, idx: i32, ok: bool) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.job_run_steps SET status = $3, started_at = COALESCE(started_at, now()), \
+                    finished_at = now() WHERE run_id = $1 AND idx = $2",
+        )
+        .bind(run)
+        .bind(idx)
+        .bind(if ok { "success" } else { "error" })
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Whether this partition of the asset is published in the environment by a run that is still
+    /// a success (a deleted run, or one no longer successful, leaves the partition unpublished).
+    pub async fn asset_published(&self, env: Uuid, asset: &str, partition: &str) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.asset_partitions ap \
+              JOIN dbt.job_runs r ON r.id = ap.run_id AND r.status = 'success' \
+              WHERE ap.environment_id = $1 AND ap.asset = $2 AND ap.partition_key = $3)",
+        )
+        .bind(env)
+        .bind(asset)
+        .bind(partition)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Mark the run's partition as waiting for `asset` (`Some`), or running again (`None`).
+    pub async fn set_waiting(&self, run: Uuid, asset: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.partition_state SET status = CASE WHEN $2::text IS NULL THEN 'running' \
+               ELSE 'waiting_asset' END, asset_key = $2, updated_at = now() \
+             WHERE run_id = $1 AND status IN ('running','waiting_asset')",
+        )
+        .bind(run)
+        .bind(asset)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
     }
 
     pub async fn pod_of(&self, run: Uuid) -> Result<Option<String>> {

@@ -333,6 +333,39 @@ fn router_of(st: &DbtState) -> axum::Router {
         )
 }
 
+/// Every notification a mounted runner sent: `(workspace, to, status, name, message)`. An address
+/// containing `broken` fails to send, as an SMTP server that is down would.
+#[allow(dead_code)]
+pub static MAIL: std::sync::Mutex<Vec<Mail>> = std::sync::Mutex::new(Vec::new());
+
+/// `(workspace, to, status, name, message)`.
+pub type Mail = (Uuid, String, String, String, Option<String>);
+
+struct MailRecorder;
+
+#[async_trait::async_trait]
+impl egret_dbt::RunNotifier for MailRecorder {
+    async fn send(
+        &self,
+        workspace: Uuid,
+        target: &egret_dbt_api::DbtNotifyTarget,
+        notice: &egret_dbt::RunNotice,
+    ) -> Result<(), String> {
+        MAIL.lock().unwrap().push((
+            workspace,
+            target.target.clone(),
+            notice.status.clone(),
+            notice.job_name.clone(),
+            notice.message.clone(),
+        ));
+        if target.target.contains("broken") {
+            // What a real SMTP server says: it names the address. None of it may reach a log.
+            return Err(format!("550 mailbox unavailable for {}", target.target));
+        }
+        Ok(())
+    }
+}
+
 /// The dbt routes over `db`, with a session manager when `studio` is given. One call is one
 /// egret process.
 #[allow(clippy::too_many_arguments)]
@@ -393,7 +426,8 @@ fn mount(
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_tx.clone(),
         )
-        .for_workspace(ws),
+        .for_workspace(ws)
+        .with_notifier(Arc::new(MailRecorder)),
         flows,
         pipeline_flows,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
@@ -652,6 +686,13 @@ impl Fixture {
 
     pub async fn member(&self, role: &str) -> User {
         let email = format!("dbt-u-{}@egret.test", Uuid::new_v4().simple());
+        self.member_with_email(role, &email).await
+    }
+
+    /// A member whose email is the one given (unique across the database).
+    #[allow(dead_code)]
+    pub async fn member_with_email(&self, role: &str, email: &str) -> User {
+        let email = email.to_string();
         let id = UserRepo::new(self.db.clone())
             .insert_local(&email, "U", "x")
             .await

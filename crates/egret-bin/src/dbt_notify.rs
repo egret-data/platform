@@ -3,6 +3,7 @@
 
 use egret_automation::deliver::email::{self, EmailMessage};
 use egret_automation::deliver::smtp_config::SmtpConfigRepo;
+use egret_dbt::pipeline_notify::notify_code;
 use egret_dbt::{RunNotice, RunNotifier};
 use egret_dbt_api::{DbtNotifyKind, DbtNotifyTarget};
 use egret_egress::{EgressOptions, RequestSpec, Resolver, SsrfPolicy};
@@ -22,14 +23,19 @@ fn subject(n: &RunNotice) -> String {
         "timed_out" => "timed out",
         _ => "failed",
     };
-    format!("dbt job {} {what}", n.job_name)
+    let kind = if n.pipeline { "pipeline" } else { "job" };
+    format!("dbt {kind} {} {what}", n.job_name)
 }
 
 fn text(n: &RunNotice) -> String {
+    let kind = if n.pipeline { "pipeline" } else { "job" };
     let mut t = format!(
-        "dbt job: {}\nstatus: {}\nrun: {}\n",
+        "dbt {kind}: {}\nstatus: {}\nrun: {}\n",
         n.job_name, n.status, n.run_id
     );
+    if let Some(m) = &n.message {
+        t.push_str(&format!("{m}\n"));
+    }
     if let Some(e) = &n.error {
         t.push_str(&format!("error: {e}\n"));
     }
@@ -46,17 +52,18 @@ impl RunNotifier for DbtNotifier {
     ) -> Result<(), String> {
         match target.kind {
             DbtNotifyKind::Email => {
+                let unavailable = |_| notify_code::SMTP_UNAVAILABLE.to_string();
                 let config = self
                     .smtp
                     .get(workspace)
                     .await
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "the workspace has no SMTP settings".to_string())?;
+                    .map_err(unavailable)?
+                    .ok_or_else(|| notify_code::SMTP_UNAVAILABLE.to_string())?;
                 let password = self
                     .smtp
                     .resolve_password(&config)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(unavailable)?;
                 let to = [target.target.clone()];
                 email::send(
                     &config,
@@ -70,7 +77,7 @@ impl RunNotifier for DbtNotifier {
                     },
                 )
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|_| notify_code::SEND_FAILED.to_string())
             }
             DbtNotifyKind::Webhook => {
                 if !target.target.starts_with("https://") {

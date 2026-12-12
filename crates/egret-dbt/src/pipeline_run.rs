@@ -53,8 +53,13 @@ pub struct PlannedStep {
     pub step_id: String,
     pub step_type: String,
     pub label: Option<String>,
-    /// What the runner executes, e.g. `build --select tag:daily`.
+    /// What the runner executes, e.g. `build --select tag:daily`. For a `wait_asset` step, a
+    /// description only: the runner waits instead of running it.
     pub command: String,
+    /// `{"publish": [asset…]}` on a step that publishes assets, `{"asset", "partition",
+    /// "timeout_s"}` on a `wait_asset` step (`partition` is the key to wait for, `""` when the
+    /// pipeline is not partitioned).
+    pub params: Option<Value>,
 }
 
 /// What a request becomes once it is checked against the file.
@@ -95,7 +100,7 @@ fn type_name(t: DbtStepType) -> String {
 /// Refusals, in this order: the partition (`partition_required`, `partition_not_supported`,
 /// `partition_invalid`), a full refresh on production without `confirm` equal to the name
 /// (`confirmation_required`), `vars` (`invalid_vars`), then the file's steps. A step type the
-/// runner does not run yet (`wait_asset`, `notify`) is `kind_not_supported`.
+/// runner does not run yet (a `notify` step on a channel other than `email`) is `kind_not_supported`.
 pub fn plan(
     spec: &DbtPipelineSpec,
     req: &DbtRunPipelineRequest,
@@ -166,6 +171,65 @@ pub fn plan(
         let Some(step) = spec.steps.iter().find(|s| s.id == id) else {
             continue;
         };
+        if step.step_type == DbtStepType::WaitAsset {
+            let Some(asset) = step.params.get("asset").and_then(Value::as_str) else {
+                return refuse(DbtHttpError::PipelineInvalid);
+            };
+            let previous = step.params.get("partition").and_then(Value::as_str) == Some("previous");
+            let key = match (&partition, previous) {
+                (Some(k), true) => parse_day(k)
+                    .and_then(|d| d.pred_opt())
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default(),
+                (Some(k), false) => k.clone(),
+                (None, _) => String::new(),
+            };
+            let timeout_s = step
+                .params
+                .get("timeout_s")
+                .and_then(Value::as_i64)
+                .unwrap_or(3600);
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                command: format!("wait_asset {asset}"),
+                params: Some(serde_json::json!({
+                    "asset": asset, "partition": key, "timeout_s": timeout_s
+                })),
+            });
+            continue;
+        }
+        if step.step_type == DbtStepType::Notify {
+            // Only email is delivered; a webhook or a chat channel is a later change.
+            if step.params.get("channel").and_then(Value::as_str) != Some("email") {
+                return refuse(DbtHttpError::KindNotSupported);
+            }
+            let Some(to) = step
+                .params
+                .get("to")
+                .and_then(Value::as_str)
+                .filter(|t| crate::pipeline_notify::valid_recipient(t))
+            else {
+                return refuse(DbtHttpError::PipelineInvalid);
+            };
+            let when = match step.params.get("when").and_then(Value::as_str) {
+                None | Some("failure") => "failure",
+                Some("always") => "always",
+                Some(_) => return refuse(DbtHttpError::PipelineInvalid),
+            };
+            steps.push(PlannedStep {
+                step_id: step.id.clone(),
+                step_type: type_name(step.step_type),
+                label: step.label.clone(),
+                command: "notify email".into(),
+                params: Some(serde_json::json!({
+                    "channel": "email", "to": to, "when": when,
+                    "message": step.params.get("message").and_then(Value::as_str)
+                })),
+            });
+            continue;
+        }
         let Some(cmd) = command_of(step.step_type) else {
             return refuse(DbtHttpError::KindNotSupported);
         };
@@ -196,6 +260,8 @@ pub fn plan(
             step_type: type_name(step.step_type),
             label: step.label.clone(),
             command,
+            params: (!step.publish_assets.is_empty())
+                .then(|| serde_json::json!({ "publish": step.publish_assets })),
         });
     }
     Ok(Plan {
@@ -212,6 +278,8 @@ pub enum RunBy {
     User(Uuid),
     /// The hidden flow of a schedule trigger (`triggered_kind = 'schedule'`, no user, no audit).
     Schedule,
+    /// A run another pipeline's published asset asked for (`triggered_kind = 'asset'`).
+    Asset,
 }
 
 /// Why a run was not created.
@@ -301,6 +369,7 @@ impl PipelineRunRepo {
         plan: &Plan,
         by: RunBy,
         retry_of: Option<Uuid>,
+        asset: Option<&str>,
     ) -> DbtResult<Result<Uuid, Refused>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -334,9 +403,10 @@ impl PipelineRunRepo {
         }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
-             triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of) \
+             triggered_kind, triggered_user, release_id, git_sha, vars, full_refresh, retry_of, \
+             triggered_asset) \
              SELECT $1, $2, $3, $4, $9, $5, e.release_id, \
-               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8 \
+               (SELECT r.sha FROM dbt.releases r WHERE r.id = e.release_id), $6, $7, $8, $10 \
              FROM dbt.environments e WHERE e.id = $2 AND e.project_id = $1 RETURNING id",
         )
         .bind(project)
@@ -345,7 +415,7 @@ impl PipelineRunRepo {
         .bind(&plan.partition)
         .bind(match by {
             RunBy::User(u) => Some(u),
-            RunBy::Schedule => None,
+            RunBy::Schedule | RunBy::Asset => None,
         })
         .bind(&plan.vars)
         .bind(plan.full_refresh)
@@ -353,14 +423,16 @@ impl PipelineRunRepo {
         .bind(match by {
             RunBy::User(_) => "user",
             RunBy::Schedule => "schedule",
+            RunBy::Asset => "asset",
         })
+        .bind(asset)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
         for (i, s) in plan.steps.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label) \
-                 VALUES ($1,$2,$3,$4,$5,$6)",
+                "INSERT INTO dbt.job_run_steps (run_id, idx, command, step_id, step_type, label, params) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7)",
             )
             .bind(id)
             .bind(i as i32)
@@ -368,6 +440,7 @@ impl PipelineRunRepo {
             .bind(&s.step_id)
             .bind(&s.step_type)
             .bind(&s.label)
+            .bind(&s.params)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
@@ -404,6 +477,37 @@ mod tests {
             Err(ApiError::Domain(e)) => format!("{e:?}"),
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn wait_asset_names_the_partition_it_waits_for() {
+        let yaml = |p: &str| {
+            format!("name: p\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n      partition: {p}\n  - id: a\n    type: dbt.build\n    after: [w]\n    publish_assets: [mart.daily]\n")
+        };
+        let with = |p: &str| {
+            plan(
+                &spec(&yaml(p)),
+                &req(|r| r.partition = Some("2026-03-01".into())),
+                DbtDeploymentType::Staging,
+                now(),
+            )
+            .ok()
+            .unwrap()
+        };
+        let same = with("same");
+        assert_eq!(
+            same.steps[0].params.as_ref().unwrap()["partition"],
+            "2026-03-01"
+        );
+        assert_eq!(
+            same.steps[1].params.as_ref().unwrap()["publish"][0],
+            "mart.daily"
+        );
+        let prev = with("previous");
+        assert_eq!(
+            prev.steps[0].params.as_ref().unwrap()["partition"],
+            "2026-02-28"
+        );
     }
 
     #[test]
@@ -551,6 +655,31 @@ mod tests {
         assert_eq!(p.steps[1].command, "source freshness");
         // What the run records is what the caller sent, not the defaults.
         assert_eq!(p.vars, Some(serde_json::json!({})));
+    }
+
+    #[test]
+    fn an_email_notify_step_is_planned_with_its_recipient_and_when() {
+        let s = spec("name: n\nsteps:\n  - id: a\n    type: dbt.build\n  - id: b\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ops@example.test\n      message: hi\n");
+        let p = plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now()).unwrap();
+        assert_eq!(p.steps[1].step_type, "notify");
+        assert_eq!(
+            p.steps[1].params,
+            Some(
+                serde_json::json!({"channel": "email", "to": "ops@example.test",
+                                    "when": "failure", "message": "hi"})
+            )
+        );
+    }
+
+    #[test]
+    fn an_email_notify_step_without_a_recipient_is_invalid() {
+        let s = spec(
+            "name: n\nsteps:\n  - id: b\n    type: notify\n    params:\n      channel: email\n",
+        );
+        assert_eq!(
+            code(plan(&s, &req(|_| {}), DbtDeploymentType::Staging, now())),
+            "PipelineInvalid"
+        );
     }
 
     #[test]

@@ -60,7 +60,18 @@ impl JobExecutor for Exec {
 
 const NIGHTLY: &str = "name: nightly\ntriggers:\n  - kind: schedule\n    cron: \"0 2 * * *\"\n    timezone: UTC\n  - kind: schedule\n    cron: \"0 14 * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
-const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+/// The step is `slow`, so the first run is still active when the test asks for the same partition
+/// again (a fast run could finish in between and make the second start legal).
+const DAYPART: &str = "name: daypart\ntriggers:\n  - kind: schedule\n    cron: \"0 3 * * *\"\n    timezone: UTC\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: slow\n";
+
+const RAW: &str = "name: raw\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    publish_assets: [raw.orders]\n";
+const PINGOK: &str = "name: pingok\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: all good\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: ONCALL_ADDR\n";
+const PINGBAD: &str = "name: pingbad\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: BROKEN_ADDR\n  - id: m\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: GONE_ID\n";
+const PINGDUP: &str = "name: pingdup\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      when: always\n  - id: f\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_UPPER\n      when: always\n  - id: g\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: OPS_ADDR\n      message: again\n      when: always\n";
+const PINGOUT: &str = "name: pingout\nsteps:\n  - id: a\n    type: dbt.build\n  - id: n\n    type: notify\n    after: [a]\n    params:\n      channel: email\n      to: outsider@example.test\n";
+const RAWBAD: &str = "name: rawbad\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n    params:\n      select: boom\n    publish_assets: [bad.orders]\n";
+const MART: &str = "name: mart\ntriggers:\n  - kind: asset\n    asset: raw.orders\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const WAITER: &str = "name: waiter\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: w\n    type: wait_asset\n    params:\n      asset: raw.orders\n      timeout_s: 60\n  - id: b\n    type: dbt.build\n    after: [w]\n";
 
 /// A flow port that only remembers what it was told.
 #[derive(Default)]
@@ -105,6 +116,10 @@ struct W {
     release: Uuid,
     staging: Uuid,
     production: Uuid,
+    /// Members of the workspace the notify tests name.
+    ops: String,
+    oncall: String,
+    broken: String,
 }
 
 async fn world() -> (W, Arc<Rec>) {
@@ -127,13 +142,42 @@ async fn world() -> (W, Arc<Rec>) {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{p}");
     let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
-    let sha = "c".repeat(40);
+    let tag = Uuid::new_v4().simple().to_string();
+    let ops = format!("ops-{tag}@egret.test");
+    let oncall = format!("oncall-{tag}@egret.test");
+    let broken = format!("broken-{tag}@egret.test");
+    for e in [&ops, &oncall, &broken] {
+        fx.member_with_email("ws_admin", e).await;
+    }
+    // Someone who was a member when the release was made and has left since.
+    let gone = fx
+        .member_with_email("ws_admin", &format!("gone-{tag}@egret.test"))
+        .await;
+    let fill = |y: &str| {
+        y.replace("OPS_UPPER", &ops.to_uppercase())
+            .replace("OPS_ADDR", &ops)
+            .replace("ONCALL_ADDR", &oncall)
+            .replace("BROKEN_ADDR", &broken)
+            .replace("GONE_ID", &gone.id.to_string())
+    };
+    let (pingok, pingbad, pingdup) = (fill(PINGOK), fill(PINGBAD), fill(PINGDUP));
+    // The registry of files is keyed by sha and shared by every test, and these files name
+    // members that exist only in this world.
+    let sha = tag.clone() + &"c".repeat(8);
     set_pipelines(
         &sha,
         &[
             ("nightly.yml", NIGHTLY),
             ("manual.yml", MANUAL),
             ("daypart.yml", DAYPART),
+            ("raw.yml", RAW),
+            ("rawbad.yml", RAWBAD),
+            ("mart.yml", MART),
+            ("waiter.yml", WAITER),
+            ("pingok.yml", &pingok),
+            ("pingbad.yml", &pingbad),
+            ("pingdup.yml", &pingdup),
+            ("pingout.yml", PINGOUT),
         ],
     );
     let (s, r) = fx
@@ -147,6 +191,11 @@ async fn world() -> (W, Arc<Rec>) {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{r}");
     let release: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1 AND scope_type = 'workspace'")
+        .bind(gone.id)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
     let mut w = W {
         fx,
         admin,
@@ -154,6 +203,9 @@ async fn world() -> (W, Arc<Rec>) {
         release,
         staging: Uuid::nil(),
         production: Uuid::nil(),
+        ops,
+        oncall,
+        broken,
     };
     w.staging = w.env("staging", "staging", true).await;
     w.production = w.env("prod", "production", true).await;
@@ -428,4 +480,502 @@ async fn a_partitioned_pipeline_runs_todays_partition_of_its_zone() {
         again,
         ScheduledStart::NotRunnable("partition_running".into())
     );
+}
+
+async fn run_now(w: &W, env: Uuid, name: &str, partition: &str) -> Uuid {
+    let (s, r) =
+        w.fx.send_json(
+            "POST",
+            &format!(
+                "/projects/{}/environments/{env}/pipelines/{name}/runs",
+                w.project
+            ),
+            Some(&w.admin),
+            true,
+            &(if partition.is_empty() {
+                json!({})
+            } else {
+                json!({ "partition": partition })
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    r["id"].as_str().unwrap().parse().unwrap()
+}
+
+async fn status(w: &W, run: Uuid) -> String {
+    sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// Waits for a run to leave `queued` and `running`.
+async fn finished(w: &W, run: Uuid) -> String {
+    for _ in 0..200 {
+        let s = status(w, run).await;
+        if s != "queued" && s != "running" {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("run {run} did not finish")
+}
+
+async fn asset_runs(
+    w: &W,
+    env: Uuid,
+    pipeline: &str,
+) -> Vec<(Uuid, String, Option<String>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, triggered_kind, triggered_asset, partition_key FROM dbt.job_runs \
+          WHERE environment_id = $1 AND pipeline_name = $2 ORDER BY queued_at",
+    )
+    .bind(env)
+    .bind(pipeline)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_that_publishes_an_asset_starts_the_pipelines_that_listen() {
+    let (w, _rec) = world().await;
+    let _ = w.fx.drain_audit().await;
+    // A failed run publishes nothing and starts nothing.
+    let bad = run_now(&w, w.staging, "rawbad", "2026-03-01").await;
+    assert_eq!(finished(&w, bad).await, "error");
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.asset_partitions WHERE environment_id = $1")
+            .bind(w.staging)
+            .fetch_one(&w.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(n, 0);
+
+    let raw = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = asset_runs(&w, w.staging, "mart").await;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (id, kind, asset, partition) = got[0].clone();
+    assert_eq!(kind, "asset");
+    assert_eq!(asset.as_deref(), Some("raw.orders"));
+    assert_eq!(partition.as_deref(), Some("2026-03-01"));
+    assert_eq!(finished(&w, id).await, "success");
+    // Same asset in another environment starts nothing there.
+    assert!(asset_runs(&w, w.production, "mart").await.is_empty());
+    assert!(
+        w.fx.drain_audit().await.iter().all(|e| {
+            let t = format!("{e:?}");
+            !(t.contains(&id.to_string()) && t.contains("dbt.pipeline.run"))
+        }),
+        "an asset run is not audited as a run someone asked for"
+    );
+}
+
+#[tokio::test]
+async fn wait_asset_holds_the_run_until_the_partition_is_published() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "waiter", "2026-03-02").await;
+    let mut waiting = None;
+    for _ in 0..100 {
+        waiting = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT asset_key FROM dbt.partition_state \
+              WHERE environment_id = $1 AND pipeline = 'waiter' AND status = 'waiting_asset'",
+        )
+        .bind(w.staging)
+        .fetch_optional(&w.fx.db.pool)
+        .await
+        .unwrap()
+        .flatten();
+        if waiting.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(waiting.as_deref(), Some("raw.orders"));
+    assert_eq!(status(&w, run).await, "running");
+    // Another day's partition does not release it.
+    let other = run_now(&w, w.staging, "raw", "2026-03-01").await;
+    assert_eq!(finished(&w, other).await, "success");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(status(&w, run).await, "running");
+    let raw = run_now(&w, w.staging, "raw", "2026-03-02").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    assert_eq!(finished(&w, run).await, "success");
+    let steps: Vec<(String, String)> = sqlx::query_as(
+        "SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx",
+    )
+    .bind(run)
+    .fetch_all(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        steps,
+        [
+            ("w".to_string(), "success".to_string()),
+            ("b".to_string(), "success".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_of_the_same_name_takes_over_the_job_schedule() {
+    let (w, _rec) = world().await;
+    let jobs = &w.fx.state.jobs;
+    let (s, j) =
+        w.fx.send_json(
+            "POST",
+            &format!("/projects/{}/jobs", w.project),
+            Some(&w.admin),
+            true,
+            &json!({"name": "nightly", "environment_id": w.staging, "steps": ["build"],
+                    "schedule": {"cron": "0 2 * * *", "timezone": "UTC"}})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let rows = jobs.repo.scheduled_jobs().await.unwrap();
+    let id: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let mine = rows.iter().find(|r| r.1 == id).expect("scheduled");
+    assert!(
+        !mine.4,
+        "the pinned pipeline `nightly` replaces the job's schedule"
+    );
+    assert!(jobs
+        .repo
+        .runnable_job(w.fx.ws.0, id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+fn mail_for(ws: Uuid, name: &str) -> Vec<(String, String, Option<String>)> {
+    common::MAIL
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.0 == ws && m.3 == name)
+        .map(|m| (m.1.clone(), m.2.clone(), m.4.clone()))
+        .collect()
+}
+
+async fn steps_of(w: &W, run: Uuid) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT step_id, status FROM dbt.job_run_steps WHERE run_id = $1 ORDER BY idx")
+        .bind(run)
+        .fetch_all(&w.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// A notify step emails its recipient when the run ends: `when: always` on success, the default
+/// (`failure`) not; the step that sent is `success`, the one that did not apply stays out.
+#[tokio::test]
+async fn a_notify_step_emails_when_the_run_ends() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingok", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    assert_eq!(
+        mail_for(w.fx.ws.0, "pingok"),
+        [(
+            w.ops.clone(),
+            "success".to_string(),
+            Some("all good".to_string())
+        )]
+    );
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "success".to_string()),
+            ("n".to_string(), "success".to_string()),
+            ("f".to_string(), "cancelled".to_string())
+        ]
+    );
+}
+
+/// The `detail` of every `dbt.run.notify_failed` audit entry, and nothing else: the Debug of a
+/// whole event carries random UUIDs, which can contain any short digit string by chance.
+fn notify_failed_details(events: Vec<egret_audit::AuditEvent>) -> String {
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            egret_audit::AuditEvent::Mutation { action, detail, .. }
+                if action == "dbt.run.notify_failed" =>
+            {
+                Some(detail.to_string())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `text` with every UUID-shaped token (hex and dashes, 32+ chars) removed, so a substring check
+/// on a number cannot trip over a random id.
+fn without_uuids(text: &str) -> String {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .fold(text.to_string(), |acc, tok| {
+            if tok.len() >= 32 {
+                acc.replace(tok, "")
+            } else {
+                acc
+            }
+        })
+}
+
+/// A failed run still tells the `failure` steps, though the run stopped before them; a recipient
+/// that cannot be reached, or who is nobody in this workspace, fails its step only, and is audited
+/// without the address.
+#[tokio::test]
+async fn a_notify_step_runs_after_a_failure_and_a_bad_recipient_fails_only_itself() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingbad", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Only the address that resolves reaches the notifier; the stranger's id never does.
+    let mail = mail_for(w.fx.ws.0, "pingbad");
+    assert_eq!(
+        mail.iter()
+            .map(|m| (m.0.as_str(), m.1.as_str()))
+            .collect::<Vec<_>>(),
+        [(w.broken.as_str(), "error")]
+    );
+    assert_eq!(
+        steps_of(&w, run).await,
+        [
+            ("a".to_string(), "error".to_string()),
+            ("n".to_string(), "error".to_string()),
+            ("m".to_string(), "error".to_string())
+        ]
+    );
+    assert_eq!(status(&w, run).await, "error");
+    let events = w.fx.drain_audit().await;
+    // An address is never a UUID, so this one may look at the whole audit.
+    assert!(
+        !format!("{events:?}").contains(&w.broken),
+        "no address anywhere in the audit"
+    );
+    let audit = notify_failed_details(events);
+    assert!(!audit.is_empty(), "a notify_failed audit entry");
+    assert!(!audit.contains(&w.broken), "no address in the audit");
+    assert!(
+        audit.contains("send_failed") && audit.contains("invalid_recipient"),
+        "fixed codes, not what the server said: {audit}"
+    );
+    assert!(!audit.contains("550"), "{audit}");
+}
+
+/// `to` as a user id means a member of THIS workspace and nobody else.
+#[tokio::test]
+async fn a_user_id_recipient_must_be_a_member_of_the_workspace() {
+    let (w, _rec) = world().await;
+    let member = w.fx.member("ws_admin").await;
+    let other = common::Fixture::with_executor(Arc::new(Exec::default())).await;
+    let stranger = other.member("ws_admin").await;
+    let repo = egret_dbt::RunRepo::new(w.fx.db.clone());
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &member.id.to_string())
+            .await
+            .unwrap(),
+        Some(member.email.clone())
+    );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &stranger.id.to_string())
+            .await
+            .unwrap(),
+        None
+    );
+    // An address is a member's own (any case), never one written freely.
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &w.ops.to_uppercase())
+            .await
+            .unwrap(),
+        Some(w.ops.clone())
+    );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, "a@b.test").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &w.ops).await.unwrap(),
+        Some(w.ops.clone())
+    );
+    // A member of another workspace is not one of this one's.
+    assert_eq!(
+        repo.recipient_email(w.fx.ws.0, &stranger.email)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+/// A failed notification is logged and audited by a fixed code: not the address, not what the
+/// mail server answered.
+#[tokio::test]
+async fn a_failed_notification_leaves_a_code_in_the_log_and_never_the_address() {
+    let buf = LogBuf::default();
+    let _g = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish(),
+    );
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingbad", "").await;
+    assert_eq!(finished(&w, run).await, "error");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = without_uuids(&String::from_utf8(buf.0.lock().unwrap().clone()).unwrap());
+    assert!(log.contains("notification failed"), "{log}");
+    assert!(
+        log.contains("send_failed") && log.contains("invalid_recipient"),
+        "{log}"
+    );
+    assert!(!log.contains(&w.broken) && !log.contains("550"), "{log}");
+    let events = w.fx.drain_audit().await;
+    // An address is never a UUID, so this one may look at the whole audit.
+    assert!(
+        !format!("{events:?}").contains(&w.broken),
+        "no address anywhere in the audit"
+    );
+    let audit = notify_failed_details(events);
+    assert!(
+        !audit.contains(&w.broken) && !audit.contains("550"),
+        "{audit}"
+    );
+}
+
+/// One mail per person per run, however many steps name them and in whatever case.
+#[tokio::test]
+async fn a_person_named_by_several_notify_steps_is_told_once() {
+    let (w, _rec) = world().await;
+    let run = run_now(&w, w.staging, "pingdup", "").await;
+    assert_eq!(finished(&w, run).await, "success");
+    for _ in 0..100 {
+        if steps_of(&w, run).await.iter().all(|s| s.1 != "cancelled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mail = mail_for(w.fx.ws.0, "pingdup");
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].0, w.ops);
+}
+
+/// An address that no member of the workspace owns is refused where the pipeline is checked: the
+/// validate endpoint and the release that stamps the file.
+#[tokio::test]
+async fn a_notify_to_an_outsider_is_refused_at_validate_and_in_the_release() {
+    let (w, _rec) = world().await;
+    let check = |yaml: String| {
+        let w = &w;
+        async move {
+            let (s, r) =
+                w.fx.send_json(
+                    "POST",
+                    &format!("/projects/{}/pipelines/validate", w.project),
+                    Some(&w.admin),
+                    true,
+                    &json!({ "yaml": yaml }).to_string(),
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            r
+        }
+    };
+    let r = check(PINGOUT.into()).await;
+    assert_eq!(r["valid"], false, "{r}");
+    assert_eq!(r["errors"][0]["code"], "recipient_not_member", "{r}");
+    assert_eq!(r["errors"][0]["path"], "steps[1].params.to", "{r}");
+    let yaml = PINGOUT.replace("outsider@example.test", &w.oncall.to_uppercase());
+    let r = check(yaml).await;
+    assert_eq!(r["valid"], true, "{r}");
+    // The release made in `world()` stamped the same finding on the file.
+    let errors: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'pingout'",
+    )
+    .bind(w.release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(errors[0]["code"], "recipient_not_member", "{errors}");
+    let ok: Value = sqlx::query_scalar(
+        "SELECT errors FROM dbt.release_pipelines WHERE release_id = $1 AND name = 'pingok'",
+    )
+    .bind(w.release)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(ok, json!([]));
+}
+
+#[tokio::test]
+async fn a_partition_counts_as_published_only_while_its_run_is_a_success() {
+    let (w, _rec) = world().await;
+    let raw = run_now(&w, w.staging, "raw", "2026-03-05").await;
+    assert_eq!(finished(&w, raw).await, "success");
+    let repo = egret_dbt::RunRepo::new(w.fx.db.clone());
+    let published = || async {
+        repo.asset_published(w.staging, "raw.orders", "2026-03-05")
+            .await
+            .unwrap()
+    };
+    assert!(published().await);
+    // The run is no longer a success (cancelled, or superseded by a rerun that failed).
+    sqlx::query("UPDATE dbt.job_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(!published().await);
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success' WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(published().await);
+    // The run is deleted: run_id goes NULL and the partition is no longer published.
+    sqlx::query("DELETE FROM dbt.job_runs WHERE id = $1")
+        .bind(raw)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(!published().await);
 }

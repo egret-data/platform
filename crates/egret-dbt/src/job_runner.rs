@@ -287,8 +287,14 @@ pub struct WapWiring {
 #[derive(Debug, Clone)]
 pub struct RunNotice {
     pub run_id: Uuid,
-    pub job_id: Uuid,
+    /// `None` for a pipeline run.
+    pub job_id: Option<Uuid>,
+    /// The job's name, or the pipeline's.
     pub job_name: String,
+    /// The run is a pipeline run, and `job_name` is the pipeline's name.
+    pub pipeline: bool,
+    /// What a `notify` step was asked to say.
+    pub message: Option<String>,
     /// `success`, `error` or `timed_out`.
     pub status: String,
     /// The run's one-line error, already scrubbed of secrets.
@@ -307,6 +313,9 @@ pub trait RunNotifier: Send + Sync {
         notice: &RunNotice,
     ) -> std::result::Result<(), String>;
 }
+
+/// How often a `wait_asset` step looks for its asset.
+const ASSET_POLL: Duration = Duration::from_secs(1);
 
 /// One notification gets this long.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -616,11 +625,14 @@ impl JobRunner {
         let Some(notifier) = &self.notifier else {
             return;
         };
+        // A pipeline run has no job notifications; its `notify` steps tell whoever they name.
+        let Some(job_id) = plan.job_id else {
+            self.notify_steps(notifier, plan, status, error).await;
+            return;
+        };
         let Ok(Some((job_name, n))) = self.repo.job_notifications(plan.id).await else {
             return;
         };
-        // A pipeline run has no job to tell anybody; its `notify` steps are a later PR.
-        let Some(job_id) = plan.job_id else { return };
         let targets = match status {
             DbtRunStatus::Success => n.on_success,
             DbtRunStatus::Error | DbtRunStatus::TimedOut => n.on_failure,
@@ -628,8 +640,10 @@ impl JobRunner {
         };
         let notice = RunNotice {
             run_id: plan.id,
-            job_id,
+            job_id: Some(job_id),
             job_name,
+            pipeline: false,
+            message: None,
             status: crate::run_store::status_str(status).to_string(),
             error: error.map(str::to_string),
         };
@@ -644,13 +658,109 @@ impl JobRunner {
                 Err(_) => Err("timed out".to_string()),
             };
             if let Err(why) = sent {
-                tracing::warn!(run = %plan.id, kind = ?t.kind, %why, "dbt run notification failed");
+                let why = crate::pipeline_notify::notify_code::of(&why);
+                tracing::warn!(run = %plan.id, kind = ?t.kind, error = why, "dbt run notification failed");
                 self.system_audit(
                     Some(plan.workspace_id),
                     "dbt.run.notify_failed",
                     plan.id,
                     json!({"job_id": plan.job_id, "kind": format!("{:?}", t.kind).to_lowercase(), "error": why}),
                 );
+            }
+        }
+    }
+
+    /// Settle the `notify` steps of a pipeline run that just ended (see `pipeline_notify`). A step
+    /// that sends is `success`, one that cannot is `error` (and audited, kind only: the address is
+    /// personal data); a step that does not apply stays `cancelled`. Never changes the run.
+    async fn notify_steps(
+        &self,
+        notifier: &Arc<dyn RunNotifier>,
+        plan: &RunPlanRow,
+        status: DbtRunStatus,
+        error: Option<&str>,
+    ) {
+        let Ok(meta) = self.repo.step_meta(plan.id).await else {
+            return;
+        };
+        let Ok(Some(name)) = self.repo.pipeline_name(plan.id).await else {
+            return;
+        };
+        // One mail per person per run, however many notify steps name them.
+        let mut told: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (idx, (t, params)) in meta.iter().enumerate() {
+            let (Some(t), Some(params)) = (t, params) else {
+                continue;
+            };
+            if t != "notify" {
+                continue;
+            }
+            let when = params
+                .get("when")
+                .and_then(|v| v.as_str())
+                .unwrap_or("failure");
+            if !crate::pipeline_notify::should_send(when, status) {
+                continue;
+            }
+            let to = params
+                .get("to")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let sent = match self.repo.recipient_email(plan.workspace_id, to).await {
+                Ok(Some(address)) if !told.insert(address.to_lowercase()) => {
+                    // Already told by an earlier step of this run: that step's mail covers it.
+                    let _ = self.repo.step_notified(plan.id, idx as i32, true).await;
+                    continue;
+                }
+                Ok(Some(address)) => {
+                    let target = egret_dbt_api::DbtNotifyTarget {
+                        kind: egret_dbt_api::DbtNotifyKind::Email,
+                        target: address,
+                    };
+                    let notice = RunNotice {
+                        run_id: plan.id,
+                        job_id: None,
+                        job_name: name.clone(),
+                        pipeline: true,
+                        message: params
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        status: crate::run_store::status_str(status).to_string(),
+                        error: error.map(str::to_string),
+                    };
+                    match tokio::time::timeout(
+                        NOTIFY_TIMEOUT,
+                        notifier.send(plan.workspace_id, &target, &notice),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+                    }
+                }
+                Ok(None) => Err(crate::pipeline_notify::notify_code::INVALID_RECIPIENT.to_string()),
+                Err(_) => Err(crate::pipeline_notify::notify_code::SEND_FAILED.to_string()),
+            };
+            let ok = sent.is_ok();
+            let _ = self.repo.step_notified(plan.id, idx as i32, ok).await;
+            match sent {
+                Ok(()) => self.system_audit(
+                    Some(plan.workspace_id),
+                    "dbt.run.notify",
+                    plan.id,
+                    json!({"pipeline": name, "kind": "email", "status": crate::run_store::status_str(status)}),
+                ),
+                Err(why) => {
+                    let why = crate::pipeline_notify::notify_code::of(&why);
+                    tracing::warn!(run = %plan.id, error = why, "dbt pipeline notification failed");
+                    self.system_audit(
+                        Some(plan.workspace_id),
+                        "dbt.run.notify_failed",
+                        plan.id,
+                        json!({"pipeline": name, "kind": "email", "error": why}),
+                    );
+                }
             }
         }
     }
@@ -688,6 +798,11 @@ impl JobRunner {
         let (status, error) = self.drive(&exec, &plan).await;
         heart.abort();
         self.end(&plan, status, error.as_deref()).await;
+        if status == DbtRunStatus::Success && plan.job_id.is_none() {
+            if let Err(e) = crate::pipeline_assets::published(self, run).await {
+                tracing::warn!(%run, error = %e, "dbt pipeline: publishing assets failed");
+            }
+        }
         self.cleanup(run).await;
         self.driven.lock().expect("driven").remove(&run);
         if let Some(job) = plan.job_id {
@@ -833,7 +948,33 @@ impl JobRunner {
         if plan.generate_docs {
             commands.push(DOCS_STEP.to_string());
         }
+        let meta = self.repo.step_meta(plan.id).await.unwrap_or_default();
         for (i, command) in commands.iter().enumerate() {
+            if let Some((Some(t), _)) = meta.get(i) {
+                // Settled when the run ends, see `notify_steps`.
+                if t == "notify" {
+                    continue;
+                }
+            }
+            if let Some((Some(t), Some(params))) = meta.get(i) {
+                if t == "wait_asset" {
+                    let idx = i as i32;
+                    let _ = self.repo.step_start(plan.id, idx).await;
+                    let end = crate::pipeline_assets::wait(
+                        &self.repo, plan, params, deadline, ASSET_POLL,
+                    )
+                    .await;
+                    let step = match &end {
+                        Ok(()) => DbtRunStatus::Success,
+                        Err((s, _)) => *s,
+                    };
+                    let _ = self.repo.step_finish(plan.id, idx, step).await;
+                    match end {
+                        Ok(()) => continue,
+                        Err((s, why)) => return (s, why),
+                    }
+                }
+            }
             let command = &match &state_dir {
                 Some(dir) if command != DOCS_STEP => with_defer(command, dir),
                 _ => command.clone(),
