@@ -60,8 +60,12 @@ export function DeferControl({ ws, projectId, session }: { ws: string; projectId
       await qc.invalidateQueries({ queryKey: getDbtGetSessionQueryKey(ws, projectId) });
       toast.success(target ? `Commands now defer to ${production?.name ?? "production"}` : "Commands no longer defer");
     } catch (err) {
-      if (dbtErrorKind(err) === "not_implemented") setUnavailable(true);
-      else toast.error(dbtErrorMessage(err, "Could not change what the session defers to."));
+      const kind = dbtErrorKind(err);
+      if (kind === "not_implemented") setUnavailable(true);
+      else if (kind === "dbt_not_configured") {
+        setUnavailable(true);
+        toast.error(dbtErrorMessage(err, "dbt Studio is not switched on for this server."));
+      } else toast.error(dbtErrorMessage(err, "Could not change what the session defers to."));
     }
   }
 

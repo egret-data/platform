@@ -26,6 +26,8 @@ export function lintErrorMessage(e: unknown, what: "Lint" | "Format" | "Fix"): s
   switch (dbtErrorKind(e)) {
     case "not_implemented":
       return `${what} is not supported on this server yet.`;
+    case "dbt_not_configured":
+    case "session_tls_failed":
     case "session_busy":
     case "session_not_ready":
     case "forbidden":
