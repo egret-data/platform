@@ -539,7 +539,6 @@ async fn only_a_trino_connection_is_runnable_and_a_missing_one_is_not_found() {
     let pool = &fx.db.pool;
     let trino = engine(&fx, ws, "trino", None, 1).await;
     let starrocks = engine(&fx, ws, "starrocks", None, 1).await;
-    let other = engine(&fx, ws, "postgres", None, 1).await;
     assert_eq!(
         egret_dbt::require_runnable_engine(pool, ws, trino).await,
         Ok(())
@@ -548,9 +547,16 @@ async fn only_a_trino_connection_is_runnable_and_a_missing_one_is_not_found() {
         egret_dbt::require_runnable_engine(pool, ws, starrocks).await,
         Err("SQL is not available for StarRocks projects yet".to_string())
     );
+    // `query.databases.engine` only allows trino and starrocks (CHECK), so another kind is the
+    // pure gate, no row.
     assert_eq!(
-        egret_dbt::require_runnable_engine(pool, ws, other).await,
-        Err("SQL is not available for the engine of this project".to_string())
+        egret_dbt::engine_gate(Some("postgres")),
+        Err("SQL is not available for the engine of this project")
+    );
+    assert_eq!(egret_dbt::engine_gate(Some("trino")), Ok(()));
+    assert_eq!(
+        egret_dbt::engine_gate(None),
+        Err("the engine of this project was not found")
     );
     assert_eq!(
         egret_dbt::require_runnable_engine(pool, ws, Uuid::new_v4()).await,
