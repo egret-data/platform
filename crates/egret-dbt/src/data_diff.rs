@@ -24,9 +24,19 @@ use crate::engine_sql::EngineSql;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Trino,
-    /// Not wired to a project engine yet (dbt Studio is Trino-only); tested.
-    #[allow(dead_code)]
     StarRocks,
+}
+
+impl Dialect {
+    /// The dialect of a connection's engine (`query.databases.engine`); `None` for an engine
+    /// the data diff has no SQL for.
+    pub fn from_engine(kind: &str) -> Option<Self> {
+        match kind {
+            "trino" => Some(Dialect::Trino),
+            "starrocks" => Some(Dialect::StarRocks),
+            _ => None,
+        }
+    }
 }
 
 /// What the published name of a model is: the table the caller's policy is checked against.
@@ -1115,6 +1125,22 @@ mod tests {
         assert!(!safe_filter("x -- y"));
         assert!(!safe_filter("x /* y */"));
         assert!(!safe_filter("   "));
+    }
+
+    #[test]
+    fn the_dialect_follows_the_engine_of_the_connection() {
+        assert_eq!(Dialect::from_engine("trino"), Some(Dialect::Trino));
+        assert_eq!(Dialect::from_engine("starrocks"), Some(Dialect::StarRocks));
+        assert_eq!(Dialect::from_engine("postgres"), None);
+        // A StarRocks catalog gets StarRocks SQL, not Trino's.
+        let d = Dialect::from_engine("starrocks").unwrap();
+        let pk = vec!["id".to_string()];
+        let cols = vec!["amount".to_string()];
+        let sql = key_diff_sql(d, "`c`.`s`.`b`", "`c`.`ci_x`.`a`", &pk, &cols, None);
+        assert!(
+            sql.contains("<=>") && !sql.contains("IS DISTINCT FROM"),
+            "{sql}"
+        );
     }
 
     #[test]
