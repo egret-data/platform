@@ -245,9 +245,13 @@ test.describe("dbt Studio on the mock API", () => {
     await mockApi(page, server);
     await openStudio(page, "light");
     await page.getByRole("tree", { name: "Project files" }).getByText("README.md", { exact: true }).click();
+    // Wait for the file to load: typing into a tab that is still loading is dropped and cannot be saved.
+    await expect(page.locator(".monaco-editor").first().getByText("A sample dbt project.")).toBeVisible();
     await page.locator(".monaco-editor").first().click();
     await page.keyboard.type("x");
+    await expect(page.getByLabel("Unsaved changes")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+s");
+    await expect(page.getByLabel("Unsaved changes")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Git" }).getByRole("button", { name: /Create branch/ })).toBeVisible();
     await expect(page.getByTestId("dbt-status-branch")).toContainText("main");
     await expect(page.getByTestId("dbt-status-branch")).toContainText("protected");
@@ -764,9 +768,12 @@ test.describe("dbt Studio on the mock API", () => {
       await page.goto(`/explore/${WS}/dbt/${PROJECT}/studio`);
       await expect(page.getByTestId("dbt-studio")).toBeVisible();
       await page.getByRole("tree", { name: "Project files" }).getByText("README.md", { exact: true }).click();
+      await expect(page.locator(".monaco-editor").first().getByText("A sample dbt project.")).toBeVisible();
       await page.locator(".monaco-editor").first().click();
       await page.keyboard.type("x");
+      await expect(page.getByLabel("Unsaved changes")).toBeVisible();
       await page.keyboard.press("ControlOrMeta+s");
+      await expect(page.getByLabel("Unsaved changes")).toHaveCount(0);
       await page.getByRole("region", { name: "Git" }).getByRole("button", { name: "Commit and sync" }).click();
       await page.getByLabel("Commit message").fill("update readme");
       await page.getByRole("dialog").getByRole("button", { name: "Commit and sync" }).click();
