@@ -1277,3 +1277,24 @@ async fn p43_routes_are_authorised_before_the_handler() {
     // Raising a class is `dbt:policy:manage` (QA #1055 D1), so the editor is refused.
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
 }
+
+/// `dbt.job_executor = none`: Run now says the server is not configured (503
+/// `dbt_not_configured`), not "not implemented" (501): the route is built, the deployment is not.
+#[tokio::test]
+async fn run_now_without_a_job_executor_is_503_dbt_not_configured() {
+    let c = setup().await;
+    let (s, e) = c.env("dev", "staging").await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let (s, j) = c.job(&id(&e), "nightly", json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let (s, b) = c
+        .call(
+            "POST",
+            &format!("/jobs/{}/run", id(&j)),
+            &c.admin,
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
+}

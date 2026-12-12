@@ -275,7 +275,6 @@ fn project_router() -> Router<DbtState> {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_projects(
@@ -413,7 +412,6 @@ async fn delete_git_secret(
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn create_project(
@@ -444,7 +442,6 @@ async fn create_project(
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_project(
@@ -475,7 +472,6 @@ async fn get_project(
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn update_project(
@@ -505,7 +501,6 @@ async fn update_project(
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn delete_project(
@@ -534,7 +529,6 @@ async fn delete_project(
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn test_project_connection(
@@ -563,7 +557,7 @@ async fn test_project_connection(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 422, description = "`personal_schema_unsupported`: the project's engine cannot enforce a personal schema", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn start_session(
@@ -591,7 +585,7 @@ async fn start_session(
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "The project does not exist, or the caller has no session", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn get_session(
@@ -619,7 +613,7 @@ async fn get_session(
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn stop_session(
@@ -651,7 +645,7 @@ async fn stop_session(
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 422, description = "`subdirectory_not_found` or `default_branch_not_found`: the project subdirectory or default branch is not in the repository (the session is then `failed`; fix the project and start again). Reported by the first call after a start, which clones the repository", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn list_files(
@@ -685,7 +679,7 @@ async fn list_files(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn read_file(
@@ -718,7 +712,7 @@ async fn read_file(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`, or `file_changed` when the file changed since `base_sha256`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn save_file(
@@ -754,7 +748,7 @@ async fn save_file(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`, or the target path already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn delete_file(
@@ -795,7 +789,7 @@ async fn delete_file(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`, or the target path already exists", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn move_file(
@@ -834,7 +828,7 @@ async fn move_file(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_status(
@@ -865,7 +859,7 @@ async fn git_status(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_diff(
@@ -896,7 +890,7 @@ async fn git_diff(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_branches(
@@ -927,7 +921,7 @@ async fn git_branches(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_pull(
@@ -966,7 +960,7 @@ async fn git_pull(
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_commit(
@@ -1008,7 +1002,7 @@ async fn git_commit(
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_push(
@@ -1051,7 +1045,7 @@ async fn git_push(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`, or the checkout would overwrite uncommitted changes", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_checkout(
@@ -1091,7 +1085,7 @@ async fn git_checkout(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_create_branch(
@@ -1131,7 +1125,7 @@ async fn git_create_branch(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_revert(
@@ -1171,7 +1165,7 @@ async fn git_revert(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn git_prune(
@@ -1205,7 +1199,7 @@ async fn git_prune(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn preview(
@@ -1237,7 +1231,7 @@ async fn preview(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn compile(
@@ -1270,7 +1264,7 @@ async fn compile(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn start_invocation(
@@ -1305,7 +1299,6 @@ async fn start_invocation(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_invocations(
@@ -1348,7 +1341,6 @@ async fn list_invocations(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_invocation(
@@ -1384,7 +1376,6 @@ async fn get_invocation(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn invocation_logs(
@@ -1423,7 +1414,7 @@ async fn invocation_logs(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn cancel_invocation(
@@ -1453,7 +1444,7 @@ async fn cancel_invocation(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn manifest_lineage(
@@ -1487,7 +1478,7 @@ async fn manifest_lineage(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn manifest_index(
@@ -1520,7 +1511,7 @@ async fn manifest_index(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned; `session_busy`: two lint or format runs are already in flight", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn lint(
@@ -1553,7 +1544,7 @@ async fn lint(
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned; `session_busy`: two lint or format runs are already in flight", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: dbt sessions are not enabled on this deployment (`dbt.launcher = none`)", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn format(

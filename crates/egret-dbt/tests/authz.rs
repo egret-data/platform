@@ -63,7 +63,7 @@ async fn permissions_split_read_develop_manage() {
     let admin = fx.member("ws_admin").await;
     let id = Uuid::new_v4();
 
-    // Editor: dbt:read lists projects; dbt:develop passes authorisation (the session stub's 501) ...
+    // Editor: dbt:read lists projects; dbt:develop passes authorisation (the unconfigured launcher's 503) ...
     let (s, b) = fx.send("GET", "/projects", Some(&editor), false).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let (s, b) = fx
@@ -74,7 +74,8 @@ async fn permissions_split_read_develop_manage() {
             true,
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED, "{b}");
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    assert_eq!(b["code"], "dbt_not_configured", "{b}");
     // ... but dbt:manage (project writes, test-connection) is admin only.
     for (m, rest) in [
         ("POST", "/projects".to_string()),
@@ -106,14 +107,15 @@ async fn permissions_split_read_develop_manage() {
 
 /// P4.4 stubs: `pipeline:manage`, `pipeline:backfill` and pool writes (`dbt:manage`) belong to
 /// `ws_admin` only. The editor is refused (403) before the body is read; the admin passes
-/// authorisation and meets the stub's 501.
+/// authorisation and meets the stub's 501. Rerun is a real route and is checked separately in
+/// `rerun_is_admin_only_and_answers_503_or_404_without_an_executor`.
 #[tokio::test]
 async fn p44_write_routes_are_admin_only_and_answer_501() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let editor = fx.member("ws_editor").await;
     let admin = fx.member("ws_admin").await;
-    let (id, env, run, bf) = (
+    let (id, env, _run, bf) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -133,7 +135,6 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
             format!("/projects/{id}/pipelines/daily/backfills/plan"),
         ),
         ("POST", format!("/projects/{id}/backfills/{bf}/pause")),
-        ("POST", format!("/projects/{id}/runs/{run}/rerun")),
         ("POST", "/pools".to_string()),
         ("DELETE", "/pools/lake_write".to_string()),
     ] {
@@ -148,6 +149,30 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
                     && s == StatusCode::NOT_FOUND,
             "admin {m} {rest}: {s} {b}"
         );
+    }
+}
+
+/// Rerun is a real route: a non-admin is refused (403) before anything is read; an admin on a
+/// server with no job executor gets 503 `dbt_not_configured`, or 404 when the run is not found.
+#[tokio::test]
+async fn rerun_is_admin_only_and_answers_503_or_404_without_an_executor() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let editor = fx.member("ws_editor").await;
+    let admin = fx.member("ws_admin").await;
+    let rest = format!("/projects/{}/runs/{}/rerun", Uuid::new_v4(), Uuid::new_v4());
+    // The route reads its body (`from` is required) after authorisation.
+    let body = r#"{"from":"start"}"#;
+    let (s, b) = fx.send_json("POST", &rest, Some(&editor), true, body).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "editor {rest}: {b}");
+    let (s, b) = fx.send_json("POST", &rest, Some(&admin), true, body).await;
+    assert_ne!(s, StatusCode::NOT_IMPLEMENTED, "admin {rest}: {b}");
+    assert!(
+        s == StatusCode::SERVICE_UNAVAILABLE || s == StatusCode::NOT_FOUND,
+        "admin {rest}: {s} {b}"
+    );
+    if s == StatusCode::SERVICE_UNAVAILABLE {
+        assert_eq!(b["code"], "dbt_not_configured", "{b}");
     }
 }
 
@@ -208,6 +233,92 @@ async fn p45_routes_answer_501_after_authorisation() {
         if s == StatusCode::NOT_IMPLEMENTED {
             assert_eq!(b["code"], "not_implemented", "{m} {rest}: {b}");
         }
+    }
+}
+
+/// `dbt.launcher = none`: every route that needs a session runner says so with 503
+/// `dbt_not_configured` (sessions, files, git, lint, format, manifest), never 501 "not implemented".
+#[tokio::test]
+async fn every_session_route_without_a_launcher_is_503_dbt_not_configured() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let editor = fx.member("ws_editor").await;
+    let id = Uuid::new_v4();
+    let s = format!("/projects/{id}/session");
+    let routes = [
+        ("POST", s.clone()),
+        ("GET", s.clone()),
+        ("DELETE", s.clone()),
+        ("GET", format!("{s}/files")),
+        ("GET", format!("{s}/file?path=models/a.sql")),
+        ("PUT", format!("{s}/file")),
+        ("DELETE", format!("{s}/file?path=models/a.sql")),
+        ("POST", format!("{s}/file/move")),
+        ("GET", format!("{s}/git/status")),
+        ("POST", format!("{s}/lint")),
+        ("POST", format!("{s}/format")),
+        ("GET", format!("{s}/manifest/lineage")),
+        ("GET", format!("{s}/manifest/index")),
+        ("POST", format!("{s}/preview")),
+        ("POST", format!("{s}/compile")),
+        ("POST", format!("{s}/invocations")),
+    ];
+    // `session/defer` looks the project up (404) before it asks for a runner, so it needs a real one.
+    let admin = fx.member("dbt_secret_manager").await;
+    let eng = common::engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let new = serde_json::json!({
+        "name": "Shop",
+        "repo_url": "https://git.example.test:1/acme/shop.git",
+        "engine_database_id": eng,
+        "dev_catalog": "dbt_dev",
+    });
+    let (st, p) = fx
+        .send_json("POST", "/projects", Some(&admin), true, &new.to_string())
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{p}");
+    let real = p["id"].as_str().unwrap();
+    let routes: Vec<(&str, String)> = routes
+        .into_iter()
+        .chain([("POST", format!("/projects/{real}/session/defer"))])
+        .collect();
+    // The runtime answer is half of the contract: the operation must also declare the 503.
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    let ops = doc["paths"].as_object().unwrap();
+    for (m, rest) in &routes {
+        let path = rest.split('?').next().unwrap();
+        let segs: Vec<&str> = path.split('/').collect();
+        let hit = ops.iter().find(|(doc_path, item)| {
+            let tail = doc_path
+                .strip_prefix("/api/ws/{workspace}/dbt")
+                .unwrap_or("");
+            let d: Vec<&str> = tail.split('/').collect();
+            d.len() == segs.len()
+                && d.iter()
+                    .zip(&segs)
+                    .all(|(a, b)| a == b || a.starts_with('{'))
+                && item.get(m.to_lowercase()).is_some()
+        });
+        let (doc_path, item) = hit.unwrap_or_else(|| panic!("{m} {rest} is not documented"));
+        assert!(
+            item[m.to_lowercase()]["responses"].get("503").is_some(),
+            "{m} {doc_path} answers 503 dbt_not_configured but does not declare it"
+        );
+    }
+    for (m, rest) in routes {
+        let body = if rest.ends_with("/file") && m == "PUT" {
+            r#"{"content":"select 1"}"#
+        } else if rest.ends_with("/file/move") {
+            r#"{"from":"models/a.sql","to":"models/b.sql"}"#
+        } else if rest.ends_with("/invocations") && m == "POST" {
+            r#"{"command":"build"}"#
+        } else if rest.ends_with("/session/defer") {
+            r#"{"environment":null}"#
+        } else {
+            r#"{"path":"models/a.sql"}"#
+        };
+        let (st, b) = fx.send_json(m, &rest, Some(&editor), true, body).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{m} {rest}: {b}");
+        assert_eq!(b["code"], "dbt_not_configured", "{m} {rest}: {b}");
     }
 }
 
@@ -281,11 +392,11 @@ async fn every_documented_operation_is_mounted() {
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
                 .await;
             if path.contains("/session") {
-                // launcher = none: 501; a route with a typed body is refused 400 for the empty
+                // launcher = none: 503 dbt_not_configured; a route with a typed body is refused 400 for the empty
                 // body the probe sends (parsed after authz); the database-backed invocation
                 // reads answer 404 for the random project id. Never 405/403 for an admin.
                 assert!(
-                    status == StatusCode::NOT_IMPLEMENTED
+                    status == StatusCode::SERVICE_UNAVAILABLE
                         || (matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
                             && body.get("error").is_some()),
                     "{method} {path}: {status} {body}"

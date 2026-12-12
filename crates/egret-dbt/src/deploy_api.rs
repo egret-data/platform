@@ -545,6 +545,7 @@ async fn list_job_runs(
         (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
     ),
 )]
 async fn run_job(
@@ -836,6 +837,7 @@ async fn environment_state(
         (status = 409, description = "`no_deferral_state`: the environment has no successful run; or `session_not_ready`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`)", body = ErrorBody),
     ),
 )]
 async fn session_defer(
@@ -1599,7 +1601,7 @@ mod run_ops {
         let ws = ctx.workspace_id.0;
         st.projects.get(ws, project).await?;
         if !st.jobs.enabled() {
-            return Err(ApiError::Domain(DbtHttpError::NotImplemented));
+            return Err(ApiError::Domain(DbtHttpError::NotConfigured));
         }
         let git_ref = req.git_ref.as_deref().map(v::git_ref).transpose()?;
         let steps = req.steps.as_deref().map(v::steps).transpose()?;
