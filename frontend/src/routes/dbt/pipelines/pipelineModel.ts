@@ -88,6 +88,7 @@ const CODE_TEXT: Record<string, string> = {
   plan_expired: "The preview expired. Preview again.",
   plan_mismatch: "The settings changed after the preview. Preview again.",
   plan_stale: "Partitions changed since the preview. Preview again.",
+  plan_token_used: "This preview already started a backfill. Preview again to start another.",
   backfill_overlap: "Another backfill of this pipeline already covers part of that range.",
   max_parallel_exceeds_pool: "Max parallel is higher than the pool allows.",
   backfill_not_active: "This backfill has finished.",

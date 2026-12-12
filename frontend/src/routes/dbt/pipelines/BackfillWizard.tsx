@@ -108,7 +108,7 @@ export function BackfillWizard(p: Props) {
   }));
   const needTyped = !!plan?.confirm_required;
   const canRun = !!plan && !nothing && !busy && (!needTyped || typed === p.name);
-  const stale = errCode(create.error) === "plan_stale" || errCode(create.error) === "plan_expired" || errCode(create.error) === "plan_token_invalid" || errCode(create.error) === "plan_mismatch";
+  const stale = errCode(create.error) === "plan_stale" || errCode(create.error) === "plan_expired" || errCode(create.error) === "plan_token_invalid" || errCode(create.error) === "plan_token_used" || errCode(create.error) === "plan_mismatch";
 
   return (
     <Dialog open={p.open} onOpenChange={(o) => { if (!busy) p.onOpenChange(o); }}>

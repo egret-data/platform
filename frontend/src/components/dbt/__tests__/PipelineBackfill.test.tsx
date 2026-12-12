@@ -175,6 +175,21 @@ describe("Backfill wizard", () => {
     expect(screen.getByTestId("backfill-preview")).toBeTruthy();
   });
 
+  it("offers Back to preview when the preview already started a backfill", async () => {
+    setup(DETAIL, ALL);
+    await openWizard();
+    await user().click(screen.getByTestId("backfill-preview"));
+    await screen.findByTestId("plan-summary", undefined, LONG);
+    await user().click(screen.getByTestId("backfill-next"));
+    server.failNext.set("POST /pipelines/daily_sales/backfills", { status: 409, body: { error: "x", code: "plan_token_used" } });
+    await user().type(await screen.findByLabelText(/Type daily_sales to confirm/, undefined, LONG), "daily_sales");
+    await user().click(screen.getByTestId("backfill-run"));
+    const err = await screen.findByTestId("create-error", undefined, LONG);
+    expect(err.textContent).toContain("This preview already started a backfill");
+    await user().click(within(err).getByRole("button", { name: "Back to preview" }));
+    expect(screen.getByTestId("backfill-preview")).toBeTruthy();
+  });
+
   it("says in words when the server finds nothing to build", async () => {
     setup(DETAIL, ALL);
     await openWizard();
