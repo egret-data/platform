@@ -257,6 +257,23 @@ describe("Pipeline editor: when a call fails", () => {
       expect((screen.getByLabelText("Select") as HTMLInputElement).getAttribute("aria-invalid")).toBe("false");
     });
 
+    it("409 from the fake itself (no stored manifest): the same plain words", async () => {
+      setup(DEV, (s) => { s.pipelines.noManifest = true; });
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("no manifest to count against yet"), LONG);
+    });
+
+    it("a method the preview does not count (config:) is explained on the count line, no box marked", async () => {
+      setup();
+      await ready();
+      await openMarts();
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("Matches"), LONG);
+      fireEvent.change(screen.getByLabelText("Select"), { target: { value: "config:materialized:table" } });
+      await waitFor(() => expect(screen.getByTestId("selector-matches").textContent).toContain("not counted"), LONG);
+      expect((screen.getByLabelText("Select") as HTMLInputElement).getAttribute("aria-invalid")).toBe("false");
+    });
+
     it("422 selector_invalid: marks the Select box and says why next to it", async () => {
       setup(DEV, refuse(422, "selector_invalid", "invalid selector: select: letters, digits and _ . : + @ * / , - and spaces only, none starting with `-`"));
       await ready();

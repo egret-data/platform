@@ -32,7 +32,7 @@ const TAGS: Record<string, string[]> = {
   "tag:marts+": MODELS.filter((m) => !m.startsWith("stg_")),
   "tag:slow": ["fct_refunds"],
 };
-const SELECTOR = /^[A-Za-z0-9_.:+*@\-/]+( [A-Za-z0-9_.:+*@\-/]+)*$/;
+const SELECTOR = /^[A-Za-z0-9_.:+*@,\-/]+( [A-Za-z0-9_.:+*@,\-/]+)*$/;
 
 function matchSelector(select: string, exclude: string): string[] | null {
   const pick = (s: string) => (s ? s.split(" ").flatMap((t) => TAGS[t] ?? MODELS.filter((m) => m === t.replace(/^\+|\+$/g, ""))) : MODELS);
@@ -40,6 +40,27 @@ function matchSelector(select: string, exclude: string): string[] | null {
   const out = new Set(pick(select));
   if (exclude) for (const m of pick(exclude)) out.delete(m);
   return [...out];
+}
+
+/**
+ * What the real preview refuses (a reason, or null). Its messages are the server's own: `invalid selector: <box>: ...`
+ * for a malformed box and `not supported in the preview: ...` for a method or value it does not count (no box named).
+ */
+function selectorRefusal(box: "select" | "exclude", text: string): string | null {
+  if (!text.trim()) return null;
+  if (!SELECTOR.test(text.trim()) || text.trim().startsWith("-")) return `invalid selector: ${box}: letters, digits and _ . : + @ * / , - and spaces only, none starting with \`-\``;
+  if (text.length > 500) return `invalid selector: ${box} is longer than 500 characters`;
+  const terms = text.split(/\s+/).filter(Boolean);
+  if (terms.length > 50) return `invalid selector: ${box} has more than 50 terms`;
+  for (const t of terms) {
+    for (const part of t.split(",")) {
+      const [method, value] = part.includes(":") ? [part.slice(0, part.indexOf(":")), part.slice(part.indexOf(":") + 1)] : ["", part];
+      if (method && !["tag", "path", "name"].includes(method)) return `not supported in the preview: the method \`${method}:\` is not counted`;
+      if (!value) return `invalid selector: \`${part}\` has nothing after the method`;
+      if (!method && !part.includes("/") && value.replace(/^\d*\+|\+\d*$|^@/g, "").includes(".")) return `not supported in the preview: \`${part}\` has a \`.\`: package names, fqns and file names are not matched; use a model name, or \`path:\` for a file or directory`;
+    }
+  }
+  return null;
 }
 
 const issue = (path: string, code: string, message: string, extra: Record<string, unknown> = {}) => ({ path, code, message, line: null, ...extra });
@@ -97,6 +118,8 @@ function fromYaml(text: string): { spec: Spec } | { error: any } {
 const toYaml = (spec: Spec) => stringify(spec, { lineWidth: 0 });
 
 export class FakePipelines {
+  /** True: the selector preview has no stored manifest to read and answers 409 `manifest_unavailable`. */
+  noManifest = false;
   /** The file the pipeline is read from. A `#` comment in it makes `has_comments` true. */
   yaml = toYaml(DAILY_SALES);
   setYaml(text: string) { this.yaml = text; }
@@ -116,9 +139,16 @@ export class FakePipelines {
     if (rel === "/pipelines/selector-preview" && method === "GET") {
       const d = need("dbt:read");
       if (d) return d;
-      const m = matchSelector(query.get("select") ?? "", query.get("exclude") ?? "");
-      if (!m) return err(422, "selector_invalid", "That is not a dbt selector.");
-      return { status: 200, body: { count: m.length, models: m.slice(0, 50).map((n) => ({ unique_id: `model.shop.${n}`, name: n, path: `models/${n}.sql` })), truncated: false, source: { ref: "release:12", sha: "9f3c2a1d0e" } } };
+      // Same order as the real route: ref and env are read first (400), then the manifest (409), then the selector (422).
+      const ref = query.get("ref");
+      if (ref !== null && !/^(release:[1-9][0-9]*|branch:.{1,255})$/.test(ref)) return err(400, "", "ref is `release:<n>` or `branch:<name>`");
+      const env = query.get("env");
+      if (env !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(env)) return err(400, "", "env is not an id");
+      if (this.noManifest) return err(409, "manifest_unavailable", "there is no manifest for this ref yet; build or release first");
+      const bad = selectorRefusal("select", query.get("select") ?? "") ?? selectorRefusal("exclude", query.get("exclude") ?? "");
+      if (bad) return err(422, "selector_invalid", bad);
+      const m = matchSelector(query.get("select") ?? "", query.get("exclude") ?? "") ?? [];
+      return { status: 200, body: { count: m.length, models: m.slice(0, 50).map((n) => ({ unique_id: `model.shop.${n}`, name: n, path: `models/${n}.sql` })), truncated: m.length > 50, source: { ref: ref ?? "release:12", sha: "9f3c2a1d0e" } } };
     }
     if (rel === "/pipelines/validate" && method === "POST") {
       const d = need("dbt:develop");
