@@ -106,41 +106,88 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(60);
 /// How often the cancel flag is looked at while a pod is being started.
 const START_POLL: Duration = Duration::from_millis(250);
 
-/// Read one artifact of a checked-out project, for an executor that has the checkout on a file
-/// system (the Kubernetes executor reads it in the pod the same way). The repository is dbt's
-/// to write, so the file is untrusted: the name is one of [`ARTIFACT_NAMES`], `target/` must be a
-/// real directory under the checkout (not a link), the file is opened with `O_NOFOLLOW` and
-/// `O_NONBLOCK` (a link or a FIFO is never followed or waited for), must be a regular file and
-/// is read for at most `max` bytes (over that: `None`).
+/// Open `rel` (a relative path of plain components) beneath the directory `root` and return
+/// the file. Every component, the intermediate directories included, is opened with `openat`
+/// relative to the previous directory's fd and `O_NOFOLLOW`, so a link anywhere on the path
+/// (even one swapped in between two steps, while dbt is still writing) is refused instead of
+/// followed out of `root`. The leaf is opened `O_NONBLOCK` (a FIFO is never waited for).
 #[cfg(unix)]
-pub fn read_artifact_file(checkout: &std::path::Path, name: &str, max: u64) -> Option<Vec<u8>> {
+fn open_beneath(root: &std::path::Path, rel: &std::path::Path) -> Option<std::fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let names: Vec<CString> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(n) => CString::new(n.as_bytes()).ok(),
+            _ => None, // `..`, `.`, a root or a prefix: not a path beneath the root
+        })
+        .collect::<Option<_>>()?;
+    let (leaf, dirs) = names.split_last()?;
+    let croot = CString::new(root.as_os_str().as_bytes()).ok()?;
+    let open = |dirfd: libc::c_int, name: &CString, flags: libc::c_int| -> Option<OwnedFd> {
+        // SAFETY: `name` is a valid NUL-terminated string; on success the fd is ours alone.
+        let fd = unsafe {
+            if dirfd == libc::AT_FDCWD {
+                libc::open(name.as_ptr(), flags | libc::O_CLOEXEC)
+            } else {
+                libc::openat(dirfd, name.as_ptr(), flags | libc::O_CLOEXEC)
+            }
+        };
+        // SAFETY: `fd` is a fresh, valid descriptor not owned elsewhere.
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    use std::os::fd::AsRawFd;
+    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut cur = open(libc::AT_FDCWD, &croot, dir_flags)?;
+    for d in dirs {
+        cur = open(cur.as_raw_fd(), d, dir_flags)?;
+    }
+    let f = open(
+        cur.as_raw_fd(),
+        leaf,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    )?;
+    Some(std::fs::File::from(f))
+}
+
+/// Read the file `rel` beneath `root` (see [`open_beneath`]); it must be a regular file and is
+/// read for at most `max` bytes (over that: `None`).
+#[cfg(unix)]
+pub fn read_file_beneath(
+    root: &std::path::Path,
+    rel: &std::path::Path,
+    max: u64,
+) -> Option<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    if !ARTIFACT_NAMES.contains(&name) {
-        return None;
-    }
-    let work = checkout.canonicalize().ok()?;
-    let target = work.join("target");
-    if !std::fs::symlink_metadata(&target).ok()?.is_dir() {
-        return None;
-    }
-    let path = target.join(artifact_file(name));
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
-        .ok()?;
+    let f = open_beneath(root, rel)?;
     let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() > max {
-        return None;
-    }
-    // Belt and braces: the opened file really is inside `target/`.
-    if !path.canonicalize().ok()?.starts_with(&target) {
         return None;
     }
     let mut buf = Vec::new();
     f.take(max + 1).read_to_end(&mut buf).ok()?;
     (buf.len() as u64 <= max).then_some(buf)
+}
+
+/// Read one artifact of a checked-out project, for an executor that has the checkout on a file
+/// system (the Kubernetes executor reads it in the pod the same way). The repository is dbt's
+/// to write, and dbt may still be running, so the file is untrusted: the name is one of
+/// [`ARTIFACT_NAMES`], and `target/<file>` is opened through directory fds with `O_NOFOLLOW` at
+/// every component ([`read_file_beneath`]), so no link can lead out of the checkout and there is
+/// no check-then-open gap. It must be a regular file of at most `max` bytes (over that: `None`).
+#[cfg(unix)]
+pub fn read_artifact_file(checkout: &std::path::Path, name: &str, max: u64) -> Option<Vec<u8>> {
+    if !ARTIFACT_NAMES.contains(&name) {
+        return None;
+    }
+    let work = checkout.canonicalize().ok()?;
+    read_file_beneath(
+        &work,
+        &std::path::Path::new("target").join(artifact_file(name)),
+        max,
+    )
 }
 
 /// Content type of an artifact by its extension.
@@ -1283,6 +1330,49 @@ mod tests {
         assert_eq!(
             read_artifact_file(&d.join("work"), "run_results.json", 100),
             None
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_link_anywhere_on_the_path_is_refused_beneath_the_root() {
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+        let d = tmp();
+        let root = d.join("work");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.json"), "SECRET").unwrap();
+        std::fs::create_dir_all(root.join("target/sub")).unwrap();
+        std::fs::write(root.join("target/sub/ok.json"), "OK").unwrap();
+        assert_eq!(
+            read_file_beneath(&root, Path::new("target/sub/ok.json"), 100),
+            Some(b"OK".to_vec()),
+            "a plain nested path reads"
+        );
+        // leaf link out of the root
+        symlink(
+            outside.join("secret.json"),
+            root.join("target/sub/leaf.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_file_beneath(&root, Path::new("target/sub/leaf.json"), 100),
+            None,
+            "leaf link"
+        );
+        // intermediate directory link out of the root
+        symlink(&outside, root.join("target/escape")).unwrap();
+        assert_eq!(
+            read_file_beneath(&root, Path::new("target/escape/secret.json"), 100),
+            None,
+            "intermediate link"
+        );
+        // `..` never climbs out
+        assert_eq!(
+            read_file_beneath(&root, Path::new("../outside/secret.json"), 100),
+            None,
+            "dot-dot"
         );
         let _ = std::fs::remove_dir_all(d);
     }
