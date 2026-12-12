@@ -98,14 +98,22 @@ const CODE_TEXT: Record<string, string> = {
   self_approval: "You cannot approve a backfill you requested, or one with a commit of yours in its release.",
 };
 
-/** What went wrong, in words; 403 names the permission the server named. */
-export function pipelineErrorText(e: unknown, fallback: string): string {
+/** A server message that is a bare code (`partition_invalid`, `error`) or empty is not for people. */
+const isPlain = (m: string | undefined): m is string => !!m && !/^[a-z][a-z0-9_]*$/.test(m);
+
+/**
+ * What went wrong, in words. A known code gets its sentence (a route may pass its own for a code that
+ * means something else there); 403 names the permission the server named; a code the UI does not know,
+ * or a message that is a raw code, falls back to `fallback`, never to the raw text.
+ */
+export function pipelineErrorText(e: unknown, fallback: string, own: Record<string, string> = {}): string {
   if (!(e instanceof ApiError)) return fallback;
   if (e.code === "self_approval") return CODE_TEXT.self_approval;
-  if (e.status === 403) return e.message || "You do not have permission for this.";
-  if (e.code && CODE_TEXT[e.code]) return CODE_TEXT[e.code];
+  if (e.code && (own[e.code] ?? CODE_TEXT[e.code])) return own[e.code] ?? CODE_TEXT[e.code];
+  if (e.status === 403) return isPlain(e.message) ? e.message : "You do not have permission for this.";
   if (e.status === 501) return "This is not available on the server yet.";
-  return e.message && e.message !== "error" ? e.message : fallback;
+  if (e.code) return fallback;
+  return isPlain(e.message) ? e.message : fallback;
 }
 export const errCode = (e: unknown): string | undefined => (e instanceof ApiError ? e.code : undefined);
 export const errBody = (e: unknown): Record<string, unknown> => (e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : {});
