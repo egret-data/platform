@@ -795,7 +795,7 @@ async fn change_request_plan(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/preview",
     summary = "Preview a model's data",
-    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`.",
+    description = "A few rows of a model built by the latest passed CI run, read from the CI schema. Off unless `dbt.preview_enabled` is on (404 otherwise). Refused with `preview_forbidden` (and audited as `dbt_cr:preview_denied`) when the caller has no Read on the published name `<target_schema>.<model>` (a model never published: on the target schema) or when a mask or row filter could apply, since the rows are read as the CI run-as account. An engine timeout is 504 `preview_timeout`; any other engine failure 409 `preview_failed`. A project whose engine is not Trino (StarRocks has no SQL executor yet) is 400 `invalid input`, before any SQL is sent.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -805,6 +805,7 @@ async fn change_request_plan(
     request_body = DbtCrPreviewRequest,
     responses(
         (status = 200, description = "OK", body = DbtCrPreviewDto),
+        (status = 400, description = "Invalid input: a limit outside 1..=100, or the project's engine is not one SQL can be sent to yet (StarRocks)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:ci:preview, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 403, description = "`preview_forbidden`", body = ErrorBody),

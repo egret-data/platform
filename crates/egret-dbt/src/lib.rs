@@ -107,7 +107,7 @@ pub use ci_guard::{
     CiSchemaRequest, RangerCiGuard,
 };
 pub use ci_status::StatusOutbox;
-pub use engine_sql::{EngineSql, Selected, TrinoEngineSql};
+pub use engine_sql::{engine_gate, require_runnable_engine, EngineSql, Selected, TrinoEngineSql};
 pub use wap_adopt::{
     adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
 };
