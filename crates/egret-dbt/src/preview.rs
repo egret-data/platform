@@ -427,6 +427,12 @@ pub async fn preview(
         audit(true);
         return Err(ApiError::Domain(DbtHttpError::PreviewForbidden));
     }
+    // The engine can be edited after the project was made: Trino SQL only goes to Trino.
+    if let Err(why) =
+        crate::engine_sql::require_runnable_engine(st.ci.pool(), ws, p.engine_database_id).await
+    {
+        return Err(egret_core::Error::InvalidInput(why).into());
+    }
     let q = format!(
         "SELECT * FROM \"{catalog}\".\"{schema}\".\"{}\" LIMIT {}",
         req.model,
