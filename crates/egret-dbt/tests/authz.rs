@@ -141,7 +141,11 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
         assert_eq!(s, StatusCode::FORBIDDEN, "editor {m} {rest}: {b}");
         let (s, b) = fx.send(m, &rest, Some(&admin), true).await;
         assert!(
-            s == StatusCode::NOT_IMPLEMENTED || s == StatusCode::BAD_REQUEST,
+            s == StatusCode::NOT_IMPLEMENTED
+                || s == StatusCode::BAD_REQUEST
+                // pause and resume are real: an unknown project is a 404.
+                || (rest.contains("/pause") || rest.contains("/resume"))
+                    && s == StatusCode::NOT_FOUND,
             "admin {m} {rest}: {s} {b}"
         );
     }
