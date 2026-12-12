@@ -214,7 +214,7 @@ export default function BackfillPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Reject this backfill?</AlertDialogTitle>
-            <AlertDialogDescription>No day will run. The person who requested it sees your reason.</AlertDialogDescription>
+            <AlertDialogDescription>No day will run. The reason is saved with your decision.</AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-1">
             <Label htmlFor="bf-reject-reason">Reason</Label>

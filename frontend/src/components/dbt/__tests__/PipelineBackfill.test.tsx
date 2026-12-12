@@ -205,6 +205,13 @@ describe("Backfill approval and cancel", () => {
     expect(await screen.findByText("Rejected by You.", undefined, LONG)).toBeTruthy();
   });
 
+  it("the Reject dialog does not promise the requester sees the reason", async () => {
+    setup(WAIT, DECIDE, (s) => s.backfills.seedAwaitingApproval());
+    await user().click(await screen.findByTestId("bf-reject", undefined, LONG));
+    expect(await screen.findByText("No day will run. The reason is saved with your decision.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText(/sees your reason/)).toBeNull();
+  });
+
   it("locks Approve and Reject without dbt:deploy", async () => {
     setup(WAIT, ALL, (s) => s.backfills.seedAwaitingApproval());
     const approve = (await screen.findByTestId("bf-approve", undefined, LONG)) as HTMLButtonElement;
