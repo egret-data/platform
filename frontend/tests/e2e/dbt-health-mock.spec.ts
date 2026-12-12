@@ -55,14 +55,14 @@ test.describe("dbt Health on the mock API", () => {
     await shootToast(page, "health-check-now-done");
   });
 
-  test("Check now on a server that is not set up says so in plain words", async ({ page }) => {
+  test("Check now on a server that has not built the route yet says so in plain words", async ({ page }) => {
     const server = fresh();
-    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 503, body: { error: "No job executor is configured on this server.", code: "dbt_not_configured" } });
+    server.failAlways.set("POST /environments/env-prod/freshness/check", { status: 501, body: { error: "not implemented", code: "not_implemented" } });
     await mockApi(page, server);
     await go(page, "health");
     await page.getByRole("button", { name: "Check raw.orders now" }).click();
-    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
-    await shootToast(page, "health-check-now-not-configured");
+    await expect(page.getByText("Check now is not available on this server yet.")).toBeVisible();
+    await shootToast(page, "health-check-now-unavailable");
   });
 
   test("a clean day is one line, not an empty page", async ({ page }) => {
