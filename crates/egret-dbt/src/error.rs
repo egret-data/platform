@@ -87,6 +87,8 @@ pub enum DbtHttpError {
     PlanExpired,
     /// 409: the release or a partition changed since the plan; preview again.
     PlanStale,
+    /// 409: this plan token already started a backfill; plan again.
+    PlanTokenUsed,
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     MaxParallelExceedsPool,
     /// 409: an active backfill of the same pipeline and environment covers part of this range.
@@ -268,6 +270,7 @@ impl DbtHttpError {
             | Self::RunNotRerunnable
             | Self::PlanExpired
             | Self::PlanStale
+            | Self::PlanTokenUsed
             | Self::BackfillOverlap
             | Self::BackfillNotActive
             | Self::BackfillReleaseChanged
@@ -381,6 +384,7 @@ impl DbtHttpError {
             Self::PlanMismatch => codes::PLAN_MISMATCH,
             Self::PlanExpired => codes::PLAN_EXPIRED,
             Self::PlanStale => codes::PLAN_STALE,
+            Self::PlanTokenUsed => codes::PLAN_TOKEN_USED,
             Self::MaxParallelExceedsPool => codes::MAX_PARALLEL_EXCEEDS_POOL,
             Self::BackfillOverlap => codes::BACKFILL_OVERLAP,
             Self::BackfillNotActive => codes::BACKFILL_NOT_ACTIVE,
@@ -526,6 +530,7 @@ impl DbtHttpError {
             Self::PlanMismatch => "the request differs from the plan; preview again",
             Self::PlanExpired => "the plan has expired; preview again",
             Self::PlanStale => "something changed since the plan; preview again",
+            Self::PlanTokenUsed => "this plan already started a backfill; preview again",
             Self::MaxParallelExceedsPool => "max_parallel is above the slots of the pool",
             Self::BackfillOverlap => "an active backfill already covers part of this range",
             Self::BackfillNotActive => "the backfill is not active",
@@ -707,6 +712,7 @@ mod tests {
             (DbtHttpError::PlanMismatch, 422, "plan_mismatch"),
             (DbtHttpError::PlanExpired, 409, "plan_expired"),
             (DbtHttpError::PlanStale, 409, "plan_stale"),
+            (DbtHttpError::PlanTokenUsed, 409, "plan_token_used"),
             (
                 DbtHttpError::MaxParallelExceedsPool,
                 422,

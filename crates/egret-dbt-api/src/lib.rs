@@ -199,6 +199,8 @@ pub mod codes {
     pub const PLAN_EXPIRED: &str = "plan_expired";
     /// 409: the release or a partition changed since the plan; preview again.
     pub const PLAN_STALE: &str = "plan_stale";
+    /// 409: the plan token already started a backfill (even one that has finished).
+    pub const PLAN_TOKEN_USED: &str = "plan_token_used";
     /// 422: `max_parallel` is above the slots of the pool for this environment type.
     pub const MAX_PARALLEL_EXCEEDS_POOL: &str = "max_parallel_exceeds_pool";
     /// 409: an active backfill of the same pipeline and environment covers part of this range.

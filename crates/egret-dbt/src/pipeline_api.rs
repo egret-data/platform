@@ -1005,7 +1005,7 @@ async fn plan_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/{name}/backfills",
     summary = "Start a backfill",
-    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
+    description = "Needs the `plan_token` of a plan for the same request. Production: `confirm` equal to the pipeline name, and more than one partition to build waits for approval (`awaiting_approval`). A request without `mode` means `all`. If a partition was published (or built) since the plan, the token no longer matches and the answer is 409 `plan_stale`. A plan token starts one backfill: using it again, even after that backfill has finished, is 409 `plan_token_used`. Audited. With `select_override` only for callers who may manage pipelines; the DTO shows it only to those who may also run jobs. Runs are made per partition, at most `max_parallel` at a time, by the job runner; a `blocked` or `skipped` partition gets no run. If the environment moves to another release, the partitions not started are cancelled. Answers 501 when this process has no job runner.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1018,7 +1018,7 @@ async fn plan_backfill(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing `dbt:read`, `pipeline:backfill` or `dbt:job:run`; `select_override` without `pipeline:manage`; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
-        (status = 409, description = "`plan_expired`, `plan_stale` or `backfill_overlap`", body = ErrorBody),
+        (status = 409, description = "`plan_expired`, `plan_stale`, `plan_token_used` or `backfill_overlap`", body = ErrorBody),
         (status = 422, description = "`plan_token_invalid`, `plan_mismatch`, `confirmation_required`, `range_too_large`, `max_parallel_exceeds_pool` or `nothing_to_build` (every partition of the range is skipped or blocked: no empty backfill is created)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
@@ -1087,6 +1087,9 @@ async fn create_backfill(
                 max_parallel: prep.request.max_parallel,
                 approvals_needed: needed,
                 by: ctx.principal.user_id.0,
+                // `verify` accepted the token above, so it has an id.
+                plan_token: crate::backfill::token_id(&req.plan_token)
+                    .ok_or(ApiError::Domain(DbtHttpError::PlanTokenInvalid))?,
                 partitions: prep.partitions.clone(),
             },
         )

@@ -1327,6 +1327,34 @@ fn part<'a>(b: &'a Value, key: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn a_plan_token_is_spent_even_after_its_backfill_has_finished() {
+    let w = built_world().await;
+    let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "mode": "all"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    body["env"] = json!(w.staging);
+    body["plan_token"] = p["plan_token"].clone();
+    let (s, b) = api(
+        &w,
+        &w.admin,
+        "POST",
+        "/pipelines/waiter/backfills",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let b = settled(&w, &id).await;
+    assert_eq!(b["status"], "succeeded", "{b}");
+    // No overlap any more, and `all` plans do not go stale: only the spent token stops it.
+    let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "plan_token_used");
+    let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
+}
+
+#[tokio::test]
 async fn create_runs_only_what_the_plan_builds_and_says_why_it_did_not_run_the_rest() {
     let w = built_world().await;
     let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
@@ -1545,7 +1573,7 @@ async fn select_override_is_bounded_and_plain_at_the_plan_and_at_the_create() {
 }
 
 #[tokio::test]
-async fn a_plan_token_starts_one_backfill_the_second_use_overlaps() {
+async fn a_plan_token_starts_one_backfill_the_second_use_is_refused() {
     let w = built_world().await;
     raw_in_production(&w).await;
     let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "confirm": "waiter"});
@@ -1563,10 +1591,10 @@ async fn a_plan_token_starts_one_backfill_the_second_use_overlaps() {
     .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
     // Nothing ran yet (it waits for approval), so the token still matches the state: only the
-    // overlap rule stops the replay.
+    // single-use rule stops the replay.
     let (s, e) = api(&w, &w.admin, "POST", "/pipelines/waiter/backfills", body).await;
     assert_eq!(s, StatusCode::CONFLICT, "{e}");
-    assert_eq!(e["code"], "backfill_overlap");
+    assert_eq!(e["code"], "plan_token_used");
     let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
     assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
 }

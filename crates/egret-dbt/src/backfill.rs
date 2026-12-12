@@ -55,6 +55,8 @@ pub struct Claims {
     /// Digest of the per-partition decisions.
     pub state: String,
     pub exp: i64,
+    /// Makes each plan's token its own: a create spends it, once.
+    pub jti: Uuid,
 }
 
 /// Why a token was refused.
@@ -98,6 +100,7 @@ pub fn sign(
         request: request.clone(),
         state: state.to_string(),
         exp: expires.timestamp(),
+        jti: Uuid::new_v4(),
     };
     let body = serde_json::to_vec(&claims).expect("claims serialise");
     let tag = mac(key, &body).finalize().into_bytes();
@@ -105,6 +108,12 @@ pub fn sign(
         format!("{}.{}", B64.encode(&body), B64.encode(tag)),
         expires,
     )
+}
+
+/// The id of a token that [`verify`] accepted: what a create spends.
+pub fn token_id(token: &str) -> Option<Uuid> {
+    let body = B64.decode(token.split_once('.')?.0).ok()?;
+    Some(serde_json::from_slice::<Claims>(&body).ok()?.jti)
 }
 
 /// Reads a token: signature first, then the caller, expiry and request, and last the state.

@@ -46,6 +46,8 @@ pub struct NewBackfill {
     /// Approvals it waits for; 0 starts it at once.
     pub approvals_needed: i32,
     pub by: Uuid,
+    /// The id of the plan token this create spends; a second create with it is refused.
+    pub plan_token: Uuid,
     pub partitions: Vec<DbtPlanPartition>,
 }
 
@@ -225,6 +227,17 @@ impl BackfillRepo {
         if found.is_none() {
             return Err(not_found());
         }
+        // A plan starts one backfill, even after that one has finished.
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.backfills WHERE plan_token_id = $1)",
+        )
+        .bind(nb.plan_token)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if used {
+            return Err(ApiError::Domain(DbtHttpError::PlanTokenUsed));
+        }
         let overlap: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM dbt.backfills WHERE environment_id = $1 AND pipeline = $2 \
              AND status IN ('awaiting_approval','active','paused') AND finished_at IS NULL \
@@ -244,7 +257,8 @@ impl BackfillRepo {
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO dbt.backfills (project_id, environment_id, pipeline, release_id, status, \
              from_day, to_day, mode, select_override, full_refresh, max_parallel, approvals_needed, \
-             created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id",
+             created_by, plan_token_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+             RETURNING id",
         )
         .bind(nb.project)
         .bind(nb.env)
@@ -262,6 +276,7 @@ impl BackfillRepo {
         .bind(nb.max_parallel)
         .bind(nb.approvals_needed)
         .bind(nb.by)
+        .bind(nb.plan_token)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
