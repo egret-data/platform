@@ -29,6 +29,7 @@ mod gate_ops;
 mod gate_store;
 mod observability_api;
 mod pipeline_api;
+pub mod pipeline_run;
 pub mod pipeline_spec;
 pub mod pipeline_store;
 mod policy;

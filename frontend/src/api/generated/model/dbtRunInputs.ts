@@ -8,7 +8,8 @@
 import type { DbtRunInputsVars } from './dbtRunInputsVars';
 
 /**
- * What the run was started with (`vars` hold values; they are never audited).
+ * What the run was started with. `vars` hold values, never audited; whoever may not run
+ * pipelines sees the names with `null` values.
  */
 export interface DbtRunInputs {
   vars: DbtRunInputsVars;

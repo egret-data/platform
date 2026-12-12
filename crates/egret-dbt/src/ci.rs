@@ -374,7 +374,7 @@ impl CiRunner {
             id: run_id,
             project_id: l.project_id,
             workspace_id: l.workspace_id,
-            job_id: Uuid::nil(),
+            job_id: Some(Uuid::nil()),
             environment_id: l.env_id.unwrap_or_default(),
             git_ref: None,
             env_git_ref: None,

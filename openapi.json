@@ -44652,7 +44652,7 @@
           "dbt"
         ],
         "summary": "Run a pipeline now",
-        "description": "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. P4.4 contract: 501 until its PR lands.",
+        "description": "Runs the copy stamped into the release the environment pins, never the branch. A production full refresh needs `confirm` equal to the pipeline name and is audited. A run that finds the pool full is `queued` with `waiting`. `vars` (only keys declared in `inputs`, typed as declared) and the `partition` key (as `egret_partition`) are given to every dbt step as one `--vars` JSON argument.",
         "operationId": "run_pipeline",
         "parameters": [
           {
@@ -44723,6 +44723,16 @@
               }
             }
           },
+          "400": {
+            "description": "`kind_not_supported`: the pipeline file has a step the job runner cannot run yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -44784,7 +44794,7 @@
             }
           },
           "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+            "description": "The job runner is not part of this process (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -49839,7 +49849,7 @@
           "dbt"
         ],
         "summary": "Rerun a pipeline run",
-        "description": "`from=failed` uses `dbt retry` when the run is on the release the environment still pins and `run_results.json` is kept; otherwise 409 `retry_unavailable` and the client may ask again with `from=start`. P4.4 contract: 501 until its PR lands.",
+        "description": "Starts a new run of the same pipeline, environment, partition and vars; `retry_of` names the run it repeats. `from=start` runs every step of the release the environment pins now. `from=failed` runs only the steps that did not succeed, and only on the release that ran them (otherwise 409 `retry_unavailable` and the client may ask again with `from=start`). The request has no `confirm` field. `full_refresh` is not inherited: it defaults to false, and on production a full refresh is refused with 422 `confirmation_required`; to full-refresh a production pipeline use Run now (`confirm` = the pipeline name).",
         "operationId": "rerun_run",
         "parameters": [
           {
@@ -49901,6 +49911,16 @@
               }
             }
           },
+          "400": {
+            "description": "`kind_not_supported`: the pipeline in the release the environment pins now has a step the job runner cannot run yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -49922,7 +49942,7 @@
             }
           },
           "404": {
-            "description": "Project or object not found",
+            "description": "Project, run or pipeline not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49933,6 +49953,16 @@
           },
           "409": {
             "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`confirmation_required`, `partition_invalid` or `invalid_vars`",
             "content": {
               "application/json": {
                 "schema": {
@@ -49952,7 +49982,7 @@
             }
           },
           "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
+            "description": "The job runner is not part of this process (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -90311,7 +90341,7 @@
       },
       "DbtRunInputs": {
         "type": "object",
-        "description": "What the run was started with (`vars` hold values; they are never audited).",
+        "description": "What the run was started with. `vars` hold values, never audited; whoever may not run\npipelines sees the names with `null` values.",
         "required": [
           "vars",
           "full_refresh"
