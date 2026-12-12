@@ -1360,6 +1360,9 @@ async fn check_now_queues_a_source_freshness_run_and_one_at_a_time() {
     // The run is of its own kind and belongs to no job.
     assert_eq!(r["kind"], "freshness", "{r}");
     assert!(r["job_id"].is_null(), "{r}");
+    // It names the environment it checked.
+    assert_eq!(r["env"]["id"], json!(e.env), "{r}");
+    assert!(r["env"]["name"].is_string(), "{r}");
     let jobs = e.ok("/jobs").await;
     assert!(jobs.to_string().find("__freshness").is_none(), "{jobs}");
     // Everything with a rule.

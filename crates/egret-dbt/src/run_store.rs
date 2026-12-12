@@ -377,7 +377,9 @@ impl RunRepo {
             "webhook" => DbtTriggerKind::Webhook,
             _ => DbtTriggerKind::User,
         };
-        let env: Option<DbtEnvRef> = if r.pipeline_name.is_some() {
+        // Pipeline and freshness runs belong to an environment of their own; a job run names it
+        // through its job.
+        let env: Option<DbtEnvRef> = if r.pipeline_name.is_some() || r.purpose == "freshness" {
             sqlx::query_as::<_, (Uuid, String, String)>(
                 "SELECT id, name, deployment_type FROM dbt.environments WHERE id = $1",
             )
