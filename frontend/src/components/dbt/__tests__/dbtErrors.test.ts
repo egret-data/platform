@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, sessionFailure, sessionWarning } from "../dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isDbtNotConfigured, selectorPreviewProblem, sessionFailure, sessionWarning } from "../dbtErrors";
 
 describe("dbtErrorKind", () => {
   it("reads the code the contract defines", () => {
@@ -100,5 +100,28 @@ describe("dbt_not_configured and session_tls_failed (503)", () => {
   it("tells the screen a retry is useless only for the first", () => {
     expect(isDbtNotConfigured(new ApiError(503, "x", "dbt_not_configured"))).toBe(true);
     expect(isDbtNotConfigured(new ApiError(503, "x", "session_tls_failed"))).toBe(false);
+  });
+});
+
+describe("selectorPreviewProblem", () => {
+  const other = () => "fallback";
+  it("409 manifest_unavailable is a line about the project, in words", () => {
+    const p = selectorPreviewProblem(new ApiError(409, "no manifest", "manifest_unavailable"), other);
+    expect(p.where).toBe("line");
+    expect(p.text).toMatch(/Build or deploy/);
+  });
+  it("422 selector_invalid belongs next to the box and keeps the server's reason", () => {
+    expect(selectorPreviewProblem(new ApiError(422, "invalid selector: select: letters, digits and _ . : + @ * / , - and spaces only, none starting with `-`", "selector_invalid"), other)).toEqual({ where: "select", text: "select: letters, digits and _ . : + @ * / , - and spaces only, none starting with `-`" });
+  });
+  it("422 that names exclude belongs next to the Exclude box", () => {
+    expect(selectorPreviewProblem(new ApiError(422, "invalid selector: exclude has more than 50 terms", "selector_invalid"), other)).toEqual({ where: "exclude", text: "exclude has more than 50 terms" });
+  });
+  it("422 that names neither box goes on the count line, not on a box", () => {
+    expect(selectorPreviewProblem(new ApiError(422, "invalid selector: a depth is at most 20", "selector_invalid"), other)).toEqual({ where: "line", text: "invalid selector: a depth is at most 20" });
+    expect(selectorPreviewProblem(new ApiError(422, "not supported in the preview: method `config:`", "selector_invalid"), other).where).toBe("line");
+  });
+  it("400 says the release or environment is not valid; anything else uses the fallback", () => {
+    expect(selectorPreviewProblem(new ApiError(400, "bad ref"), other).text).toMatch(/not valid/);
+    expect(selectorPreviewProblem(new ApiError(502, "x"), other)).toEqual({ where: "line", text: "fallback" });
   });
 });

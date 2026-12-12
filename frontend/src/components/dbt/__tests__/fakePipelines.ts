@@ -3,7 +3,7 @@ import { parse, stringify } from "yaml";
 /**
  * The P4.4 pipeline-as-code routes of the in-memory mock: `get`, `validate`, `convert`, `step-types`
  * and `selector-preview`. It checks the rules the contract names (`code`s) with plain logic, not the
- * real parser; the real routes are 501 stubs for now. Proves the editor; proves nothing about the server.
+ * real parser. `selector-preview` mirrors the real route's contract (200 count, 409 `manifest_unavailable`, 422 `selector_invalid`, 400 bad `ref`/`env`); the other routes are still stubs on the server. Proves the editor; proves nothing about the server.
  */
 export type PReply = { status: number; body?: unknown };
 const err = (status: number, code: string, error: string): PReply => ({ status, body: { error, code } });

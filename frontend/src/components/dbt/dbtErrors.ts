@@ -74,6 +74,8 @@ export type DbtErrorKind =
   | "not_pinned"
   | "policy_forbids"
   | "commit_not_on_default_branch"
+  | "manifest_unavailable"
+  | "selector_invalid"
   | "validation"
   | "forbidden"
   | "not_found"
@@ -113,6 +115,8 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "not_pinned":
     case "policy_forbids":
     case "commit_not_on_default_branch":
+    case "manifest_unavailable":
+    case "selector_invalid":
     case "validation":
     case "git_host_not_connected":
     case "git_host_unauthorized":
@@ -413,4 +417,27 @@ export function pushFailure(error: unknown): { message: string; detail: string |
       "Your changes are committed, but pushing them to the remote failed. This usually means the project has no git credential, or the one attached cannot write to this repository. Attach a git credential with write access in the project settings, then try again.",
     detail: raw || null,
   };
+}
+
+export const MANIFEST_UNAVAILABLE_MESSAGE = "There is no manifest to count against yet. Build or deploy this project first, then the count appears here.";
+export const SELECTOR_REF_INVALID_MESSAGE = "The release, branch or environment this count looks at is not valid.";
+
+/**
+ * What the selector count says when the preview call is refused. `select` or `exclude` means the server
+ * named that box in a 422 and the text belongs next to it; `line` is a state of the project (no manifest),
+ * of the call, or a 422 that names neither box, and goes on the count line.
+ */
+export function selectorPreviewProblem(error: unknown, fallback: (e: unknown) => string): { where: "select" | "exclude" | "line"; text: string } {
+  const kind = dbtErrorKind(error);
+  if (kind === "selector_invalid" && error instanceof ApiError) {
+    const text = error.message || "That is not a dbt selector.";
+    // The server parses both boxes and names the one it refused ("select: ...", "exclude has more than ..."). A
+    // reason that names neither (a bad depth, `@` with `+`) cannot be tied to a box, so it goes on the count line.
+    const named = /^(?:invalid selector:\s*)?((?:select|exclude)\b.*)$/s.exec(text);
+    // The server says "invalid selector: exclude has ..."; under the box the prefix only repeats the label, so it goes.
+    return named ? { where: named[1].startsWith("select") ? "select" : "exclude", text: named[1] } : { where: "line", text };
+  }
+  if (kind === "manifest_unavailable") return { where: "line", text: MANIFEST_UNAVAILABLE_MESSAGE };
+  if (error instanceof ApiError && error.status === 400) return { where: "line", text: SELECTOR_REF_INVALID_MESSAGE };
+  return { where: "line", text: fallback(error) };
 }
