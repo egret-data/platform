@@ -1,7 +1,6 @@
-//! P4.5 Health, Catalog and the freshness list (real, `observability.rs`), plus the routes that
-//! are still contract only: freshness check and snippet, and data diff authorise, then answer 501
-//! `not_implemented` until their PR lands. See `egret-dbt-api::observability` and
-//! `drafts/p4.5-api-contract.md`.
+//! P4.5 Health, Catalog, the freshness list, the freshness snippet and Check now (all real,
+//! `observability.rs`, `freshness_ops.rs`). Check now answers 503 `dbt_not_configured` when no job
+//! executor is set. See `egret-dbt-api::observability` and `drafts/p4.5-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};

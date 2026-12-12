@@ -179,7 +179,7 @@ pub async fn check(
         )));
     }
     if !st.jobs.enabled() {
-        return Err(domain(DbtHttpError::NotImplemented));
+        return Err(domain(DbtHttpError::NotConfigured));
     }
     let release = scope
         .release_id
