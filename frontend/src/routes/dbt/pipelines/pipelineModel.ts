@@ -78,6 +78,7 @@ const CODE_TEXT: Record<string, string> = {
   partition_invalid: "That day is outside the range this pipeline can run.",
   partition_running: "That day is already running.",
   confirmation_required: "Type the pipeline name to confirm.",
+  pipeline_invalid: "This pipeline has problems in its file. Fix them in the editor first.",
   pipeline_not_deployed: "This environment has no release with this pipeline yet.",
   pipeline_overlap_skipped: "A run is already in progress.",
   invalid_vars: "One of the values is not an input of this pipeline.",

@@ -158,6 +158,9 @@ export function BackfillWizard(p: Props) {
             {plan.partitions.filter((q) => q.action === "blocked").map((q) => (
               <p key={q.key} className="text-sm" data-testid={`blocked-${q.key}`}>{q.key} is blocked: {q.blocked_by ? `${q.blocked_by.asset} for ${q.blocked_by.partition} is not ready.` : "an input is not ready."}</p>
             ))}
+            {plan.partitions.filter((q) => q.action === "skip").map((q) => (
+              <p key={q.key} className="text-sm text-muted-foreground" data-testid={`skipped-${q.key}`}>{q.key} is skipped: {q.reason === "asset_not_ready" ? "an input is not ready." : "it was already built on this release."}</p>
+            ))}
             <div className="flex justify-between gap-2">
               <Button variant="outline" onClick={() => setStep("range")}>Back</Button>
               <Button disabled={nothing} onClick={() => setStep("confirm")} data-testid="backfill-next">Continue</Button>

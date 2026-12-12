@@ -77,6 +77,17 @@ describe("Backfill wizard", () => {
     expect(within(screen.getByTestId("plan-grid")).getByTestId("cell-2026-12-02").getAttribute("data-status")).toBe("Blocked, input not ready");
     expect(screen.getByTestId("blocked-2026-12-02").textContent).toContain("raw_orders for 2026-12-02 is not ready");
     expect(posts("/backfills/plan")[0].body).toMatchObject({ env: "production", from: "2026-12-02", to: TODAY, mode: "missing", max_parallel: 1 });
+    const skipped = screen.getAllByTestId(/^skipped-/);
+    expect(skipped).toHaveLength(4);
+    expect(skipped[0].textContent).toContain("is skipped: it was already built on this release.");
+  });
+
+  it("says in words that a pipeline with problems cannot be previewed", async () => {
+    setup(DETAIL);
+    await openWizard();
+    server.failNext.set("POST /pipelines/daily_sales/backfills/plan", { status: 409, body: { error: "x", code: "pipeline_invalid" } });
+    await user().click(screen.getByTestId("backfill-preview"));
+    expect((await screen.findByTestId("plan-error", undefined, LONG)).textContent).toContain("has problems in its file");
   });
 
   it("refuses a range before the pipeline start or longer than 366 days without calling the server", async () => {
