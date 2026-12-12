@@ -1,7 +1,6 @@
-//! Route table, OpenAPI fragment and (for now) 501 handlers.
-//!
-//! Every handler authorises first and only then answers 501, so the permission and feature
-//! contracts are real and tested while the behaviour lands route by route.
+//! Route table and OpenAPI fragment. Most routes are real. The few still declared but not
+//! built (the pools routes and `GET /dbt/runs`) authorise first and only then answer 501, so
+//! the permission and feature contracts are tested while the behaviour lands route by route.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRef, Query, State};
@@ -49,7 +48,7 @@ pub struct DbtState {
     /// Reads the commit a release is made from.
     pub commits: Arc<dyn crate::git::CommitInspector>,
     /// Session launcher state machine; `None` (`dbt.launcher = "none"`) keeps the session
-    /// routes at 501 after their permission check.
+    /// routes at 503 `dbt_not_configured` after their permission check.
     pub studio: Option<Arc<crate::sessions::SessionManager>>,
     /// dbt runs: invocation history, engine lookup and the per-run engine token.
     pub runs: crate::runs::Runs,

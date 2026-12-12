@@ -1,7 +1,7 @@
-//! P4.4 unified Pipelines (contract stage): every route authorises, then answers 501
-//! `not_implemented`. Pipeline-as-code, runs, partitions, backfills and pools land in the
-//! following PRs; the shapes here are final. See `egret-dbt-api::pipeline` and
-//! `drafts/p4.4-api-contract.md`.
+//! P4.4 unified Pipelines: pipeline-as-code, runs, partitions and backfills are real routes.
+//! Run now, rerun and backfill need a job executor and answer 503 `dbt_not_configured` without
+//! one. Only the pools routes still authorise and then answer 501 `not_implemented`. See
+//! `egret-dbt-api::pipeline` and `drafts/p4.4-api-contract.md`.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
