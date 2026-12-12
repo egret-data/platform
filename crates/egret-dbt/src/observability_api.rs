@@ -8,14 +8,14 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use egret_core::http::{ApiError, ErrorBody};
+use egret_core::http::ErrorBody;
 use egret_core::WorkspacePath;
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
 use uuid::Uuid;
 
 use crate::change_api::{body_error, need_to};
-use crate::error::{DbtHttpError, DbtResult};
+use crate::error::DbtResult;
 use crate::routes::DbtState;
 use crate::{DBT_CR_READ, DBT_DEVELOP, DBT_JOB_RUN, DBT_READ, DBT_RUN_READ};
 
@@ -456,7 +456,6 @@ async fn freshness_snippet(
         (status = 404, description = "`change_request_not_found` or `data_diff_not_found`", body = ErrorBody),
         (status = 409, description = "`data_diff_running`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_data_diff(
