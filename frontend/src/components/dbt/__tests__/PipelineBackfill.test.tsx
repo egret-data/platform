@@ -12,7 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { RUNS_NOW } from "./fakeWorkspaceRuns";
+import { FIXED_NOW } from "./fakeWorkspaceRuns";
 import { TODAY } from "./fakeBackfills";
 
 const LONG = { timeout: 6000 };
@@ -23,7 +23,7 @@ const ALL = [...MANAGE, "pipeline:backfill"];
 const DECIDE = [...ALL, "dbt:deploy"];
 let server: FakeDbtServer;
 
-beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(RUNS_NOW); });
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(FIXED_NOW); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function Where() {

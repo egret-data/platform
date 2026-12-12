@@ -1,16 +1,16 @@
-import { RUNS_NOW } from "./fakeWorkspaceRuns";
+import { FIXED_NOW } from "./fakeWorkspaceRuns";
 import type { PReply } from "./fakePipelines";
 
 /**
  * The P4.4 pipeline detail, run-now, partition and backfill routes of the in-memory mock. It checks the
  * rules the contract names (`code`s) with plain logic; the real routes are 501 stubs for now.
- * Proves the screens; proves nothing about the server. Time is `RUNS_NOW` (2026-12-10 10:00Z).
+ * Proves the screens; proves nothing about the server. Time is `FIXED_NOW` (2026-12-10 10:00Z).
  */
 const err = (status: number, code: string, error: string, extra: Record<string, unknown> = {}): PReply => ({ status, body: { error, code, ...extra } });
 const day = (key: string) => Date.parse(`${key}T00:00:00Z`);
 const keyOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const DAY = 86_400_000;
-export const TODAY = keyOf(RUNS_NOW + 7 * 3_600_000);
+export const TODAY = keyOf(FIXED_NOW + 7 * 3_600_000);
 export const PIPELINE = "daily_sales";
 export const START = "2025-01-01";
 const MODELS = [
@@ -180,7 +180,7 @@ export class FakeBackfills {
     const dto = {
       id, job_id: null, kind: "pipeline", pipeline: name, partition: b.partition ?? null, environment_id: ENVS[env as "production"]?.id ?? "env-prod", env: ENVS[env as "production"] ?? ENVS.production,
       status: "queued", git_sha: "9f3c2a1d0e", release_id: "rel-12", triggered_by: { kind: "user" }, trigger: { kind: "user", user: { id: "u1", display_name: "You" } },
-      queued_at: new Date(RUNS_NOW).toISOString(), started_at: null, finished_at: null, error: null, overlap_skipped: false, steps: [], artifacts: [], waiting: null,
+      queued_at: new Date(FIXED_NOW).toISOString(), started_at: null, finished_at: null, error: null, overlap_skipped: false, steps: [], artifacts: [], waiting: null,
       inputs: { vars: b.vars ?? {}, full_refresh: !!b.full_refresh, partition: b.partition ?? null }, models: null, run_as: "svc_dbt_shop", failed: null, failing_since: null, rerun: null, retry_of: null, backfill_id: null,
     };
     this.addRun(dto);
@@ -212,7 +212,7 @@ export class FakeBackfills {
       ...(build > 0 ? [{ code: "pool_contended", message: "Pool lake_write has 0 of 1 free slots; other runs will queue for about 2 h." }] : []),
     ];
     return { status: 200, body: {
-      plan_token: this.token, expires_at: new Date(RUNS_NOW + 15 * 60_000).toISOString(), release_id: "rel-12",
+      plan_token: this.token, expires_at: new Date(FIXED_NOW + 15 * 60_000).toISOString(), release_id: "rel-12",
       summary: { partitions_total: keys.length, partitions_build: build, partitions_skip: skip, partitions_blocked: blocked, models_count: MODELS.length, model_runs_total: keys.length * MODELS.length, model_runs_build: build * MODELS.length, model_runs_skipped: skip * MODELS.length, model_runs_blocked: blocked * MODELS.length, estimate_s: build ? 312 * Math.ceil(build / mp) : null, estimate_runs: build ? 5 : 0, max_parallel: mp, estimate_basis: build ? "last_runs" : "none" },
       models: MODELS, partitions: parts, pool: { name: "lake_write", free: 0, total: 1, waiting: 1 }, needs_approval: prod && build > 1, confirm_required: prod, warnings,
     } };
@@ -295,7 +295,7 @@ export class FakeBackfills {
   }
 }
 
-function iso(minFromNow: number) { return new Date(RUNS_NOW + minFromNow * 60_000).toISOString(); }
+function iso(minFromNow: number) { return new Date(FIXED_NOW + minFromNow * 60_000).toISOString(); }
 export function range(from: string, to: string): string[] {
   const out: string[] = [];
   for (let t = day(from); t <= day(to); t += DAY) out.push(keyOf(t));
