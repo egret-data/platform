@@ -107,14 +107,15 @@ async fn permissions_split_read_develop_manage() {
 
 /// P4.4 stubs: `pipeline:manage`, `pipeline:backfill` and pool writes (`dbt:manage`) belong to
 /// `ws_admin` only. The editor is refused (403) before the body is read; the admin passes
-/// authorisation and meets the stub's 501.
+/// authorisation and meets the stub's 501. Rerun is a real route and is checked separately in
+/// `rerun_is_admin_only_and_answers_503_or_404_without_an_executor`.
 #[tokio::test]
 async fn p44_write_routes_are_admin_only_and_answer_501() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let editor = fx.member("ws_editor").await;
     let admin = fx.member("ws_admin").await;
-    let (id, env, run, bf) = (
+    let (id, env, _run, bf) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -134,7 +135,6 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
             format!("/projects/{id}/pipelines/daily/backfills/plan"),
         ),
         ("POST", format!("/projects/{id}/backfills/{bf}/pause")),
-        ("POST", format!("/projects/{id}/runs/{run}/rerun")),
         ("POST", "/pools".to_string()),
         ("DELETE", "/pools/lake_write".to_string()),
     ] {
@@ -149,6 +149,30 @@ async fn p44_write_routes_are_admin_only_and_answer_501() {
                     && s == StatusCode::NOT_FOUND,
             "admin {m} {rest}: {s} {b}"
         );
+    }
+}
+
+/// Rerun is a real route: a non-admin is refused (403) before anything is read; an admin on a
+/// server with no job executor gets 503 `dbt_not_configured`, or 404 when the run is not found.
+#[tokio::test]
+async fn rerun_is_admin_only_and_answers_503_or_404_without_an_executor() {
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let editor = fx.member("ws_editor").await;
+    let admin = fx.member("ws_admin").await;
+    let rest = format!("/projects/{}/runs/{}/rerun", Uuid::new_v4(), Uuid::new_v4());
+    // The route reads its body (`from` is required) after authorisation.
+    let body = r#"{"from":"start"}"#;
+    let (s, b) = fx.send_json("POST", &rest, Some(&editor), true, body).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "editor {rest}: {b}");
+    let (s, b) = fx.send_json("POST", &rest, Some(&admin), true, body).await;
+    assert_ne!(s, StatusCode::NOT_IMPLEMENTED, "admin {rest}: {b}");
+    assert!(
+        s == StatusCode::SERVICE_UNAVAILABLE || s == StatusCode::NOT_FOUND,
+        "admin {rest}: {s} {b}"
+    );
+    if s == StatusCode::SERVICE_UNAVAILABLE {
+        assert_eq!(b["code"], "dbt_not_configured", "{b}");
     }
 }
 
