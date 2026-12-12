@@ -26,6 +26,7 @@ import { folderCollapseKey, groupByFolder, showFolderSections, useCollapsed, UNC
 import { FolderHeaderRow } from "@/components/explore/FolderHeaderRow";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { errorText } from "@/lib/errorText";
 
 type SortKey = "name" | "card_count" | "updated_at";
 const DASHBOARD_NOUN = { singular: "dashboard", plural: "dashboards" };
@@ -155,12 +156,12 @@ export default function Dashboards() {
     const desc = description.trim();
     const body = desc ? { name: name.trim(), description: desc } : { name: name.trim() };
     try { const d = await create.mutateAsync(body); setOpen(false); setName(""); setDescription(""); nav(`/explore/${ws}/dashboards/${d.id}`); }
-    catch (e) { toast.error(String(e)); }
+    catch (e) { toast.error(errorText(e)); }
   }
-  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(String(e)));
+  const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   async function doBulkTrash() {
-    for (const id of bulk.selectedIds) { try { await trash.mutateAsync(id); } catch (e) { toast.error(String(e)); } }
+    for (const id of bulk.selectedIds) { try { await trash.mutateAsync(id); } catch (e) { toast.error(errorText(e)); } }
     toast.success("Moved to Trash"); bulk.clear();
   }
   /**
@@ -171,7 +172,7 @@ export default function Dashboards() {
     const moved = await moveEach(
       bulk.selectedIds,
       (id) => setFolder.mutateAsync({ id, folder_id: folderId }),
-      (e) => toast.error(String(e)),
+      (e) => toast.error(errorText(e)),
     );
     if (moved > 0) toast.success(`Moved ${moved} ${moved === 1 ? "dashboard" : "dashboards"}`);
     bulk.clear();
@@ -184,7 +185,7 @@ export default function Dashboards() {
     try {
       const existing = folders.find((f) => f.name.toLowerCase() === trimmed.toLowerCase());
       folderId = existing ? existing.id : (await createFolder.mutateAsync(trimmed)).id;
-    } catch (e) { toast.error(String(e)); return; }
+    } catch (e) { toast.error(errorText(e)); return; }
     await doBulkMoveTo(folderId);
   }
 
@@ -214,7 +215,7 @@ export default function Dashboards() {
         <DashboardActionsMenu
           ws={ws} dash={d} trashed={showTrash} folders={folders} canManage={canManage}
           onDuplicate={(x) => guard(duplicate.mutateAsync(x.id).then((c) => nav(`/explore/${ws}/dashboards/${c.id}`)))}
-          onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(String(e)))}
+          onMove={(x, fid) => setFolder.mutateAsync({ id: x.id, folder_id: fid }).catch((e) => toast.error(errorText(e)))}
           onNewFolder={(x) => setFolderDialog({ mode: "move", dash: x })}
           onTrash={setPendingTrash}
           onRestore={(x) => guard(restore.mutateAsync(x.id))}
@@ -379,7 +380,7 @@ export default function Dashboards() {
                         onShare={group.folder && canManage ? () => setFolderShare({ id: group.folder!.id, name: group.folder!.name }) : undefined}
                         onRename={group.folder && canManage ? () => setFolderDialog({ mode: "rename", folder: group.folder! }) : undefined}
                         onDelete={group.folder && canManage ? () => setPendingFolderDelete(group.folder!) : undefined}
-                        onDropItem={canManage ? (id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(String(e))) : undefined}
+                        onDropItem={canManage ? (id) => setFolder.mutateAsync({ id, folder_id: group.folder?.id ?? null }).catch((e) => toast.error(errorText(e))) : undefined}
                       />
                       {!isCollapsed && group.rows.map(renderRow)}
                     </tbody>
@@ -401,10 +402,10 @@ export default function Dashboards() {
         onOpenChange={(o) => { if (!o) setFolderDialog(null); }}
         onSubmit={(name) => {
           const d = folderDialog!;
-          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(String(e)));
-          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.dash!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(String(e)));
+          if (d.mode === "rename") renameFolder.mutateAsync({ id: d.folder!.id, name }).catch((e) => toast.error(errorText(e)));
+          else if (d.mode === "move") createFolder.mutateAsync(name).then((f) => setFolder.mutateAsync({ id: d.dash!.id, folder_id: f.id })).then(() => toast.success("Moved")).catch((e) => toast.error(errorText(e)));
           else if (d.mode === "bulkmove") doBulkMoveToNew(name);
-          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(String(e)));
+          else createFolder.mutateAsync(name).then(() => toast.success("Folder created")).catch((e) => toast.error(errorText(e)));
         }}
       />
 
@@ -428,7 +429,7 @@ export default function Dashboards() {
         onConfirm={() => {
           const target = pendingFolderDelete;
           setPendingFolderDelete(null);
-          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(String(e)));
+          if (target) removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")).catch((e) => toast.error(errorText(e)));
         }}
       />
 

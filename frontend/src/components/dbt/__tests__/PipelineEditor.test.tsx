@@ -12,7 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
-import { stepRows, removeStep, uniqueStepId, setStep, callProblem, timeoutMinutes, keptParams } from "@/routes/dbt/pipelines/editorModel";
+import { stepRows, removeStep, uniqueStepId, setStep, callProblem, issueText, timeoutMinutes, keptParams } from "@/routes/dbt/pipelines/editorModel";
 import { DAILY_SALES } from "./fakePipelines";
 import { ApiError } from "@/api/client";
 
@@ -104,6 +104,41 @@ describe("Pipeline editor", () => {
     fireEvent.change(box, { target: { value: "name: daily_sales\nsteps:\n  - id: only\n    type: dbt.build\n" } });
     await userEvent.click(screen.getByRole("tab", { name: "Design" }));
     await waitFor(() => expect(within(screen.getByTestId("step-list")).getAllByRole("button")).toHaveLength(1), LONG);
+  });
+
+  it("a syntax error in the problems list says it in words, with the place once and none of the parser's text", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "name: [oops" } });
+    const list = await screen.findByTestId("problems", undefined, LONG);
+    await waitFor(() => expect(list.textContent).toContain("Line 1, column"), LONG);
+    expect(list.textContent).toContain("The code is not valid YAML.");
+    expect(list.textContent).not.toMatch(/unknown field|`|at line|yaml_syntax/);
+    expect(list.textContent!.match(/line 1/gi)).toHaveLength(1);
+  });
+
+  it("Code → Design: the syntax notice shows the place once and not the parser's text", async () => {
+    setup(DEV, undefined, "daily_sales", "?tab=code");
+    const box = (await screen.findByLabelText("Pipeline YAML", undefined, LONG)) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "name: [oops" } });
+    await userEvent.click(screen.getByRole("tab", { name: "Design" }));
+    const text = (await screen.findByTestId("editor-problem", undefined, LONG)).textContent!;
+    expect(text).toContain("The code has a syntax error at line 1, column");
+    expect(text).not.toMatch(/unknown field|`|yaml_syntax|\(line/);
+    expect(text.match(/line 1/gi)).toHaveLength(1);
+  });
+
+  it("issueText: a code the screen knows gets its own sentence, a code-like message is never shown", () => {
+    const base = { path: "", code: "x", message: "" };
+    expect(issueText({ ...base, code: "yaml_syntax", message: "bad `x` at line 2 column 3" })).toBe("The code is not valid YAML.");
+    expect(issueText({ ...base, code: "name_invalid", message: "The name may only use letters and digits." })).toBe("The name may only use letters and digits.");
+    expect(issueText({ ...base, code: "whatever", message: "some_internal_code" })).toBe("This pipeline has a problem here.");
+    expect(issueText({ ...base, code: "whatever", message: "" })).toBe("This pipeline has a problem here.");
+  });
+
+  it("callProblem: a refusal with a parser's text or a bare code is not shown", () => {
+    expect(callProblem(new ApiError(422, "bad `x` at line 2 column 3 (line 2, column 3)", "yaml_syntax"), "read the code")).toBe("The code is not valid YAML.");
+    expect(callProblem(new ApiError(422, "invalid_vars", "invalid_vars"), "run it")).toBe("Could not run it. Check your connection and try again.");
   });
 
   it("a file with comments locks the form and points to Code", async () => {

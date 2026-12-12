@@ -13,6 +13,7 @@ vi.mock("@/api/apps", () => ({
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import { toast } from "sonner";
+import { ApiError } from "@/api/client";
 import { RenameAppDialog } from "@/components/apps/RenameAppDialog";
 
 const APP = { id: "a1", name: "Revenue", description: "Old words" };
@@ -77,5 +78,12 @@ describe("RenameAppDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("forbidden: app:write"));
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("says a 403 in plain words instead of the bare status text", async () => {
+    updateMutateAsync.mockRejectedValue(new ApiError(403, "Forbidden"));
+    renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/permission/)));
   });
 });

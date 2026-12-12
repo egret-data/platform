@@ -21,7 +21,8 @@ export interface DataPanelProps {
   /** Preview a table's data (fully-qualified name) — opens a new query tab. */
   onPreview?: (fqn: string) => void;
   /** Called when the user clicks the collapse button. */
-  onCollapse: () => void;
+  /** Omitted when the panel lives in a sheet (it has its own close button). */
+  onCollapse?: () => void;
 }
 
 const matches = (label: string, filter: string) =>
@@ -331,9 +332,11 @@ export function DataPanel({ ws, dbId, onDb, onInsert, onWords, onSchema, onPrevi
         <span className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
           <Database className="h-3.5 w-3.5" /> Explorer
         </span>
-        <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={onCollapse} aria-label="Collapse explorer" title="Collapse">
-          <PanelLeftClose className="h-4 w-4" />
-        </Button>
+        {onCollapse && (
+          <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={onCollapse} aria-label="Collapse explorer" title="Collapse">
+            <PanelLeftClose className="h-4 w-4" />
+          </Button>
+        )}
       </div>
 
       <div className="space-y-2 border-b p-2">

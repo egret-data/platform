@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { errorText } from "@/lib/errorText";
 
 /**
  * Rename an app and edit its description (`PATCH`).
@@ -36,7 +37,7 @@ export function RenameAppDialog({ ws, app, open, onOpenChange }: {
       await update.mutateAsync({ id: app.id, name: trimmed, description: description.trim() });
       onOpenChange(false);
     } catch (err) {
-      toast.error(String((err as Error)?.message ?? err));
+      toast.error(errorText(err));
     }
   }
 

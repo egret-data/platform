@@ -34,6 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorStatus } from "@/lib/httpStatus";
 import { Forbidden } from "@/routes/Forbidden";
 import { timeAgo, fullTimestamp } from "@/lib/relativeTime";
+import { errorText } from "@/lib/errorText";
 
 /** Small dot colour for a role, using semantic design tokens (mirrors Members). */
 function roleDotColor(role: string): string {
@@ -90,7 +91,7 @@ export default function AccessRequests() {
       { id, role, expires_at: toExpiresAt(expiresDate) },
       {
         onSuccess: () => toast.success("Request approved"),
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
     setApproveTarget(null);
@@ -103,7 +104,7 @@ export default function AccessRequests() {
       { id, note: note.trim() || undefined },
       {
         onSuccess: () => toast.success("Request denied"),
-        onError: (e) => toast.error(String(e)),
+        onError: (e) => toast.error(errorText(e)),
       },
     );
     setDenyTarget(null);

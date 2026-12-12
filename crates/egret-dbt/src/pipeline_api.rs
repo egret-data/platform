@@ -465,6 +465,7 @@ async fn run_pipeline(
         (status = 403, description = "Missing dbt:read and dbt:run:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "`env` is missing, or `env`, `from` or `to` is malformed", body = ErrorBody),
         (status = 404, description = "`pipeline_not_found`", body = ErrorBody),
+        (status = 409, description = "`pipeline_invalid`: the stored pipeline's time zone does not parse", body = ErrorBody),
         (status = 422, description = "`partition_invalid` (`from` is after `to`), `range_too_large` or `partition_not_supported`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -492,9 +493,18 @@ async fn list_pipeline_partitions(
     let part = spec
         .partition
         .ok_or(ApiError::Domain(DbtHttpError::PartitionNotSupported))?;
-    let tz: chrono_tz::Tz = part.timezone.parse().map_err(|_| not_found())?;
+    // A stored spec passed validation, so a zone that does not parse is a spec that no longer
+    // validates, not a pipeline that is missing.
+    let tz: chrono_tz::Tz = part
+        .timezone
+        .parse()
+        .map_err(|_| ApiError::Domain(DbtHttpError::PipelineInvalid))?;
     let to = to.unwrap_or_else(|| chrono::Utc::now().with_timezone(&tz).date_naive());
-    let from = from.unwrap_or(to - chrono::Duration::days(13));
+    // `to` may be the first day `NaiveDate` can hold; the default `from` then stops there.
+    let from = from.unwrap_or_else(|| {
+        to.checked_sub_signed(chrono::Duration::days(13))
+            .unwrap_or(NaiveDate::MIN)
+    });
     let keys = crate::pipeline_state::keys(from, to, part.start)?;
     let items = crate::pipeline_state::PipelineStateRepo::new(st.projects.db())
         .grid(env, &name, &keys)
@@ -541,8 +551,7 @@ async fn pause_pipeline(
     let Json(req) = body.map_err(body_error)?;
     deployed(&st, &ctx, id, env, &name).await?;
     let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
-    let was = state.state(env, &name).await?;
-    let now = state
+    let (now, changed) = state
         .pause(
             env,
             id,
@@ -551,7 +560,7 @@ async fn pause_pipeline(
             req.reason.as_deref(),
         )
         .await?;
-    if !was.paused {
+    if changed {
         audit_pause(&st, &ctx, "dbt.pipeline.pause", &name, env);
     }
     crate::pipeline_flows::sync_pipeline(
@@ -659,9 +668,8 @@ async fn resume_pipeline(
     need_to(&st, &ctx, DBT_PIPELINE_MANAGE, "resume pipelines").await?;
     deployed(&st, &ctx, id, env, &name).await?;
     let state = crate::pipeline_state::PipelineStateRepo::new(st.projects.db());
-    let was = state.state(env, &name).await?;
-    let now = state.resume(env, &name).await?;
-    if was.paused {
+    let (now, changed) = state.resume(env, &name).await?;
+    if changed {
         audit_pause(&st, &ctx, "dbt.pipeline.resume", &name, env);
     }
     crate::pipeline_flows::sync_pipeline(

@@ -96,6 +96,11 @@ describe("Datasets on the Explore primitives", () => {
     expect(btn).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("names what the search box searches", () => {
+    renderAt();
+    expect(screen.getByPlaceholderText("Search datasets…")).toBeInTheDocument();
+  });
+
   // Asserts the COUNT, not that one exists: the defect this guards is a layout
   // wrapper silently taking a route's only h1 with it.
   it("renders exactly one h1, and it is the page title", () => {

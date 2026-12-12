@@ -60,6 +60,7 @@ import { ChartPickerList } from "@/components/chart/dashboard/ChartPickerList";
 import { startTabsDraft, serializeLayout, addTab, renameTab, reorderTab, deleteTab, duplicateTab, moveCardToTab, type DraftTab, type DraftCard } from "@/components/chart/dashboard/tabs";
 import { toast } from "sonner";
 import { PageTitle } from "@/components/layout/PageTitle";
+import { errorText } from "@/lib/errorText";
 
 /** Loads distinct column values for one category/id parameter (hook is called
  * unconditionally inside this child so the Rules of Hooks are respected). */
@@ -625,7 +626,7 @@ export default function DashboardView() {
       setEditing(false); setDraftCards(null); setDraftTabs(null); setEditPanel(null); setDraftName(""); setNewCardId(null);
       editBaselineRef.current = null;
       toast.success("Saved");
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   // Description-only save from the info sidebar: rebuild the SAME whole-layout PUT body from the
@@ -638,7 +639,7 @@ export default function DashboardView() {
     update
       .mutateAsync({ id: dashboard.id, name: dashboard.name, description: next, parameters: dashboard.parameters ?? [], tabs: tabPayload, width: dashboard.width, cards: cardPayload })
       .then(() => toast.success("Saved"))
-      .catch((e) => toast.error(String(e)));
+      .catch((e) => toast.error(errorText(e)));
   }
 
   const activeParamId = editing && editPanel?.kind === "filter" ? editPanel.paramId : null;
@@ -703,7 +704,7 @@ export default function DashboardView() {
         onEdit={startEdit}
         onCancelEdit={requestCancelEdit}
         onSave={onSave}
-        onToggleBookmark={() => { (dash.bookmarked ? removeBookmark : addBookmark).mutateAsync(dash.id).catch((e) => toast.error(String(e))); }}
+        onToggleBookmark={() => { (dash.bookmarked ? removeBookmark : addBookmark).mutateAsync(dash.id).catch((e) => toast.error(errorText(e))); }}
         onToggleInfo={() => setShowInfo((v) => !v)}
         onAddFilter={addFilter}
         onAddCard={() => openPanel({ kind: "add" })}
@@ -722,7 +723,7 @@ export default function DashboardView() {
       {dash.deleted_at && (
         <div className="mb-3 flex items-center justify-between rounded-md border border-highlight/40 bg-highlight/10 px-3 py-2 text-sm">
           <span>This dashboard is in the trash.</span>
-          <Button size="sm" variant="outline" onClick={async () => { try { await restoreMut.mutateAsync(dash.id); } catch (e) { toast.error(String(e)); } }}>Restore</Button>
+          <Button size="sm" variant="outline" onClick={async () => { try { await restoreMut.mutateAsync(dash.id); } catch (e) { toast.error(errorText(e)); } }}>Restore</Button>
         </div>
       )}
       {/* Narrow viewports wrap this row rather than clipping it. Clipping is what made the
@@ -739,7 +740,7 @@ export default function DashboardView() {
           {!editing && (
             <>
               <Button size="sm" variant="ghost" aria-label={dash.bookmarked ? "remove bookmark" : "add bookmark"}
-                onClick={async () => { try { await (dash.bookmarked ? removeBookmark : addBookmark).mutateAsync(dash.id); } catch (e) { toast.error(String(e)); } }}>
+                onClick={async () => { try { await (dash.bookmarked ? removeBookmark : addBookmark).mutateAsync(dash.id); } catch (e) { toast.error(errorText(e)); } }}>
                 <Star className={`h-4 w-4 ${dash.bookmarked ? "fill-highlight text-highlight" : ""}`} />
               </Button>
               <RefreshMenu
@@ -1023,7 +1024,7 @@ export default function DashboardView() {
             onOpenHistory={() => setHistoryOpen(true)}
             onRevert={async (revisionId) => {
               try { await revert.mutateAsync({ id: dash.id, revisionId }); toast.success("Reverted"); }
-              catch (e) { toast.error(String(e)); }
+              catch (e) { toast.error(errorText(e)); }
             }}
             onClose={() => setShowInfo(false)}
             onSaveDescription={saveDescription}
@@ -1036,7 +1037,7 @@ export default function DashboardView() {
               try {
                 await setCertification.mutateAsync({ id: dash.id, certified: next, details });
                 toast.success(next ? "Certified" : "Certification withdrawn");
-              } catch (e) { toast.error(String(e)); }
+              } catch (e) { toast.error(errorText(e)); }
             }}
           />
         )}

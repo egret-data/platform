@@ -155,6 +155,16 @@ describe("Apps list", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/explore/acme/apps/new-id/edit"));
   });
 
+  it("says a refused create (403) in plain words", async () => {
+    serve([]);
+    createMutateAsync.mockRejectedValue(new ApiError(403, "Forbidden"));
+    renderApps();
+    fireEvent.click(screen.getByRole("button", { name: "+ App" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Fresh" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/permission/)));
+  });
+
   it("will not create an app with no name", async () => {
     serve([]);
     renderApps();

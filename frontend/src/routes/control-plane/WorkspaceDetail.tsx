@@ -80,6 +80,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { BackLink, DetailHeader } from "@/components/layout/DetailHeader";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ImpersonatedBy } from "@/components/control-plane/ImpersonatedBy";
+import { errorText } from "@/lib/errorText";
 
 const TABS = ["overview", "members", "resources", "features", "requests", "activity"] as const;
 type TabKey = (typeof TABS)[number];
@@ -130,7 +131,7 @@ export default function WorkspaceDetail() {
         toast.success("Workspace archived");
         invalidate();
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
   const restoreMut = useAdminWorkspacesRestoreWs({
@@ -139,7 +140,7 @@ export default function WorkspaceDetail() {
         toast.success("Workspace restored");
         invalidate();
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
 
@@ -454,7 +455,7 @@ function AssignedEnginesSection({ workspaceId }: { workspaceId: string }) {
         toast.success("Engine removed");
         invalidate();
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
 
@@ -574,7 +575,7 @@ function AssignEngineDialog({
         onDone();
         onOpenChange(false);
       },
-      onError: (e) => toast.error(String(e)),
+      onError: (e) => toast.error(errorText(e)),
     },
   });
 
@@ -668,7 +669,7 @@ function RequestsTab({ slug }: { slug: string }) {
                   { id: r.id },
                   {
                     onSuccess: () => toast.success("Request denied"),
-                    onError: (e) => toast.error(String(e)),
+                    onError: (e) => toast.error(errorText(e)),
                   },
                 )
               }
@@ -683,7 +684,7 @@ function RequestsTab({ slug }: { slug: string }) {
                   { id: r.id, role: r.requested_role },
                   {
                     onSuccess: () => toast.success("Request approved"),
-                    onError: (e) => toast.error(String(e)),
+                    onError: (e) => toast.error(errorText(e)),
                   },
                 )
               }
@@ -828,7 +829,7 @@ function RenameDialog({
       onDone();
       onOpenChange(false);
     } catch (err) {
-      toast.error(String(err));
+      toast.error(errorText(err));
     }
   }
 
@@ -895,7 +896,7 @@ function TransferOwnerDialog({
       onDone();
       onOpenChange(false);
     } catch (err) {
-      toast.error(String(err));
+      toast.error(errorText(err));
     }
   }
 

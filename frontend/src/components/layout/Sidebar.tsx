@@ -243,9 +243,13 @@ interface SidebarProps {
   collapsed: boolean;
   /** Absent when the rail is forced (a narrow window): there is nothing to toggle. */
   onToggle?: () => void;
+  /** Rendered inside the phone drawer: no frame of its own (the sheet has one) and full width. */
+  drawer?: boolean;
 }
 
-export function Sidebar({ collapsed, onToggle }: SidebarProps) {
+/** The nav groups this reader sees here. Shared with `AppShell`, which hides the phone menu
+ *  button when there is nothing to open (a refusal page: `Sidebar` renders no rail either). */
+export function useNavGroups() {
   const pathname = useLocation().pathname;
   const app = appForPath(pathname);
   const { workspace } = useParams();
@@ -285,6 +289,12 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
               (!item.feature || enabledFeatures.includes(item.feature)) && holdsInWorkspace(item.wsPerm),
           ),
         })).filter((group) => group.items.length > 0);
+  return { groups, app, workspace };
+}
+
+export function Sidebar({ collapsed, onToggle, drawer = false }: SidebarProps) {
+  const pathname = useLocation().pathname;
+  const { groups, app, workspace } = useNavGroups();
   const base =
     app === "governance" ? "/governance" : app === "control-plane" ? "/control-plane" : `/explore/${workspace ?? ""}`;
 
@@ -345,7 +355,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
       return (
         <Tooltip key={label}>
           <TooltipTrigger asChild>
-            <NavLink to={path} end={end} className={cls}>
+            <NavLink to={path} end={end} className={cls} aria-label={label}>
               <Icon className="h-4 w-4 shrink-0" />
             </NavLink>
           </TooltipTrigger>
@@ -372,9 +382,13 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     <nav
       data-testid="app-sidebar"
       data-collapsed={collapsed ? "true" : "false"}
-      className={`flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
-        collapsed ? "w-16" : "w-56"
-      }`}
+      className={
+        drawer
+          ? "flex flex-col gap-1"
+          : `flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-card p-3 transition-[width] duration-200 ${
+              collapsed ? "w-16" : "w-56"
+            }`
+      }
     >
       {groups.map(({ heading, items }, groupIndex) => {
         // Icon-rail mode: no headings / no per-group collapse, just separated icons.

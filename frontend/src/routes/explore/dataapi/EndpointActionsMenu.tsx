@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { RowActionsMenu } from "@/components/explore/RowActionsMenu";
 import { MoveToFolderItems } from "@/components/explore/MoveToFolderSub";
+import { errorText } from "@/lib/errorText";
 // Mutations come from the hand-written wrapper, never from the generated hooks:
 // the wrapper is what owns the cache invalidation (see `src/api/dataApi.ts`).
 // Wired to the generated hook directly, "Endpoint disabled" toasts over a row
@@ -99,7 +100,7 @@ export function EndpointActionsMenu({ ws, endpoint, trashed = false, folders, on
       await updateMutation.mutateAsync({ workspace: ws, id: endpoint.id, data: { folder_id: folderId } });
       toast.success(folderId === null ? "Removed from folder" : "Moved");
     } catch (err) {
-      toast.error(String(err));
+      toast.error(errorText(err));
     }
   }
 
@@ -115,7 +116,7 @@ export function EndpointActionsMenu({ ws, endpoint, trashed = false, folders, on
             // once-live endpoint will otherwise assume its URL is serving again.
             restoreMutation.mutateAsync({ workspace: ws, id: endpoint.id })
               .then(() => toast.success("Endpoint restored as disabled"))
-              .catch((err) => toast.error(String(err)));
+              .catch((err) => toast.error(errorText(err)));
           }}
         >
           Restore
@@ -141,7 +142,7 @@ export function EndpointActionsMenu({ ws, endpoint, trashed = false, folders, on
           onClick={() =>
             disableMutation.mutateAsync({ workspace: ws, id: endpoint.id })
               .then(() => toast.success("Endpoint disabled"))
-              .catch((err) => toast.error(String(err)))
+              .catch((err) => toast.error(errorText(err)))
           }
         >
           Disable
@@ -163,7 +164,7 @@ export function EndpointActionsMenu({ ws, endpoint, trashed = false, folders, on
             if (endpoint.live_version_id == null || enableMutation.isPending) return;
             enableMutation.mutateAsync({ workspace: ws, id: endpoint.id })
               .then(() => toast.success("Endpoint enabled"))
-              .catch((err) => toast.error(String(err)));
+              .catch((err) => toast.error(errorText(err)));
           }}
         >
           Enable
@@ -190,7 +191,7 @@ export function EndpointActionsMenu({ ws, endpoint, trashed = false, folders, on
           if (liveBlocksTrash || trashMutation.isPending) return;
           trashMutation.mutateAsync({ workspace: ws, id: endpoint.id })
             .then(() => toast.success("Moved to Trash"))
-            .catch((err) => toast.error(String(err)));
+            .catch((err) => toast.error(errorText(err)));
         }}
       >
         <span className="flex flex-col items-start">

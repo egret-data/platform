@@ -38,6 +38,7 @@ import { Label } from "@/components/ui/label";
 import { useBulkSelect } from "@/hooks/useBulkSelect";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
+import { errorText } from "@/lib/errorText";
 
 type SortKey = "name" | "status" | "updated_at";
 const APP_NOUN = { singular: "app", plural: "apps" };
@@ -72,7 +73,7 @@ function NewAppDialog({
       close(false);
       navigate(`/explore/${ws}/apps/${created.id}/edit`);
     } catch (err) {
-      toast.error(String((err as Error)?.message ?? err));
+      toast.error(errorText(err));
     }
   }
 

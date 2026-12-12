@@ -10,6 +10,7 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RelativeTime } from "@/components/explore/RelativeTime";
+import { errorText } from "@/lib/errorText";
 
 /** Who published: the server's name for the user (profile name, else email). The shortened id
  * is left only for a publisher who no longer exists, where the server has no name to give. */
@@ -40,7 +41,7 @@ export default function VersionsDialog({
       setConfirming(null);
       toast.success(`Published version ${restored.version_no}`);
     } catch (e) {
-      toast.error(String((e as Error)?.message ?? e));
+      toast.error(errorText(e));
     }
   }
 

@@ -49,8 +49,10 @@ function StudioPageBody() {
   }, [session]);
 
   return (
-    // AppShell's <main> has p-6: this cancels it and takes the viewport below the top bar.
-    <div className="-m-6 h-[calc(100%+3rem)] min-h-[32rem] p-2">
+    // From `sm` up AppShell's <main> has p-6: this cancels it and takes the viewport below the
+    // top bar. Below `sm` <main> is p-0 (nothing to cancel), so a negative margin would push the
+    // page off-screen: it just fills the height.
+    <div className="h-full min-h-[32rem] p-2 sm:-m-6 sm:h-[calc(100%+3rem)]">
       <SessionGate phase={session.phase} onStart={() => void session.startSession().catch(() => undefined)} starting={session.starting} startError={session.startError} canManage={can("dbt:manage")}>
         {(s) => (
           <StudioShell

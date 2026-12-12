@@ -25,6 +25,7 @@ import { refreshSummary } from "@/components/dataset/refreshSummary";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
+import { errorText } from "@/lib/errorText";
 
 /** Compact "n unit(s)" stat chip for the header. */
 function Stat({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
@@ -92,7 +93,7 @@ export default function DatasetDetail() {
     return (
       <PageContainer>
         <Alert variant="destructive">
-          <AlertDescription>{(error as Error)?.message ?? "Failed to load dataset."}</AlertDescription>
+          <AlertDescription>{errorText(error, "Failed to load dataset.")}</AlertDescription>
         </Alert>
         <div className="mt-3">
           <BackLink to={listHref}>Datasets</BackLink>
@@ -129,7 +130,7 @@ export default function DatasetDetail() {
       });
       setEditing(false);
       toast.success(sqlChanged ? "Saved — Refresh to re-sync columns" : "Saved");
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   function openCertify() {
@@ -144,7 +145,7 @@ export default function DatasetDetail() {
       await setCertification.mutateAsync({ certified: cert.certified, details: cert.details });
       setCertifyOpen(false);
       toast.success(cert.certified ? "Dataset certified" : "Certification removed");
-    } catch (e) { toast.error(String(e)); }
+    } catch (e) { toast.error(errorText(e)); }
   }
 
   return (
@@ -221,7 +222,7 @@ export default function DatasetDetail() {
               )}
               <Button variant="outline" size="icon" title="Edit" onClick={startEdit}><Pencil className="h-4 w-4" /></Button>
               <Button variant="outline" size="icon" title="Refresh columns" disabled={refresh.isPending}
-                onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(String(e)))}>
+                onClick={() => refresh.mutateAsync().then((r) => toast.success(refreshSummary(r))).catch((e) => toast.error(errorText(e)))}>
                 <RefreshCw className={`h-4 w-4 ${refresh.isPending ? "animate-spin" : ""}`} />
               </Button>
               <Button variant="outline" size="icon" title="Delete" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>

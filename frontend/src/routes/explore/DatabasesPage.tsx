@@ -58,6 +58,7 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { Forbidden } from "@/routes/Forbidden";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { errorText } from "@/lib/errorText";
 
 function statusTone(status: string): StatusTone {
   if (status === "ok") return "success";
@@ -367,7 +368,7 @@ export default function DatabasesPage() {
           if (deleteTarget)
             deleteMutation.mutate(deleteTarget.id, {
               onSuccess: () => toast.success("Connection deleted"),
-              onError: (e) => toast.error(String((e as Error)?.message ?? e)),
+              onError: (e) => toast.error(errorText(e)),
             });
         }}
       />
