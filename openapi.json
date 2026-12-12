@@ -47309,7 +47309,7 @@
           "dbt"
         ],
         "summary": "Count the models a selector matches",
-        "description": "Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.",
+        "description": "Counts the models, seeds and snapshots a dbt selector matches in a stored manifest: the one of `ref`, else the release pinned to `env` (or, unpinned, its newest successful run), else the project's newest release. It never compiles: a ref with no manifest yet is 409. `branch:` is accepted for the default branch only. Supports names and globs, `tag:`, `path:`, `+x`, `x+`, `N+x`, `x+N` (N at most 20), `@x`, a space for union and a comma for intersection; any other method is 422 `selector_invalid`. A bare value is a model, seed or snapshot name (or a glob of one): a directory or package name such as `staging` matches 0, so use `path:`, and a value with a `.` (package, fqn or file name) is 422. An empty `select` is every model.",
         "operationId": "selector_preview",
         "parameters": [
           {
@@ -47388,6 +47388,16 @@
               }
             }
           },
+          "400": {
+            "description": "`ref` is not `release:<n>` or `branch:<name>`, or `env` is not an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not authenticated",
             "content": {
@@ -47429,7 +47439,7 @@
             }
           },
           "422": {
-            "description": "`selector_invalid`",
+            "description": "`selector_invalid`: a malformed selector, a method or value the preview does not count (a bare value with a `.`), or more than 100 parts",
             "content": {
               "application/json": {
                 "schema": {
@@ -47440,16 +47450,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Declared but not implemented yet (`not_implemented`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -93600,7 +93600,7 @@
               "string",
               "null"
             ],
-            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow). Omitted otherwise, so no existing response changes shape.",
+            "description": "Machine-readable discriminant, present only where clients must branch on\nthe reason: `\"feature_disabled\"`; on a secret conflict (409),\n`\"secret_in_use\"` (still referenced) or `\"secret_system_managed\"` (egret\nowns it); on a workflow flow conflict (409), `\"flow_system_managed\"` (egret owns the flow); on a dbt selector preview, `\"manifest_unavailable\"` (409, no\nstored manifest to read) or `\"selector_invalid\"` (422, the selector does not\nparse). Omitted otherwise, so no existing response changes shape.",
             "example": "feature_disabled"
           },
           "details": {

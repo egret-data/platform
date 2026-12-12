@@ -78,6 +78,8 @@ mod routes;
 pub mod run_results;
 mod run_store;
 mod runs;
+mod selector;
+mod selector_source;
 mod session_defer;
 mod session_store;
 mod sessions;

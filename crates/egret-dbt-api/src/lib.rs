@@ -233,6 +233,9 @@ pub mod codes {
     pub const KIND_NOT_SUPPORTED: &str = "kind_not_supported";
     /// 422: the YAML of a pipeline does not parse.
     pub const YAML_SYNTAX: &str = "yaml_syntax";
+    /// 422: the selector of a selector preview is not valid, or uses a method the preview does
+    /// not count.
+    pub const SELECTOR_INVALID: &str = "selector_invalid";
     /// 409: no manifest exists for this ref yet (CI `parse` has not run).
     pub const MANIFEST_UNAVAILABLE: &str = "manifest_unavailable";
     // P4.5 Health, Catalog, freshness and data diff.

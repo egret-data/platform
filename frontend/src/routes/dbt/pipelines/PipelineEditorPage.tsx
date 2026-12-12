@@ -23,7 +23,7 @@ import {
   useDbtListStepTypes,
 } from "@/api/generated/dbt/dbt";
 import type { DbtPipelineIssue, DbtPipelineSpec, DbtStepType, DbtValidatePipelineResponse } from "@/api/generated/model";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, selectorPreviewProblem } from "@/components/dbt/dbtErrors";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { ApiError } from "@/api/client";
@@ -65,7 +65,7 @@ function useDebounced<T>(value: T, ms = DEBOUNCE_MS): T {
  * The pipeline editor (`dbt:develop` to change, `dbt:read` to look): Design (steps, one form per step)
  * and Code (the YAML). Every change is checked by `validate` after a short pause; the problems list
  * names the step or the line. It does not save yet: the write path (branch + change request) is the
- * next step, so the buttons here are Copy YAML only. The P4.4 routes are 501 stubs; this runs on the mock.
+ * next step, so the buttons here are Copy YAML only. The count under Select is the real selector preview.
  */
 export default function PipelineEditorPage() {
   const { workspace: ws = "", projectId = "", name = "" } = useParams();
@@ -443,13 +443,13 @@ function StepForm({
   const field = (key: string) => issues.find((i) => i.path.endsWith(`.params.${key}`));
   // The command you picked and have not confirmed yet, when switching would clear settings you filled in.
   const [switchTo, setSwitchTo] = useState<DbtStepType | null>(null);
-  const text = (key: string, label: string, hint?: string, placeholder?: string) => (
+  const text = (key: string, label: string, hint?: string, placeholder?: string, serverMessage?: string) => (
     <div className="space-y-1.5">
       <Label htmlFor={`f-${key}`}>{label}</Label>
       <Input id={`f-${key}`} value={String(p[key] ?? "")} disabled={locked} placeholder={placeholder} className="font-mono text-xs"
-        aria-invalid={!!field(key)} aria-describedby={field(key) || hint ? `f-${key}-msg` : undefined}
+        aria-invalid={!!field(key) || !!serverMessage} aria-describedby={field(key) || serverMessage || hint ? `f-${key}-msg` : undefined}
         onChange={(e) => onChange(setParam(spec, index, key, e.target.value))} />
-      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{field(key)!.message}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
+      {field(key) ? <p id={`f-${key}-msg`} className="text-xs text-destructive">{field(key)!.message}</p> : serverMessage ? <p id={`f-${key}-msg`} className="text-xs text-destructive" data-testid={`${key}-selector-error`}>{serverMessage}</p> : hint ? <p id={`f-${key}-msg`} className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
   function pickType(t: DbtStepType) {
@@ -463,6 +463,9 @@ function StepForm({
   const idIssue = issues.find((i) => i.path.endsWith(".id"));
   const afterIssue = issues.find((i) => i.path.endsWith(".after"));
   const m = matches.data;
+  // A refused preview: a 422 that names Select or Exclude goes next to that box, every other refusal on the count line.
+  const problem = matches.isError ? selectorPreviewProblem(matches.error, (e) => callProblem(e, "count the models")) : null;
+  const loading = matches.isFetching || (!m && !problem);
 
   return (
     <div className="space-y-4 p-4">
@@ -497,9 +500,9 @@ function StepForm({
 
       {isDbtStep(s.type) ? (
         <>
-          {text("select", "Select", undefined, "e.g. tag:marts+")}
-          <p className={`-mt-2 text-xs ${matches.isError ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite">
-            {matches.isError ? callProblem(matches.error, "count the models") : m ? `Matches ${m.count} ${m.count === 1 ? "model" : "models"}${m.truncated ? " or more" : ""}.` : "Counting…"}
+          {text("select", "Select", undefined, "e.g. tag:marts+", !loading && problem?.where === "select" ? problem.text : undefined)}
+          <p className={`-mt-2 text-xs ${!loading && problem?.where === "line" ? "text-destructive" : "text-muted-foreground"}`} data-testid="selector-matches" aria-live="polite" aria-busy={loading}>
+            {loading ? "Counting…" : problem ? (problem.where === "line" ? problem.text : `Fix the ${problem.where} to see the count.`) : m ? `Matches ${m.count} ${m.count === 1 ? "model" : "models"}${m.truncated ? ` (showing the first ${m.models.length})` : ""}.` : "Counting…"}
           </p>
           {m && m.models.length > 0 ? (
             <div className="-mt-2 flex flex-wrap gap-1">
@@ -507,7 +510,7 @@ function StepForm({
               {m.count > 6 ? <span className="px-1 text-xs text-muted-foreground">+{m.count - 6} more</span> : null}
             </div>
           ) : null}
-          {text("exclude", "Exclude", undefined, "e.g. tag:slow")}
+          {text("exclude", "Exclude", undefined, "e.g. tag:slow", !loading && problem?.where === "exclude" ? problem.text : undefined)}
         </>
       ) : null}
       {s.type === "wait_asset" ? (
