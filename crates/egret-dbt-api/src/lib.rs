@@ -173,6 +173,8 @@ pub mod codes {
     pub const PARTITION_NOT_SUPPORTED: &str = "partition_not_supported";
     /// 422: the partition key is malformed, before `start` or in the future.
     pub const PARTITION_INVALID: &str = "partition_invalid";
+    /// 422: a backfill's `select_override` is not a selector the runner accepts.
+    pub const SELECT_OVERRIDE_INVALID: &str = "select_override_invalid";
     /// 409: the partition already has an active run.
     pub const PARTITION_RUNNING: &str = "partition_running";
     /// 422: a production full refresh or backfill needs `confirm` to equal the pipeline name.

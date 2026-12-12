@@ -79,7 +79,7 @@ const ORDER: [&str; 6] = [
     "threads",
 ];
 
-fn check_select(v: &str, what: &str) -> Result<(), String> {
+pub(crate) fn check_select(v: &str, what: &str) -> Result<(), String> {
     let ok_chars = !v.is_empty()
         && v.len() <= 500
         && v.chars().all(|c| {

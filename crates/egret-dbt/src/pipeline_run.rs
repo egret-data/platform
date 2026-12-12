@@ -107,6 +107,18 @@ pub fn plan(
     env: DbtDeploymentType,
     now: DateTime<Utc>,
 ) -> DbtResult<Plan> {
+    plan_with(spec, req, env, now, None)
+}
+
+/// [`plan`] with a selector that replaces the `select` of every dbt step (a backfill's
+/// `select_override`).
+pub fn plan_with(
+    spec: &DbtPipelineSpec,
+    req: &DbtRunPipelineRequest,
+    env: DbtDeploymentType,
+    now: DateTime<Utc>,
+    select_override: Option<&str>,
+) -> DbtResult<Plan> {
     let partition = match (&spec.partition, req.partition.as_deref()) {
         (Some(_), None) => return refuse(DbtHttpError::PartitionRequired),
         (None, Some(_)) => return refuse(DbtHttpError::PartitionNotSupported),
@@ -235,7 +247,11 @@ pub fn plan(
         };
         let mut raw = cmd.to_string();
         for (flag, key) in [("--select", "select"), ("--exclude", "exclude")] {
-            if let Some(v) = step.params.get(key).and_then(Value::as_str) {
+            let v = match (key, select_override) {
+                ("select", Some(o)) => Some(o),
+                _ => step.params.get(key).and_then(Value::as_str),
+            };
+            if let Some(v) = v {
                 raw = format!("{raw} {flag} {v}");
             }
         }
