@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, within, configure } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
+import { ApiError } from "@/api/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScheduleRun, ScheduleSummary } from "@/api/alerts";
@@ -15,8 +16,8 @@ async function pick(user: ReturnType<typeof userEvent.setup>, label: RegExp, opt
 
 // `vi.hoisted`: the mock factory is lifted above every `const`, so a plain
 // top-level spy is not initialised yet when the factory runs.
-const { toastSuccess, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), databasesMock: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn() } }));
+const { toastSuccess, toastWarning, databasesMock } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastWarning: vi.fn(), databasesMock: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: vi.fn(), warning: toastWarning } }));
 
 const schedulesMock = vi.fn();
 const scheduleMock = vi.fn(
