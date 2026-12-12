@@ -703,7 +703,7 @@ async fn a_rerun_is_born_with_retry_of_and_one_the_database_refuses_leaves_no_ru
             "daily",
             egret_dbt_api::DbtPipelineOverlap::Queue,
             &one_step(),
-            w.admin.id,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
             Some(old),
         )
         .await
@@ -726,7 +726,7 @@ async fn a_rerun_is_born_with_retry_of_and_one_the_database_refuses_leaves_no_ru
             "daily",
             egret_dbt_api::DbtPipelineOverlap::Queue,
             &one_step(),
-            w.admin.id,
+            egret_dbt::pipeline_run::RunBy::User(w.admin.id),
             Some(Uuid::new_v4()),
         )
         .await;

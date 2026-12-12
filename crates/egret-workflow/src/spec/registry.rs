@@ -105,6 +105,13 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
         aliases: &[],
         references: &[],
     },
+    // P4.4 b2b: the task of the hidden flow of a dbt pipeline schedule. Ids, not names an author
+    // resolves.
+    TaskTypeSpec {
+        r#type: "io.egret.dbt.RunPipeline",
+        aliases: &[],
+        references: &[],
+    },
     TaskTypeSpec {
         r#type: "egret.sql",
         aliases: &[],

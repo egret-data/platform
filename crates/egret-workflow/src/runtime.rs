@@ -891,6 +891,9 @@ pub async fn handlers_for(
     // P3 BE#3: the task of a dbt job's hidden flow. Served everywhere (publish accepts it);
     // the dbt side is installed by `egret-bin` once dbt is built.
     handlers.add_publishable(Arc::new(crate::worker::handlers::dbt_run_job::RunJob::new()));
+    handlers.add_publishable(Arc::new(
+        crate::worker::handlers::dbt_run_pipeline::RunPipeline::new(),
+    ));
     let kept_retention = kept_retention(cfg.kept_container_retention_days);
     let (kind, runner, sweep): (RunnerKind, Arc<dyn TaskRunner>, Arc<dyn OrphanSweep>) =
         match cfg.container_runner {
@@ -1148,6 +1151,8 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
         sql::TYPE_ID,
         // `io.egret.dbt.RunJob` (P3 BE#3).
         crate::worker::handlers::dbt_run_job::TYPE_ID,
+        // `io.egret.dbt.RunPipeline` (P4.4 b2b).
+        crate::worker::handlers::dbt_run_pipeline::TYPE_ID,
     ];
     let mut out = std::collections::BTreeSet::new();
     let mut add_publishable = |type_id: &str| {
@@ -1368,7 +1373,7 @@ mod tests {
         }
         assert_eq!(
             (served, executor, script, deferred),
-            (35, 4, 4, 2),
+            (36, 4, 4, 2),
             "the counts the comments quote"
         );
         for removed in ["core.http", "core.slack", "egret.dataset.refresh"] {

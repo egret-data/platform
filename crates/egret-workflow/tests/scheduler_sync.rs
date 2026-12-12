@@ -601,17 +601,19 @@ fn every_flows_writer_calls_sync() {
         vec![
             "create",
             "purge",
-            // P3 BE#3 `managed.rs` (`HiddenJobFlows`): `sync` has three statements
-            // (update, insert, go live), `remove` one; each sits in a fn that calls
-            // `scheduler::sync`.
+            // `managed.rs`: the hidden flows of dbt jobs (P3 BE#3) and of pipelines (P4.4) share
+            // `upsert` (update, insert, go live: three statements, and it calls
+            // `scheduler::sync`) and each has its own `remove` (one DELETE, then
+            // `scheduler::sync`).
+            "remove",
             "remove",
             "restore",
             "set_live",
             "soft_delete",
-            "sync",
-            "sync",
-            "sync",
-            "update"
+            "update",
+            "upsert",
+            "upsert",
+            "upsert"
         ],
         "positive control: the scanner must find exactly today's writers (six, and the hidden flows')"
     );
