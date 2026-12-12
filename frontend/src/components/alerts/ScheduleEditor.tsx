@@ -12,6 +12,7 @@ import { useCharts } from "@/api/charts";
 import { useWorkspaceMembers } from "@/api/members";
 import { useDataApiListEndpoints } from "@/api/generated/data-api/data-api";
 import { DataapiMetric } from "@/api/generated/model";
+import { useDbtListEnvironments, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import {
   DEFAULT_SCHEDULE,
   fromCron,
@@ -219,6 +220,9 @@ export function ScheduleEditor({
   const [dbtScopeValue, setDbtScopeValue] = useState("");
   const [dbtThreshold, setDbtThreshold] = useState("50");
   const [dbtSendResolved, setDbtSendResolved] = useState(true);
+  /** Only for a dbt alert saved without a condition: the project and environment come from these pickers. */
+  const [dbtProjectId, setDbtProjectId] = useState("");
+  const [dbtEnvId, setDbtEnvId] = useState("");
   const [dataapiMetric, setDataapiMetric] = useState<string>(DataapiMetric.error_rate);
   const [dataapiErrorCode, setDataapiErrorCode] = useState("");
   const [dataapiWindowS, setDataapiWindowS] = useState("300");
@@ -386,15 +390,30 @@ export function ScheduleEditor({
   const isDataapiAlert = type === "dataapi_alert";
   /** A dbt alert is created from the Catalog or Health; here only its notice settings change and its condition is kept as saved. */
   const isDbtAlert = type === "dbt_alert";
-  const dbtCondition: DbtAlertCondition | null = existing?.dbt_condition
+  const hasSavedCondition = !!existing?.dbt_condition;
+  const dbtTarget = existing?.dbt_condition
+    ? { project_id: existing.dbt_condition.project_id, environment_id: existing.dbt_condition.environment_id }
+    : isDbtAlert && dbtProjectId && dbtEnvId
+      ? { project_id: dbtProjectId, environment_id: dbtEnvId }
+      : null;
+  const dbtCondition: DbtAlertCondition | null = dbtTarget
     ? {
-        ...existing.dbt_condition,
+        ...dbtTarget,
         kind: dbtKind,
         scope: dbtScopeKind === "project" ? { kind: "project", value: null } : { kind: dbtScopeKind, value: dbtScopeValue.trim() },
         threshold_pct: dbtKind === "build_time_above" ? Number(dbtThreshold) : null,
         send_resolved: dbtSendResolved,
       }
     : null;
+  // A dbt alert saved without a condition (the server refuses that today, an older row may have it) picks one here.
+  const projectsQ = useDbtListProjects(ws, { query: { retry: false, enabled: isDbtAlert && !hasSavedCondition } });
+  const dbtProjects = projectsQ.data?.status === 200 ? projectsQ.data.data : [];
+  const envsQ = useDbtListEnvironments(ws, dbtProjectId, { query: { retry: false, enabled: isDbtAlert && !hasSavedCondition && !!dbtProjectId } });
+  const dbtEnvs = envsQ.data?.status === 200 ? envsQ.data.data : [];
+  // Editing any part of the condition withdraws the refusal that was about the old one.
+  useEffect(() => {
+    setConditionError(null);
+  }, [dbtKind, dbtScopeKind, dbtScopeValue, dbtThreshold, dbtProjectId, dbtEnvId]);
   /** A stored owner is a user id; a chip has to show the person. An id with no
    *  matching member is shown as itself rather than hidden — a former member
    *  still owns the schedule, and silently dropping them from the field would
@@ -546,11 +565,11 @@ export function ScheduleEditor({
       setError("A name is required.");
       return;
     }
-    if (isDbtAlert && dbtCondition) {
-      const problem = conditionProblem(dbtCondition);
+    if (isDbtAlert) {
+      const problem = dbtCondition ? conditionProblem(dbtCondition) : "Choose the project and the environment this alert watches.";
       if (problem) {
         onSectionChange?.("what");
-        setError(problem);
+        setConditionError(problem);
         return;
       }
     }
@@ -820,15 +839,35 @@ export function ScheduleEditor({
       ) : isDbtAlert ? (
         <ConfigSection level={2} title="Alert condition" description="What in dbt makes this fire. The project and environment stay as saved; create a new alert from the Catalog or Health to watch another project.">
           <p className="mb-3 rounded-md border px-3 py-3 text-sm" data-testid="dbt-condition">
-            {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved."}
+            {existing?.dbt_condition ? conditionLine(existing.dbt_condition) : "This alert has no condition saved. Choose one below."}
           </p>
           {conditionError ? (
-            <p role="alert" className="mb-3 text-sm text-destructive" data-testid="dbt-condition-error">
+            <p id="dbt-condition-error" role="alert" className="mb-3 text-sm text-destructive" data-testid="dbt-condition-error">
               {conditionError}
             </p>
           ) : null}
-          {existing?.dbt_condition ? (
+          {isDbtAlert ? (
             <ConfigTable valueClassName="w-52 lg:w-80">
+              {!hasSavedCondition ? (
+                <>
+                  <ConfigTableRow label="Project" htmlFor="sched-dbt-project" details="Which dbt project this watches.">
+                    <Select value={dbtProjectId} onValueChange={(v) => { setDbtProjectId(v ?? ""); setDbtEnvId(""); }}>
+                      <SelectTrigger id="sched-dbt-project" className="w-full" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined}>
+                        <SelectValue placeholder="Choose a project" />
+                      </SelectTrigger>
+                      <SelectContent>{dbtProjects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </ConfigTableRow>
+                  <ConfigTableRow label="Environment" htmlFor="sched-dbt-env" details="Which environment of that project.">
+                    <Select value={dbtEnvId} onValueChange={(v) => setDbtEnvId(v ?? "")} disabled={!dbtProjectId}>
+                      <SelectTrigger id="sched-dbt-env" className="w-full" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined}>
+                        <SelectValue placeholder="Choose an environment" />
+                      </SelectTrigger>
+                      <SelectContent>{dbtEnvs.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </ConfigTableRow>
+                </>
+              ) : null}
               <ConfigTableRow label="When" htmlFor="sched-dbt-kind" details="What counts as an incident.">
                 <Select value={dbtKind} onValueChange={(v) => { const k = v as DbtAlertKind; setDbtKind(k); if (!SCOPES_ALLOWED[k].includes(dbtScopeKind)) { setDbtScopeKind("project"); setDbtScopeValue(""); } }}>
                   <SelectTrigger id="sched-dbt-kind" className="w-full"><SelectValue /></SelectTrigger>
@@ -842,13 +881,13 @@ export function ScheduleEditor({
                     <SelectContent>{SCOPES_ALLOWED[dbtKind].map((k) => <SelectItem key={k} value={k}>{SCOPE_KIND_LABEL[k]}</SelectItem>)}</SelectContent>
                   </Select>
                   {dbtScopeKind !== "project" ? (
-                    <Input aria-label={dbtScopeKind === "node" ? "Model id" : dbtScopeKind === "tag" ? "Tag" : "Pipeline"} value={dbtScopeValue} onChange={(e) => setDbtScopeValue(e.target.value)} placeholder={dbtScopeKind === "node" ? "model.shop.orders" : dbtScopeKind === "tag" ? "finance" : "daily_sales"} />
+                    <Input aria-label={dbtScopeKind === "node" ? "Model id" : dbtScopeKind === "tag" ? "Tag" : "Pipeline"} maxLength={500} aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtScopeValue} onChange={(e) => setDbtScopeValue(e.target.value)} placeholder={dbtScopeKind === "node" ? "model.shop.orders" : dbtScopeKind === "tag" ? "finance" : "daily_sales"} />
                   ) : null}
                 </div>
               </ConfigTableRow>
               {dbtKind === "build_time_above" ? (
                 <ConfigTableRow label="Limit (%)" htmlFor="sched-dbt-pct" details="Fires when a build takes this much longer than the 14-day median, in percent.">
-                  <Input id="sched-dbt-pct" inputMode="numeric" value={dbtThreshold} onChange={(e) => setDbtThreshold(e.target.value)} />
+                  <Input id="sched-dbt-pct" inputMode="numeric" aria-invalid={conditionError ? true : undefined} aria-describedby={conditionError ? "dbt-condition-error" : undefined} value={dbtThreshold} onChange={(e) => setDbtThreshold(e.target.value)} />
                 </ConfigTableRow>
               ) : null}
               <ConfigTableRow label="Tell me when it is fixed" htmlFor="sched-dbt-resolved" details="Send one more notice when the last incident closes.">

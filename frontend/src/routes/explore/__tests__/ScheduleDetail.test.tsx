@@ -77,6 +77,11 @@ vi.mock("@/api/generated/data-api/data-api", () => ({
 }));
 // Owners are picked from workspace members, and a chip must show the PERSON
 // rather than the user id it is stored as.
+vi.mock("@/api/generated/dbt/dbt", async (orig) => ({
+  ...(await orig<typeof import("@/api/generated/dbt/dbt")>()),
+  useDbtListProjects: () => ({ data: { status: 200, data: [{ id: "p1", name: "Shop" }] }, isLoading: false }),
+  useDbtListEnvironments: () => ({ data: { status: 200, data: [{ id: "e1", name: "prod" }] }, isLoading: false }),
+}));
 vi.mock("@/api/members", () => ({
   useWorkspaceMembers: () => ({
     data: [
@@ -1331,6 +1336,65 @@ describe("dbt alert in the editor (P4.5)", () => {
     isLoading: false,
   });
 
+  describe("an alert saved without a condition", () => {
+    const bare = () => scheduleMock.mockReturnValue({
+      data: { ...row({ type: "dbt_alert" }), dbt_condition: null, validator_type: "operator", validator_config: { op: ">", threshold: 0 }, recipients: [], targets: [], owners: [] },
+      isLoading: false,
+    });
+
+    it("still offers the controls to choose a condition, and sends it whole", async () => {
+      bare();
+      updateMutate.mockClear();
+      const user = userEvent.setup();
+      renderDbtEditor();
+      expect(await screen.findByText(/no condition saved/)).toBeTruthy();
+      await user.click(await screen.findByLabelText("Project"));
+      await user.click(await screen.findByRole("option", { name: "Shop" }));
+      await user.click(await screen.findByLabelText("Environment"));
+      await user.click(await screen.findByRole("option", { name: "prod" }));
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      await waitFor(() => expect(updateMutate).toHaveBeenCalled());
+      expect(updateMutate.mock.calls.at(-1)![0].body.dbt_condition).toEqual({
+        kind: "node_failed", project_id: "p1", environment_id: "e1", scope: { kind: "project", value: null }, threshold_pct: null, send_resolved: true,
+      });
+    });
+
+    it("says what is missing next to the controls, links it to them, and clears it when the person edits", async () => {
+      bare();
+      updateMutate.mockClear();
+      const user = userEvent.setup();
+      renderDbtEditor();
+      await user.click(await screen.findByRole("button", { name: /^save$/i }));
+      const err = await screen.findByTestId("dbt-condition-error");
+      expect(err.textContent).toContain("Choose the project and the environment");
+      expect(updateMutate).not.toHaveBeenCalled();
+      const project = screen.getByLabelText("Project");
+      expect(project.getAttribute("aria-invalid")).toBe("true");
+      expect(project.getAttribute("aria-describedby")).toBe(err.id);
+      await user.click(project);
+      await user.click(await screen.findByRole("option", { name: "Shop" }));
+      await waitFor(() => expect(screen.queryByTestId("dbt-condition-error")).toBeNull());
+    });
+  });
+
+  it("limits the place to watch to 500 characters and clears a refusal once the condition is edited", async () => {
+    saved();
+    updateMutate.mockReset();
+    updateMutate.mockRejectedValueOnce(new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"));
+    const user = userEvent.setup();
+    renderDbtEditor();
+    const scope = await screen.findByLabelText("Model id");
+    expect(scope.getAttribute("maxlength")).toBe("500");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    const err = await screen.findByTestId("dbt-condition-error");
+    expect(scope.getAttribute("aria-invalid")).toBe("true");
+    expect(scope.getAttribute("aria-describedby")).toBe(err.id);
+    await user.type(scope, "x");
+    await waitFor(() => expect(screen.queryByTestId("dbt-condition-error")).toBeNull());
+    expect(scope.getAttribute("aria-invalid")).toBeNull();
+    updateMutate.mockResolvedValue({ id: "s1" });
+  });
+
   it("edits the condition and sends the new one, keeping the project and environment", async () => {
     saved();
     const user = userEvent.setup();
@@ -1370,7 +1434,7 @@ describe("dbt alert in the editor (P4.5)", () => {
 
   it.each([
     [new ApiError(422, "dbt_condition_invalid", "dbt_condition_invalid"), "The server did not accept this condition."],
-    [new ApiError(422, "threshold_pct must be between 10 and 1000", "dbt_condition_invalid"), "threshold_pct must be between 10 and 1000."],
+    [new ApiError(422, "threshold_pct must be between 10 and 1000", "dbt_condition_invalid"), "The server did not accept this condition."],
     [new ApiError(422, "a dbt alert needs dbt_condition", "dbt_condition_required"), "Choose what this alert watches before saving."],
   ])("says a refused condition next to the condition (%#)", async (err, text) => {
     saved();
@@ -1385,7 +1449,7 @@ describe("dbt alert in the editor (P4.5)", () => {
   });
 
   it.each([
-    [new ApiError(403, "forbidden", "forbidden"), "You need the alert:manage, dbt:read and dbt:run:read permissions to save a dbt alert."],
+    [new ApiError(403, "forbidden", "forbidden"), "You cannot save a dbt alert here."],
     [new ApiError(404, "dbt project or environment not found", "project_not_found"), "This dbt project or environment is not in this workspace any more."],
   ])("says a refused save in words (%#)", async (err, text) => {
     saved();

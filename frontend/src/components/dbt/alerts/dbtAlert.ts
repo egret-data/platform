@@ -142,14 +142,12 @@ export function dbtAlertError(e: unknown): { field: "condition" | "form"; text: 
   if (!x || typeof x !== "object") return null;
   if (x.status === 501 || x.code === "not_implemented") return { field: "form", text: "dbt alerts are not supported on this server yet." };
   if (x.code === "dbt_condition_required") return { field: "condition", text: "Choose what this alert watches before saving." };
-  if (x.code === "dbt_condition_invalid") {
-    const why = x.message && x.message !== "dbt_condition_invalid" ? ` ${x.message.replace(/\.?$/, ".")}` : "";
-    return { field: "condition", text: `The server did not accept this condition.${why} Check the kind, the scope and the limit, then try again.` };
-  }
+  // The server's own sentence names a field of the request body; the person sees the form, not the body.
+  if (x.code === "dbt_condition_invalid") return { field: "condition", text: "The server did not accept this condition. Check what it watches, where, and the limit (10 to 1000 percent), then try again." };
   if (x.code === "project_not_found" || (x.status === 404 && /project|environment/i.test(x.message ?? ""))) {
     return { field: "form", text: "This dbt project or environment is not in this workspace any more. Create the alert again from its Catalog or Health page." };
   }
-  if (x.status === 403) return { field: "form", text: "You need the alert:manage, dbt:read and dbt:run:read permissions to save a dbt alert." };
+  if (x.status === 403) return { field: "form", text: "You cannot save a dbt alert here. It needs permission to manage alerts and to read this workspace's dbt projects and their runs. Ask a workspace admin." };
   return null;
 }
 

@@ -160,10 +160,10 @@ describe("Alert me (dbt_alert)", () => {
   });
 
   it.each([
-    [{ status: 422, code: "dbt_condition_invalid", message: "threshold_pct must be 10..1000" }, "threshold_pct must be 10..1000"],
+    [{ status: 422, code: "dbt_condition_invalid", message: "threshold_pct must be 10..1000" }, "The server did not accept this condition."],
     [{ status: 422, code: "dbt_condition_required", message: "a dbt alert needs dbt_condition" }, "Choose what this alert watches"],
     [{ status: 404, code: "project_not_found", message: "dbt project or environment not found" }, "not in this workspace any more"],
-    [{ status: 403, code: "forbidden", message: "You need the alert:manage permission." }, "alert:manage, dbt:read and dbt:run:read permissions"],
+    [{ status: 403, code: "forbidden", message: "You need the alert:manage permission." }, "Ask a workspace admin"],
   ])("says a coded refusal in words (%#)", async (coded, text) => {
     const user = userEvent.setup();
     open(`catalog/p1/${encodeURIComponent(CAT_ORDERS)}`, PERMS, (s) => { s.alertCreateCoded = coded; });
