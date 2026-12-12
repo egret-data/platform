@@ -2071,15 +2071,10 @@ export type dbtListProjectsResponse500 = {
   status: 500
 }
 
-export type dbtListProjectsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtListProjectsResponseSuccess = (dbtListProjectsResponse200) & {
   headers: Headers;
 };
-export type dbtListProjectsResponseError = (dbtListProjectsResponse401 | dbtListProjectsResponse403 | dbtListProjectsResponse500 | dbtListProjectsResponse501) & {
+export type dbtListProjectsResponseError = (dbtListProjectsResponse401 | dbtListProjectsResponse403 | dbtListProjectsResponse500) & {
   headers: Headers;
 };
 
@@ -2226,15 +2221,10 @@ export type dbtCreateProjectResponse500 = {
   status: 500
 }
 
-export type dbtCreateProjectResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtCreateProjectResponseSuccess = (dbtCreateProjectResponse201) & {
   headers: Headers;
 };
-export type dbtCreateProjectResponseError = (dbtCreateProjectResponse400 | dbtCreateProjectResponse401 | dbtCreateProjectResponse403 | dbtCreateProjectResponse404 | dbtCreateProjectResponse409 | dbtCreateProjectResponse422 | dbtCreateProjectResponse500 | dbtCreateProjectResponse501) & {
+export type dbtCreateProjectResponseError = (dbtCreateProjectResponse400 | dbtCreateProjectResponse401 | dbtCreateProjectResponse403 | dbtCreateProjectResponse404 | dbtCreateProjectResponse409 | dbtCreateProjectResponse422 | dbtCreateProjectResponse500) & {
   headers: Headers;
 };
 
@@ -2337,15 +2327,10 @@ export type dbtGetProjectResponse500 = {
   status: 500
 }
 
-export type dbtGetProjectResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtGetProjectResponseSuccess = (dbtGetProjectResponse200) & {
   headers: Headers;
 };
-export type dbtGetProjectResponseError = (dbtGetProjectResponse401 | dbtGetProjectResponse403 | dbtGetProjectResponse404 | dbtGetProjectResponse500 | dbtGetProjectResponse501) & {
+export type dbtGetProjectResponseError = (dbtGetProjectResponse401 | dbtGetProjectResponse403 | dbtGetProjectResponse404 | dbtGetProjectResponse500) & {
   headers: Headers;
 };
 
@@ -2484,15 +2469,10 @@ export type dbtDeleteProjectResponse500 = {
   status: 500
 }
 
-export type dbtDeleteProjectResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtDeleteProjectResponseSuccess = (dbtDeleteProjectResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteProjectResponseError = (dbtDeleteProjectResponse401 | dbtDeleteProjectResponse403 | dbtDeleteProjectResponse404 | dbtDeleteProjectResponse500 | dbtDeleteProjectResponse501) & {
+export type dbtDeleteProjectResponseError = (dbtDeleteProjectResponse401 | dbtDeleteProjectResponse403 | dbtDeleteProjectResponse404 | dbtDeleteProjectResponse500) & {
   headers: Headers;
 };
 
@@ -2611,15 +2591,10 @@ export type dbtUpdateProjectResponse500 = {
   status: 500
 }
 
-export type dbtUpdateProjectResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtUpdateProjectResponseSuccess = (dbtUpdateProjectResponse200) & {
   headers: Headers;
 };
-export type dbtUpdateProjectResponseError = (dbtUpdateProjectResponse400 | dbtUpdateProjectResponse401 | dbtUpdateProjectResponse403 | dbtUpdateProjectResponse404 | dbtUpdateProjectResponse409 | dbtUpdateProjectResponse422 | dbtUpdateProjectResponse500 | dbtUpdateProjectResponse501) & {
+export type dbtUpdateProjectResponseError = (dbtUpdateProjectResponse400 | dbtUpdateProjectResponse401 | dbtUpdateProjectResponse403 | dbtUpdateProjectResponse404 | dbtUpdateProjectResponse409 | dbtUpdateProjectResponse422 | dbtUpdateProjectResponse500) & {
   headers: Headers;
 };
 
@@ -20585,15 +20560,10 @@ export type dbtTestProjectConnectionResponse500 = {
   status: 500
 }
 
-export type dbtTestProjectConnectionResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtTestProjectConnectionResponseSuccess = (dbtTestProjectConnectionResponse200) & {
   headers: Headers;
 };
-export type dbtTestProjectConnectionResponseError = (dbtTestProjectConnectionResponse401 | dbtTestProjectConnectionResponse403 | dbtTestProjectConnectionResponse404 | dbtTestProjectConnectionResponse500 | dbtTestProjectConnectionResponse501) & {
+export type dbtTestProjectConnectionResponseError = (dbtTestProjectConnectionResponse401 | dbtTestProjectConnectionResponse403 | dbtTestProjectConnectionResponse404 | dbtTestProjectConnectionResponse500) & {
   headers: Headers;
 };
 

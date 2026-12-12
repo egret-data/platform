@@ -275,7 +275,6 @@ fn project_router() -> Router<DbtState> {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn list_projects(
@@ -413,7 +412,6 @@ async fn delete_git_secret(
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn create_project(
@@ -444,7 +442,6 @@ async fn create_project(
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn get_project(
@@ -475,7 +472,6 @@ async fn get_project(
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), or the repository host is internal address space (`repo_host_blocked`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn update_project(
@@ -505,7 +501,6 @@ async fn update_project(
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn delete_project(
@@ -534,7 +529,6 @@ async fn delete_project(
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn test_project_connection(
