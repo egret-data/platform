@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "@/lib/utils";
+import { useRestoreFocus } from "./use-restore-focus";
 
 /**
  * A panel that slides in from the right edge, over an overlay: a Radix dialog,
@@ -26,12 +27,15 @@ function Sheet(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { side?: "left" | "right" }
->(({ className, children, side = "right", ...props }, ref) => (
+>(({ className, children, side = "right", onCloseAutoFocus, ...props }, ref) => {
+  const { anchor, ...restoreFocus } = useRestoreFocus(onCloseAutoFocus);
+  return (
   <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay data-slot="sheet-overlay" className="fixed inset-0 z-50 bg-black/50" />
     <DialogPrimitive.Content
       ref={ref}
       data-slot="sheet-content"
+      {...restoreFocus}
       className={cn(
         "bg-background fixed inset-y-0 z-50 flex h-dvh w-full max-w-2xl flex-col gap-3 p-6 shadow-lg",
         side === "right"
@@ -41,6 +45,7 @@ const SheetContent = React.forwardRef<
       )}
       {...props}
     >
+      {anchor}
       {children}
       <DialogPrimitive.Close
         data-slot="sheet-close"
@@ -51,7 +56,8 @@ const SheetContent = React.forwardRef<
       </DialogPrimitive.Close>
     </DialogPrimitive.Content>
   </DialogPrimitive.Portal>
-));
+  );
+});
 SheetContent.displayName = "SheetContent";
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
