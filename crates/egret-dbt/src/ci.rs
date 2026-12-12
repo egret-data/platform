@@ -1295,9 +1295,12 @@ impl CiRunner {
                 return self.set_check(l, name, &o).await;
             }
         };
-        let Some(dialect) = engine.as_deref().and_then(dd::Dialect::from_engine) else {
-            let o = Outcome::new("errored", "the engine of this project has no data diff");
-            return self.set_check(l, name, &o).await;
+        let dialect = match dd::Dialect::runnable(engine.as_deref().unwrap_or("")) {
+            Ok(d) => d,
+            Err(why) => {
+                let o = Outcome::new("errored", why);
+                return self.set_check(l, name, &o).await;
+            }
         };
         // The check has its own clock, inside what is left of the run's.
         let own = Instant::now() + Duration::from_secs(policy.timeout_s as u64);

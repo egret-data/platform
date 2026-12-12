@@ -37,6 +37,19 @@ impl Dialect {
             _ => None,
         }
     }
+
+    /// The dialect the CI runner can actually run against the project's engine, or why not.
+    /// Only Trino has an executor (`TrinoEngineSql`); StarRocks SQL must never go over the Trino
+    /// protocol, so a StarRocks project is refused here, before any statement is sent.
+    pub fn runnable(kind: &str) -> Result<Self, &'static str> {
+        match Self::from_engine(kind) {
+            Some(Dialect::Trino) => Ok(Dialect::Trino),
+            Some(Dialect::StarRocks) => {
+                Err("data diff is not available for StarRocks projects yet")
+            }
+            None => Err("the engine of this project has no data diff"),
+        }
+    }
 }
 
 /// What the published name of a model is: the table the caller's policy is checked against.
@@ -1140,6 +1153,19 @@ mod tests {
         assert!(
             sql.contains("<=>") && !sql.contains("IS DISTINCT FROM"),
             "{sql}"
+        );
+    }
+
+    #[test]
+    fn only_a_trino_project_can_run_a_data_diff_for_now() {
+        assert_eq!(Dialect::runnable("trino"), Ok(Dialect::Trino));
+        assert_eq!(
+            Dialect::runnable("starrocks"),
+            Err("data diff is not available for StarRocks projects yet")
+        );
+        assert_eq!(
+            Dialect::runnable("postgres"),
+            Err("the engine of this project has no data diff")
         );
     }
 
