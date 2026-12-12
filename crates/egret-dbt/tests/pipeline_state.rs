@@ -480,6 +480,91 @@ async fn the_partition_grid_follows_the_runs() {
     assert!(g["items"][0]["error_short"].is_string());
 }
 
+/// A run that finishes late does not take the partition back from a newer run.
+///
+/// The `WHERE` of the `ON CONFLICT` in `dbt.sync_partition_state()` (migration 0276) lets the
+/// touched run (NEW) replace the stored state (`ps`) only when one of these holds:
+///   1. the stored state is this run's own (`ps.run_id IS NOT DISTINCT FROM NEW.id`; NULL after
+///      its run row is deleted): a run updates itself;
+///   2. the stored state is final (`ready`, `failed`, `waiting_asset`): nothing in flight is
+///      clobbered;
+///   3. the run is itself queued or running: a newer start of the partition (the one-active-run
+///      index leaves no other active run then).
+/// What is left out is an older run, no longer the owner, ending late (sweeper, late cancel)
+/// while a newer run is queued or running: its `failed` must not overwrite that `running`.
+///
+/// Run A ends and a newer run B starts
+/// the same partition (the one-active-run index allows it: A is no longer active). Then A is
+/// touched again, as the sweeper or a late cancel does, and moves to `timed_out`. The grid keeps
+/// showing B, running; without the `WHERE` of the `ON CONFLICT` it would flip to A's `failed`.
+#[tokio::test]
+async fn an_old_run_that_ends_late_does_not_replace_a_newer_runs_partition_state() {
+    let w = world().await;
+    let day = "2026-03-10";
+    let (s, r) = w
+        .run(&w.admin, w.staging, "okpart", json!({"partition": day}))
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{r}");
+    let a: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    until(&w, &a.to_string(), "success").await;
+
+    // B: the newer run of the same partition, still running.
+    let b: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.job_runs (project_id, environment_id, pipeline_name, partition_key, \
+             release_id, status, triggered_kind, started_at) \
+         SELECT project_id, environment_id, pipeline_name, partition_key, release_id, \
+             'running', triggered_kind, now() \
+         FROM dbt.job_runs WHERE id = $1 RETURNING id",
+    )
+    .bind(a)
+    .fetch_one(&w.fx.db.pool)
+    .await
+    .unwrap();
+    let cell = || async {
+        let (s, g) = w
+            .grid(
+                &w.admin,
+                "okpart",
+                &format!("env={}&from={day}&to={day}", w.staging),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{g}");
+        g["items"][0].clone()
+    };
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("running"), Some(b.to_string().as_str())),
+        "{c}"
+    );
+
+    // A is touched again and ends differently: B must still own the partition.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'timed_out', finished_at = now() WHERE id = $1")
+        .bind(a)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("running"), Some(b.to_string().as_str())),
+        "an old run replaced the state of the newer, running one: {c}"
+    );
+
+    // B ends: now the partition follows B.
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success', finished_at = now() WHERE id = $1")
+        .bind(b)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let c = cell().await;
+    assert_eq!(
+        (c["status"].as_str(), c["run_id"].as_str()),
+        (Some("ready"), Some(b.to_string().as_str())),
+        "{c}"
+    );
+}
+
 #[tokio::test]
 async fn a_grid_starts_at_start_defaults_to_two_weeks_and_is_capped() {
     let w = world().await;
