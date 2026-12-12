@@ -93,6 +93,9 @@ pub enum DbtHttpError {
     BackfillOverlap,
     /// 409: the backfill has finished or was cancelled.
     BackfillNotActive,
+    /// 409: the environment moved to another release since the backfill was planned: its days
+    /// are not rerun against a release nobody confirmed.
+    BackfillReleaseChanged,
     /// 409: the backfill waits for approval; only cancel or reject apply.
     BackfillAwaitingApproval,
     /// 409: approve or reject on a backfill that is not waiting for approval.
@@ -267,6 +270,7 @@ impl DbtHttpError {
             | Self::PlanStale
             | Self::BackfillOverlap
             | Self::BackfillNotActive
+            | Self::BackfillReleaseChanged
             | Self::BackfillAwaitingApproval
             | Self::BackfillNotAwaitingApproval
             | Self::PoolExists
@@ -380,6 +384,7 @@ impl DbtHttpError {
             Self::MaxParallelExceedsPool => codes::MAX_PARALLEL_EXCEEDS_POOL,
             Self::BackfillOverlap => codes::BACKFILL_OVERLAP,
             Self::BackfillNotActive => codes::BACKFILL_NOT_ACTIVE,
+            Self::BackfillReleaseChanged => codes::BACKFILL_RELEASE_CHANGED,
             Self::BackfillAwaitingApproval => codes::BACKFILL_AWAITING_APPROVAL,
             Self::BackfillNotAwaitingApproval => codes::BACKFILL_NOT_AWAITING_APPROVAL,
             Self::PoolUnknown => codes::POOL_UNKNOWN,
@@ -524,6 +529,7 @@ impl DbtHttpError {
             Self::MaxParallelExceedsPool => "max_parallel is above the slots of the pool",
             Self::BackfillOverlap => "an active backfill already covers part of this range",
             Self::BackfillNotActive => "the backfill is not active",
+            Self::BackfillReleaseChanged => "the environment moved to another release since this backfill was planned: plan a new one",
             Self::BackfillAwaitingApproval => "the backfill waits for approval",
             Self::BackfillNotAwaitingApproval => "the backfill is not waiting for approval",
             Self::PoolUnknown => "the pipeline names a pool that does not exist",
@@ -708,6 +714,11 @@ mod tests {
             ),
             (DbtHttpError::BackfillOverlap, 409, "backfill_overlap"),
             (DbtHttpError::BackfillNotActive, 409, "backfill_not_active"),
+            (
+                DbtHttpError::BackfillReleaseChanged,
+                409,
+                "backfill_release_changed",
+            ),
             (
                 DbtHttpError::BackfillAwaitingApproval,
                 409,

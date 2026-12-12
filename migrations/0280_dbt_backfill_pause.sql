@@ -6,3 +6,6 @@ ALTER TABLE dbt.backfills ADD CONSTRAINT backfills_status_check
 DROP INDEX dbt.dbt_backfills_open;
 CREATE INDEX dbt_backfills_open ON dbt.backfills (environment_id, pipeline)
     WHERE status IN ('awaiting_approval','active','paused');
+
+-- Who asked for a partition to run again: its new run is theirs, not the backfill creator's.
+ALTER TABLE dbt.backfill_partitions ADD COLUMN rerun_by uuid REFERENCES users(id);

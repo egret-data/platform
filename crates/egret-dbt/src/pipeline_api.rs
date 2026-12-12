@@ -829,10 +829,6 @@ async fn prepare_backfill(
     crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
         .await?;
     let repo = PipelineRepo::new(st.projects.db());
-    // The access list first: who is left out of an environment learns nothing about whether
-    // this pipeline lives there.
-    crate::release_api::require_env_access(st, ctx, id, env, crate::env_access::Want::Request)
-        .await?;
     let pin = repo
         .envs(ws, id)
         .await?
@@ -1293,13 +1289,12 @@ async fn backfill_control(
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`backfill_not_active` or `backfill_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
-
 async fn pause_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
@@ -1333,13 +1328,12 @@ async fn pause_backfill(
     responses(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or pipeline:backfill; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`backfill_not_active` or `backfill_awaiting_approval`", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
-
 async fn resume_backfill(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
@@ -1538,7 +1532,7 @@ async fn reject_backfill(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/partitions/{key}/rerun",
     summary = "Rerun one partition of a backfill",
-    description = "Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
+    description = "Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. The new run is made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1550,13 +1544,12 @@ async fn reject_backfill(
         (status = 200, description = "OK", body = DbtBackfillDto),
         (status = 400, description = "`validation`: a skipped or blocked partition has no run to repeat", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "`partition_running` or `backfill_awaiting_approval`", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "`partition_running`, `backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
-
 async fn rerun_backfill_partition(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
@@ -1564,13 +1557,16 @@ async fn rerun_backfill_partition(
 ) -> DbtResult<Json<DbtBackfillDto>> {
     let repo = backfill_control(&st, &ctx, id, backfill, "rerun backfill partitions", true).await?;
     let ws = ctx.workspace_id.0;
-    let queued = repo.rerun(ws, id, backfill, Some(&key)).await?;
+    let r = repo
+        .rerun(ws, id, backfill, Some(&key), ctx.principal.user_id.0)
+        .await?;
     audit_backfill(
         &st,
         &ctx,
         "dbt.backfill.rerun",
         backfill,
-        serde_json::json!({"partition": key, "queued": queued}),
+        serde_json::json!({"partition": key, "queued": r.queued,
+            "run_as": ctx.principal.user_id.0, "backfill_created_by": r.created_by}),
     );
     let _ = st.jobs.tick().await;
     let show = crate::deploy_api::vars_visible(&st, &ctx).await;
@@ -1581,7 +1577,7 @@ async fn rerun_backfill_partition(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/backfills/{backfill}/rerun-failed",
     summary = "Rerun every failed partition of a backfill",
-    description = "Queues again every partition whose run failed and answers how many. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
+    description = "Queues again every partition whose run failed and answers how many. The new runs are made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1591,13 +1587,12 @@ async fn rerun_backfill_partition(
     responses(
         (status = 200, description = "OK", body = DbtRerunFailedResponse),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing dbt:read and pipeline:backfill, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "`backfill_awaiting_approval`", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, pipeline:backfill or dbt:job:run; the environment's access list leaves the caller out; or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "`backfill_awaiting_approval`, `backfill_not_active` or `backfill_release_changed` (the environment moved to another release since the plan)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
-
 async fn rerun_backfill_failed(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
@@ -1612,16 +1607,25 @@ async fn rerun_backfill_failed(
         true,
     )
     .await?;
-    let queued = repo.rerun(ctx.workspace_id.0, id, backfill, None).await?;
+    let r = repo
+        .rerun(
+            ctx.workspace_id.0,
+            id,
+            backfill,
+            None,
+            ctx.principal.user_id.0,
+        )
+        .await?;
     audit_backfill(
         &st,
         &ctx,
         "dbt.backfill.rerun_failed",
         backfill,
-        serde_json::json!({"queued": queued}),
+        serde_json::json!({"queued": r.queued,
+            "run_as": ctx.principal.user_id.0, "backfill_created_by": r.created_by}),
     );
     let _ = st.jobs.tick().await;
-    Ok(Json(DbtRerunFailedResponse { queued }))
+    Ok(Json(DbtRerunFailedResponse { queued: r.queued }))
 }
 
 #[utoipa::path(

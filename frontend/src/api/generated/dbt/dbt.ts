@@ -3305,7 +3305,7 @@ export const getDbtRerunBackfillPartitionUrl = (workspace: string,
 }
 
 /**
- * Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
+ * Queues the partition again (also one that was cancelled before it started); a finished backfill goes back to `running`. The new run is made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. A partition whose run is going is 409 `partition_running`; a skipped or blocked one is 400 `validation`. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
  * @summary Rerun one partition of a backfill
  */
 export const dbtRerunBackfillPartition = async (workspace: string,
@@ -3654,7 +3654,7 @@ export const getDbtRerunBackfillFailedUrl = (workspace: string,
 }
 
 /**
- * Queues again every partition whose run failed and answers how many. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
+ * Queues again every partition whose run failed and answers how many. The new runs are made as the person who pressed rerun, not the backfill's creator; the audit entry names both (`run_as`, `backfill_created_by`). If the environment moved to another release since the plan, 409 `backfill_release_changed` and nothing is reopened. Needs `pipeline:backfill`, `dbt:job:run` and the right to request in the environment.
  * @summary Rerun every failed partition of a backfill
  */
 export const dbtRerunBackfillFailed = async (workspace: string,

@@ -2117,6 +2117,133 @@ async fn rerun_queues_the_failed_days_again_and_refuses_what_has_no_run_to_repea
 }
 
 #[tokio::test]
+async fn a_rerun_after_the_environment_moved_to_another_release_is_refused_and_keeps_the_errors() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-03", "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let before = settled(&w, &id).await;
+    assert_eq!(before["status"], "failed", "{before}");
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(w.staging)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    for path in ["rerun-failed", "partitions/2026-03-02/rerun"] {
+        let (s, e) = api(
+            &w,
+            &w.admin,
+            "POST",
+            &format!("/backfills/{id}/{path}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{path} {e}");
+        assert_eq!(e["code"], "backfill_release_changed", "{path} {e}");
+    }
+    // Nothing was reopened: the days still say what went wrong, with the runs they had.
+    let after = backfill(&w, &w.admin, &id).await;
+    assert_eq!(after["status"], "failed", "{after}");
+    assert_eq!(part(&after, "2026-03-02")["status"], "error");
+    assert_eq!(runs_of(&after), runs_of(&before));
+}
+
+#[tokio::test]
+async fn a_rerun_is_run_by_who_pressed_it_and_the_audit_names_both() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-03", "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    let b = settled(&w, &id).await;
+    let user_of = |run: Uuid| {
+        let db = w.fx.db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT triggered_user FROM dbt.job_runs WHERE id = $1",
+            )
+            .bind(run)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    for r in runs_of(&b) {
+        assert_eq!(user_of(r).await, Some(w.admin.id));
+    }
+    let other = w.fx.member("ws_admin").await;
+    let _ = w.fx.drain_audit().await;
+    let (s, r) = api(
+        &w,
+        &other,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-02/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let b = settled(&w, &id).await;
+    let new: Uuid = part(&b, "2026-03-02")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The rerun day is the other person's; the day nobody reran is still the creator's.
+    assert_eq!(user_of(new).await, Some(other.id));
+    let kept: Uuid = part(&b, "2026-03-03")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(user_of(kept).await, Some(w.admin.id));
+    let (s, r) = api(
+        &w,
+        &other,
+        "POST",
+        &format!("/backfills/{id}/rerun-failed"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let b = settled(&w, &id).await;
+    let again: Uuid = part(&b, "2026-03-03")["run_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(user_of(again).await, Some(other.id));
+    let mut seen = 0;
+    for ev in w.fx.drain_audit().await {
+        if let egret_audit::AuditEvent::Mutation {
+            actor,
+            action,
+            detail,
+            ..
+        } = ev
+        {
+            if action == "dbt.backfill.rerun" || action == "dbt.backfill.rerun_failed" {
+                seen += 1;
+                assert_eq!(actor, Some(other.id), "{action}");
+                assert_eq!(detail["run_as"], json!(other.id), "{detail}");
+                assert_eq!(detail["backfill_created_by"], json!(w.admin.id), "{detail}");
+            }
+        }
+    }
+    assert_eq!(seen, 2);
+}
+
+#[tokio::test]
 async fn a_running_day_is_not_rerun_and_a_waiting_backfill_is_not_touched() {
     let w = three_days().await;
     let (s, b) = create(

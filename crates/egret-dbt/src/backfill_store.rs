@@ -24,6 +24,13 @@ fn not_found() -> ApiError<DbtHttpError> {
     ApiError::from(egret_core::Error::NotFound("backfill".into()))
 }
 
+/// What a rerun queued: how many days, and who made the backfill. The new runs belong to who
+/// asked for the rerun; the audit names both.
+pub struct Rerun {
+    pub queued: i32,
+    pub created_by: Uuid,
+}
+
 /// What `create` stores.
 pub struct NewBackfill {
     pub project: Uuid,
@@ -568,7 +575,8 @@ impl BackfillRepo {
         project: Uuid,
         id: Uuid,
         only: Option<&str>,
-    ) -> DbtResult<i32> {
+        by: Uuid,
+    ) -> DbtResult<Rerun> {
         use DbtBackfillPartitionStatus as S;
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         self.locked(&mut tx, ws, project, id).await?;
@@ -608,12 +616,26 @@ impl BackfillRepo {
                 .collect(),
         };
         if !keys.is_empty() {
+            // The days were confirmed against one release: opening them again after the
+            // environment moved on would only have them cancelled, and the error lost.
+            let moved: bool = sqlx::query_scalar(
+                "SELECT e.release_id IS DISTINCT FROM b.release_id FROM dbt.backfills b \
+                 JOIN dbt.environments e ON e.id = b.environment_id WHERE b.id = $1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if moved {
+                return Err(ApiError::Domain(DbtHttpError::BackfillReleaseChanged));
+            }
             sqlx::query(
-                "UPDATE dbt.backfill_partitions SET status = 'queued', run_id = NULL \
+                "UPDATE dbt.backfill_partitions SET status = 'queued', run_id = NULL, rerun_by = $3 \
                  WHERE backfill_id = $1 AND partition_key = ANY($2)",
             )
             .bind(id)
             .bind(&keys)
+            .bind(by)
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
@@ -624,7 +646,10 @@ impl BackfillRepo {
                 .map_err(internal)?;
         }
         tx.commit().await.map_err(internal)?;
-        Ok(keys.len() as i32)
+        Ok(Rerun {
+            queued: keys.len() as i32,
+            created_by: row.created_by,
+        })
     }
 
     /// One approval. The requester cannot give it (`self_approval`) and nobody gives it twice.
@@ -819,8 +844,8 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
     .await
     .map_err(internal)?;
     let room = (i64::from(b.max_parallel) - busy).max(0);
-    let next: Vec<String> = sqlx::query_scalar(
-        "SELECT partition_key FROM dbt.backfill_partitions \
+    let next: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT partition_key, rerun_by FROM dbt.backfill_partitions \
          WHERE backfill_id = $1 AND status = 'queued' AND run_id IS NULL \
          ORDER BY partition_key LIMIT $2",
     )
@@ -835,7 +860,7 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
         DbtDeploymentType::Staging
     };
     let runs = PipelineRunRepo::new(db.clone());
-    for key in next {
+    for (key, rerun_by) in next {
         // `confirm` was checked when the backfill was created.
         let req = DbtRunPipelineRequest {
             partition: Some(key.clone()),
@@ -871,7 +896,8 @@ async fn advance_one(db: &Db, id: Uuid) -> DbtResult<()> {
                 &b.pipeline,
                 spec.on_overlap,
                 &plan,
-                RunBy::User(b.created_by),
+                // A day run again is the run of who asked for it again.
+                RunBy::User(rerun_by.unwrap_or(b.created_by)),
                 None,
                 None,
             )

@@ -205,6 +205,8 @@ pub mod codes {
     pub const BACKFILL_OVERLAP: &str = "backfill_overlap";
     /// 409: the backfill has finished or was cancelled.
     pub const BACKFILL_NOT_ACTIVE: &str = "backfill_not_active";
+    /// 409: the environment moved to another release since the backfill was planned.
+    pub const BACKFILL_RELEASE_CHANGED: &str = "backfill_release_changed";
     /// 409: the backfill waits for approval; only cancel or reject apply.
     pub const BACKFILL_AWAITING_APPROVAL: &str = "backfill_awaiting_approval";
     /// 409: approve or reject on a backfill that is not waiting for approval.
