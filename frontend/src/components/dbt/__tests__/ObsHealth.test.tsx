@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { RequireFeature } from "@/components/explore/RequireFeature";
+import { DBT_NOT_CONFIGURED_MESSAGE } from "../dbtErrors";
+const RUN = (n: number) => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, "0")}`;
 
 vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
@@ -87,6 +89,27 @@ describe("Health", () => {
     expect(sent("POST", "/freshness/check")[0]!.body).toEqual({ select: ["source.shop.raw.orders"] });
     await screen.findByText(/Checking raw.orders/, undefined, LONG);
     await vi.waitFor(() => expect(within(screen.getByTestId("fresh-source.shop.raw.orders")).getByText("Fresh")).toBeTruthy(), LONG);
+  });
+
+  it.each([
+    [503, "dbt_not_configured", DBT_NOT_CONFIGURED_MESSAGE],
+    [409, "freshness_not_configured", "This source has no freshness rule, so there is nothing to check."],
+    [409, "freshness_check_running", "A freshness check is already running here."],
+    [501, "not_implemented", "Check now is not available on this server yet."],
+  ])("says a %i %s on Check now in plain words and leaves the table", async (status, code, text) => {
+    const user = userEvent.setup();
+    open("health", undefined, (s) => s.failAlways.set("POST /environments/env-prod/freshness/check", { status, body: { error: code, code } }));
+    await user.click(await screen.findByRole("button", { name: "Check raw.orders now" }, LONG));
+    expect(await screen.findByText(text, undefined, LONG)).toBeTruthy();
+    expect(within(screen.getByTestId("fresh-source.shop.raw.orders")).getByText("Late (error)")).toBeTruthy();
+  });
+
+  it("says a 503 dbt_not_configured on Rerun with the same sentence", async () => {
+    const user = userEvent.setup();
+    open("health", undefined, (s) => s.failAlways.set(`POST /runs/${RUN(1)}/rerun`, { status: 503, body: { error: "x", code: "dbt_not_configured" } }));
+    const row = await screen.findByTestId("failure-test.shop.unique_orders_id", undefined, LONG);
+    await user.click(within(row).getByRole("button", { name: /Rerun unique_orders_id from failed/ }));
+    expect(await screen.findByText(DBT_NOT_CONFIGURED_MESSAGE, undefined, LONG)).toBeTruthy();
   });
 
   it("locks Check now without dbt:job:run and says why", async () => {

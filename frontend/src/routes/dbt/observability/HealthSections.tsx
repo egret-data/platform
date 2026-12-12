@@ -13,6 +13,7 @@ import { RelativeTime } from "@/components/explore/RelativeTime";
 import { dbtCheckFreshness, dbtHealthFailures, dbtRerunRun } from "@/api/generated/dbt/dbt";
 import type { DbtFreshnessDto, DbtHealthFailure, DbtHealthFailurePage, DbtHealthPartitionRow, DbtProjectHealth, DbtSlowModel } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
+import { DBT_NOT_CONFIGURED_MESSAGE, isDbtNotConfigured } from "@/components/dbt/dbtErrors";
 import { catalogPath, hasCatalogPage, FAILURE_VIEW, FRESHNESS_VIEW, changeText, countText, policyText, runPath, secondsText, sortFreshness } from "@/routes/dbt/observability/obsModel";
 import { AlertMeButton } from "@/components/dbt/alerts/AlertMeButton";
 import { Spark } from "@/routes/dbt/observability/Spark";
@@ -49,7 +50,7 @@ function RerunButton({ ws, projectId, f }: { ws: string; projectId: string; f: D
       toast.success(`Rerun of ${f.name} started.`);
       void qc.invalidateQueries({ queryKey: ["dbt", ws] });
     },
-    onError: (e) => toast.error(e instanceof ApiError && e.status === 501 ? "Rerun is not available on this server yet." : (e as Error).message),
+    onError: (e) => toast.error(isDbtNotConfigured(e) ? DBT_NOT_CONFIGURED_MESSAGE : e instanceof ApiError && e.status === 501 ? "Rerun is not available on this server yet." : (e as Error).message),
   });
   const blocked = !f.rerun.can;
   const why = f.rerun.reason ? RERUN_WHY[f.rerun.reason] : undefined;
@@ -185,6 +186,15 @@ export function FailuresRegion({ ws, projectId, envId, day, health }: { ws: stri
 
 const FRESH_ICON = { error: XCircle, warn: AlertTriangle, unknown: CircleHelp, fresh: CheckCircle2, not_configured: CircleHelp } as const;
 
+/** The sentence for a refused Check now: the shared "not switched on" text for 503, plain words for the other known answers. */
+function checkNowError(e: unknown): string {
+  if (isDbtNotConfigured(e)) return DBT_NOT_CONFIGURED_MESSAGE;
+  if (e instanceof ApiError && e.code === "freshness_check_running") return "A freshness check is already running here.";
+  if (e instanceof ApiError && e.code === "freshness_not_configured") return "This source has no freshness rule, so there is nothing to check.";
+  if (e instanceof ApiError && e.status === 501) return "Check now is not available on this server yet.";
+  return (e as Error).message;
+}
+
 function CheckNow({ ws, projectId, envId, f }: { ws: string; projectId: string; envId: string; f: DbtFreshnessDto }) {
   const qc = useQueryClient();
   const m = useMutation({
@@ -196,7 +206,7 @@ function CheckNow({ ws, projectId, envId, f }: { ws: string; projectId: string; 
       toast.success(`Checking ${f.name}. The run shows in Runs.`);
       void qc.invalidateQueries({ queryKey: ["dbt", ws, projectId] });
     },
-    onError: (e) => toast.error(e instanceof ApiError && e.code === "freshness_check_running" ? "A freshness check is already running here." : e instanceof ApiError && e.status === 501 ? "Check now is not available on this server yet." : (e as Error).message),
+    onError: (e) => toast.error(checkNowError(e)),
   });
   return (
     <Button size="sm" variant="outline" disabled={m.isPending} onClick={() => m.mutate()} aria-label={`Check ${f.name} now`}>
