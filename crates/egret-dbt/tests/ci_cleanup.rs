@@ -614,19 +614,27 @@ async fn trino_engine_sql_sends_nothing_to_a_starrocks_connection_on_any_path() 
     assert_eq!(t.execute(&target, "SELECT 1").await.unwrap_err(), want);
     assert_eq!(t.tables_in(&target, "s").await.unwrap_err(), want);
     assert_eq!(
-        t.drop_wap_schema(&target, "wap_ab").await.unwrap_err(),
+        t.drop_wap_schema(&target, "wap_ab__r1").await.unwrap_err(),
         want
     );
     assert_eq!(
-        t.drop_schema(ws, db, "analytics", "ci_x", "svc_dbt_x")
+        t.drop_schema(ws, db, "analytics", "ci_0123abcd_1", "svc_dbt_x")
             .await
             .unwrap_err(),
         want
     );
     assert_eq!(
-        t.select(ws, db, "analytics", "s", "svc_dbt_x", "SELECT 1", 1)
-            .await
-            .unwrap_err(),
+        t.select(
+            ws,
+            db,
+            "analytics",
+            "ci_0123abcd_1",
+            "svc_dbt_x",
+            "SELECT 1",
+            1
+        )
+        .await
+        .unwrap_err(),
         want
     );
     assert!(
