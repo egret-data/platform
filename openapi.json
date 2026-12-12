@@ -48264,7 +48264,7 @@
             }
           },
           "422": {
-            "description": "`range_too_large`, `partition_invalid`, `partition_not_supported` or `max_parallel_exceeds_pool`",
+            "description": "`range_too_large`, `partition_invalid`, `partition_not_supported`, `max_parallel_exceeds_pool` or `select_override_invalid`",
             "content": {
               "application/json": {
                 "schema": {
