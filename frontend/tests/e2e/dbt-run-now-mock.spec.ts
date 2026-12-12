@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { TODAY } from "../../src/components/dbt/__tests__/fakeBackfills";
-import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+import { FIXED_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
 
 /**
  * Run now, the Backfill wizard and Backfill detail in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
@@ -36,7 +36,7 @@ async function mockApi(page: Page, server: FakeDbtServer) {
 }
 
 async function go(page: Page, path: string, theme: "light" | "dark" = "light", width = 1440, height = 1500) {
-  await page.clock.install({ time: new Date(RUNS_NOW) });
+  await page.clock.install({ time: new Date(FIXED_NOW) });
   await page.setViewportSize({ width, height });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
   await page.goto(`/explore/${WS}/dbt/${path}`);
@@ -74,6 +74,8 @@ test.describe("dbt run now and backfill on the mock API", () => {
         await page.getByTestId("backfill-preview").click();
         await expect(page.getByTestId("plan-summary")).toContainText("9 partitions: 4 to build, 4 skipped, 1 blocked.");
         await page.screenshot({ path: `${SHOTS}/backfill-dry-run-${theme}-${width}.png` });
+        await expect(page.getByTestId("skipped-2026-12-03")).toContainText("is skipped: it was already built on this release.");
+        await page.getByTestId("backfill-wizard").screenshot({ path: `${SHOTS}/backfill-dry-run-dialog-${theme}-${width}.png` });
         await page.getByTestId("backfill-next").click();
         await expect(page.getByTestId("warn-prod_write")).toBeVisible();
         await page.getByLabel(/Type daily_sales to confirm/).fill("daily_sales");
