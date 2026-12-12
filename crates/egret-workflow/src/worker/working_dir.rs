@@ -1034,6 +1034,9 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::AsyncReadExt;
 
+    /// Runs queued ahead of the block in `the_block_settles_behind_a_deep_queue_of_older_runs`.
+    const FILLERS: usize = 600;
+
     /// The real handlers, and a record of the snapshot each child starts from,
     /// read while the child runs. The finish claim discards every snapshot once
     /// the block ends, so a test cannot read the directory afterwards.
@@ -1132,10 +1135,25 @@ mod tests {
         out
     }
 
-    /// Tick until the block is terminal, or fail after `rounds` ticks.
+    /// Tick until the block is terminal, or fail at a deadline.
+    ///
+    /// A deadline, not a count of ticks. How many ticks the block needs is not fixed,
+    /// and a tick that finds nothing to claim returns at once, so a count can run out
+    /// in well under a second while the block is merely waiting:
+    ///
+    /// * `cargo test` runs every test of this binary in one process on one database.
+    ///   A tick claims the oldest runs first (`LIMIT n`), and a run another test's
+    ///   tick holds cannot be claimed, so the ticks the block needs depend on how many
+    ///   other tests are running.
+    /// * `cargo nextest` (the CI profile) gives each test its own process and database,
+    ///   so there is no other test. What is left is the block's own child running
+    ///   slowly on a loaded runner while the loop spins through its ticks.
+    ///
+    /// A tick that did nothing sleeps briefly, so waiting does not spin.
     async fn settle(pool: &PgPool, reg: &dyn Registry, ex: uuid::Uuid) {
-        for _ in 0..60 {
-            tick_with(pool, 8, reg, WorkerTiming::default())
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let ran = tick_with(pool, 8, reg, WorkerTiming::default())
                 .await
                 .expect("a tick");
             let state: String = sqlx::query_scalar(
@@ -1148,8 +1166,23 @@ mod tests {
             if matches!(state.as_str(), "SUCCESS" | "FAILED" | "WARNING") {
                 return;
             }
+            if std::time::Instant::now() >= deadline {
+                // How deep the queue still is tells a slow child from a starved block.
+                let open: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM workflow.task_runs \
+                     WHERE state NOT IN ('SUCCESS', 'FAILED', 'WARNING', 'SKIPPED', 'KILLED', 'CANCELLED')",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap_or(-1);
+                panic!(
+                    "the block did not settle in 120 s (state {state}, {open} task runs still open in the database; -1 = count failed)"
+                );
+            }
+            if ran == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
         }
-        panic!("the block did not settle");
     }
 
     /// `(state, message)` of the block.
@@ -1161,6 +1194,51 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("the block")
+    }
+
+    /// Tests the `settle` helper, not the worker: with 600 runs queued ahead of the
+    /// block, the 60 ticks that the old `settle` allowed itself (its former limit) are not
+    /// enough to reach it, and the current `settle`, which waits by deadline, must still
+    /// return. This is the shape that fails under `cargo test`, where tests share one
+    /// database and a tick claims the oldest runs first. It does not reproduce the
+    /// nextest case (one test per database), where a slow child is what the deadline
+    /// covers.
+    #[tokio::test]
+    async fn the_block_settles_behind_a_deep_queue_of_older_runs() {
+        install_served();
+        let pool = ns::pool().await.expect("the test database");
+        let fs = crate::storage::install_mem_for_tests();
+        let ws = ns::workspace(&pool).await;
+        ns::write(
+            &pool,
+            &fs,
+            ws,
+            "w11.deep",
+            "/data/ref.txt",
+            "from-namespace",
+        )
+        .await;
+        let filler = "id: filler\nnamespace: w11.deep.filler\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.debug.Return\n    format: x\n";
+        for _ in 0..FILLERS {
+            start_execution(&pool, ws, None, filler, json!({}))
+                .await
+                .expect("a filler");
+        }
+        let src = block_flow(
+            "w11.deep",
+            "    namespaceFiles:\n      include: [\"data/**\"]\n",
+        );
+        let reg = CaptureStart::new(fs.clone());
+        let ex = start_execution(&pool, ws, None, &src, json!({}))
+            .await
+            .expect("start");
+        settle(&pool, &reg, ex).await;
+        let files = files_in(&reg.first_start(ex)).await;
+        assert_eq!(
+            files.get("data/ref.txt").map(String::as_str),
+            Some("from-namespace"),
+            "{files:?}"
+        );
     }
 
     /// Spec §2.2 (`namespaceFiles` loads before the first child): the file
