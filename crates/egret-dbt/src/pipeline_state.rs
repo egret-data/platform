@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::http::ApiError;
 use egret_dbt_api::{DbtPartitionDto, DbtPartitionStatus, DbtPipelinePauseState, DbtUserRef};
 use egret_metastore::Db;
@@ -37,7 +37,11 @@ pub fn keys(from: NaiveDate, to: NaiveDate, start: NaiveDate) -> DbtResult<Vec<N
     let mut d = first;
     while d <= to {
         out.push(d);
-        d += Duration::days(1);
+        // `NaiveDate` has a last day, and `+= Duration` panics past it.
+        match d.succ_opt() {
+            Some(next) => d = next,
+            None => break,
+        }
     }
     Ok(out)
 }
@@ -132,6 +136,8 @@ impl PipelineStateRepo {
     }
 
     /// Pause. Already paused stays as it was (who and when are kept): the call is idempotent.
+    /// The flag is true when this call changed the state, which decides whether it is audited:
+    /// two pauses at once change it once, and only one of them sees `true`.
     pub async fn pause(
         &self,
         env: Uuid,
@@ -139,11 +145,11 @@ impl PipelineStateRepo {
         pipeline: &str,
         user: Uuid,
         reason: Option<&str>,
-    ) -> DbtResult<DbtPipelinePauseState> {
+    ) -> DbtResult<(DbtPipelinePauseState, bool)> {
         let reason: Option<String> = reason
             .map(|r| r.trim().chars().take(MAX_REASON).collect::<String>())
             .filter(|r| !r.is_empty());
-        sqlx::query(
+        let changed = sqlx::query(
             "INSERT INTO dbt.pipeline_env_state \
                  (environment_id, project_id, pipeline, paused, paused_by, paused_at, reason) \
              VALUES ($1, $2, $3, true, $4, now(), $5) \
@@ -159,12 +165,19 @@ impl PipelineStateRepo {
         .bind(reason)
         .execute(&self.db.pool)
         .await
-        .map_err(internal)?;
-        self.state(env, pipeline).await
+        .map_err(internal)?
+        .rows_affected()
+            > 0;
+        Ok((self.state(env, pipeline).await?, changed))
     }
 
-    pub async fn resume(&self, env: Uuid, pipeline: &str) -> DbtResult<DbtPipelinePauseState> {
-        sqlx::query(
+    /// Resume. The flag is true when this call changed the state (see [`Self::pause`]).
+    pub async fn resume(
+        &self,
+        env: Uuid,
+        pipeline: &str,
+    ) -> DbtResult<(DbtPipelinePauseState, bool)> {
+        let changed = sqlx::query(
             "UPDATE dbt.pipeline_env_state SET paused = false, paused_by = NULL, \
                  paused_at = NULL, reason = NULL \
              WHERE environment_id = $1 AND pipeline = $2 AND paused",
@@ -173,8 +186,10 @@ impl PipelineStateRepo {
         .bind(pipeline)
         .execute(&self.db.pool)
         .await
-        .map_err(internal)?;
-        self.state(env, pipeline).await
+        .map_err(internal)?
+        .rows_affected()
+            > 0;
+        Ok((self.state(env, pipeline).await?, changed))
     }
 
     pub async fn state(&self, env: Uuid, pipeline: &str) -> DbtResult<DbtPipelinePauseState> {
@@ -210,6 +225,7 @@ impl PipelineStateRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
@@ -240,5 +256,19 @@ mod tests {
             keys(d("2026-03-04"), d("2026-03-03"), from),
             Err(ApiError::Domain(DbtHttpError::PartitionInvalid))
         ));
+    }
+    /// `NaiveDate` has a first and a last day; a range that ends on one of them must not panic.
+    #[test]
+    fn keys_stop_at_the_last_day_a_date_can_hold() {
+        let k = keys(
+            NaiveDate::MAX - Duration::days(2),
+            NaiveDate::MAX,
+            d("2026-01-01"),
+        )
+        .unwrap();
+        assert_eq!(k.len(), 3);
+        assert_eq!(k.last(), Some(&NaiveDate::MAX));
+        let k = keys(NaiveDate::MIN, NaiveDate::MIN, NaiveDate::MIN).unwrap();
+        assert_eq!(k, vec![NaiveDate::MIN]);
     }
 }

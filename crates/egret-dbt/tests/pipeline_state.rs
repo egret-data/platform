@@ -560,3 +560,138 @@ async fn a_grid_refuses_a_backwards_range_and_a_malformed_query_and_declares_bot
         "422 partition_invalid is not declared"
     );
 }
+
+/// The first and last day a date can hold: `to` at either end used to overflow the default
+/// `from` (`to` minus 13 days) or the walk to `to`, and panicked the handler, which has no panic
+/// layer. Both are an answer now, not a crash. `+` is `%2B` in a query.
+#[tokio::test]
+async fn a_grid_at_the_first_and_last_day_a_date_can_hold_answers_instead_of_panicking() {
+    let w = world().await;
+    let q = |extra: &str| format!("env={}{extra}", w.staging);
+
+    // The last day: the 14 days that end on it, and a one-day range.
+    let (s, g) = w.grid(&w.admin, "okpart", &q("&to=%2B262142-12-31")).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["items"].as_array().unwrap().len(), 14);
+    assert_eq!(g["items"][13]["key"], "+262142-12-31");
+    let (s, g) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &q("&from=%2B262142-12-31&to=%2B262142-12-31"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["items"].as_array().unwrap().len(), 1);
+
+    // The first day: no key exists before the pipeline's start, so the grid is empty, and the
+    // default `from` stops at the first day instead of going 13 days before it.
+    let (s, g) = w.grid(&w.admin, "okpart", &q("&to=-262143-01-01")).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert!(g["items"].as_array().unwrap().is_empty(), "{g}");
+    assert_eq!(g["range"]["from"], "-262143-01-01");
+}
+
+/// The widest range a date can hold is refused, not walked: `from=MIN&to=MAX` is 422
+/// `range_too_large`, and the subtraction of the two ends does not overflow on the way.
+#[tokio::test]
+async fn a_grid_from_the_first_to_the_last_day_a_date_can_hold_is_too_large() {
+    let w = world().await;
+    let (s, b) = w
+        .grid(
+            &w.admin,
+            "okpart",
+            &format!("env={}&from=-262143-01-01&to=%2B262142-12-31", w.staging),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str().unwrap_or_default()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "range_too_large"),
+        "{b}"
+    );
+}
+
+/// The repo, not the route: of 8 pauses that race for one pipeline, exactly one says it
+/// changed the state, and the same for 8 resumes, over 20 rounds. The handlers audit only on
+/// `changed`, so this is what keeps the audit trail at one row. It needs real parallelism:
+/// `tokio::join!` polls both futures on one task, so the route test below can pass on a
+/// pre-read implementation by never interleaving the two requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_pauses_and_resumes_report_one_change_each_round() {
+    use egret_dbt::pipeline_state::PipelineStateRepo;
+    let w = world().await;
+    let db = w.fx.db.clone();
+    let (env, project, user) = (w.staging, w.project, w.admin.id);
+    for round in 0..20 {
+        let pauses: Vec<_> = (0..8)
+            .map(|_| {
+                let repo = PipelineStateRepo::new(db.clone());
+                tokio::spawn(async move { repo.pause(env, project, "daily", user, None).await })
+            })
+            .collect();
+        let mut changed = 0;
+        for p in pauses {
+            let (state, c) = p.await.expect("joined").expect("pause");
+            assert!(state.paused, "round {round}");
+            changed += usize::from(c);
+        }
+        assert_eq!(
+            changed, 1,
+            "round {round}: pause reported {changed} changes"
+        );
+
+        let resumes: Vec<_> = (0..8)
+            .map(|_| {
+                let repo = PipelineStateRepo::new(db.clone());
+                tokio::spawn(async move { repo.resume(env, "daily").await })
+            })
+            .collect();
+        let mut changed = 0;
+        for r in resumes {
+            let (state, c) = r.await.expect("joined").expect("resume");
+            assert!(!state.paused, "round {round}");
+            changed += usize::from(c);
+        }
+        assert_eq!(
+            changed, 1,
+            "round {round}: resume reported {changed} changes"
+        );
+    }
+}
+
+/// Two pauses at once change the state once, so one audit row, not two. The same for resume.
+/// (A smoke test of the handlers: the two requests are polled on one task, so the race itself
+/// is covered by `racing_pauses_and_resumes_report_one_change_each_round`.)
+#[tokio::test]
+async fn pausing_twice_at_once_is_audited_once() {
+    let w = world().await;
+    let _ = w.fx.drain_audit().await;
+    let other = w.fx.member("ws_admin").await;
+    let (a, b) = tokio::join!(
+        w.post(&w.admin, w.staging, "daily", "pause", json!({})),
+        w.post(&other, w.staging, "daily", "pause", json!({})),
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{a:?} {b:?}");
+    let (a, b) = tokio::join!(
+        w.post(&w.admin, w.staging, "daily", "resume", json!({})),
+        w.post(&other, w.staging, "daily", "resume", json!({})),
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK), "{a:?} {b:?}");
+
+    let mut actions: Vec<String> =
+        w.fx.drain_audit()
+            .await
+            .into_iter()
+            .filter_map(|e| match e {
+                egret_audit::AuditEvent::Mutation { action, .. } => Some(action.to_string()),
+                _ => None,
+            })
+            .filter(|a| a.contains("pause") || a.contains("resume"))
+            .collect();
+    actions.sort();
+    assert_eq!(
+        actions,
+        vec!["dbt.pipeline.pause", "dbt.pipeline.resume"],
+        "once each"
+    );
+}
