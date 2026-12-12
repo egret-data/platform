@@ -1355,6 +1355,119 @@ async fn a_plan_token_is_spent_even_after_its_backfill_has_finished() {
 }
 
 #[tokio::test]
+async fn two_creates_with_one_plan_token_at_once_make_one_backfill() {
+    let w = built_world().await;
+    let mut body = json!({"from": "2026-03-01", "to": "2026-03-02", "mode": "all"});
+    let (s, p) = plan(&w, &w.admin, w.staging, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    body["env"] = json!(w.staging);
+    body["plan_token"] = p["plan_token"].clone();
+    let go = || {
+        api(
+            &w,
+            &w.admin,
+            "POST",
+            "/pipelines/waiter/backfills",
+            body.clone(),
+        )
+    };
+    let ((s1, b1), (s2, b2)) = tokio::join!(go(), go());
+    let mut seen = [(s1, b1), (s2, b2)];
+    seen.sort_by_key(|(s, _)| s.as_u16());
+    assert_eq!(seen[0].0, StatusCode::CREATED, "{seen:?}");
+    assert_eq!(seen[1].0, StatusCode::CONFLICT, "{seen:?}");
+    assert_eq!(seen[1].1["code"], "plan_token_used", "{seen:?}");
+    let (_, l) = api(&w, &w.admin, "GET", "/backfills", json!(null)).await;
+    assert_eq!(l["items"].as_array().unwrap().len(), 1, "{l}");
+}
+
+#[tokio::test]
+async fn a_unique_violation_on_the_plan_token_is_plan_token_used_not_a_500() {
+    let w = built_world().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-01", "to": "2026-03-02", "mode": "all"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id: Uuid = b["id"].as_str().unwrap().parse().unwrap();
+    // The same token on a second row, written past the lookup `create` makes first.
+    let e = sqlx::query(
+        "INSERT INTO dbt.backfills (project_id, environment_id, pipeline, release_id, status, \
+         from_day, to_day, mode, full_refresh, max_parallel, approvals_needed, created_by, \
+         plan_token_id) \
+         SELECT project_id, environment_id, pipeline, release_id, status, from_day, to_day, mode, \
+                full_refresh, max_parallel, approvals_needed, created_by, plan_token_id \
+           FROM dbt.backfills WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&w.fx.db.pool)
+    .await
+    .expect_err("the token is unique");
+    match egret_dbt::backfill_insert_error(e) {
+        egret_core::http::ApiError::Domain(egret_dbt::DbtHttpError::PlanTokenUsed) => {}
+        other => panic!("not plan_token_used: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_user_who_pressed_rerun_can_be_deleted_and_the_day_falls_back_to_the_creator() {
+    let w = three_days().await;
+    let (s, b) = create(
+        &w,
+        &w.admin,
+        w.staging,
+        json!({"from": "2026-03-02", "to": "2026-03-03", "select_override": "boom"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let id = b["id"].as_str().unwrap().to_string();
+    settled(&w, &id).await;
+    let other = w.fx.member("ws_admin").await;
+    let (s, r) = api(
+        &w,
+        &other,
+        "POST",
+        &format!("/backfills/{id}/partitions/2026-03-02/rerun"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    settled(&w, &id).await;
+    let id_u: Uuid = id.parse().unwrap();
+    let who = || async {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT rerun_by FROM dbt.backfill_partitions WHERE backfill_id = $1 \
+               AND partition_key = '2026-03-02'",
+        )
+        .bind(id_u)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(who().await, Some(other.id));
+    // The run it made and the sessions are the user's own rows; the pointer is what is under test.
+    sqlx::query("UPDATE dbt.job_runs SET triggered_user = NULL WHERE triggered_user = $1")
+        .bind(other.id)
+        .execute(&w.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(other.id)
+        .execute(&w.fx.db.pool)
+        .await
+        .ok();
+    let gone = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(other.id)
+        .execute(&w.fx.db.pool)
+        .await;
+    assert!(gone.is_ok(), "deleting the user is not blocked: {gone:?}");
+    assert_eq!(who().await, None);
+}
+
+#[tokio::test]
 async fn create_runs_only_what_the_plan_builds_and_says_why_it_did_not_run_the_rest() {
     let w = built_world().await;
     let body = json!({"from": "2026-03-01", "to": "2026-03-03", "mode": "missing"});
