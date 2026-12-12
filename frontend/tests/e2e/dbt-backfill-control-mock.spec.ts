@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
-import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
+import { FIXED_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
 
 /**
  * Backfill approval, reject and cancel in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
@@ -35,8 +35,8 @@ async function mockApi(page: Page, server: FakeDbtServer) {
 }
 
 async function go(page: Page, path: string, theme: "light" | "dark", width: number) {
-  await page.clock.install({ time: new Date(RUNS_NOW) });
-  await page.setViewportSize({ width, height: width < 1000 ? 1500 : 1100 });
+  await page.clock.install({ time: new Date(FIXED_NOW) });
+  await page.setViewportSize({ width, height: width < 1000 ? 1500 : 900 });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
   await page.goto(`/explore/${WS}/dbt/${path}`);
 }
@@ -58,7 +58,7 @@ test.describe("dbt backfill approval and cancel on the mock API", () => {
       await expect(page.getByTestId("bf-approve")).toBeDisabled();
       await expect(page.getByTestId("bf-reject")).toBeDisabled();
       await expect(page.getByTestId("bf-reject").locator("..")).toHaveAttribute("title", /someone else has to approve or reject it/);
-      await page.screenshot({ path: `${SHOTS}/backfill-self-requested-${theme}.png`, clip: { x: 0, y: 0, width: 1440, height: 320 } });
+      await page.screenshot({ path: `${SHOTS}/backfill-self-requested-${theme}.png`, clip: { x: 0, y: 0, width: 1440, height: 900 } });
     });
   }
 
