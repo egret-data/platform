@@ -13694,6 +13694,11 @@ export const useDbtConvertPipeline = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtSelectorPreviewResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtSelectorPreviewResponse401 = {
   data: ErrorBody
   status: 401
@@ -13724,15 +13729,10 @@ export type dbtSelectorPreviewResponse500 = {
   status: 500
 }
 
-export type dbtSelectorPreviewResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type dbtSelectorPreviewResponseSuccess = (dbtSelectorPreviewResponse200) & {
   headers: Headers;
 };
-export type dbtSelectorPreviewResponseError = (dbtSelectorPreviewResponse401 | dbtSelectorPreviewResponse403 | dbtSelectorPreviewResponse404 | dbtSelectorPreviewResponse409 | dbtSelectorPreviewResponse422 | dbtSelectorPreviewResponse500 | dbtSelectorPreviewResponse501) & {
+export type dbtSelectorPreviewResponseError = (dbtSelectorPreviewResponse400 | dbtSelectorPreviewResponse401 | dbtSelectorPreviewResponse403 | dbtSelectorPreviewResponse404 | dbtSelectorPreviewResponse409 | dbtSelectorPreviewResponse422 | dbtSelectorPreviewResponse500) & {
   headers: Headers;
 };
 
@@ -13756,7 +13756,7 @@ export const getDbtSelectorPreviewUrl = (workspace: string,
 }
 
 /**
- * Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.
+ * Counts the models, seeds and snapshots a dbt selector matches in a stored manifest: the one of `ref`, else the release pinned to `env` (or, unpinned, its newest successful run), else the project's newest release. It never compiles: a ref with no manifest yet is 409. `branch:` is accepted for the default branch only. Supports names and globs, `tag:`, `path:`, `+x`, `x+`, `N+x`, `x+N` (N at most 20), `@x`, a space for union and a comma for intersection; any other method is 422 `selector_invalid`. A bare value is a model, seed or snapshot name (or a glob of one): a directory or package name such as `staging` matches 0, so use `path:`, and a value with a `.` (package, fqn or file name) is 422. An empty `select` is every model.
  * @summary Count the models a selector matches
  */
 export const dbtSelectorPreview = async (workspace: string,

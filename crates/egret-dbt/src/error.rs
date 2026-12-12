@@ -122,6 +122,8 @@ pub enum DbtHttpError {
     ManifestUnavailable,
     /// 422: the YAML of a pipeline does not parse.
     YamlSyntax(String),
+    /// 422: the selector is not valid, or is one the preview does not count.
+    SelectorInvalid(String),
     /// 404: the node is not in the release and has no history.
     NodeNotFound,
     /// 422: `day` is in the future or not `YYYY-MM-DD`.
@@ -298,6 +300,7 @@ impl DbtHttpError {
             | Self::MaxParallelExceedsPool
             | Self::PoolUnknown
             | Self::YamlSyntax(_)
+            | Self::SelectorInvalid(_)
             | Self::SlotsInvalid
             | Self::DayInvalid
             | Self::DaysOutOfRange => StatusCode::UNPROCESSABLE_ENTITY,
@@ -404,6 +407,7 @@ impl DbtHttpError {
             Self::KindNotSupported => codes::KIND_NOT_SUPPORTED,
             Self::ManifestUnavailable => codes::MANIFEST_UNAVAILABLE,
             Self::YamlSyntax(_) => codes::YAML_SYNTAX,
+            Self::SelectorInvalid(_) => codes::SELECTOR_INVALID,
             Self::NodeNotFound => codes::NODE_NOT_FOUND,
             Self::DayInvalid => codes::DAY_INVALID,
             Self::DaysOutOfRange => codes::DAYS_OUT_OF_RANGE,
@@ -483,7 +487,7 @@ impl DbtHttpError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::YamlSyntax(m) => m.clone(),
+            Self::YamlSyntax(m) | Self::SelectorInvalid(m) => m.clone(),
             Self::DeployWaiting(at) => format!(
                 "A deployment to this environment is approved and activates at {}; \
                  cancel it before deploying another release",
@@ -517,6 +521,7 @@ impl DbtHttpError {
                 "dbt Studio is not enabled on this server; an administrator must configure it (dbt.launcher for sessions, dbt.job_executor for runs)"
             }
             Self::YamlSyntax(_) => "the yaml does not parse",
+            Self::SelectorInvalid(_) => "the selector is not valid",
             Self::PipelineNotFound => "there is no such pipeline",
             Self::PipelineNotDeployed => "the environment has no release that contains this pipeline",
             Self::PipelineInvalid => "the pipeline in the release does not validate, so it cannot run",
@@ -751,6 +756,11 @@ mod tests {
             (DbtHttpError::InvalidCursor, 400, "invalid_cursor"),
             (DbtHttpError::KindNotSupported, 400, "kind_not_supported"),
             (DbtHttpError::YamlSyntax("x".into()), 422, "yaml_syntax"),
+            (
+                DbtHttpError::SelectorInvalid("x".into()),
+                422,
+                "selector_invalid",
+            ),
             (
                 DbtHttpError::ManifestUnavailable,
                 409,

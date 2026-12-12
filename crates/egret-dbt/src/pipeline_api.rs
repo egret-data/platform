@@ -243,7 +243,7 @@ async fn list_step_types(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/pipelines/selector-preview",
     summary = "Count the models a selector matches",
-    description = "Read from the manifest of `ref`. P4.4 contract: 501 until its PR lands.",
+    description = "Counts the models, seeds and snapshots a dbt selector matches in a stored manifest: the one of `ref`, else the release pinned to `env` (or, unpinned, its newest successful run), else the project's newest release. It never compiles: a ref with no manifest yet is 409. `branch:` is accepted for the default branch only. Supports names and globs, `tag:`, `path:`, `+x`, `x+`, `N+x`, `x+N` (N at most 20), `@x`, a space for union and a comma for intersection; any other method is 422 `selector_invalid`. A bare value is a model, seed or snapshot name (or a glob of one): a directory or package name such as `staging` matches 0, so use `path:`, and a value with a `.` (package, fqn or file name) is 422. An empty `select` is every model.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -255,23 +255,81 @@ async fn list_step_types(
     ),
     responses(
         (status = 200, description = "OK", body = DbtSelectorPreview),
+        (status = 400, description = "`ref` is not `release:<n>` or `branch:<name>`, or `env` is not an id", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`manifest_unavailable`: no manifest for the ref yet", body = ErrorBody),
-        (status = 422, description = "`selector_invalid`", body = ErrorBody),
+        (status = 422, description = "`selector_invalid`: a malformed selector, a method or value the preview does not count (a bare value with a `.`), or more than 100 parts", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "Declared but not implemented yet (`not_implemented`)", body = ErrorBody),
     ),
 )]
 async fn selector_preview(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id)): Path<(String, Uuid)>,
-    RawQuery(_raw): RawQuery,
+    Path((_ws, id)): Path<(String, Uuid)>,
+    RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtSelectorPreview>> {
     need_to(&st, &ctx, DBT_READ, "preview a selector").await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let ws = ctx.workspace_id.0;
+    let project = st.projects.get(ws, id).await?;
+    let (mut select, mut exclude, mut git_ref, mut env) =
+        (String::new(), String::new(), None, None);
+    for (k, v) in url::form_urlencoded::parse(raw.as_deref().unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "select" => select = v.into_owned(),
+            "exclude" => exclude = v.into_owned(),
+            "ref" => git_ref = Some(v.into_owned()),
+            "env" => {
+                env =
+                    Some(v.parse::<Uuid>().map_err(|_| {
+                        ApiError::Domain(DbtHttpError::Validation("env is not an id"))
+                    })?)
+            }
+            _ => {}
+        }
+    }
+    let src = crate::selector_source::resolve(&st, ws, &project, git_ref.as_deref(), env).await?;
+    // Parsing a manifest is CPU work of milliseconds to a second: off the async threads.
+    let picked = tokio::task::spawn_blocking(move || {
+        let m = crate::plan::parse_manifest(&src.manifest)
+            .inspect_err(|e| {
+                tracing::warn!(git_ref = %src.git_ref, error = %e, "selector preview: the stored manifest does not parse");
+            })
+            .ok()?;
+        Some((
+            crate::selector::select(&m, &select, &exclude),
+            src.git_ref,
+            src.sha,
+        ))
+    })
+    .await
+    .map_err(|e| ApiError::from(egret_core::Error::Internal(e.into())))?;
+    // A stored manifest that does not parse is as good as none.
+    let (picked, git_ref, sha) =
+        picked.ok_or(ApiError::Domain(DbtHttpError::ManifestUnavailable))?;
+    let picked = picked.map_err(|e| {
+        ApiError::Domain(match e {
+            // The manifest cannot answer a graph question: as good as none.
+            crate::selector::SelectorError::NoGraph => DbtHttpError::ManifestUnavailable,
+            e => DbtHttpError::SelectorInvalid(e.to_string()),
+        })
+    })?;
+    const SHOWN: usize = 50;
+    Ok(Json(DbtSelectorPreview {
+        count: i32::try_from(picked.len()).unwrap_or(i32::MAX),
+        truncated: picked.len() > SHOWN,
+        models: picked
+            .into_iter()
+            .take(SHOWN)
+            .map(|n| DbtSelectorModel {
+                unique_id: n.unique_id,
+                name: n.name,
+                path: n.path,
+            })
+            .collect(),
+        source: DbtPipelineSource { git_ref, sha },
+    }))
 }
 
 #[utoipa::path(

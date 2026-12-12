@@ -71,8 +71,8 @@ mod replica;
 mod routes;
 mod run_store;
 mod runs;
-#[allow(dead_code)] // the selector_preview handler and the backfill plan call it next
 mod selector;
+mod selector_source;
 mod session_defer;
 mod session_store;
 mod sessions;
