@@ -1384,7 +1384,7 @@ describe("dbt alert in the editor (P4.5)", () => {
   });
 
   it.each([
-    [new ApiError(403, "forbidden", "forbidden"), "You need the alert:manage and dbt:read permissions to save a dbt alert."],
+    [new ApiError(403, "forbidden", "forbidden"), "You need the alert:manage, dbt:read and dbt:run:read permissions to save a dbt alert."],
     [new ApiError(404, "dbt project or environment not found", "project_not_found"), "This dbt project or environment is not in this workspace any more."],
   ])("says a refused save in words (%#)", async (err, text) => {
     saved();
